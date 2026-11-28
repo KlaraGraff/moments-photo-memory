@@ -71,6 +71,8 @@ jobs:
           python3 scripts/checklist/grant_tcc.py user kTCCServicePhotos com.momentsphotomemory.Moments /opt/hca/hosted-compute-agent
           python3 scripts/checklist/grant_tcc.py system kTCCServiceScreenCapture org.example.MomentsUITests.xctrunner /usr/sbin/screencapture
           killall tccd 2>/dev/null || true
+          # #212 item 4: everything Moments logs during the run.
+          nohup sudo log stream --level debug --style compact --predicate 'subsystem == "com.momentsphotomemory.Moments"' > "$RESULTS/moments-log.txt" 2>&1 &
       - name: Run part 1 (folders, About, diagnostics, quit, memory)
         continue-on-error: true
         env:
@@ -122,17 +124,23 @@ jobs:
           q "select count(*), count(ZPHOTOSLOCALIDENTIFIER), count(ZPHOTOSCLOUDIDENTIFIER) from ZMEDIAITEM"
           q "update ZMEDIAITEM set ZPHOTOSLOCALIDENTIFIER = 'OTHER-MAC-' || ZPHOTOSLOCALIDENTIFIER where ZPHOTOSLOCALIDENTIFIER is not null"
           q "select substr(ZPHOTOSLOCALIDENTIFIER,1,24), ZPHOTOSCLOUDIDENTIFIER is not null from ZMEDIAITEM where ZPHOTOSLOCALIDENTIFIER is not null"
+          # Another Mac has no record of where this Mac's Photos history was read up to.
+          defaults read com.momentsphotomemory.Moments 2>/dev/null | grep -i photosImport | cut -c1-80 || true
+          defaults delete com.momentsphotomemory.Moments Moments.photosImport.changeToken || true
+          "$RUNNER_TEMP/photos_tool" "$WORK/photos-state.json" cloud-check
           bash scripts/checklist/run_tests.sh photos4 test209p4_ALibraryFromAnotherMacIsRelinked
       - name: "#212 item 4: Moments' log lines by category"
         if: always()
         run: |
-          log show --last 3h --info --debug --style compact --predicate 'subsystem == "com.momentsphotomemory.Moments"' > "$RESULTS/moments-log.txt" || true
+          sudo pkill -f "log stream" || true
           echo "lines: $(wc -l < "$RESULTS/moments-log.txt")"
           echo "by category:"; grep -oE '\[com\.momentsphotomemory\.Moments:[A-Za-z]+\]' "$RESULTS/moments-log.txt" | sort | uniq -c || true
           tail -40 "$RESULTS/moments-log.txt"
       - name: Evidence
         if: always()
-        run: python3 scripts/checklist/evidence.py "$RESULTS" "$WORK"
+        run: |
+          find "$HOME/Library/Containers" "${TMPDIR:-/tmp}" -type d -name moments-checklist 2>/dev/null | while read d; do cp "$d"/*-evidence.png "$WORK"/ 2>/dev/null || true; done
+          python3 scripts/checklist/evidence.py "$RESULTS" "$WORK"
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@v4

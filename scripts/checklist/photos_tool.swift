@@ -94,6 +94,31 @@ case "delete-and-add":
         exit(4)
     }
     add(["a6"], toAlbum: true, day: 4)
+case "cloud-check":
+    // Can this Mac turn each photo's cloud identifier back into its local one?
+    let labels = state.keys.sorted()
+    let locals = labels.compactMap { state[$0] }
+    let toCloud = PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: locals)
+    var clouds: [PHCloudIdentifier] = []
+    for label in labels {
+        guard let local = state[label], let mapping = toCloud[local] else { continue }
+        switch mapping {
+        case .success(let cloud):
+            clouds.append(cloud)
+            say("\(label): cloud identifier ok")
+        case .failure(let error):
+            say("\(label): no cloud identifier (\(error.localizedDescription))")
+        }
+    }
+    let back = PHPhotoLibrary.shared().localIdentifierMappings(for: clouds)
+    var ok = 0
+    for (_, mapping) in back {
+        switch mapping {
+        case .success: ok += 1
+        case .failure(let error): say("back to local failed: \(error.localizedDescription)")
+        }
+    }
+    say("\(ok) of \(clouds.count) cloud identifiers map back to a local one")
 default:
     break
 }

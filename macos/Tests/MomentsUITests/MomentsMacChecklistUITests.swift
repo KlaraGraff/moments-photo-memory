@@ -25,13 +25,21 @@ final class MomentsMacChecklistUITests: XCTestCase {
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 
+    /// Where the tests write: the UI test runner is sandboxed, so only its
+    /// own temporary folder is writable. The workflow's own folders are only
+    /// read here, or chosen in Moments' open panel.
     private func work() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("moments-checklist", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// The workflow's folder, which only Moments' panels and reads use.
+    private func shared() throws -> URL {
         guard let path = environment["MOMENTS_CHECKLIST_WORK"], path.hasPrefix("/") else {
             throw XCTSkip("MOMENTS_CHECKLIST_WORK was not supplied")
         }
-        let url = URL(fileURLWithPath: path, isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
+        return URL(fileURLWithPath: path, isDirectory: true)
     }
 
     /// A store that survives between the two halves of a check.
@@ -65,6 +73,7 @@ final class MomentsMacChecklistUITests: XCTestCase {
         folderItem.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .press(forDuration: 0.8, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 2.5)
         waitForImport(in: app, after: before)
+        attachRecording(named: "210-1a-dragging-folder")
         app.activate()
         XCTAssertEqual(photoCount(in: app), 2, "Dropping the folder did not import its two photos")
         capture(app, named: "210-1b-folder-dropped-evidence")
@@ -124,7 +133,7 @@ final class MomentsMacChecklistUITests: XCTestCase {
     /// on a copy on the internal disk relinks the photos without duplicates.
     func test210c2_MissingDriveFoldersShowCloseAndFind() throws {
         let store = try keptStore("drive")
-        let copy = try work().appendingPathComponent("internal/Synthetic Trip A", isDirectory: true)
+        let copy = try shared().appendingPathComponent("internal/Synthetic Trip A", isDirectory: true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path), "The internal copy of Trip A is missing")
         var app = launch(store: store, extra: [])
         let notes = app.descendants(matching: .any).matching(identifier: "import.missingFolder")
@@ -171,7 +180,7 @@ final class MomentsMacChecklistUITests: XCTestCase {
 
     /// #210 item 5, first half: a folder on the internal disk.
     func test210d1_ImportAFolderThatWillMove() throws {
-        let folder = try work().appendingPathComponent("move-before/Synthetic Moving Trip", isDirectory: true)
+        let folder = try shared().appendingPathComponent("move-before/Synthetic Moving Trip", isDirectory: true)
         let app = launch(store: try keptStore("move"), extra: [])
         try importFolder(folder, in: app)
         XCTAssertEqual(photoCount(in: app), 2)
@@ -190,7 +199,7 @@ final class MomentsMacChecklistUITests: XCTestCase {
 
     /// #210 item 6, first half: a folder that the workflow then deletes.
     func test210e1_ImportAFolderThatWillBeDeleted() throws {
-        let folder = try work().appendingPathComponent("gone/Synthetic Gone Trip", isDirectory: true)
+        let folder = try shared().appendingPathComponent("gone/Synthetic Gone Trip", isDirectory: true)
         let app = launch(store: try keptStore("small"), extra: [])
         try importFolder(folder, in: app)
         app.terminate()
@@ -313,6 +322,15 @@ final class MomentsMacChecklistUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 3)
         let target = photos.element(boundBy: 1)
         let memory = element(in: app, identifier: "library.memory.\(target.identifier.dropFirst("library.photo.".count))")
+        // A large library opens with small tiles, which have no memory line.
+        let zoomIn = element(in: app, identifier: "library.zoom-in")
+        var steps = 0
+        while !memory.waitForExistence(timeout: 2), steps < 6, zoomIn.exists {
+            zoomIn.click()
+            steps += 1
+            Thread.sleep(forTimeInterval: 1.5)
+        }
+        print("CHECKLIST 215-3 zoomed in \(steps) steps")
         XCTAssertTrue(memory.waitForExistence(timeout: timeout))
         func frames() -> [String: CGRect] {
             Dictionary(uniqueKeysWithValues: photos.allElementsBoundByIndex.prefix(12).map { ($0.identifier, $0.frame) })
@@ -658,6 +676,19 @@ final class MomentsMacChecklistUITests: XCTestCase {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "sleep \(delay); /usr/sbin/screencapture -x '\(out.path)'"]
         do { try process.run() } catch { print("CHECKLIST screencapture could not start: \(error)") }
+    }
+
+    private func attachRecording(named name: String) {
+        guard let file = try? work().appendingPathComponent("\(name)-evidence.png") else { return }
+        waitUntil(timeout: 5) { FileManager.default.fileExists(atPath: file.path) }
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            print("CHECKLIST \(name): screencapture wrote nothing")
+            return
+        }
+        let attachment = XCTAttachment(contentsOfFile: file)
+        attachment.name = "\(name)-evidence"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private enum ChecklistError: Error {

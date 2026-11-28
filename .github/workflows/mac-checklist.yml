@@ -1,0 +1,66 @@
+name: Mac checklist (teammate branch)
+
+# Temporary, on teammate/mac-checklist only: walks the real-Mac checklists of
+# #209, #210, #212 and #215 on a hosted Mac with synthetic data and keeps
+# screenshots as evidence. scripts/checklist/run.txt picks the jobs.
+on:
+  push:
+    branches: ['teammate/mac-checklist']
+  workflow_dispatch:
+
+concurrency:
+  group: mac-checklist-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      photos_probe: ${{ steps.pick.outputs.photos_probe }}
+      checklist: ${{ steps.pick.outputs.checklist }}
+      probe50k: ${{ steps.pick.outputs.probe50k }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pick
+        run: |
+          for job in photos_probe checklist probe50k; do
+            name="${job//_/-}"
+            if grep -qx "$name" scripts/checklist/run.txt; then echo "$job=true"; else echo "$job=false"; fi >> "$GITHUB_OUTPUT"
+          done
+          cat "$GITHUB_OUTPUT"
+
+  photos-probe:
+    needs: plan
+    if: needs.plan.outputs.photos_probe == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: System
+        run: |
+          sw_vers; uname -m; csrutil status || true
+          ls -la ~/Pictures || true
+          sqlite3 ~/Library/Application\ Support/com.apple.TCC/TCC.db "select service, client from access" | head -50 || echo "cannot read user TCC"
+      - name: Build the probe
+        run: swiftc -O scripts/checklist/photos_probe.swift -o "$RUNNER_TEMP/photos_probe"
+      - name: Run without a grant
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/scratch"
+          ( "$RUNNER_TEMP/photos_probe" "$RUNNER_TEMP/scratch" & p=$!; sleep 30; kill $p 2>/dev/null; wait $p ) || true
+      - name: Grant Photos to the probe
+        run: |
+          python3 scripts/checklist/grant_tcc.py user kTCCServicePhotos "$RUNNER_TEMP/photos_probe" || echo "user grant failed"
+          python3 scripts/checklist/grant_tcc.py system kTCCServicePhotos "$RUNNER_TEMP/photos_probe" || echo "system grant failed"
+          killall tccd 2>/dev/null || true
+      - name: Run with the grant
+        continue-on-error: true
+        run: |
+          ( "$RUNNER_TEMP/photos_probe" "$RUNNER_TEMP/scratch" & p=$!; sleep 60; kill $p 2>/dev/null; wait $p ) || true
+          ls -la ~/Pictures || true
+      - name: Screen
+        if: always()
+        run: |
+          screencapture -x "$RUNNER_TEMP/screen.png" || true
+          sips -Z 900 -s format jpeg -s formatOptions 60 "$RUNNER_TEMP/screen.png" --out "$RUNNER_TEMP/screen.jpg" >/dev/null 2>&1 || true
+          echo "EVIDENCE-BEGIN screen"; base64 -i "$RUNNER_TEMP/screen.jpg" | fold -w 4000; echo "EVIDENCE-END screen"

@@ -220,9 +220,9 @@ final class MomentsMacChecklistUITests: XCTestCase {
         guard openImportPanel(big, in: app) else { return XCTFail("The import panel did not open") }
         let progress = element(in: app, identifier: "import.progress.indicator")
         if progress.waitForExistence(timeout: 10) {
-            Thread.sleep(forTimeInterval: 1)
+            let noteShown = note.exists
             capture(app, named: "210-6b-small-window-import-running-evidence")
-            print("CHECKLIST 210-6 while importing, missing-folder note shown: \(note.exists)")
+            print("CHECKLIST 210-6 while importing, missing-folder note shown: \(noteShown); still importing after the screenshot: \(progress.exists)")
         } else {
             print("CHECKLIST 210-6 the import ended before its progress row could be seen")
         }

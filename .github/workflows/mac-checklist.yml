@@ -129,6 +129,15 @@ jobs:
           # cloud identifiers stay the same.
           q "update ZMEDIAITEM set ZPHOTOSLOCALIDENTIFIER = upper(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-8' || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6))) || '/L0/001' where ZPHOTOSLOCALIDENTIFIER is not null"
           q "select substr(ZPHOTOSLOCALIDENTIFIER,1,24), ZPHOTOSCLOUDIDENTIFIER is not null from ZMEDIAITEM where ZPHOTOSLOCALIDENTIFIER is not null"
+          # sqlite3 closed the store last, so SQLite removed its -wal and -shm
+          # files while it stays in WAL mode. Seen once: Moments then refuses
+          # the store as a "legacy store". Show that state, then hand the
+          # store back the way Moments would find it after a copy.
+          ls -la "$(dirname "$store")" | grep -i "moments.store" | awk '{print $5, $9}'
+          echo "journal mode: $(q 'pragma journal_mode')"
+          python3 -c "import sqlite3,sys; c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro', uri=True); print('read-only open:', c.execute(\"select count(*) from sqlite_master where name='ZFAVORITE'\").fetchone())" "$store" 2>&1 | tail -1
+          q "pragma journal_mode=DELETE" > /dev/null
+          echo "journal mode now: $(q 'pragma journal_mode')"
           # Another Mac has no record of where this Mac's Photos history was read up to.
           defaults read com.momentsphotomemory.Moments 2>/dev/null | grep -i photosImport | cut -c1-80 || true
           defaults delete com.momentsphotomemory.Moments Moments.photosImport.changeToken || true

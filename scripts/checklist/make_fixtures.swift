@@ -77,7 +77,7 @@ for i in 1...4 { jpeg("drag/Loose", "loose\(i).jpg", "Loose \(i)") }
 // #210 item 5: a folder that moves on the same disk.
 for i in 1...2 { jpeg("move/Synthetic Moving Trip", "m\(i).jpg", "Moves \(i)") }
 // #210 item 6: a larger folder, so an import is still running for a screenshot.
-for i in 1...240 { jpeg("big/Synthetic Big Trip", String(format: "big%03d.jpg", i), "Big \(i)", width: 1600, height: 1200) }
+for i in 1...900 { jpeg("big/Synthetic Big Trip", String(format: "big%03d.jpg", i), "Big \(i)", width: 1600, height: 1200) }
 
 // #210 item 2: one of each new format, plus a RAW+JPEG pair (the DNGs come
 // from make_dng.py; HEIC and WebP may need sips and cwebp, see the workflow).

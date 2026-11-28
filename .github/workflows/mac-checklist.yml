@@ -85,6 +85,8 @@ jobs:
         if: always()
         run: |
           hdiutil detach /Volumes/MomentsChecklistDrive || hdiutil detach -force /Volumes/MomentsChecklistDrive
+          # Unplugged: nothing can attach the drive again.
+          mv "$RUNNER_TEMP/drive.dmg" "$RUNNER_TEMP/drive-unplugged.dmg"
           mkdir -p "$WORK/move-after"
           mv "$WORK/move-before/Synthetic Moving Trip" "$WORK/move-after/Synthetic Moving Trip (moved)"
           rm -rf "$WORK/gone/Synthetic Gone Trip"
@@ -123,14 +125,17 @@ jobs:
           echo "store: ${store/#$HOME/~}"
           q() { sqlite3 "$store" "$1"; }
           q "select count(*), count(ZPHOTOSLOCALIDENTIFIER), count(ZPHOTOSCLOUDIDENTIFIER) from ZMEDIAITEM"
-          q "update ZMEDIAITEM set ZPHOTOSLOCALIDENTIFIER = 'OTHER-MAC-' || ZPHOTOSLOCALIDENTIFIER where ZPHOTOSLOCALIDENTIFIER is not null"
+          # Another Mac's Photos gives its copies other local identifiers; the
+          # cloud identifiers stay the same.
+          q "update ZMEDIAITEM set ZPHOTOSLOCALIDENTIFIER = upper(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-8' || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6))) || '/L0/001' where ZPHOTOSLOCALIDENTIFIER is not null"
           q "select substr(ZPHOTOSLOCALIDENTIFIER,1,24), ZPHOTOSCLOUDIDENTIFIER is not null from ZMEDIAITEM where ZPHOTOSLOCALIDENTIFIER is not null"
           # Another Mac has no record of where this Mac's Photos history was read up to.
           defaults read com.momentsphotomemory.Moments 2>/dev/null | grep -i photosImport | cut -c1-80 || true
           defaults delete com.momentsphotomemory.Moments Moments.photosImport.changeToken || true
           "$RUNNER_TEMP/photos_tool" "$WORK/photos-state.json" cloud-check
           bash scripts/checklist/run_tests.sh photos4 test209p4_ALibraryFromAnotherMacIsRelinked || status=$?
-          q "select substr(ZPHOTOSLOCALIDENTIFIER,1,10), count(*) from ZMEDIAITEM where ZPHOTOSLOCALIDENTIFIER is not null group by 1"
+          echo "after the launch (this Mac's identifiers: $(tr ',' ' ' < "$WORK/photos-state.json"))"
+          q "select substr(ZPHOTOSLOCALIDENTIFIER,1,24), ZPHOTOSCLOUDIDENTIFIER is not null from ZMEDIAITEM where ZPHOTOSLOCALIDENTIFIER is not null"
           exit ${status:-0}
       - name: "#212 item 4: Moments' log lines by category"
         if: always()

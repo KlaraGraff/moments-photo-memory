@@ -340,8 +340,19 @@ final class MomentsMacChecklistUITests: XCTestCase {
         }
         print("CHECKLIST 215-3 zoomed in \(steps) steps")
         XCTAssertTrue(memory.waitForExistence(timeout: timeout))
+        // The first photos on screen, by identifier: the grid is lazy, so
+        // the same elements are looked up again rather than by position.
+        let watched = (0..<12).compactMap { index -> String? in
+            let photo = photos.element(boundBy: index)
+            return photo.exists ? photo.identifier : nil
+        }
         func frames() -> [String: CGRect] {
-            Dictionary(uniqueKeysWithValues: photos.allElementsBoundByIndex.prefix(12).map { ($0.identifier, $0.frame) })
+            var result: [String: CGRect] = [:]
+            for id in watched {
+                let photo = self.element(in: app, identifier: id)
+                if photo.exists { result[id] = photo.frame }
+            }
+            return result
         }
         let before = frames()
         capture(app, named: "215-3a-before-writing-evidence")

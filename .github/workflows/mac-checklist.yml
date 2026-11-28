@@ -51,9 +51,11 @@ jobs:
           ( "$RUNNER_TEMP/photos_probe" "$RUNNER_TEMP/scratch" & p=$!; sleep 30; kill $p 2>/dev/null; wait $p ) || true
       - name: Grant Photos to the probe
         run: |
-          python3 scripts/checklist/grant_tcc.py user kTCCServicePhotos "$RUNNER_TEMP/photos_probe" || echo "user grant failed"
-          python3 scripts/checklist/grant_tcc.py system kTCCServicePhotos "$RUNNER_TEMP/photos_probe" || echo "system grant failed"
+          # A command-line tool asks on behalf of its responsible process,
+          # which on this runner is the hosted compute agent.
+          python3 scripts/checklist/grant_tcc.py user kTCCServicePhotos "$RUNNER_TEMP/photos_probe" /opt/hca/hosted-compute-agent com.momentsphotomemory.Moments
           killall tccd 2>/dev/null || true
+          system_profiler SPDisplaysDataType | grep -i resolution || true
       - name: Run with the grant
         continue-on-error: true
         run: |

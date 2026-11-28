@@ -16,54 +16,136 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
-      photos_probe: ${{ steps.pick.outputs.photos_probe }}
       checklist: ${{ steps.pick.outputs.checklist }}
       probe50k: ${{ steps.pick.outputs.probe50k }}
     steps:
       - uses: actions/checkout@v4
       - id: pick
         run: |
-          for job in photos_probe checklist probe50k; do
+          for job in checklist probe50k; do
             name="${job//_/-}"
             if grep -qx "$name" scripts/checklist/run.txt; then echo "$job=true"; else echo "$job=false"; fi >> "$GITHUB_OUTPUT"
           done
           cat "$GITHUB_OUTPUT"
 
-  photos-probe:
+  checklist:
     needs: plan
-    if: needs.plan.outputs.photos_probe == 'true'
+    if: needs.plan.outputs.checklist == 'true'
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 120
+    env:
+      FIX: ${{ runner.temp }}/fixtures
+      WORK: ${{ runner.temp }}/work
+      RESULTS: ${{ runner.temp }}/results
     steps:
       - uses: actions/checkout@v4
-      - name: System
+      - name: Tools
         run: |
-          sw_vers; uname -m; csrutil status || true
-          ls -la ~/Pictures || true
-          sqlite3 ~/Library/Application\ Support/com.apple.TCC/TCC.db "select service, client from access" | grep -iv liverpool | head -60 || echo "cannot read user TCC"
-          sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service, client from access" | grep -i "photo\|screen\|accessib\|xctest\|bash" | head -40 || echo "cannot read system TCC"
-      - name: Build the probe
-        run: swiftc -O scripts/checklist/photos_probe.swift -o "$RUNNER_TEMP/photos_probe"
-      - name: Run without a grant
-        continue-on-error: true
+          sw_vers; system_profiler SPDisplaysDataType | grep -i resolution || true
+          brew install xcodegen webp
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet numpy pidng
+      - name: Generate Xcode project
+        run: xcodegen generate --spec macos/project.yml
+      - name: Build the app and UI tests
         run: |
-          mkdir -p "$RUNNER_TEMP/scratch"
-          ( "$RUNNER_TEMP/photos_probe" "$RUNNER_TEMP/scratch" & p=$!; sleep 30; kill $p 2>/dev/null; wait $p ) || true
-      - name: Grant Photos to the probe
+          xcodebuild -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
+            build-for-testing | tail -5
+      - name: Synthetic fixtures
         run: |
-          # A command-line tool asks on behalf of its responsible process,
-          # which on this runner is the hosted compute agent.
-          python3 scripts/checklist/grant_tcc.py user kTCCServicePhotos "$RUNNER_TEMP/photos_probe" /opt/hca/hosted-compute-agent com.momentsphotomemory.Moments
+          set -x
+          swift scripts/checklist/make_fixtures.swift "$FIX"
+          formats="$FIX/formats/Synthetic Formats"
+          cwebp -quiet "$FIX/webp-source.png" -o "$formats/webp-photo.webp" || echo "FIXTURE no WebP"
+          [ -f "$formats/heic-photo.heic" ] || sips -s format heic "$FIX/heic-source.jpg" --out "$formats/heic-photo.heic" || echo "FIXTURE no HEIC"
+          "$RUNNER_TEMP/venv/bin/python" scripts/checklist/make_dng.py "$formats/pair.dng" "$formats/lone-raw.dng" || echo "FIXTURE no DNG"
+          ls -la "$formats"
+          for f in "$formats"/*; do sips -g pixelWidth -g format "$f" 2>&1 | tr '\n' ' '; echo; done
+          mkdir -p "$WORK/internal" "$WORK/move-before" "$WORK/gone/Synthetic Gone Trip" "$RESULTS"
+          cp -R "$FIX/move/Synthetic Moving Trip" "$WORK/move-before/"
+          cp "$FIX/drag/Loose/loose3.jpg" "$FIX/drag/Loose/loose4.jpg" "$WORK/gone/Synthetic Gone Trip/"
+          hdiutil create -quiet -srcfolder "$FIX/drive" -volname MomentsChecklistDrive -fs APFS -format UDRW "$RUNNER_TEMP/drive.dmg"
+          hdiutil attach "$RUNNER_TEMP/drive.dmg"
+          cp -R "/Volumes/MomentsChecklistDrive/Synthetic Trip A" "$WORK/internal/"
+          defaults write com.apple.finder FXPreferredViewStyle -string Nlsv
+          killall Finder || true
+          python3 scripts/checklist/grant_tcc.py user kTCCServicePhotos com.momentsphotomemory.Moments /opt/hca/hosted-compute-agent
+          python3 scripts/checklist/grant_tcc.py system kTCCServiceScreenCapture org.example.MomentsUITests.xctrunner /usr/sbin/screencapture
           killall tccd 2>/dev/null || true
-          system_profiler SPDisplaysDataType | grep -i resolution || true
-      - name: Run with the grant
+      - name: Run part 1 (folders, About, diagnostics, quit, memory)
         continue-on-error: true
-        run: |
-          ( "$RUNNER_TEMP/photos_probe" "$RUNNER_TEMP/scratch" & p=$!; sleep 60; kill $p 2>/dev/null; wait $p ) || true
-          ls -la ~/Pictures || true
-      - name: Screen
+        env:
+          TEST_RUNNER_MOMENTS_CHECKLIST_FIXTURES: ${{ runner.temp }}/fixtures
+          TEST_RUNNER_MOMENTS_CHECKLIST_WORK: ${{ runner.temp }}/work
+          TEST_RUNNER_MOMENTS_CHECKLIST_REPO: ${{ github.workspace }}
+        run: bash scripts/checklist/run_tests.sh part1 test210a_DragAFolderAndTwoLoosePhotosFromFinder test210b_NewFormatsAndARawPairEachShowOnce test210c1_ImportTwoFoldersFromADrive test210d1_ImportAFolderThatWillMove test210e1_ImportAFolderThatWillBeDeleted test212a_AboutShowsTheVersionAndShowInFinderSelectsTheLibrary test212b_ExportedDiagnosticsHoldNothingPersonal test212c_QuitWithNothingUnsavedDoesNotAsk test215c_WritingAMemoryKeepsTheGridStill
+      - name: Eject the drive, move one folder, delete another
         if: always()
         run: |
-          screencapture -x "$RUNNER_TEMP/screen.png" || true
-          sips -Z 900 -s format jpeg -s formatOptions 60 "$RUNNER_TEMP/screen.png" --out "$RUNNER_TEMP/screen.jpg" >/dev/null 2>&1 || true
-          echo "EVIDENCE-BEGIN screen"; base64 -i "$RUNNER_TEMP/screen.jpg" | fold -w 4000; echo "EVIDENCE-END screen"
+          hdiutil detach /Volumes/MomentsChecklistDrive || hdiutil detach -force /Volumes/MomentsChecklistDrive
+          mkdir -p "$WORK/move-after"
+          mv "$WORK/move-before/Synthetic Moving Trip" "$WORK/move-after/Synthetic Moving Trip (moved)"
+          rm -rf "$WORK/gone/Synthetic Gone Trip"
+          ls -la /Volumes
+      - name: Run part 2 (after the changes)
+        continue-on-error: true
+        env:
+          TEST_RUNNER_MOMENTS_CHECKLIST_FIXTURES: ${{ runner.temp }}/fixtures
+          TEST_RUNNER_MOMENTS_CHECKLIST_WORK: ${{ runner.temp }}/work
+        run: bash scripts/checklist/run_tests.sh part2 test210c2_MissingDriveFoldersShowCloseAndFind test210d2_AMovedFolderIsFollowedQuietly test210e2_SmallWindowStatusBarWithAMissingFolderAndAnImport
+      - name: Apple Photos, launch 1 (import an album)
+        continue-on-error: true
+        run: |
+          swiftc -O scripts/checklist/photos_tool.swift -o "$RUNNER_TEMP/photos_tool"
+          "$RUNNER_TEMP/photos_tool" "$WORK/photos-state.json" setup
+          bash scripts/checklist/run_tests.sh photos1 test209p1_ImportTheSyntheticAlbum
+      - name: Apple Photos, launch 2 (added while closed)
+        continue-on-error: true
+        run: |
+          "$RUNNER_TEMP/photos_tool" "$WORK/photos-state.json" while-closed
+          bash scripts/checklist/run_tests.sh photos2 test209p2_NewPhotosAddedWhileClosed
+      - name: Apple Photos, launch 3 (deleted in Photos, one more added)
+        continue-on-error: true
+        run: |
+          bash scripts/checklist/confirm_delete.sh > "$RESULTS/confirm-delete.txt" 2>&1 &
+          sleep 1
+          ( sleep 4; screencapture -x "$RESULTS/delete-dialog.png" ) &
+          "$RUNNER_TEMP/photos_tool" "$WORK/photos-state.json" delete-and-add
+          wait || true
+          cat "$RESULTS/confirm-delete.txt" | tail -5
+          bash scripts/checklist/run_tests.sh photos3 test209p3_DeletedPhotoNoteAtTheSmallWindow
+      - name: Apple Photos, launch 4 (library from another Mac)
+        continue-on-error: true
+        run: |
+          store=$(find "$HOME/Library/Application Support" -maxdepth 3 -name Moments.store | head -1)
+          echo "store: ${store/#$HOME/~}"
+          q() { sqlite3 "$store" "$1"; }
+          q "select count(*), count(ZPHOTOSLOCALIDENTIFIER), count(ZPHOTOSCLOUDIDENTIFIER) from ZMEDIAITEM"
+          q "update ZMEDIAITEM set ZPHOTOSLOCALIDENTIFIER = 'OTHER-MAC-' || ZPHOTOSLOCALIDENTIFIER where ZPHOTOSLOCALIDENTIFIER is not null"
+          q "select substr(ZPHOTOSLOCALIDENTIFIER,1,24), ZPHOTOSCLOUDIDENTIFIER is not null from ZMEDIAITEM where ZPHOTOSLOCALIDENTIFIER is not null"
+          bash scripts/checklist/run_tests.sh photos4 test209p4_ALibraryFromAnotherMacIsRelinked
+      - name: "#212 item 4: Moments' log lines by category"
+        if: always()
+        run: |
+          log show --last 3h --info --debug --style compact --predicate 'subsystem == "com.momentsphotomemory.Moments"' > "$RESULTS/moments-log.txt" || true
+          echo "lines: $(wc -l < "$RESULTS/moments-log.txt")"
+          echo "by category:"; grep -oE '\[com\.momentsphotomemory\.Moments:[A-Za-z]+\]' "$RESULTS/moments-log.txt" | sort | uniq -c || true
+          tail -40 "$RESULTS/moments-log.txt"
+      - name: Evidence
+        if: always()
+        run: python3 scripts/checklist/evidence.py "$RESULTS" "$WORK"
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-checklist-evidence
+          path: |
+            ${{ runner.temp }}/results/screens
+            ${{ runner.temp }}/results/*.txt
+            ${{ runner.temp }}/results/*.png
+          retention-days: 30
+      - name: Failures
+        if: always()
+        run: cat "$RESULTS"/failures-*.txt 2>/dev/null || echo "no failure lists"

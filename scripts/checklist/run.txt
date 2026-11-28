@@ -1,2 +1,2 @@
 # Which jobs of mac-checklist.yml the next push runs, one per line.
-photos-probe
+checklist

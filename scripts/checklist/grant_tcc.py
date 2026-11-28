@@ -26,9 +26,12 @@ for client in clients:
         "boot_uuid": "UNUSED", "last_reminded": now,
     }
     names = [c for c in columns if c in values]
-    db.execute(
+    try:
+      db.execute(
         f"INSERT OR REPLACE INTO access ({','.join(names)}) VALUES ({','.join('?' * len(names))})",
         [values[n] for n in names],
-    )
-    print(f"granted {service} to {client} in the {where} database")
+      )
+      print(f"granted {service} to {client} in the {where} database")
+    except sqlite3.Error as error:
+      print(f"could not grant {service} to {client} in the {where} database: {error}")
 db.commit()

@@ -151,6 +151,21 @@ struct LibraryView: View {
         )
     }
 
+    /// How long the search waits after a letter for the next one.
+    static let typingPause: Duration = .milliseconds(200)
+
+    /// The search text of the previous regroup asked for, finished or not:
+    /// each key pressed is then one letter away from it, however fast the
+    /// typing.
+    @MainActor private static var lastSeenQuery: String?
+
+    /// True for one letter typed or deleted: a pasted word, a cleared field
+    /// and every other change regroup at once.
+    @MainActor static func waitsForTyping(query: String, previous: String?) -> Bool {
+        guard !query.isEmpty, let previous, previous != query else { return false }
+        return abs(query.count - previous.count) <= 1
+    }
+
     /// The chips' choices, hashed the same way for the regroup key and the probe.
     private func combineFilters(into hasher: inout Hasher) {
         hasher.combine(query)
@@ -223,6 +238,10 @@ struct LibraryView: View {
                 hasher.combine(person.name)
                 hasher.combine(person.hidden)
             }
+            // And what was written anywhere: comments, notes, day, trip and
+            // place memories, which change without touching a photo.
+            hasher.combine(store.writtenTextRevision)
+            hasher.combine(store.groupSourcesRevision)
         }
         for trip in allTrips {
             hasher.combine(trip.id)
@@ -283,10 +302,14 @@ struct LibraryView: View {
             records.combine(record.rulesData)
         }
         let readsPlaceNames: Bool = !query.isEmpty || !placeFilterID.isEmpty
+        var written = Hasher()
+        written.combine(store.writtenTextRevision)
+        written.combine(store.groupSourcesRevision)
         return [
             ("filters", filters.finalize()),
             ("store.photoFaceRevision", store.photoFaceRevision),
             ("store.placeRevision", readsPlaceNames ? store.placeRevision : -1),
+            ("written text", query.isEmpty ? -1 : written.finalize()),
             ("trips", trips.finalize()),
             ("place overrides", overrides.finalize()),
             ("memories", memories.finalize()),
@@ -340,10 +363,26 @@ struct LibraryView: View {
             #if DEBUG
             let probeToken = PageProbe.phaseToken
             let parts: [(String, Int)] = groupingKeyParts
+            #endif
+            // While someone types, a pass starts only once they pause: each
+            // letter cancels the wait of the one before.
+            let waits: Bool = Self.waitsForTyping(query: query, previous: Self.lastSeenQuery)
+            Self.lastSeenQuery = query
+            if waits {
+                try? await Task.sleep(for: Self.typingPause)
+                guard !Task.isCancelled else { return }
+            }
+            #if DEBUG
+            // After the pause, so the tally is the regroup's own time.
             let started: CFTimeInterval = CACurrentMediaTime()
             #endif
-            regroup()
-            restoreScrollAfterLeavingScope()
+            let gridBefore: Int = Self.gridGeneration
+            let isFirstGrid: Bool = !hasGrouped
+            await regroup()
+            guard !Task.isCancelled else { return }
+            // Only once the new sections are on screen: a pass overtaken
+            // before it showed anything leaves the way back to the next one.
+            if Self.gridGeneration != gridBefore { restoreScrollAfterLeavingScope() }
             #if DEBUG
             PageProbe.contentReady(token: probeToken)
             let previous: [String: Int] = LibraryRegroupProbe.last
@@ -358,6 +397,7 @@ struct LibraryView: View {
             let cause: String = changed.isEmpty ? "no part changed" : changed.joined(separator: " + ")
             PageProbe.tally("library regroup: " + cause, seconds: CACurrentMediaTime() - started)
             #endif
+            if isFirstGrid { await warmPhotoFacts() }
         }
         .onChange(of: memoriesKey) { _, _ in
             // A note can be added or edited without a regroup, so the match is
@@ -419,7 +459,7 @@ struct LibraryView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
         }
-        .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, trips, years, notes")))
+        .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, trips, years, memories and comments")))
         .navigationTitle(String(localized: "Library"))
         .modifier(LibrarySelectionSubtitle(idle: String(localized: "\(cachedVisibleCount) photos")))
     }
@@ -577,62 +617,18 @@ struct LibraryView: View {
         state.scopeReturnScrollTarget = id
     }
 
-    private func regroup() {
+    private func regroup() async {
         // Taken before anything is read: these are the inputs this pass uses,
         // and a change during it must not be stored under a newer key.
         let key = groupingKey
         let baseKey: Int = groupingKey(includingPhotos: false)
         let photoFaceRevision: Int = store.photoFaceRevision
-        #if DEBUG
-        var stepStarted: CFTimeInterval = CACurrentMediaTime()
-        let step: (String) -> Void = { (name: String) -> Void in
-            PageProbe.tally("regroup step: " + name, seconds: CACurrentMediaTime() - stepStarted)
-            stepStarted = CACurrentMediaTime()
-        }
-        #endif
         if let cached = Self.recentRegroups.first(where: { (entry: (key: Int, result: LibraryRegroupResult)) -> Bool in entry.key == key }) {
             // Reused: it becomes the newest again, the one a save patches.
             Self.lastRegroup = cached
             // Nothing changed since the last finished regroup: show it at
-            // once, without the filter passes or the sections. What does not
-            // come from the cache is rebuilt exactly as the full path does.
-            let result = cached.result
-            cachedPersonIndex = result.personIndex
-            cachedItemByID = result.itemByID
-            cachedSections = result.sections
-            cachedUnfoldedSectionItems = result.unfoldedSectionItems
-            cachedStackCounts = result.stackCounts
-            cachedVisibleCount = result.visibleCount
-            state.gridSections = result.gridSections
-            state.viewerItemIDs = result.viewerItemIDs
-            hasGrouped = true
-            // The stack model is shared with the other pages, so it is handed
-            // the photos again; it does nothing when nothing changed.
-            stacks.update(
-                items: allItems,
-                decisions: stackRecords,
-                photosKey: stackPhotosKey,
-                photoCount: stackPhotoCount
-            )
-            cachedSectionItems = result.sectionItems
-            if result.sectionDayKeys != cachedSectionDayKeys {
-                cachedSectionDayKeys = result.sectionDayKeys
-            }
-            // Memories are not in the key, so they are matched again.
-            let memories: [String: [CollectionMemory]] = LibrarySectionMemories.make(
-                sections: result.sections,
-                dayKeysBySection: result.sectionDayKeys,
-                memories: collectionMemories
-            )
-            applySectionMemories(memories)
-            if selection.visibleItemIDs != result.publishedIDs { selection.visibleItemIDs = result.publishedIDs }
-            if selection.libraryFiltersActive != criteria.isFiltered { selection.libraryFiltersActive = criteria.isFiltered }
-            selection.selectedItemIDs.formIntersection(selection.visibleItemIDs ?? [])
-            if let focus = selection.focusedItemID,
-               !result.filteredIDs.contains(focus),
-               !selection.shouldRevealSelectionInLibrary {
-                selection.focusedItemID = selection.selectedItemIDs.first
-            }
+            // once, without the filter passes or the sections.
+            show(cached.result)
             #if DEBUG
             PageProbe.tally("regroup step: reused last regroup", seconds: 0)
             #endif
@@ -642,26 +638,282 @@ struct LibraryView: View {
            patchRegroup(cached.result, key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision) {
             return
         }
-        // `allItems` builds a new array each time it is read.
-        let all = allItems
+        // A search finds photos by everything written about them and by
+        // who is in them, from an index kept up to date a few photos at a
+        // time, not read again per keystroke. With nothing typed, the index
+        // is read in slices so it is ready for the first word.
+        let personIndex: [String: Set<String>] = currentPersonIndex()
+        let searchMatches: Set<String>? = LibrarySearchIndex.matchingIDs(
+            query: criteria.searchText,
+            store: store,
+            people: people,
+            personIndex: personIndex,
+            context: modelContext
+        )
+        if searchMatches == nil {
+            LibrarySearchIndex.warmUp(store: store, people: people, personIndex: personIndex, context: modelContext)
+        }
+        // The page's first grid is built at once on the main thread, as the
+        // window opens: a grid that turns up later, after the window has
+        // given the keyboard to the sidebar, never keeps it after a click,
+        // so Delete, Esc and the arrows would go nowhere. The photo facts for
+        // the background passes are read just after (`warmPhotoFacts`).
+        if hasGrouped,
+           await regroupOffMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches) {
+            return
+        }
+        guard !Task.isCancelled else { return }
+        regroupOnMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches)
+    }
+
+    /// Reads every photo's facts once the first grid is up, a slice at a
+    /// time, so the first background pass (often the first letter typed)
+    /// does not have to.
+    private func warmPhotoFacts() async {
+        _ = await LibraryPhotoFactsCache.shared.facts(
+            store: store,
+            memories: memoryRecords,
+            overrides: placeOverrides,
+            favoritesMatter: criteria.favoritesOnly
+        )
+    }
+
+    /// Shows a finished regroup: the reused one, or one the background pass
+    /// just built. What does not come from the result is rebuilt exactly as
+    /// the full path does.
+    private func show(_ result: LibraryRegroupResult) {
+        cachedPersonIndex = result.personIndex
+        cachedItemByID = result.itemByID
+        cachedSections = result.sections
+        cachedUnfoldedSectionItems = result.unfoldedSectionItems
+        cachedStackCounts = result.stackCounts
+        cachedVisibleCount = result.visibleCount
+        state.gridSections = result.gridSections
+        state.viewerItemIDs = result.viewerItemIDs
+        hasGrouped = true
+        Self.gridGeneration &+= 1
+        // The stack model is shared with the other pages, so it is handed
+        // the photos again; it does nothing when nothing changed.
+        stacks.update(
+            items: allItems,
+            decisions: stackRecords,
+            photosKey: stackPhotosKey,
+            photoCount: stackPhotoCount
+        )
+        cachedSectionItems = result.sectionItems
+        if result.sectionDayKeys != cachedSectionDayKeys {
+            cachedSectionDayKeys = result.sectionDayKeys
+        }
+        // Memories are not in the key, so they are matched again.
+        let memories: [String: [CollectionMemory]] = LibrarySectionMemories.make(
+            sections: result.sections,
+            dayKeysBySection: result.sectionDayKeys,
+            memories: collectionMemories
+        )
+        applySectionMemories(memories)
+        if selection.visibleItemIDs != result.publishedIDs { selection.visibleItemIDs = result.publishedIDs }
+        if selection.libraryFiltersActive != criteria.isFiltered { selection.libraryFiltersActive = criteria.isFiltered }
+        selection.selectedItemIDs.formIntersection(selection.visibleItemIDs ?? [])
+        if let focus = selection.focusedItemID,
+           !result.filteredIDs.contains(focus),
+           !selection.shouldRevealSelectionInLibrary {
+            selection.focusedItemID = selection.selectedItemIDs.first
+        }
+    }
+
+    /// The person index for the store's faces, worked out again only when
+    /// photos or faces moved.
+    @MainActor private static var personIndexMemo: (store: ObjectIdentifier, revision: Int, index: [String: Set<String>])?
+
+    private func currentPersonIndex() -> [String: Set<String>] {
+        let id = ObjectIdentifier(store)
+        if let memo = Self.personIndexMemo, memo.store == id, memo.revision == store.photoFaceRevision {
+            return memo.index
+        }
+        let index: [String: Set<String>] = UserGroupRuleEngine.makePersonIndex(faceObservations)
+        Self.personIndexMemo = (store: id, revision: store.photoFaceRevision, index: index)
+        return index
+    }
+
+    /// The full regroup with the filters and sections worked out on a
+    /// background thread from each photo's cached facts. The main thread only
+    /// reads the photos that changed, asks the search index, folds bursts and
+    /// shows the result. False when the filters ask for something only the
+    /// main-thread pass knows; true once the result is shown, or when this
+    /// pass was overtaken by a newer one.
+    private func regroupOffMainThread(
+        key: Int,
+        baseKey: Int,
+        photoFaceRevision: Int,
+        personIndex: [String: Set<String>],
+        searchMatches: Set<String>?
+    ) async -> Bool {
+        #if DEBUG
+        var stepStarted: CFTimeInterval = CACurrentMediaTime()
+        let step: (String) -> Void = { (name: String) -> Void in
+            PageProbe.tally("regroup step: " + name, seconds: CACurrentMediaTime() - stepStarted)
+            stepStarted = CACurrentMediaTime()
+        }
+        #endif
+        let currentCriteria: LibraryFilterCriteria = criteria
+        guard LibraryRegroupEngine.canRun(criteria: currentCriteria, searchMatches: searchMatches) else { return false }
+        let gridAtStart: Int = Self.gridGeneration
+        let editMarkAtStart: LibraryStore.PhotoEditMark = store.photoEditMark
+        let scopeIDs: Set<String>? = selection.libraryScope?.itemIDs
+        let editingItemID: String? = state.focusedMemoryItemID
+        // The stack model is shared with the other pages and lives on the
+        // main actor; its index is a plain value the background pass folds by.
+        let stackIndex = stacks.update(
+            items: allItems,
+            decisions: stackRecords,
+            photosKey: stackPhotosKey,
+            photoCount: stackPhotoCount
+        )
+        #if DEBUG
+        step("stacks update")
+        #endif
+        guard let facts = await LibraryPhotoFactsCache.shared.facts(
+            store: store,
+            memories: memoryRecords,
+            overrides: placeOverrides,
+            favoritesMatter: currentCriteria.favoritesOnly
+        ) else { return true }
+        #if DEBUG
+        step("photo facts")
+        #endif
+        var tripNames: [String: String] = [:]
+        tripNames.reserveCapacity(allTrips.count)
+        for trip in allTrips where tripNames[trip.id] == nil { tripNames[trip.id] = trip.effectiveName }
+        let input = LibraryRegroupEngine.Input(
+            items: facts.regular,
+            screenshots: facts.screenshots,
+            scopeIDs: scopeIDs,
+            criteria: currentCriteria,
+            editingItemID: editingItemID,
+            personIDsByMediaID: personIndex,
+            searchMatches: searchMatches,
+            places: LibraryPhotoFactsCache.shared.places,
+            tripNames: tripNames,
+            stackIndex: stackIndex,
+            calendar: .current
+        )
+        #if DEBUG
+        step("background input")
+        let backgroundStarted: CFTimeInterval = CACurrentMediaTime()
+        #endif
+        // A pass still running for other filters is stopped: nobody will see
+        // it. One for the same filters runs on, so a library that keeps
+        // changing (an import) still gets each finished pass shown.
+        let cancellation = LibraryRegroupEngine.Cancellation()
+        if let running = Self.runningPass, running.baseKey != baseKey { running.cancellation.cancel() }
+        Self.runningPass = (baseKey: baseKey, cancellation: cancellation)
+        let finished: LibraryRegroupEngine.Output? = await Task.detached(priority: .userInitiated) {
+            LibraryRegroupEngine.run(input, cancellation: cancellation)
+        }.value
+        if Self.runningPass?.cancellation === cancellation { Self.runningPass = nil }
+        #if DEBUG
+        // Wall time of the background pass; the main thread was free meanwhile.
+        PageProbe.tally("regroup background pass", seconds: CACurrentMediaTime() - backgroundStarted)
+        stepStarted = CACurrentMediaTime()
+        #endif
+        guard let output = finished else { return true }
+        // Overtaken: shown only when just the photos moved since it started,
+        // none of them was removed, and no newer pass was shown, so the grid
+        // keeps up while an import adds photos.
+        let isCurrent: Bool = !Task.isCancelled && groupingKey == key
+        if !isCurrent {
+            #if DEBUG
+            PageProbe.tally("regroup step: overtaken pass", seconds: 0)
+            #endif
+            guard groupingKey(includingPhotos: false) == baseKey, Self.gridGeneration == gridAtStart else { return true }
+            // A photo it shows that was removed meanwhile would still be
+            // named in the grid and the viewer's list; the newer pass shows
+            // that change. A photo added meanwhile is not in it, so is fine.
+            guard let edited = store.photosEdited(since: editMarkAtStart) else { return true }
+            let namesRemovedPhoto: Bool = edited.contains { (id: String) -> Bool in
+                store.liveItem(id: id) == nil
+                    && (output.filteredIDs.contains(id) || output.publishedIDs.contains(id) || output.visibleIDs.last == id)
+            }
+            guard !namesRemovedPhoto else { return true }
+        }
+
+        var itemByID: [String: MediaItem] = [:]
+        itemByID.reserveCapacity(output.visibleIDs.count)
+        for id in output.visibleIDs {
+            if let model = store.liveItem(id: id) { itemByID[id] = model }
+        }
+        var sectionItemsByID: [String: [MediaItem]] = [:]
+        sectionItemsByID.reserveCapacity(output.sections.count)
+        for section in output.sections {
+            sectionItemsByID[section.id] = section.itemIDs.compactMap { itemByID[$0] }
+        }
+        let result = LibraryRegroupResult(
+            personIndex: personIndex,
+            itemByID: itemByID,
+            sections: output.sections,
+            unfoldedSectionItems: Dictionary(output.unfolded.map { ($0.id, $0.itemIDs) }, uniquingKeysWith: { first, _ in first }),
+            stackCounts: output.stackCounts,
+            visibleCount: output.visibleIDs.count,
+            gridSections: output.sections.map(\.itemIDs),
+            viewerItemIDs: output.unfolded.flatMap(\.itemIDs),
+            sectionItems: sectionItemsByID,
+            sectionDayKeys: output.sectionDayKeys,
+            publishedIDs: output.publishedIDs,
+            filteredIDs: output.filteredIDs,
+            unfolded: output.unfolded,
+            baseKey: baseKey,
+            photoFaceRevision: photoFaceRevision,
+            stackGeneration: stacks.generation
+        )
+        show(result)
+        Self.lastRegroup = (key: key, result: result)
+        #if DEBUG
+        step("show")
+        #endif
+        return true
+    }
+
+    /// Counts each time the grid was set, by any path, so an overtaken pass
+    /// is shown only when nothing was shown since it started.
+    @MainActor private static var gridGeneration = 0
+    /// The background pass in flight and the filters it was started for.
+    @MainActor private static var runningPass: (baseKey: Int, cancellation: LibraryRegroupEngine.Cancellation)?
+
+    /// The full regroup on the main thread, for filters the background pass
+    /// does not cover (possible screenshots, tags, a search the index could
+    /// not answer).
+    private func regroupOnMainThread(
+        key: Int,
+        baseKey: Int,
+        photoFaceRevision: Int,
+        personIndex: [String: Set<String>],
+        searchMatches: Set<String>?
+    ) {
+        #if DEBUG
+        var stepStarted: CFTimeInterval = CACurrentMediaTime()
+        let step: (String) -> Void = { (name: String) -> Void in
+            PageProbe.tally("regroup step: " + name, seconds: CACurrentMediaTime() - stepStarted)
+            stepStarted = CACurrentMediaTime()
+        }
+        #endif
+        // `allItems` builds a new array each time it is read. Photos a batch
+        // removed are left out until its last slice rebuilds the lists.
+        let all = allItems.filter { !store.isRemovedPendingRebuild($0.id) }
         #if DEBUG
         step("allItems")
         #endif
-        let personIndex = UserGroupRuleEngine.makePersonIndex(faceObservations)
         cachedPersonIndex = personIndex
-        #if DEBUG
-        step("person index")
-        #endif
         // A scope from another screen narrows the grid only; the published
         // ids below stay on the regular filters so the maps do not shrink.
+        // Between the slices of a large batch the lists still hold photos
+        // it removed; those must not be read.
+        let liveItems: [MediaItem] = items.filter { !store.isRemovedPendingRebuild($0.id) }
         let scopedItems = selection.libraryScope.map { scope in
-            items.filter { scope.itemIDs.contains($0.id) }
-        } ?? items
+            liveItems.filter { scope.itemIDs.contains($0.id) }
+        } ?? liveItems
         #if DEBUG
         step("scope")
         #endif
-        // A search also finds photos by who is in them.
-        let searchExtras: [String: [String]] = LibraryFilterKeys.personSearchExtras(query: query, people: people, personIndex: personIndex)
         // One call for all three results, so each photo is tested once.
         let passes = LibraryFilterEngine.regroupPasses(
             scopedItems: scopedItems,
@@ -670,7 +922,7 @@ struct LibraryView: View {
             criteria: criteria,
             editingItemID: state.focusedMemoryItemID,
             personIDsByMediaID: personIndex,
-            searchExtras: searchExtras
+            searchMatches: searchMatches
         )
         #if DEBUG
         step("filter passes")
@@ -706,6 +958,7 @@ struct LibraryView: View {
         state.gridSections = cachedSections.map(\.itemIDs)
         state.viewerItemIDs = unfolded.flatMap(\.itemIDs)
         hasGrouped = true
+        Self.gridGeneration &+= 1
         #if DEBUG
         step("publish sections")
         #endif
@@ -852,6 +1105,7 @@ struct LibraryView: View {
         state.gridSections = gridSections
         state.viewerItemIDs = viewerItemIDs
         hasGrouped = true
+        Self.gridGeneration &+= 1
         var sectionItemsByID: [String: [MediaItem]] = old.sectionItems
         var sectionDayKeys: [String: Set<String>] = old.sectionDayKeys
         for id in patch.affectedIDs {
@@ -1345,6 +1599,11 @@ private struct LibraryPhotoMenu: ViewModifier {
                        ? String(localized: "Adjust Date and Time of \(selection.selectedItemIDs.count) Photos…")
                        : String(localized: "Adjust Date and Time…")) {
                     selection.adjustDateAndTime(for: item.id)
+                }
+                Button(selection.isSelected(item.id) && selection.selectedItemIDs.count > 1
+                       ? String(localized: "Set Location of \(selection.selectedItemIDs.count) Photos…")
+                       : String(localized: "Set Location…")) {
+                    selection.setLocation(for: item.id)
                 }
                 if let tripID = item.tripID {
                     Button(String(localized: "Show Trip")) { selection.showTrip(tripID) }

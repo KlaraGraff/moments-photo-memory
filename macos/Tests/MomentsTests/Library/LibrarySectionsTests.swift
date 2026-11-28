@@ -271,7 +271,7 @@ final class LibrarySectionsTests: XCTestCase {
     }
 
     /// Two photos in one section key but with different titles: one carries the
-    /// trip id without the trip relationship ("Unsorted"), the other has the
+    /// trip id without the trip relationship (the "Unsorted" fallback, shown as "Not in a trip"), the other has the
     /// trip. The section keeps the title of the photo that comes first.
     func testSectionsKeepTheFirstPhotosTitle() throws {
         let context = try makeContext()
@@ -303,7 +303,7 @@ final class LibrarySectionsTests: XCTestCase {
         )
         XCTAssertEqual(withoutFirst.count, 1)
         XCTAssertEqual(withoutFirst.first?.id, "trip:trip-shared")
-        XCTAssertEqual(withoutFirst.first?.title, "Unsorted")
+        XCTAssertEqual(withoutFirst.first?.title, String(localized: "Unsorted"))
         XCTAssertEqual(withoutFirst.first?.itemIDs, ["photo-title-a", "photo-title-b"])
 
         let withFirst: [LibrarySection] = LibraryFilterEngine.sections(

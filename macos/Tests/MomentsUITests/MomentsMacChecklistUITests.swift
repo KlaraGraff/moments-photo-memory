@@ -367,8 +367,9 @@ final class MomentsMacChecklistUITests: XCTestCase {
         }
         let before = frames()
         capture(app, named: "215-3a-before-writing-evidence")
+        // A short memory fits on the line, so any movement is the grid itself.
         memory.click()
-        memory.typeText("A synthetic memory written in the Library")
+        memory.typeText("Synthetic memory")
         memory.typeKey(.return, modifierFlags: [])
         Thread.sleep(forTimeInterval: 4)
         guard photos.firstMatch.waitForExistence(timeout: 10) else {
@@ -389,6 +390,32 @@ final class MomentsMacChecklistUITests: XCTestCase {
         XCTAssertTrue(moved.isEmpty, "Photos moved after writing a memory: \(moved.keys.sorted())")
         XCTAssertTrue(report.hasPrefix("capture available: true"), "The flash probe could not capture")
         XCTAssertFalse(report.contains("FLASH"), "The window flashed while writing a memory")
+
+        // For the record: a memory too long for one line makes its tile taller.
+        let second = photos.element(boundBy: 2)
+        let secondID = String(second.identifier.dropFirst("library.photo.".count))
+        let longMemory = element(in: app, identifier: "library.memory.\(secondID)")
+        guard longMemory.waitForExistence(timeout: 5) else { return }
+        let beforeLong = frames()
+        longMemory.click()
+        longMemory.typeText("A longer synthetic memory that does not fit on one line")
+        longMemory.typeKey(.return, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 4)
+        let afterLong = frames()
+        let shifted = beforeLong.compactMap { id, frame -> String? in
+            guard let now = afterLong[id], abs(now.minY - frame.minY) > 1 || abs(now.minX - frame.minX) > 1 else { return nil }
+            return "\(id.suffix(6)) \(Int(now.minY - frame.minY))pt"
+        }
+        print("CHECKLIST 215-3 long memory: \(shifted.count) of \(beforeLong.count) watched photos shifted: \(shifted.sorted())")
+        capture(app, named: "215-3c-long-memory-evidence")
+        let tile = element(in: app, identifier: "library.memory.\(secondID)")
+        if tile.exists {
+            let shot = XCTAttachment(screenshot: tile.screenshot())
+            shot.name = "215-3d-long-memory-field-evidence"
+            shot.lifetime = .keepAlways
+            add(shot)
+            print("CHECKLIST 215-3 long memory field: \(String(describing: tile.value ?? "")) frame \(tile.frame)")
+        }
     }
 
     // MARK: #209 Apple Photos (needs Photos access on the runner)

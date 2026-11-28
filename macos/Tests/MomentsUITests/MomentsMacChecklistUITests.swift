@@ -327,7 +327,18 @@ final class MomentsMacChecklistUITests: XCTestCase {
         let app = launch(store: nil, extra: ["-MomentsUITestStressLibrary", "3000", "-MomentsUITestFlashDir", folder.path])
         let photos = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
         XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 60))
-        Thread.sleep(forTimeInterval: 3)
+        // The stress library is still being added at first, which moves the
+        // grid; wait until the count holds still.
+        var last = -2
+        var steady = 0
+        let deadline = Date().addingTimeInterval(240)
+        while steady < 3, Date() < deadline {
+            let count = photoCount(in: app)
+            steady = count == last && count > 0 ? steady + 1 : 0
+            last = count
+            Thread.sleep(forTimeInterval: 2)
+        }
+        print("CHECKLIST 215-3 library holds \(last) photos")
         let target = photos.element(boundBy: 1)
         let memory = element(in: app, identifier: "library.memory.\(target.identifier.dropFirst("library.photo.".count))")
         // A large library opens with small tiles, which have no memory line.

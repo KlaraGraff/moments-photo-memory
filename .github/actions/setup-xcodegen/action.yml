@@ -7,6 +7,10 @@ inputs:
   version:
     description: XcodeGen release to use
     default: '2.49.0'
+outputs:
+  cache-hit:
+    description: "'true' when XcodeGen came from the Actions cache"
+    value: ${{ steps.cache.outputs.cache-hit == 'true' }}
 runs:
   using: composite
   steps:

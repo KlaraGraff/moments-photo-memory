@@ -116,6 +116,7 @@ jobs:
       - name: Check the core UI-test list
         run: python3 scripts/check_ui_core_tests.py
       - name: Set up XcodeGen
+        id: xcodegen
         uses: ./.github/actions/setup-xcodegen
       - name: Generate Xcode project
         run: xcodegen generate --spec macos/project.yml
@@ -252,6 +253,14 @@ jobs:
           name: ui-screenshots
           path: ${{ runner.temp }}/ui-screenshots
           retention-days: 14
+      - name: Cache report
+        if: always()
+        env:
+          XCODEGEN_HIT: ${{ steps.xcodegen.outputs.cache-hit }}
+          FIXTURES_HIT: ${{ steps.fixtures.outputs.cache-hit }}
+        run: |
+          echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
+          echo "CACHE fixtures: $([ "$FIXTURES_HIT" = true ] && echo hit || echo miss)"
       - name: Print test failures
         # Last, so the failure messages stay in the end of the job log that
         # reviewers can fetch, after the screenshots.

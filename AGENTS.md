@@ -9,7 +9,7 @@ Moments is a private macOS app for two people to organize photos, places and sha
 - The app is a **native SwiftUI app** in `macos/` (macOS 14+, SwiftData, Vision and a bundled SFace model for faces, MapKit, PhotoKit; CloudKit sharing is designed in `docs/sharing-design.md` but not built).
 - The web prototype in `src/` is an interaction reference only: do not embed it in the app or extend it. Never hand-edit `dist/`; it is generated.
 - A cloud sandbox can run Python, Node, the privacy check and the `MomentsCore` package tests (Linux). It cannot build the Swift app; the GitHub macOS runner does that.
-- The owner's Mac runs a newer macOS than the GitHub runner and has no Apple Intelligence, so some problems appear only there. Reproduce on the runner first; if that is impossible, say the fix is a guess and ask for a check on the Mac.
+- The owner's Mac runs a newer macOS than the GitHub runner and has no Apple Intelligence, so some problems appear only there. Reproduce on the runner first; if that is impossible, say the fix is a guess and put the check on the owner's handover list (see Verification).
 
 ## Who decides
 
@@ -63,16 +63,24 @@ Default quality comes from the author's self-test plus CI. An extra independent 
 - For a quick UI probe, dispatch `ui-tests.yml` by hand with `only_testing` (for example `MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace`). Manual runs are never cancelled.
 - The log API returns only about the last 5,000 lines: look for the `FAILURES-BEGIN`/`FAILURES-END` block, and rerun a single test with `only_testing`. Artifact zips may fail to download.
 - Logic that needs no AppKit, SwiftUI, SwiftData, CoreGraphics or ImageIO belongs in the `MomentsCore` package (`macos/MomentsCore`) with its tests there, so Linux checks it in minutes. Guard any Apple-only API in the package with `#if canImport(...)`.
+- Cache every download or build that CI repeats (tools, packages, build products, test fixtures), keyed by runner OS plus the hash of the lock file or tool version, with restore keys. Never cache signing or release outputs. A new cache is accepted after two runs where the second hits the cache, with both times in the PR.
 - Hosted Macs are scarce: no extra macOS jobs or workflows without a reason; prefer adding steps to `macos.yml`. A temporary switch to another runner image to reproduce a problem is fine; switch back afterwards.
 - CI builds without signing. Signing and packaging happen locally on the Mac with `scripts/release_mac.sh` (Developer ID, optional notarization, arm64 only; `--dry-run` prints the plan). Entitlements and the hardened runtime are off in committed builds, because CI signs UI-test builds ad hoc and macOS kills an ad-hoc app that claims iCloud; the script and `Local.xcconfig` turn them on. Developer credentials stay in the Mac's keychain and the gitignored `Local.xcconfig`.
 - The bundle identifier `com.momentsphotomemory.Moments` and the iCloud container `iCloud.com.momentsphotomemory.Moments` are registered with Apple and final; never rename them. Code reads the container from the Info.plist key `MomentsCloudKitContainerIdentifier`.
 
 ## Verification before handing over
 
+Every check runs in the cheapest, fastest place that can prove it, and moves to a later tier only when the earlier one truly cannot. Threads cannot reach the owner's Mac, so there is no local-machine tier.
+
+1. **The thread's own cloud container (default, no queue):** the `MomentsCore` package tests (`swift test`), the web prototype and Node checks, the privacy and repository checks, scripts and their tests. New logic goes into `MomentsCore` so that it is checked here.
+2. **GitHub hosted Mac (on demand):** whatever needs AppKit, SwiftUI, SwiftData, Vision, MapKit or PhotoKit: the app build, `MomentsTests`, the UI suite on synthetic data, the Release build and its architecture check, translations. The app ships for macOS on Apple silicon only, so `macos-latest` covers every shipped platform.
+3. **The owner's handover list (only what no runner can do):** the real Photos library and real user data, signing and notarization with `scripts/release_mac.sh`, real CloudKit sharing between two Apple IDs, upgrading a copy of the real store before a release, and problems seen only on the owner's newer macOS. Before an item goes on the list, try a substitute (synthetic data, a runner, a simulated service); it goes on the list only when none can prove it.
+
+- The handover list goes to the owner through the coordinator in batches: once five items are waiting, not one at a time. **A release build never starts while any handover item is pending:** when the owner asks for a new release, send the whole pending list first, however short, and build only after every item has passed. Each entry says what tiers 1 and 2 already verified, with a link to the run or PR as evidence; the check itself, written so the owner can mark it pass or fail; and where any file it needs is.
 - A build or static check alone is not verification. Run at least one test that exercises the change (`swift test`, XCTest, or a UI test on the runner) and name it in the PR. Docs-only changes are exempt; run the privacy check instead.
 - State plainly what you did not run, why, and what could break. "Should be fine" is not verified. Never say something got faster without a before/after measurement.
-- Verify in the cloud or on the runner whatever can be verified there, using synthetic data. UI display, settings persistence, search and logic checks do not need the owner's Mac. Ask for a check on the Mac only for what truly needs it: the real Photos library, real user data, signing, real Apple Photos behavior, or a problem seen only on the newer macOS. Hand over a short list: what is already verified, and the exact items left.
-- Tests never take over the owner's screen (UI tests run on the runner; unit-test hosts open no windows) and never read or write the real store, settings or the app's Application Support folder; use in-memory stores or temporary directories.
+- Test data is public or synthetic. The owner's photos, EXIF, places and memories never go to the runners or any other outside service (see Privacy).
+- Tests never take over a screen (UI tests run on the runner; unit-test hosts open no windows) and never read or write the real store, settings or the app's Application Support folder; use in-memory stores or temporary directories.
 - When fixing a UI bug, check every screen the change touches, not only the one reported. When the same kind of bug shows up a second time, fix the shared mechanism and sweep all screens.
 - Design and test for a first import of 20,000 to 50,000 photos, not only a few thousand.
 
@@ -95,13 +103,13 @@ The owner's description is a hint for locating the bug, not a diagnosis. If what
 
 ## Preview for the owner
 
-One on-Mac preview thread keeps the owner's preview build on the latest `main`, updated in batches after several merges and only when the owner is idle (unless asked). Other threads do not build on the owner's Mac. Routine Mac steps (installing test tools, running draft builds, making temporary directories) need no question, but use **copies** of the real store and library, never the originals, and never publish. Builds go only in `*.noindex` folders. If the preview thread stalls, check and restart it instead of waiting on it.
+Threads cannot reach the owner's Mac, so no thread builds or installs on it. The owner gets a signed build when a release is ready (see Releases); what they should check on it goes on the handover list (see Verification).
 
 ## Data compatibility
 
 - Every schema change ships a migration and a test that opens a store from the previous schema with data in it.
 - A store that cannot be opened is never deleted or overwritten. Copy it to a timestamped backup path, start a usable store, and tell the user where the backup is.
-- Before a release, upgrade a copy of the previous version's real store on the Mac (never the original).
+- Before a release, upgrade a copy of the previous version's real store on the Mac (never the original). This is an item on the owner's handover list.
 
 ## Privacy (hard rules)
 
@@ -134,6 +142,7 @@ On a Mac, also `python3 tests/check-apple-host.py` and `python3 tests/check-appl
 ## Releases
 
 - Tagging and publishing need the repository owner's explicit go-ahead for each step.
+- No release build while any item on the owner's handover list is pending (see Verification).
 - Version: bug-fix releases bump the third number, features the second, a change in what the app fundamentally is the first.
 - Release notes are written for the app's two users in plain language, Chinese first, each item one or two sentences saying what it was like before and what it is like now. No implementation details; leave out problems introduced and fixed within the same cycle; merge pure UI polish into one line. State signing and notarization from the actual build, never copied from the previous release.
 

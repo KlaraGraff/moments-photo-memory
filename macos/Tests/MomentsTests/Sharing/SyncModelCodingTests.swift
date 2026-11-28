@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import MomentsCore
 import SwiftData
@@ -197,6 +198,25 @@ final class SyncModelCodingTests: XCTestCase {
     /// The whole path on SwiftData: his Mac shares one trip, hers receives
     /// it, she writes a memory, he receives it under her name.
     func testTwoMacsShareATripThroughSwiftData() throws {
+        try shareATripBetweenTwoMacs(transport: { (record: SyncRecord, _: String) -> SyncRecord in record })
+    }
+
+    /// The same, with every save going through the app's CloudKit encoding
+    /// (a real `CKRecord`, no container) and coming back as CloudKit hands it
+    /// out: named by its record name.
+    func testTwoMacsShareATripThroughCloudKitRecords() throws {
+        let zone = CKRecordZone.ID(zoneName: "moments-shared", ownerName: CKCurrentUserDefaultName)
+        try shareATripBetweenTwoMacs(transport: { (record: SyncRecord, name: String) -> SyncRecord in
+            let ckRecord: CKRecord = CloudKitRecordCoding.ckRecord(
+                from: record, recordName: name, zoneID: zone, systemFields: nil,
+                assetFile: { (_: SyncAssetRef) -> URL? in nil }
+            )
+            XCTAssertEqual(ckRecord.recordID.recordName, name)
+            return CloudKitRecordCoding.syncRecord(from: ckRecord, storeAsset: { (_: URL) -> SyncAssetRef? in nil }) ?? record
+        })
+    }
+
+    private func shareATripBetweenTwoMacs(transport: @escaping (SyncRecord, String) -> SyncRecord) throws {
         let server = InMemorySyncServer()
         let hisContext: ModelContext = try makeContext()
         try seedLibrary(hisContext)
@@ -221,8 +241,8 @@ final class SyncModelCodingTests: XCTestCase {
             database: .sharedDatabase,
             local: hers
         )
-        let hisDriver = InMemorySyncDriver(coordinator: hisSync, server: server)
-        let herDriver = InMemorySyncDriver(coordinator: herSync, server: server)
+        let hisDriver = InMemorySyncDriver(coordinator: hisSync, server: server, transport: transport)
+        let herDriver = InMemorySyncDriver(coordinator: herSync, server: server, transport: transport)
 
         let hisRecords: [SyncRecord] = try his.allRecords()
         hisSync.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: hisRecords))

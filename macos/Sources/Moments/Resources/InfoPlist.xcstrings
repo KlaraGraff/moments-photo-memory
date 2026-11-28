@@ -54,19 +54,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments benötigt Zugriff auf deine Fotomediathek, um Fotos zu importieren, ohne Originale zu kopieren."
+            "value" : "Moments liest deine Fotos, um sie zu übernehmen. Die Originale bleiben in Fotos."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments needs access to your photo library to import photos without copying originals."
+            "value" : "Moments reads your photos to bring them in. Your originals stay in Photos."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments 需要访问照片图库，以便在不复制原件的情况下导入照片。"
+            "value" : "Moments 要读取你的照片才能导入，原图仍留在「照片」App 里。"
           }
         }
       }

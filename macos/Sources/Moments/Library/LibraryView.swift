@@ -1723,12 +1723,16 @@ struct MemoryEditor: View {
         )
     }
 
+    /// teammate/mac-checklist only: a mock-up for a screenshot, never merged.
+    private static let twoLineMockup = ProcessInfo.processInfo.arguments.contains("-MomentsMockTwoLineMemories")
+
     var body: some View {
         TextField("", text: textBinding, prompt: Text(String(localized: "Add a memory…")), axis: .vertical)
             .textFieldStyle(.plain)
             .font(.system(.body, design: .serif))
             .foregroundStyle(LibraryPalette.ink)
-            .lineLimit(isLarge ? 4...20 : 1...8)
+            .lineLimit(isLarge ? 4...20 : (Self.twoLineMockup && !isFocused ? 2...2 : 1...8))
+            .truncationMode(.tail)
             .focused($isFocused)
             .modifier(MemoryFieldChrome(isLarge: isLarge, isFocused: isFocused, reduceMotion: reduceMotion))
             // Return ends typing and Option-Return inserts a line break (the

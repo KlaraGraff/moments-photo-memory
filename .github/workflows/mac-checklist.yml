@@ -18,11 +18,12 @@ jobs:
     outputs:
       checklist: ${{ steps.pick.outputs.checklist }}
       probe50k: ${{ steps.pick.outputs.probe50k }}
+      extra: ${{ steps.pick.outputs.extra }}
     steps:
       - uses: actions/checkout@v4
       - id: pick
         run: |
-          for job in checklist probe50k; do
+          for job in checklist probe50k extra; do
             name="${job//_/-}"
             if grep -qx "$name" scripts/checklist/run.txt; then echo "$job=true"; else echo "$job=false"; fi >> "$GITHUB_OUTPUT"
           done
@@ -179,3 +180,69 @@ jobs:
       - name: Failures
         if: always()
         run: cat "$RESULTS"/failures-*.txt 2>/dev/null || echo "no failure lists"
+
+  # For maple: what a long memory does to the grid, and what happens when
+  # photos sit on a disk image that was ejected.
+  extra:
+    needs: plan
+    if: needs.plan.outputs.extra == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          { echo "FIX=$RUNNER_TEMP/fixtures"; echo "WORK=$RUNNER_TEMP/work"; echo "RESULTS=$RUNNER_TEMP/results"; } >> "$GITHUB_ENV"
+          brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate --spec macos/project.yml
+      - name: Build the app and UI tests
+        run: |
+          xcodebuild -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
+            build-for-testing | tail -5
+      - name: Synthetic photos on a disk image
+        run: |
+          swift scripts/checklist/make_fixtures.swift "$FIX" | tail -2
+          mkdir -p "$WORK" "$RESULTS"
+          hdiutil create -quiet -srcfolder "$FIX/drive" -volname "Trip Photos" -fs APFS -format UDRW "$RUNNER_TEMP/trip-photos.dmg"
+          hdiutil attach "$RUNNER_TEMP/trip-photos.dmg"
+          defaults write com.apple.dock autohide -bool true; killall Dock || true
+          defaults write com.apple.finder ShowExternalHardDrivesOnDesktop -bool true
+          defaults write com.apple.finder ShowRemovableMediaOnDesktop -bool true
+          killall Finder || true
+      - name: Memories of one, two and many lines
+        continue-on-error: true
+        run: |
+          bash scripts/checklist/run_tests.sh memory-today test215d_MemoryLengthsToday || true
+          bash scripts/checklist/run_tests.sh memory-mockup test215e_MemoryLengthsTwoLineMockup || true
+      - name: Import from the disk image
+        continue-on-error: true
+        run: bash scripts/checklist/run_tests.sh image1 test210g1_ImportFromADiskImage
+      - name: Eject the disk image, leave its file where it is
+        if: always()
+        run: |
+          hdiutil detach "/Volumes/Trip Photos" || hdiutil detach -force "/Volumes/Trip Photos"
+          echo "after eject:"; ls /Volumes
+      - name: Open Moments again
+        continue-on-error: true
+        run: |
+          bash scripts/checklist/run_tests.sh image2 test210g2_ReopenAfterEjectingTheImage || status=$?
+          echo "after the test:"; ls /Volumes
+          hdiutil info | grep -E "image-path|/Volumes" || true
+          exit ${status:-0}
+      - name: Evidence
+        if: always()
+        run: |
+          find "$HOME/Library/Containers" "${TMPDIR:-/tmp}" -type d -name moments-checklist 2>/dev/null | while read d; do cp "$d"/*-evidence.png "$WORK"/ 2>/dev/null || true; done
+          python3 scripts/checklist/evidence.py "$RESULTS" "$WORK"
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-and-disk-image-evidence
+          path: |
+            ${{ runner.temp }}/results/screens
+            ${{ runner.temp }}/results/*.txt
+          retention-days: 30

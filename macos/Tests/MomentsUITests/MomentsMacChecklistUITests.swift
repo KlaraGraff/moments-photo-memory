@@ -418,6 +418,101 @@ final class MomentsMacChecklistUITests: XCTestCase {
         }
     }
 
+    // MARK: For maple: what a long memory does to the grid
+
+    /// One, two and many lines of memory under three photos of one row, one
+    /// screenshot after each; then the long one while it is being edited.
+    func test215d_MemoryLengthsToday() throws {
+        try memoryLengths(prefix: "215-4", extra: [])
+    }
+
+    /// The same with a mock-up that keeps every memory to two lines, room
+    /// for two lines under every photo, and "…" at the end. Mock-up only.
+    func test215e_MemoryLengthsTwoLineMockup() throws {
+        try memoryLengths(prefix: "215-5", extra: ["-MomentsMockTwoLineMemories"])
+    }
+
+    private func memoryLengths(prefix: String, extra: [String]) throws {
+        let app = launch(store: nil, extra: ["-MomentsUITestStressLibrary", "3000"] + extra)
+        let photos = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 60))
+        Thread.sleep(forTimeInterval: 8)
+        let ids = (0..<8).compactMap { index -> String? in
+            let photo = photos.element(boundBy: index)
+            return photo.exists ? String(photo.identifier.dropFirst("library.photo.".count)) : nil
+        }
+        XCTAssertGreaterThanOrEqual(ids.count, 6)
+        func tops() -> String {
+            ids.map { id in
+                let photo = self.element(in: app, identifier: "library.photo.\(id)")
+                return photo.exists ? "\(Int(photo.frame.minY))" : "-"
+            }.joined(separator: " ")
+        }
+        print("CHECKLIST \(prefix) photo tops before: \(tops())")
+        capture(app, named: "\(prefix)a-no-memories-evidence")
+        let texts = [
+            ("b-one-line", "Rain all day"),
+            ("c-two-lines", "Lunch by the harbour, then rain"),
+            ("d-many-lines", "Lunch by the harbour, then rain all afternoon, so we stayed in the café and played cards until the last ferry home"),
+        ]
+        for (index, (name, text)) in texts.enumerated() {
+            let field = element(in: app, identifier: "library.memory.\(ids[index])")
+            XCTAssertTrue(field.waitForExistence(timeout: timeout))
+            field.click()
+            field.typeText(text)
+            field.typeKey(.return, modifierFlags: [])
+            Thread.sleep(forTimeInterval: 3)
+            print("CHECKLIST \(prefix) after \(name): photo tops \(tops()); field height \(Int(field.frame.height))")
+            capture(app, named: "\(prefix)\(name)-evidence")
+        }
+        let long = element(in: app, identifier: "library.memory.\(ids[2])")
+        long.click()
+        Thread.sleep(forTimeInterval: 2)
+        print("CHECKLIST \(prefix) while editing the long one: photo tops \(tops()); field height \(Int(long.frame.height))")
+        capture(app, named: "\(prefix)e-editing-the-long-one-evidence")
+        app.typeKey(.escape, modifierFlags: [])
+        app.terminate()
+    }
+
+    // MARK: For maple: Photos on a disk image that was ejected
+
+    /// Imports a folder from a disk image (the workflow attaches it).
+    func test210g1_ImportFromADiskImage() throws {
+        let volume = URL(fileURLWithPath: "/Volumes/Trip Photos")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: volume.path), "The disk image is not mounted")
+        let app = launch(store: try keptStore("image"), extra: [])
+        try importFolder(volume.appendingPathComponent("Synthetic Trip A"), in: app)
+        XCTAssertEqual(photoCount(in: app), 3)
+        capture(app, named: "216-1-imported-from-a-disk-image-evidence")
+        app.terminate()
+    }
+
+    /// The workflow ejected the image and left its file where it was, as
+    /// someone who ejects a disk image does. Moments opens again.
+    func test210g2_ReopenAfterEjectingTheImage() throws {
+        func volumes() -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? [] }
+        print("CHECKLIST 216 before launch: volumes \(volumes())")
+        let started = Date()
+        let app = launch(store: try keptStore("image"), extra: [])
+        var back: TimeInterval?
+        let note = element(in: app, identifier: "import.missingFolder")
+        while Date().timeIntervalSince(started) < 20 {
+            if back == nil, volumes().contains(where: { $0.hasPrefix("Trip Photos") }) { back = Date().timeIntervalSince(started) }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        print("CHECKLIST 216 after launch: volumes \(volumes()); image back after \(back.map { String(format: "%.1f s", $0) } ?? "never"); missing-folder note: \(note.exists ? describe(note) : "none")")
+        capture(app, named: "216-2-moments-after-relaunch-evidence")
+        captureScreen(named: "216-3-whole-screen-after-relaunch-evidence")
+        openFirstPhotoZoomed(in: app, named: "216-4-viewer-after-relaunch-evidence")
+        print("CHECKLIST 216 after opening a photo: volumes \(volumes())")
+        app.terminate()
+        let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
+        finder.activate()
+        finder.typeKey("c", modifierFlags: [.command, .shift])
+        Thread.sleep(forTimeInterval: 2)
+        captureScreen(named: "216-5-finder-computer-evidence")
+    }
+
     // MARK: #209 Apple Photos (needs Photos access on the runner)
 
     /// #209, first launch: import the synthetic album from Apple Photos.

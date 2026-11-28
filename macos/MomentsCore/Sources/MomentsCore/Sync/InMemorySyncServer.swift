@@ -111,10 +111,19 @@ public final class InMemorySyncDriver {
     /// New words from the other person seen by the last ``fetch()``, as
     /// the app would announce them.
     public private(set) var lastArrivals: [SyncArrival] = []
+    /// What a record looks like after the trip to the server and back, given
+    /// its record name. Tests on the Mac pass the CloudKit encoding here, so
+    /// every save and fetch goes through a real `CKRecord`.
+    private let transport: (SyncRecord, String) -> SyncRecord
 
-    public init(coordinator: SyncCoordinator, server: InMemorySyncServer) {
+    public init(
+        coordinator: SyncCoordinator,
+        server: InMemorySyncServer,
+        transport: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record }
+    ) {
         self.coordinator = coordinator
         self.server = server
+        self.transport = transport
     }
 
     /// Sends until the queue is empty or the server is unreachable. Returns
@@ -130,7 +139,7 @@ public final class InMemorySyncDriver {
             for outgoing in batch {
                 switch outgoing {
                 case .save(let record, let name, let fields, let change):
-                    switch server.save(record, recordName: name, systemFields: fields) {
+                    switch server.save(transport(record, name), recordName: name, systemFields: fields) {
                     case .saved(let stored, let systemFields)?:
                         coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: systemFields)
                     case .conflict(let current, let systemFields)?:

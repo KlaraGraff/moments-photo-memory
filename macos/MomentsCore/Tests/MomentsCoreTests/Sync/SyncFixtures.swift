@@ -92,6 +92,24 @@ enum SyncFixtures {
         ])
     }
 
+    /// A record as CloudKit hands it back: named by its record name, holding
+    /// only schema fields and the Moments ID, with dates kept to the
+    /// millisecond the way the server stores them.
+    static func cloudShaped(_ record: SyncRecord, recordName: String) -> SyncRecord {
+        var shaped = SyncRecord(type: record.type, id: recordName)
+        for field in record.type.spec.fields {
+            guard let value = record.fields[field.name] else { continue }
+            if case .date(let date) = value {
+                let milliseconds: Double = (date.timeIntervalSince1970 * 1000).rounded()
+                shaped.fields[field.name] = .date(Date(timeIntervalSince1970: milliseconds / 1000))
+            } else {
+                shaped.fields[field.name] = value
+            }
+        }
+        shaped.fields[SyncSchema.idField] = record.fields[SyncSchema.idField]
+        return shaped
+    }
+
     static func temporaryFolder() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("moments-sync-tests-" + UUID().uuidString, isDirectory: true)
@@ -105,7 +123,14 @@ final class SimulatedDevice {
     let driver: InMemorySyncDriver
     let folder: URL
 
-    init(account: String, partner: String?, server: InMemorySyncServer, database: SyncDatabaseScope, records: [SyncRecord] = []) throws {
+    init(
+        account: String,
+        partner: String?,
+        server: InMemorySyncServer,
+        database: SyncDatabaseScope,
+        records: [SyncRecord] = [],
+        transport: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record }
+    ) throws {
         let folder = SyncFixtures.temporaryFolder()
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let local = InMemorySyncLocalStore(records)
@@ -114,7 +139,7 @@ final class SimulatedDevice {
         self.folder = folder
         self.local = local
         self.coordinator = coordinator
-        self.driver = InMemorySyncDriver(coordinator: coordinator, server: server)
+        self.driver = InMemorySyncDriver(coordinator: coordinator, server: server, transport: transport)
     }
 
     /// A local edit the app reports to the sync layer.

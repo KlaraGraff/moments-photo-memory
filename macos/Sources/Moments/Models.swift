@@ -4697,14 +4697,16 @@ public enum MomentsPersistence {
     /// place, so the probe never goes through Core Data.
     /// v1 stores have a ZMEDIAITEM table but no ZFAVORITE table (added in v2).
     private static func inspectLegacyStore(at url: URL) throws -> LegacyInspection {
+        // Noted before the first look, which may leave files of its own behind.
+        let walWithoutCompanions = isWALStoreWithoutCompanions(url)
         if let answer = probeLegacyStore(url.path, flags: SQLITE_OPEN_READONLY) { return answer }
         // A store in WAL mode whose -wal and -shm files are gone (copied on its own,
         // or closed last by another SQLite client) can't be read by a read-only
-        // connection on macOS: it may not create the -shm file. With no -wal file
-        // the main file holds everything, so read it as immutable instead. This
+        // connection on macOS, which may not create them. With no -wal file the
+        // main file holds everything, so read it as immutable instead. This
         // second look only ever lets a current store open; anything else stays
         // precious, so it can never lead to a delete.
-        if isWALStoreWithoutCompanions(url) {
+        if walWithoutCompanions {
             var components = URLComponents()
             components.scheme = "file"
             components.path = url.path
@@ -4726,7 +4728,8 @@ public enum MomentsPersistence {
               let handle = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? handle.close() }
         guard let header = try? handle.read(upToCount: 20), header.count == 20 else { return false }
-        return header.starts(with: Data("SQLite format 3\u{0}".utf8)) && header[18] == 2 && header[19] == 2
+        let start = header.startIndex
+        return header.starts(with: Data("SQLite format 3\u{0}".utf8)) && header[start + 18] == 2 && header[start + 19] == 2
     }
 
     /// nil = the question could not be answered (can't open, busy, corrupt, unreadable).

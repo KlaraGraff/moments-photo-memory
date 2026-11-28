@@ -521,10 +521,41 @@ final class MomentsTests: XCTestCase {
         XCTAssertEqual(try reopened.mainContext.fetch(FetchDescriptor<Memory>()).first?.text, "Kept when the store travels alone")
     }
 
+    /// The second, immutable look at a WAL store without its companions may only
+    /// let a current store open: a demo-only v1 store copied the same way is
+    /// refused and left untouched, never deleted.
+    func testDemoOnlyV1StoreCopiedAloneIsRefusedNotDeleted() throws {
+        let storeURL = temporaryStoreURL("legacy-demo-alone")
+        defer { removeStore(at: storeURL) }
+        do {
+            let legacy = try MomentsPersistence.makeV1Container(url: storeURL)
+            let context = legacy.mainContext
+            context.insert(SchemaV1.MediaItem(id: "legacy-demo-alone", source: .demo))
+            try context.save()
+        }
+        Self.checkpoint(storeURL)
+        let probeURL = temporaryStoreURL("legacy-demo-alone-copy")
+        defer { removeStore(at: probeURL) }
+        try FileManager.default.createDirectory(at: probeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: storeURL, to: probeURL)
+        let before = try Data(contentsOf: probeURL)
+        let beforeDate = try FileManager.default.attributesOfItem(atPath: probeURL.path)[.modificationDate] as? Date
+        XCTAssertThrowsError(try MomentsPersistence.makeContainer(url: probeURL)) { error in
+            XCTAssertEqual(error as? MomentsStoreError, MomentsStoreError.protectedLegacyStore)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: probeURL.path))
+        XCTAssertEqual(try Data(contentsOf: probeURL), before)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: probeURL.path)[.modificationDate] as? Date, beforeDate)
+    }
+
     private static func checkpoint(_ url: URL) {
         var database: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { return }
-        sqlite3_exec(database, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil)
+        guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
+            XCTFail("Could not open \(url.lastPathComponent) to checkpoint it")
+            return
+        }
+        sqlite3_busy_timeout(database, 2_000)
+        XCTAssertEqual(sqlite3_exec(database, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil), SQLITE_OK)
         sqlite3_close(database)
     }
 

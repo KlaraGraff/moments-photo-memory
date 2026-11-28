@@ -377,6 +377,7 @@ struct LibraryView: View {
             let started: CFTimeInterval = CACurrentMediaTime()
             #endif
             let gridBefore: Int = Self.gridGeneration
+            let isFirstGrid: Bool = !hasGrouped
             await regroup()
             guard !Task.isCancelled else { return }
             // Only once the new sections are on screen: a pass overtaken
@@ -396,6 +397,7 @@ struct LibraryView: View {
             let cause: String = changed.isEmpty ? "no part changed" : changed.joined(separator: " + ")
             PageProbe.tally("library regroup: " + cause, seconds: CACurrentMediaTime() - started)
             #endif
+            if isFirstGrid { await warmPhotoFacts() }
         }
         .onChange(of: memoriesKey) { _, _ in
             // A note can be added or edited without a regroup, so the match is
@@ -648,11 +650,29 @@ struct LibraryView: View {
         if searchMatches == nil {
             LibrarySearchIndex.warmUp(store: store, people: people, personIndex: personIndex, context: modelContext)
         }
-        if await regroupOffMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches) {
+        // The page's first grid is built at once on the main thread, as the
+        // window opens: a grid that turns up later, after the window has
+        // given the keyboard to the sidebar, never keeps it after a click,
+        // so Delete, Esc and the arrows would go nowhere. The photo facts for
+        // the background passes are read just after (`warmPhotoFacts`).
+        if hasGrouped,
+           await regroupOffMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches) {
             return
         }
         guard !Task.isCancelled else { return }
         regroupOnMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches)
+    }
+
+    /// Reads every photo's facts once the first grid is up, a slice at a
+    /// time, so the first background pass (often the first letter typed)
+    /// does not have to.
+    private func warmPhotoFacts() async {
+        _ = await LibraryPhotoFactsCache.shared.facts(
+            store: store,
+            memories: memoryRecords,
+            overrides: placeOverrides,
+            favoritesMatter: criteria.favoritesOnly
+        )
     }
 
     /// Shows a finished regroup: the reused one, or one the background pass

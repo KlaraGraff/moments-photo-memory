@@ -248,25 +248,17 @@ struct LibraryView: View {
             hasher.combine(trip.name)
             hasher.combine(trip.overrideName)
         }
-        // A photo's place correction and its memories change what the grid
-        // shows only through a place filter, the memory filter or a search;
-        // otherwise writing a memory regroups nothing.
-        let current: LibraryFilterCriteria = criteria
-        if readsPlaceOverrides(current) {
-            for override in placeOverrides {
-                hasher.combine(override.id)
-                hasher.combine(override.mediaID)
-                hasher.combine(override.nameOverride)
-                hasher.combine(override.updatedAt)
-            }
+        for override in placeOverrides {
+            hasher.combine(override.id)
+            hasher.combine(override.mediaID)
+            hasher.combine(override.nameOverride)
+            hasher.combine(override.updatedAt)
         }
-        if readsMemories(current) {
-            for memory in memoryRecords {
-                hasher.combine(memory.id)
-                hasher.combine(memory.mediaID)
-                hasher.combine(memory.updatedAt)
-                hasher.combine(memory.revision)
-            }
+        for memory in memoryRecords {
+            hasher.combine(memory.id)
+            hasher.combine(memory.mediaID)
+            hasher.combine(memory.updatedAt)
+            hasher.combine(memory.revision)
         }
         // Bursts regroup when someone changes a stack or new analysis arrives.
         hasher.combine(stacks.generation)
@@ -275,14 +267,6 @@ struct LibraryView: View {
             hasher.combine(record.rulesData)
         }
         return hasher.finalize()
-    }
-
-    private func readsPlaceOverrides(_ criteria: LibraryFilterCriteria) -> Bool {
-        criteria.placeID != nil || !criteria.searchText.isEmpty
-    }
-
-    private func readsMemories(_ criteria: LibraryFilterCriteria) -> Bool {
-        criteria.memoryFilter != .all || !criteria.searchText.isEmpty
     }
 
     #if DEBUG
@@ -318,7 +302,6 @@ struct LibraryView: View {
             records.combine(record.rulesData)
         }
         let readsPlaceNames: Bool = !query.isEmpty || !placeFilterID.isEmpty
-        let current: LibraryFilterCriteria = criteria
         var written = Hasher()
         written.combine(store.writtenTextRevision)
         written.combine(store.groupSourcesRevision)
@@ -328,8 +311,8 @@ struct LibraryView: View {
             ("store.placeRevision", readsPlaceNames ? store.placeRevision : -1),
             ("written text", query.isEmpty ? -1 : written.finalize()),
             ("trips", trips.finalize()),
-            ("place overrides", readsPlaceOverrides(current) ? overrides.finalize() : -1),
-            ("memories", readsMemories(current) ? memories.finalize() : -1),
+            ("place overrides", overrides.finalize()),
+            ("memories", memories.finalize()),
             ("stacks.generation", stacks.generation),
             ("stack records", records.finalize())
         ]
@@ -393,9 +376,12 @@ struct LibraryView: View {
             // After the pause, so the tally is the regroup's own time.
             let started: CFTimeInterval = CACurrentMediaTime()
             #endif
+            let gridBefore: Int = Self.gridGeneration
             await regroup()
             guard !Task.isCancelled else { return }
-            restoreScrollAfterLeavingScope()
+            // Only once the new sections are on screen: a pass overtaken
+            // before it showed anything leaves the way back to the next one.
+            if Self.gridGeneration != gridBefore { restoreScrollAfterLeavingScope() }
             #if DEBUG
             PageProbe.contentReady(token: probeToken)
             let previous: [String: Int] = LibraryRegroupProbe.last

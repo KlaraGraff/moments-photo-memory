@@ -1176,19 +1176,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ein älterer Speicher enthält Nicht-Demodaten. Er wurde unverändert gelassen; sichere ihn vor der Migration."
+            "value" : "Deine früheren Erinnerungen sind sicher und wurden nicht verändert."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A legacy store contains non-demo data. It was left untouched; back it up before migrating."
+            "value" : "Your earlier memories are safe and were not changed."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "旧存储包含非演示数据，已保持不变；迁移前请先备份。"
+            "value" : "你之前的回忆都在，没有改动。"
           }
         }
       }
@@ -1518,7 +1518,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "所有旅程"
+            "value" : "所有旅行"
           }
         }
       }
@@ -2518,19 +2518,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mediendateien gefunden"
+            "value" : "Fotos und Videos gefunden"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Found media files"
+            "value" : "Found photos and videos"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已找到媒体文件"
+            "value" : "找到了照片和视频"
           }
         }
       }
@@ -3156,19 +3156,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kartenteile nicht verfügbar"
+            "value" : "Die Karte lässt sich gerade nicht laden"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Map tiles unavailable"
+            "value" : "The map can't load right now"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "地图图块不可用"
+            "value" : "地图暂时加载不出来"
           }
         }
       }
@@ -3288,19 +3288,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der lokale Moments-Speicher konnte nicht geöffnet werden. Deine vorhandenen Daten wurden nicht verändert."
+            "value" : "Es wurde nichts geändert oder gelöscht. Beende Moments und öffne es erneut."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments could not open its local store. Your existing data was left untouched."
+            "value" : "Nothing was changed or deleted. Quit and open Moments again."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments 无法打开本地存储，现有数据未被修改。"
+            "value" : "什么都没改，也没删。退出后重新打开 Moments 试试。"
           }
         }
       }
@@ -3310,19 +3310,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments konnte die Medienmetadaten nicht lesen."
+            "value" : "Moments konnte Datum und Ort dieses Fotos nicht lesen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments could not read media metadata."
+            "value" : "Moments couldn't read this photo's date and place."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments 无法读取媒体元数据。"
+            "value" : "没能读出这张照片的日期和地点。"
           }
         }
       }
@@ -3332,19 +3332,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments-Speicher nicht verfügbar"
+            "value" : "Moments kann deine Erinnerungen nicht öffnen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments store unavailable"
+            "value" : "Moments can't open your memories"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments 存储不可用"
+            "value" : "Moments 打不开你的回忆"
           }
         }
       }
@@ -3772,19 +3772,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Offline: nur zwischengespeicherte Länder"
+            "value" : "Offline: nur Länder"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Offline: cached countries only"
+            "value" : "Offline: showing countries only"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "离线：仅显示已缓存的国家"
+            "value" : "没联网，只显示国家"
           }
         }
       }
@@ -3850,7 +3850,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在整理旅程和地点"
+            "value" : "正在整理旅行和地点"
           }
         }
       }
@@ -4146,19 +4146,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Metadaten werden gelesen"
+            "value" : "Datum und Orte werden gelesen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reading metadata"
+            "value" : "Reading dates and places"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在读取元数据"
+            "value" : "正在读取日期和地点"
           }
         }
       }
@@ -4774,7 +4774,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "旅程"
+            "value" : "旅行"
           }
         }
       }
@@ -4796,7 +4796,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "旅程名称"
+            "value" : "旅行名称"
           }
         }
       }
@@ -5114,19 +5114,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nicht unterstützter Medientyp."
+            "value" : "Das ist kein Foto oder Video, das Moments öffnen kann."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Unsupported media type."
+            "value" : "This isn't a photo or video Moments can open."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "不支持的媒体类型。"
+            "value" : "这不是 Moments 能打开的照片或视频。"
           }
         }
       }
@@ -12423,19 +12423,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Objekte in Apple Fotos gefunden"
+            "value" : "Fotos und Videos in Apple Fotos gefunden"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Found Apple Photos assets"
+            "value" : "Found photos and videos in Apple Photos"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已找到 Apple Photos 中的项目"
+            "value" : "在「照片」App 里找到了照片和视频"
           }
         }
       }
@@ -12467,19 +12467,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Metadaten aus Apple Fotos werden gelesen"
+            "value" : "Datum und Orte aus Apple Fotos werden gelesen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reading Apple Photos metadata"
+            "value" : "Reading dates and places from Apple Photos"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在读取 Apple Photos 元数据"
+            "value" : "正在从「照片」App 读取日期和地点"
           }
         }
       }
@@ -15092,19 +15092,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Offline: nur gespeicherte Städte"
+            "value" : "Offline: nur Städte"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Offline: cached cities only"
+            "value" : "Offline: showing cities only"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "离线：仅显示已缓存的城市"
+            "value" : "没联网，只显示城市"
           }
         }
       }
@@ -16190,7 +16190,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "备份里有回忆、旅程、地点、人物和你做过的选择，没有原图。恢复前，现在的资料库也会先另存一份。"
+            "value" : "备份里有回忆、旅行、地点、人物和你做过的选择，没有原图。恢复前，现在的资料库也会先另存一份。"
           }
         }
       }
@@ -16792,7 +16792,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加旅程…"
+            "value" : "添加旅行…"
           }
         }
       }
@@ -16814,7 +16814,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选好要共享的旅程，再邀请对方。对方加入后能看到这些旅程的照片和回忆，也能接着写。没选的旅程只留在这台 Mac 上。原图不会上传，只同步一份缩小的预览。"
+            "value" : "选好要共享的旅行，再邀请对方。对方加入后能看到这些旅行的照片和回忆，也能接着写。没选的旅行只留在这台 Mac 上。原图不会上传，只同步一份缩小的预览。"
           }
         }
       }
@@ -17078,7 +17078,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "共享的旅程"
+            "value" : "共享的旅行"
           }
         }
       }
@@ -17088,13 +17088,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Teilen ist in dieser Kopie nicht verfügbar"
+            "value" : "Teilen ist in dieser Version nicht verfügbar"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sharing isn't available in this copy"
+            "value" : "Sharing isn't available in this version"
           }
         },
         "zh-Hans" : {
@@ -17298,7 +17298,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "共享的旅程会从这台 Mac 上消失。你写的回忆已经同步给对方，对方那边会保留。要再加入，需要对方重新邀请。"
+            "value" : "共享的旅行会从这台 Mac 上消失。你写的回忆已经同步给对方，对方那边会保留。要再加入，需要对方重新邀请。"
           }
         }
       }
@@ -17308,19 +17308,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Kopie von Moments ist nicht für iCloud signiert. Installiere die signierte Version, um mit deinem Partner zu teilen."
+            "value" : "Zum Teilen brauchst du Moments aus dem offiziellen Download."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This copy of Moments is not signed for iCloud. Install the signed version to share with your partner."
+            "value" : "Sharing needs the version of Moments from the official download."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这份 Moments 没有为 iCloud 签名。装上签名版就能和对方共享。"
+            "value" : "共享要用正式下载的 Moments。"
           }
         }
       }
@@ -17342,7 +17342,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要共享的旅程"
+            "value" : "要共享的旅行"
           }
         }
       }
@@ -17364,7 +17364,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "收到的旅程"
+            "value" : "收到的旅行"
           }
         }
       }
@@ -17474,7 +17474,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "以后在旅程页上也能随时加。"
+            "value" : "以后在旅行页上也能随时加。"
           }
         }
       }
@@ -17518,7 +17518,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "对方会从共享里移出，所有共享的旅程在对方那边都会消失。对方写过的回忆会留在这台 Mac 上，你的照片和回忆不会被删。要再一起记录，需要重新邀请。"
+            "value" : "对方会从共享里移出，所有共享的旅行在对方那边都会消失。对方写过的回忆会留在这台 Mac 上，你的照片和回忆不会被删。要再一起记录，需要重新邀请。"
           }
         }
       }
@@ -17562,7 +17562,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "对方那边会看不到这段旅程的照片和回忆。对方写在这里的回忆会留在这台 Mac 上，你的东西都不会被删。以后可以再共享。"
+            "value" : "对方那边会看不到这次旅行的照片和回忆。对方写在这里的回忆会留在这台 Mac 上，你的东西都不会被删。以后可以再共享。"
           }
         }
       }
@@ -17606,7 +17606,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已选 %lld 段"
+            "value" : "已选 %lld 次旅行"
           }
         }
       }
@@ -17628,7 +17628,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 和你共享了 %lld 段旅程"
+            "value" : "%@ 和你共享了 %lld 次旅行"
           }
         }
       }
@@ -17782,7 +17782,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "和对方共享这段旅程"
+            "value" : "和对方共享这次旅行"
           }
         }
       }
@@ -18403,24 +18403,24 @@
         }
       }
     },
-    "Search people, places, trips, years, notes" : {
+    "Search people, places, trips, years, memories and comments" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Personen, Orte, Reisen, Jahre, Notizen suchen"
+            "value" : "Personen, Orte, Reisen, Jahre, Erinnerungen und Kommentare suchen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Search people, places, trips, years, notes"
+            "value" : "Search people, places, trips, years, memories and comments"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "搜索人物、地点、旅程、年份、文字"
+            "value" : "搜索人物、地点、旅行、年份、回忆和评论"
           }
         }
       }
@@ -18486,7 +18486,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导入照片，在照片下面写一句，以后按旅程回看。"
+            "value" : "导入照片，在照片下面写一句，以后按旅行回看。"
           }
         }
       }
@@ -19462,7 +19462,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导入带位置的照片后，片刻会找出你常待的地方，请你确认一次。也可以现在自己添加。"
+            "value" : "导入带位置的照片后，Moments 会找出你常待的地方，请你确认一次。也可以现在自己添加。"
           }
         }
       }
@@ -19528,7 +19528,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "片刻用这些地方分辨日常和旅行。只保存在这台 Mac 上。"
+            "value" : "Moments 用这些地方分辨日常和旅行。只存在这台 Mac 上。"
           }
         }
       }
@@ -19572,7 +19572,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "片刻找到的，请你确认"
+            "value" : "从你的照片里找到的"
           }
         }
       }
@@ -20802,19 +20802,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der gestreifte Rand ist Beschnitt und wird nach dem Druck abgeschnitten."
+            "value" : "Der gestreifte Rand wird nach dem Druck abgeschnitten."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The striped edge is bleed and is trimmed off after printing."
+            "value" : "The striped edge is cut off after printing."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "斜纹部分是出血，印好后裁掉。"
+            "value" : "斜纹那一圈印好后会裁掉。"
           }
         }
       }
@@ -20918,7 +20918,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Full Bleed"
+            "value" : "Edge to edge"
           }
         },
         "zh-Hans" : {
@@ -21088,19 +21088,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld × %lld mm · 3 mm Beschnitt · 300 dpi · CMYK · 2-seitiges PDF"
+            "value" : "%lld × %lld mm · Vorder- und Rückseite · druckfertig"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld × %lld mm · 3 mm bleed · 300 dpi · CMYK · 2-page PDF"
+            "value" : "%lld × %lld mm · front and back · ready for a print shop"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld × %lld mm · 每边出血 3 mm · 300 dpi · CMYK · 正反 2 页 PDF"
+            "value" : "%lld × %lld mm · 正反两面 · 可以直接拿去印"
           }
         }
       }
@@ -21233,6 +21233,622 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "明信片预览"
+          }
+        }
+      }
+    },
+    "Set Location…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort festlegen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set Location…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设定位置…"
+          }
+        }
+      }
+    },
+    "Set Location of %lld Photos…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort von %lld Fotos festlegen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set Location of %lld Photos…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设定 %lld 张照片的位置…"
+          }
+        }
+      }
+    },
+    "Set on Map…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf der Karte festlegen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set on Map…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在地图上设定…"
+          }
+        }
+      }
+    },
+    "Set Location" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort festlegen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set Location"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设定位置"
+          }
+        }
+      }
+    },
+    "Set Location of %lld Photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort von %lld Fotos festlegen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set Location of %lld Photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设定 %lld 张照片的位置"
+          }
+        }
+      }
+    },
+    "Search for a place, or click the map. You can drag the pin." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suche einen Ort oder klicke auf die Karte. Die Stecknadel lässt sich ziehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search for a place, or click the map. You can drag the pin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索一个地名，或在地图上点一下。大头针可以拖动。"
+          }
+        }
+      }
+    },
+    "Search for a place or address" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ort oder Adresse suchen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search for a place or address"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索地名或地址"
+          }
+        }
+      }
+    },
+    "Searching…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suche läuft …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Searching…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在搜索…"
+          }
+        }
+      }
+    },
+    "Nothing found for “%@”. Try other words, or click the map." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nichts gefunden für „%@“. Versuche andere Wörter oder klicke auf die Karte."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing found for “%@”. Try other words, or click the map."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有找到「%@」。换个说法试试，或者直接在地图上点一下。"
+          }
+        }
+      }
+    },
+    "Place search isn’t available right now. You can still click the map." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Ortssuche ist gerade nicht verfügbar. Du kannst trotzdem auf die Karte klicken."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Place search isn’t available right now. You can still click the map."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "现在搜不了地名，但仍然可以在地图上点一下来定位置。"
+          }
+        }
+      }
+    },
+    "Click the map to drop a pin" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klicke auf die Karte, um eine Stecknadel zu setzen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click the map to drop a pin"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在地图上点一下放大头针"
+          }
+        }
+      }
+    },
+    "Same place as a photo from that day" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Am selben Ort wie ein Foto von diesem Tag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Same place as a photo from that day"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "和当天某张照片同一位置"
+          }
+        }
+      }
+    },
+    "%@ earlier" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ früher"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ earlier"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "早 %@"
+          }
+        }
+      }
+    },
+    "%@ later" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ später"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ later"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "晚 %@"
+          }
+        }
+      }
+    },
+    "Use This Place" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diesen Ort verwenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use This Place"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用这个位置"
+          }
+        }
+      }
+    },
+    "No photo from that day has a location." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kein Foto von diesem Tag hat einen Standort."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No photo from that day has a location."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这一天没有带位置的照片。"
+          }
+        }
+      }
+    },
+    "From the photo taken at %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vom Foto um %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From the photo taken at %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来自 %@ 拍的那张"
+          }
+        }
+      }
+    },
+    "Only the %lld without a location" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur die %lld ohne Standort"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only the %lld without a location"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只给没有位置的 %lld 张"
+          }
+        }
+      }
+    },
+    "All %lld, including %lld with a camera location" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle %1$lld, auch %2$lld mit Kamera-Standort"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All %lld, including %lld with a camera location"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部 %1$lld 张，包括 %2$lld 张有相机位置的"
+          }
+        }
+      }
+    },
+    "The camera’s location is kept and can be restored." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Standort der Kamera bleibt erhalten und lässt sich wiederherstellen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The camera’s location is kept and can be restored."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相机位置会保留，随时可以恢复。"
+          }
+        }
+      }
+    },
+    "Set by hand" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manuell festgelegt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set by hand"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手动设定"
+          }
+        }
+      }
+    },
+    "Camera location" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kamera-Standort"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Camera location"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相机位置"
+          }
+        }
+      }
+    },
+    "Change Location…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort ändern …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change Location…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更改位置…"
+          }
+        }
+      }
+    },
+    "Clear Location" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort entfernen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear Location"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除位置"
+          }
+        }
+      }
+    },
+    "Use Camera Location" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kamera-Standort verwenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use Camera Location"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复相机位置"
+          }
+        }
+      }
+    },
+    "Location set" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort festgelegt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Location set"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已设定位置"
+          }
+        }
+      }
+    },
+    "Location set for %lld photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort für %lld Fotos festgelegt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Location set for %lld photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已设定 %lld 张照片的位置"
+          }
+        }
+      }
+    },
+    "Location cleared" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standort entfernt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Location cleared"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已清除位置"
           }
         }
       }
@@ -22750,6 +23366,1740 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld 段是日常，没有成篇章"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld photos are no longer in Apple Photos" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Foto ist nicht mehr in Apple Fotos"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Fotos sind nicht mehr in Apple Fotos"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld photo is no longer in Apple Photos"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld photos are no longer in Apple Photos"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "有 %lld 张照片已不在「照片」App 里"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Found %lld photos again in Apple Photos" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Foto in Apple Fotos wiedergefunden"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Fotos in Apple Fotos wiedergefunden"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Found %lld photo again in Apple Photos"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Found %lld photos again in Apple Photos"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "在「照片」App 里重新找到了 %lld 张照片"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Try Again" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erneut versuchen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Try Again"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再试一次"
+          }
+        }
+      }
+    },
+    "Can't find the folder “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordner „%@“ nicht gefunden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't find the folder “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到文件夹「%@」"
+          }
+        }
+      }
+    },
+    "Find Folder…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ordner suchen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find Folder…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新指定文件夹…"
+          }
+        }
+      }
+    },
+    "Where is the folder “%@” now?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wo ist der Ordner „%@“ jetzt?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Where is the folder “%@” now?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件夹「%@」现在在哪里？"
+          }
+        }
+      }
+    },
+    "None of these files are photos or videos Moments can import." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine dieser Dateien ist ein Foto oder Video, das Moments importieren kann."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None of these files are photos or videos Moments can import."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些文件都不是 Moments 能导入的照片或视频。"
+          }
+        }
+      }
+    },
+    "Drop to import" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zum Importieren loslassen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drop to import"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "松开即可导入"
+          }
+        }
+      }
+    },
+    "Some changes aren't saved" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Änderungen sind nicht gesichert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some changes aren't saved"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有些修改还没保存"
+          }
+        }
+      }
+    },
+    "Moments couldn't save your latest changes. If you quit now, they will be lost." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments konnte deine letzten Änderungen nicht sichern. Wenn du jetzt beendest, gehen sie verloren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments couldn't save your latest changes. If you quit now, they will be lost."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 没能保存你最近的修改。现在退出的话，这些修改会丢失。"
+          }
+        }
+      }
+    },
+    "Don't Quit" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht beenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Don't Quit"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不退出"
+          }
+        }
+      }
+    },
+    "Quit Anyway" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trotzdem beenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quit Anyway"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仍然退出"
+          }
+        }
+      }
+    },
+    "Couldn't save your latest changes. They're kept here until saving works." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine letzten Änderungen konnten nicht gesichert werden. Sie bleiben hier, bis das Sichern klappt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't save your latest changes. They're kept here until saving works."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近的修改没能保存。在保存成功之前，它们会一直留在这里。"
+          }
+        }
+      }
+    },
+    "Version %@ (%@)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version %1$@ (%2$@)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Version %@ (%@)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "版本 %1$@（%2$@）"
+          }
+        }
+      }
+    },
+    "Diagnostics" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diagnose"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diagnostics"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "诊断信息"
+          }
+        }
+      }
+    },
+    "Couldn't save the file." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Datei konnte nicht gesichert werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't save the file."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能保存这个文件。"
+          }
+        }
+      }
+    },
+    "About" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "About"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关于"
+          }
+        }
+      }
+    },
+    "The diagnostics file holds the version, how many photos and memories there are, and recent error codes. No photos, memories, names, places or file paths." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Diagnosedatei enthält die Version, die Zahl der Fotos und Erinnerungen und die letzten Fehlercodes. Keine Fotos, Erinnerungen, Namen, Orte oder Dateipfade."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The diagnostics file holds the version, how many photos and memories there are, and recent error codes. No photos, memories, names, places or file paths."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "诊断文件里只有版本号、照片和回忆的数量，以及最近的错误代码。不含照片、回忆、人名、地点或文件路径。"
+          }
+        }
+      }
+    },
+    "Export Diagnostics…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diagnose exportieren …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export Diagnostics…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出诊断信息…"
+          }
+        }
+      }
+    },
+    "Moments Diagnostics" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments-Diagnose"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments Diagnostics"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 诊断信息"
+          }
+        }
+      }
+    },
+    "“Export All Memories” saves what you both wrote as one text file, without photos, that any text app can open." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„Alle Erinnerungen exportieren“ sichert, was ihr beide geschrieben habt, als eine Textdatei ohne Fotos, die jede Text-App öffnen kann."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Export All Memories” saves what you both wrote as one text file, without photos, that any text app can open."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「导出全部回忆」会把你们俩写下的文字存成一个文本文件，不含照片，任何文本软件都能打开。"
+          }
+        }
+      }
+    },
+    "By chapter, then by date" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach Kapitel, dann nach Datum"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By chapter, then by date"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先按篇章，再按日期"
+          }
+        }
+      }
+    },
+    "By date only" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur nach Datum"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By date only"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只按日期"
+          }
+        }
+      }
+    },
+    "Contents" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inhalt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Contents"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内容"
+          }
+        }
+      }
+    },
+    "Export All Memories" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Erinnerungen exportieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export All Memories"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出全部回忆"
+          }
+        }
+      }
+    },
+    "Export All Memories…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Erinnerungen exportieren …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export All Memories…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出全部回忆…"
+          }
+        }
+      }
+    },
+    "Include" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einschließen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Include"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "包含"
+          }
+        }
+      }
+    },
+    "Memories not in a chapter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erinnerungen ohne Kapitel"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Memories not in a chapter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不在篇章里的回忆"
+          }
+        }
+      }
+    },
+    "Order" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reihenfolge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顺序"
+          }
+        }
+      }
+    },
+    "Saves what you both wrote as one text file, without photos." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sichert, was ihr beide geschrieben habt, als eine Textdatei ohne Fotos."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saves what you both wrote as one text file, without photos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "把你们俩写下的文字存成一个文本文件，不含照片。"
+          }
+        }
+      }
+    },
+    "The library could not be read." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Mediathek konnte nicht gelesen werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The library could not be read."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能读取资料库。"
+          }
+        }
+      }
+    },
+    "Written words" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geschriebenes"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Written words"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写下的文字"
+          }
+        }
+      }
+    },
+    "Before we begin" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bevor es losgeht"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Before we begin"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写在前面"
+          }
+        }
+      }
+    },
+    "Made with Moments" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erstellt mit Moments"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Made with Moments"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用 Moments 制作"
+          }
+        }
+      }
+    },
+    "Memory Book" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erinnerungsbuch"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Memory Book"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回忆册"
+          }
+        }
+      }
+    },
+    "Pictures" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bilder"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pictures"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图片"
+          }
+        }
+      }
+    },
+    "Without a date" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ohne Datum"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Without a date"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有日期"
+          }
+        }
+      }
+    },
+    "A4 portrait" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A4 hoch"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A4 portrait"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A4 竖版"
+          }
+        }
+      }
+    },
+    "Also include" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Außerdem enthalten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Also include"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同时包含"
+          }
+        }
+      }
+    },
+    "Change…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ändern …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修改…"
+          }
+        }
+      }
+    },
+    "Comments on memories" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kommentare zu Erinnerungen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comments on memories"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回忆下的评论"
+          }
+        }
+      }
+    },
+    "Each memory in the book shows who wrote it. These are the same names as in Settings." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei jeder Erinnerung im Buch steht, wer sie geschrieben hat. Es sind dieselben Namen wie in den Einstellungen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Each memory in the book shows who wrote it. These are the same names as in Settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "册子里每条回忆都会写明是谁写的。这里的名字和设置里的是同一组。"
+          }
+        }
+      }
+    },
+    "Export Memory Book" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erinnerungsbuch exportieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export Memory Book"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出回忆册"
+          }
+        }
+      }
+    },
+    "Fill in both names first" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bitte zuerst beide Namen eintragen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fill in both names first"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先填好两个人的名字"
+          }
+        }
+      }
+    },
+    "Format" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Format"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Format"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "格式"
+          }
+        }
+      }
+    },
+    "Text and pictures" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text und Bilder"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text and pictures"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字和图片"
+          }
+        }
+      }
+    },
+    "No one has written a memory in this chapter yet, so the book will have only photos and dates." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In diesem Kapitel hat noch niemand eine Erinnerung geschrieben, das Buch enthält also nur Fotos und Daten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No one has written a memory in this chapter yet, so the book will have only photos and dates."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个篇章里还没人写过回忆，所以册子里只有照片和日期。"
+          }
+        }
+      }
+    },
+    "Paper" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Papier"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paper"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "纸张"
+          }
+        }
+      }
+    },
+    "Place descriptions" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ortsbeschreibungen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Place descriptions"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "地点介绍"
+          }
+        }
+      }
+    },
+    "Ready to print, laid out as a book" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fertig zum Drucken, als Buch gesetzt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ready to print, laid out as a book"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "排好版，可以直接打印"
+          }
+        }
+      }
+    },
+    "Stop Export" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export stoppen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop Export"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止导出"
+          }
+        }
+      }
+    },
+    "Stopped. No half-finished file was left behind." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestoppt. Es ist keine halb fertige Datei zurückgeblieben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopped. No half-finished file was left behind."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已停止，没有留下做到一半的文件。"
+          }
+        }
+      }
+    },
+    "Text with smaller pictures, for keeping long term" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text mit kleineren Bildern, zum langfristigen Aufbewahren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text with smaller pictures, for keeping long term"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字加缩小的图片，适合长期保存"
+          }
+        }
+      }
+    },
+    "The chapter could not be read." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Kapitel konnte nicht gelesen werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The chapter could not be read."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读不了这个篇章。"
+          }
+        }
+      }
+    },
+    "Trip and day memories" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erinnerungen zu Reisen und Tagen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trip and day memories"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旅行和当天的回忆"
+          }
+        }
+      }
+    },
+    "Export Memory Book…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erinnerungsbuch exportieren …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Export Memory Book…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出回忆册…"
+          }
+        }
+      }
+    },
+    "Merge, export or delete" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zusammenführen, exportieren oder löschen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Merge, export or delete"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "合并、导出或删除"
+          }
+        }
+      }
+    },
+    "Photo memories: %lld · Trip and day memories: %lld · Place descriptions: %lld · Comments: %lld" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotoerinnerungen: %lld · Reise- und Tageserinnerungen: %lld · Ortsbeschreibungen: %lld · Kommentare: %lld"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Photo memories: %lld · Trip and day memories: %lld · Place descriptions: %lld · Comments: %lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "照片回忆：%lld · 旅行和当天的回忆：%lld · 地点介绍：%lld · 评论：%lld"
+          }
+        }
+      }
+    },
+    "%@ and %@ · exported on %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ und %@ · exportiert am %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ and %@ · exported on %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 和 %@ · 导出于 %@"
+          }
+        }
+      }
+    },
+    "Comment · %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kommentar · %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comment · %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "评论 · %@"
+          }
+        }
+      }
+    },
+    "Day %lld · %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tag %lld · %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Day %lld · %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %lld 天 · %@"
+          }
+        }
+      }
+    },
+    "Memories of %@ and %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erinnerungen von %@ und %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Memories of %@ and %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 和 %@ 的回忆"
+          }
+        }
+      }
+    },
+    "All photos (%lld)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Fotos (%lld)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All photos (%lld)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部照片（%lld）"
+          }
+        }
+      }
+    },
+    "Couldn’t save the memory book: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Erinnerungsbuch konnte nicht gesichert werden: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t save the memory book: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能保存回忆册：%@"
+          }
+        }
+      }
+    },
+    "Laying out %@ · %lld / %lld" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ wird gesetzt · %lld / %lld"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laying out %@ · %lld / %lld"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在排版 %@ · %lld / %lld"
+          }
+        }
+      }
+    },
+    "Only photos with memories (%lld)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur Fotos mit Erinnerungen (%lld)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only photos with memories (%lld)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只放有回忆的照片（%lld）"
+          }
+        }
+      }
+    },
+    "%@ and %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ und %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ and %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 和 %@"
+          }
+        }
+      }
+    },
+    "%@ Memory Book" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ – Erinnerungsbuch"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ Memory Book"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 回忆册"
+          }
+        }
+      }
+    },
+    "%@’s photos that are only shared previews on this Mac: %lld. The previews are used and may print a little soft." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fotos von %@, die auf diesem Mac nur als geteilte Vorschau da sind: %lld. Die Vorschauen werden verwendet und können im Druck etwas weich wirken."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@’s photos that are only shared previews on this Mac: %lld. The previews are used and may print a little soft."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 的照片里，有 %lld 张在这台 Mac 上只有共享预览图。导出会用预览图，打印出来可能稍微有点糊。"
+          }
+        }
+      }
+    },
+    "A4 portrait · about %lld pages · ready to print · no location or camera data" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "A4 hoch · etwa 1 Seite · druckfertig · keine Standort- oder Kameradaten"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "A4 hoch · etwa %lld Seiten · druckfertig · keine Standort- oder Kameradaten"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "A4 portrait · about 1 page · ready to print · no location or camera data"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "A4 portrait · about %lld pages · ready to print · no location or camera data"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "A4 竖版 · 约 %lld 页 · 适合打印 · 不含位置和相机信息"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "A text file and %lld smaller pictures, for keeping long term · no location or camera data" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Eine Textdatei und 1 verkleinertes Bild, zum langfristigen Aufbewahren · keine Standort- oder Kameradaten"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Eine Textdatei und %lld verkleinerte Bilder, zum langfristigen Aufbewahren · keine Standort- oder Kameradaten"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "A text file and 1 smaller picture, for keeping long term · no location or camera data"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "A text file and %lld smaller pictures, for keeping long term · no location or camera data"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 个文本文件和 %lld 张缩小的图片，适合长期保存 · 不含位置和相机信息"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld photos couldn’t be read in full, so thumbnails were used" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 Foto konnte nicht vollständig gelesen werden, daher wurde die Miniatur verwendet"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Fotos konnten nicht vollständig gelesen werden, daher wurden Miniaturen verwendet"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "1 photo couldn’t be read in full, so its thumbnail was used"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld photos couldn’t be read in full, so thumbnails were used"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "有 %lld 张照片读不到完整的原图，用了缩略图"
                 }
               }
             }

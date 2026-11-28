@@ -1725,14 +1725,26 @@ struct MemoryEditor: View {
 
     /// teammate/mac-checklist only: a mock-up for a screenshot, never merged.
     private static let twoLineMockup = ProcessInfo.processInfo.arguments.contains("-MomentsMockTwoLineMemories")
+    private var mockCollapsed: Bool { Self.twoLineMockup && !isFocused && !isLarge }
 
     var body: some View {
         TextField("", text: textBinding, prompt: Text(String(localized: "Add a memory…")), axis: .vertical)
             .textFieldStyle(.plain)
             .font(.system(.body, design: .serif))
-            .foregroundStyle(LibraryPalette.ink)
-            .lineLimit(isLarge ? 4...20 : (Self.twoLineMockup && !isFocused ? 2...2 : 1...8))
-            .truncationMode(.tail)
+            .foregroundStyle(mockCollapsed && !state.draft(for: item).isEmpty ? Color.clear : LibraryPalette.ink)
+            .lineLimit(isLarge ? 4...20 : (mockCollapsed ? 2...2 : 1...8))
+            .overlay(alignment: .topLeading) {
+                // Mock-up only: two lines and "…", the field keeps its two-line height.
+                if mockCollapsed && !state.draft(for: item).isEmpty {
+                    Text(state.draft(for: item))
+                        .font(.system(.body, design: .serif))
+                        .foregroundStyle(LibraryPalette.ink)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .allowsHitTesting(false)
+                }
+            }
             .focused($isFocused)
             .modifier(MemoryFieldChrome(isLarge: isLarge, isFocused: isFocused, reduceMotion: reduceMotion))
             // Return ends typing and Option-Return inserts a line break (the

@@ -511,7 +511,13 @@ final class MomentsTests: XCTestCase {
         try FileManager.default.copyItem(at: storeURL, to: copyURL)
         XCTAssertFalse(FileManager.default.fileExists(atPath: copyURL.path + "-wal"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: copyURL.path + "-shm"))
-        let reopened = try MomentsPersistence.makeContainer(url: copyURL)
+        let reopened: ModelContainer
+        do {
+            reopened = try MomentsPersistence.makeContainer(url: copyURL)
+        } catch {
+            XCTFail("The copied store was refused: \(error)")
+            return
+        }
         XCTAssertEqual(try reopened.mainContext.fetch(FetchDescriptor<Memory>()).first?.text, "Kept when the store travels alone")
     }
 

@@ -4697,11 +4697,44 @@ public enum MomentsPersistence {
     /// place, so the probe never goes through Core Data.
     /// v1 stores have a ZMEDIAITEM table but no ZFAVORITE table (added in v2).
     private static func inspectLegacyStore(at url: URL) throws -> LegacyInspection {
+        if let answer = probeLegacyStore(url.path, flags: SQLITE_OPEN_READONLY) { return answer }
+        // A store in WAL mode whose -wal and -shm files are gone (copied on its own,
+        // or closed last by another SQLite client) can't be read by a read-only
+        // connection on macOS: it may not create the -shm file. With no -wal file
+        // the main file holds everything, so read it as immutable instead. This
+        // second look only ever lets a current store open; anything else stays
+        // precious, so it can never lead to a delete.
+        if isWALStoreWithoutCompanions(url) {
+            var components = URLComponents()
+            components.scheme = "file"
+            components.path = url.path
+            components.queryItems = [URLQueryItem(name: "immutable", value: "1")]
+            if let uri = components.string,
+               probeLegacyStore(uri, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_URI) == .notLegacy {
+                return .notLegacy
+            }
+        }
+        // Fail safe: an existing store we cannot read is treated as precious, never migrated.
+        return .containsNonDemo
+    }
+
+    /// The SQLite header marks WAL mode with 2 in bytes 18 and 19.
+    private static func isWALStoreWithoutCompanions(_ url: URL) -> Bool {
+        let fileManager = FileManager.default
+        guard !fileManager.fileExists(atPath: url.path + "-wal"),
+              !fileManager.fileExists(atPath: url.path + "-shm"),
+              let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 20), header.count == 20 else { return false }
+        return header.starts(with: Data("SQLite format 3\u{0}".utf8)) && header[18] == 2 && header[19] == 2
+    }
+
+    /// nil = the question could not be answered (can't open, busy, corrupt, unreadable).
+    private static func probeLegacyStore(_ path: String, flags: Int32) -> LegacyInspection? {
         var database: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+        guard sqlite3_open_v2(path, &database, flags, nil) == SQLITE_OK else {
             sqlite3_close(database)
-            // An existing store we cannot even open is treated as precious, never migrated.
-            return .containsNonDemo
+            return nil
         }
         defer { sqlite3_close(database) }
         // Another connection may still be checkpointing; wait briefly instead of failing.
@@ -4719,15 +4752,15 @@ public enum MomentsPersistence {
             return Int(sqlite3_column_int64(statement, 0))
         }
 
-        // Fail safe: if the probe cannot tell, treat the store as precious rather than
+        // If the probe cannot tell, the caller treats the store as precious rather than
         // letting SwiftData migrate (and possibly rewrite) a store with real data.
         guard let hasMedia = tableExists("ZMEDIAITEM"), let hasFavorite = tableExists("ZFAVORITE") else {
-            return .containsNonDemo
+            return nil
         }
         guard hasMedia, !hasFavorite else { return .notLegacy }
         guard let nonDemo = scalar("SELECT COUNT(*) FROM ZMEDIAITEM WHERE ZSOURCERAW IS NOT 'demo'") else {
-            // Unreadable legacy store: treat as precious, never delete it.
-            return .containsNonDemo
+            // Unreadable legacy store: the caller treats it as precious, never deletes it.
+            return nil
         }
         return nonDemo == 0 ? .demoOnly : .containsNonDemo
     }

@@ -490,6 +490,31 @@ final class MomentsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: probeURL.path + "-wal"))
     }
 
+    /// A current store copied without its -wal and -shm files (or closed last by
+    /// another SQLite client) is still marked WAL. It must open, not be refused
+    /// as a legacy store.
+    func testCurrentStoreWithoutItsWALFilesOpens() throws {
+        let storeURL = temporaryStoreURL("current-alone")
+        defer { removeStore(at: storeURL) }
+        do {
+            let container = try MomentsPersistence.makeContainer(url: storeURL)
+            let context = container.mainContext
+            let item = MediaItem(id: "current-alone", source: .file)
+            context.insert(item)
+            context.insert(Memory(text: "Kept when the store travels alone", mediaItem: item))
+            try context.save()
+        }
+        Self.checkpoint(storeURL)
+        let copyURL = temporaryStoreURL("current-alone-copy")
+        defer { removeStore(at: copyURL) }
+        try FileManager.default.createDirectory(at: copyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: storeURL, to: copyURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyURL.path + "-wal"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyURL.path + "-shm"))
+        let reopened = try MomentsPersistence.makeContainer(url: copyURL)
+        XCTAssertEqual(try reopened.mainContext.fetch(FetchDescriptor<Memory>()).first?.text, "Kept when the store travels alone")
+    }
+
     private static func checkpoint(_ url: URL) {
         var database: OpaquePointer?
         guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { return }

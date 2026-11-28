@@ -72,7 +72,7 @@ jobs:
         with:
           # Logs and the index only grow from run to run and are never read.
           path: |
-            macos/.derivedData
+            macos/.derivedData/*
             !macos/.derivedData/Logs
             !macos/.derivedData/Index.noindex
           key: deriveddata-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml') }}-${{ github.sha }}
@@ -116,7 +116,7 @@ jobs:
         with:
           # Logs and the index only grow from run to run and are never read.
           path: |
-            macos/.derivedData
+            macos/.derivedData/*
             !macos/.derivedData/Logs
             !macos/.derivedData/Index.noindex
           key: ${{ steps.build-cache.outputs.cache-primary-key }}

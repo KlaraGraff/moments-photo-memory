@@ -36,4 +36,9 @@ for path in sorted(glob.glob(os.path.join(screens, "*"))):
     for start in range(0, len(data), 4000):
         print(data[start:start + 4000])
     print(f"EVIDENCE-END {name}")
+for path in sorted(glob.glob(os.path.join(screens, "[0-9]*.txt"))):
+    name = os.path.basename(path)
+    print(f"TEXT-BEGIN {name}")
+    print(open(path, errors="replace").read()[:20000])
+    print(f"TEXT-END {name}")
 print("files:", sorted(os.listdir(screens)))

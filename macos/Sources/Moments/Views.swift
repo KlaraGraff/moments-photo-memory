@@ -160,6 +160,8 @@ struct ContentView: View {
             .toolbarBackground(MomentsPalette.content, for: .windowToolbar)
             .toolbarBackground(.visible, for: .windowToolbar)
         }
+        // Folders and photos dragged in from Finder are imported.
+        .modifier(ImportDropTarget())
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             if libraryState.windowWidth != width { libraryState.windowWidth = width }
         }
@@ -189,6 +191,12 @@ struct ContentView: View {
             set: { if !$0 { shared.dateAdjustmentItemIDs = nil } }
         )) {
             DateAdjustmentSheet(itemIDs: shared.dateAdjustmentItemIDs ?? [])
+        }
+        .sheet(isPresented: Binding(
+            get: { shared.locationItemIDs != nil },
+            set: { if !$0 { shared.locationItemIDs = nil } }
+        )) {
+            ManualLocationSheet(itemIDs: shared.locationItemIDs ?? [])
         }
         // One accent everywhere, sheets included: no system blue controls.
         .tint(MomentsPalette.accent)

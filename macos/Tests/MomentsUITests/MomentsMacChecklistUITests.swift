@@ -438,18 +438,42 @@ final class MomentsMacChecklistUITests: XCTestCase {
             format: "identifier BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@) AND NOT (identifier BEGINSWITH %@)",
             "library.memory.", "library.memory.other.", "library.memory.history"))
         XCTAssertTrue(fields.firstMatch.waitForExistence(timeout: 60))
-        Thread.sleep(forTimeInterval: 8)
-        let window = app.windows.firstMatch.frame
-        // The memory fields that are on screen, top row first, left to right.
+        // The stress library is still being added at first; wait until the
+        // count holds still so the grid stops moving.
+        var last = -2
+        var steady = 0
+        let deadline = Date().addingTimeInterval(240)
+        while steady < 3, Date() < deadline {
+            let count = photoCount(in: app)
+            steady = count == last && count > 0 ? steady + 1 : 0
+            last = count
+            Thread.sleep(forTimeInterval: 2)
+        }
+        Thread.sleep(forTimeInterval: 3)
+        // One snapshot of the window: the memory fields on screen, top row
+        // first, left to right.
+        let windowElement = app.windows.firstMatch
+        let snapshot = try windowElement.snapshot()
+        let window = snapshot.frame
+        var found: [(id: String, frame: CGRect)] = []
+        func walk(_ node: XCUIElementSnapshot) {
+            let identifier = node.identifier
+            if identifier.hasPrefix("library.memory."),
+               !identifier.hasPrefix("library.memory.other."),
+               !identifier.hasPrefix("library.memory.history") {
+                found.append((String(identifier.dropFirst("library.memory.".count)), node.frame))
+            }
+            node.children.forEach(walk)
+        }
+        walk(snapshot)
         var seen = Set<String>()
-        let ids = fields.allElementsBoundByIndex
-            .map { (id: String($0.identifier.dropFirst("library.memory.".count)), frame: $0.frame) }
+        let ids = found
             .filter { $0.frame.minY > window.minY + 60 && $0.frame.maxY < window.maxY - 10 && $0.frame.width > 20 }
             .sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
             .compactMap { seen.insert($0.id).inserted ? $0.id : nil }
             .prefix(8)
             .map { $0 }
-        print("CHECKLIST \(prefix) memory fields on screen: \(ids.count)")
+        print("CHECKLIST \(prefix) library holds \(last) photos; memory fields in snapshot \(found.count), on screen \(ids.count)")
         XCTAssertGreaterThanOrEqual(ids.count, 3)
         func tops() -> String {
             ids.map { id in

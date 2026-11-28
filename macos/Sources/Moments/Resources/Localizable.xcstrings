@@ -40,7 +40,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "节日纪念"
+            "value" : "纪念日"
           }
         }
       }
@@ -50,7 +50,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Eine Zeit"
+            "value" : "Ein Lebensabschnitt"
           }
         },
         "en" : {
@@ -106,7 +106,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "节日纪念"
+            "value" : "纪念日"
           }
         }
       }
@@ -116,7 +116,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zeiten"
+            "value" : "Lebensabschnitte"
           }
         },
         "en" : {
@@ -626,19 +626,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Schlüsselfoto auswählen"
+            "value" : "Titelbild wählen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose key photo"
+            "value" : "Choose cover photo"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择主要照片"
+            "value" : "选择封面"
           }
         }
       }
@@ -836,7 +836,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "显示“%@”的照片"
+            "value" : "显示「%@」的照片"
           }
         }
       }
@@ -962,7 +962,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "从 Apple Photos 导入"
+            "value" : "从「照片」App 导入"
           }
         },
         "de" : {
@@ -1100,7 +1100,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法打开图库"
+            "value" : "没能打开资料库"
           }
         }
       }
@@ -1122,7 +1122,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Moments 无法打开它的数据，已将一份副本保存到 %@，并新建了一个空图库。你的原始照片不受影响。"
+            "value" : "Moments 没能打开资料库，已把它另存到 %@，并新建了一个空的资料库。你的原始照片不受影响。"
           }
         }
       }
@@ -1276,7 +1276,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加定位后即可查看地点和路线。"
+            "value" : "照片有位置后，这里会显示地点和路线。"
           }
         }
       }
@@ -1308,19 +1308,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Füge ein Foto hinzu oder importiere einen Ordner, um zu beginnen."
+            "value" : "Importiere Fotos aus einem Ordner oder aus Apple Fotos."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Add a photo or import a folder to begin."
+            "value" : "Import photos from a folder or Apple Photos to begin."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加照片或导入文件夹即可开始。"
+            "value" : "从文件夹或「照片」App 导入照片就能开始。"
           }
         }
       }
@@ -1584,7 +1584,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apple Photos"
+            "value" : "「照片」App"
           }
         }
       }
@@ -1606,7 +1606,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apple Photos 访问被拒绝。请在系统设置中允许照片访问。"
+            "value" : "Moments 还不能读取「照片」App。请到「系统设置」里允许。"
           }
         }
       }
@@ -1628,7 +1628,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apple Photos 访问受限。请在系统设置中选择更多照片，或继续使用已选照片。"
+            "value" : "只能读取「照片」App 里的部分照片。可以在「系统设置」里多选一些，或者先用已选的。"
           }
         }
       }
@@ -1650,7 +1650,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apple Photos 访问受到 macOS 限制。"
+            "value" : "这台 Mac 不允许读取「照片」App。"
           }
         }
       }
@@ -2882,7 +2882,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "从 Apple Photos 导入…"
+            "value" : "从「照片」App 导入…"
           }
         }
       }
@@ -3498,7 +3498,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没有带定位的照片"
+            "value" : "没有带位置的照片"
           }
         }
       }
@@ -3828,7 +3828,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "公海"
+            "value" : "海上"
           }
         }
       }
@@ -3872,7 +3872,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "伴侣"
+            "value" : "对方"
           }
         }
       }
@@ -4322,19 +4322,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Import wird gespeichert"
+            "value" : "Wird gesichert"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Saving import"
+            "value" : "Saving"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在保存导入内容"
+            "value" : "正在保存"
           }
         }
       }
@@ -4400,7 +4400,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Screenshots"
+            "value" : "Bildschirmfotos"
           }
         }
       }
@@ -5070,19 +5070,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Unsorted"
+            "value" : "Not in a trip"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未分组"
+            "value" : "未归入旅行"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Unsortiert"
+            "value" : "Keiner Reise zugeordnet"
           }
         }
       }
@@ -7534,19 +7534,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Das Modell hat das Ordnen dieser Notiz abgelehnt."
+            "value" : "Die KI hat diese Erinnerung nicht geordnet. Deine Worte bleiben, wie sie sind."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The model declined to organize this note."
+            "value" : "The AI didn't organize this memory. Your words are kept as written."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "模型拒绝整理这条随手记。"
+            "value" : "AI 没有整理这条回忆，原话照样保留。"
           }
         }
       }
@@ -9126,13 +9126,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Importiere Fotos, und Reisen erscheinen hier von selbst. Mit + legst du ein Ereignis, eine Feier oder eine beliebige Zeitspanne an."
+            "value" : "Importiere Fotos, und Reisen erscheinen hier von selbst. Mit + legst du ein Ereignis, eine Feier oder einen beliebigen Lebensabschnitt an."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Import photos and trips appear here on their own. Use + for an event, a celebration or any stretch of time."
+            "value" : "Trips appear here on their own once you import photos. Use + for an event, a celebration or a stretch of time."
           }
         },
         "zh-Hans" : {
@@ -9236,7 +9236,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Return speichert, Wahl-Return beginnt eine neue Zeile."
+            "value" : "Return sichert, Wahl-Return beginnt eine neue Zeile."
           }
         },
         "en" : {
@@ -9455,7 +9455,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "重命名“%@”…"
+            "value" : "重命名「%@」…"
           }
         }
       }
@@ -10829,7 +10829,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "合并"
+            "value" : "合并到"
           }
         }
       }
@@ -11527,7 +11527,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Set Cover"
+            "value" : "Set as cover"
           }
         },
         "zh-Hans" : {
@@ -11615,7 +11615,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Remove from Stack"
+            "value" : "Remove from stack"
           }
         },
         "zh-Hans" : {
@@ -12215,7 +12215,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apple Photos 导入已取消"
+            "value" : "已取消从「照片」App 导入"
           }
         }
       }
@@ -12237,7 +12237,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法访问 Apple Photos"
+            "value" : "读取不了「照片」App"
           }
         }
       }
@@ -12259,7 +12259,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apple Photos 访问受限"
+            "value" : "只能读取「照片」App 里的部分照片"
           }
         }
       }
@@ -12413,7 +12413,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apple Photos 中没有符合所选范围的照片或视频。"
+            "value" : "「照片」App 里没有符合所选范围的照片或视频。"
           }
         }
       }
@@ -12457,7 +12457,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apple Photos 导入已是最新"
+            "value" : "「照片」App 里没有新照片"
           }
         }
       }
@@ -12501,7 +12501,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在整理 Apple Photos"
+            "value" : "正在整理「照片」App 里的照片"
           }
         }
       }
@@ -12545,7 +12545,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apple Photos 导入完成"
+            "value" : "已从「照片」App 导入完"
           }
         }
       }
@@ -12567,7 +12567,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在更新 Apple Photos 导入"
+            "value" : "正在从「照片」App 补充新照片"
           }
         }
       }
@@ -12583,13 +12583,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Saving Apple Photos import"
+            "value" : "Saving"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在保存 Apple Photos 导入"
+            "value" : "正在保存"
           }
         }
       }
@@ -12786,7 +12786,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Apple Photos 中有 %lld 张新照片"
+                  "value" : "「照片」App 里有 %lld 张新照片"
                 }
               }
             }
@@ -13480,7 +13480,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已将“%@”改名为“%@”"
+            "value" : "已将「%@」改名为「%@」"
           }
         }
       }
@@ -13714,7 +13714,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已将 %lld 项移到“最近删除”"
+            "value" : "已将 %lld 项移到「最近删除」"
           }
         }
       }
@@ -13736,7 +13736,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“%@”：已将 %lld 项移到“最近删除”"
+            "value" : "「%@」：已将 %lld 项移到「最近删除」"
           }
         }
       }
@@ -14066,7 +14066,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“最近删除”中没有内容"
+            "value" : "「最近删除」中没有内容"
           }
         }
       }
@@ -14318,19 +14318,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Notizen und Erinnerungen dazu werden mitgelöscht, und das lässt sich nicht widerrufen. Deine Originaldateien auf diesem Mac und in Apple Fotos bleiben unverändert."
+            "value" : "Die Erinnerungen dazu werden mitgelöscht, und das lässt sich nicht widerrufen. Deine Originaldateien auf diesem Mac und in Apple Fotos bleiben unverändert."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Their notes and memories go with them, and this can't be undone. Your original files on this Mac and in Apple Photos are not touched."
+            "value" : "Their memories are deleted with them, and this can't be undone. Your original files on this Mac and in Apple Photos are not touched."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "照片上的备注和回忆会一并删除，且无法撤销。这台 Mac 上的原始文件和“照片”App 里的照片不会有任何改动。"
+            "value" : "照片上的回忆会一起删掉，删了就找不回来。这台 Mac 上的原始文件和「照片」App 里的照片不会被动。"
           }
         }
       }
@@ -14352,7 +14352,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "它们会在“最近删除”中保留 30 天。这台 Mac 上的原始文件和“照片”App 里的照片不会有任何改动。"
+            "value" : "它们会在「最近删除」中保留 30 天。这台 Mac 上的原始文件和「照片」App 里的照片不会有任何改动。"
           }
         }
       }
@@ -14401,7 +14401,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "伴侣添加的 %lld 张照片会保留，只有对方能删除。"
+                  "value" : "对方加的 %lld 张照片会保留，只有对方能删。"
                 }
               }
             }
@@ -16080,7 +16080,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没备成：%@"
+            "value" : "没能备份：%@"
           }
         }
       }
@@ -16112,19 +16112,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zuletzt: %@"
+            "value" : "Letzte Sicherung: %@"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Last: %@"
+            "value" : "Last backup: %@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "上次 %@"
+            "value" : "上次备份：%@"
           }
         }
       }
@@ -17484,19 +17484,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Du kannst die Fotos ansehen, eigene Erinnerungen schreiben, Favoriten setzen und Orte umbenennen. Erinnerungen anderer kannst du nur lesen."
+            "value" : "Du kannst die Fotos ansehen, eigene Erinnerungen schreiben, Favoriten setzen und Orte umbenennen. Erinnerungen deines Partners kannst du nur lesen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "You can look at the photos, write your own memories, keep favorites and rename places. Memories someone else wrote are read-only."
+            "value" : "You can look at the photos, write your own memories, keep favorites and rename places. Memories your partner wrote are read-only."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你可以看照片、写自己的回忆、收藏、改地名。别人写的回忆只能看。"
+            "value" : "你可以看照片、写自己的回忆、收藏、改地名。对方写的回忆只能看。"
           }
         }
       }
@@ -17528,7 +17528,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dein Partner tritt bei, indem er den Link auf seinem Mac in Moments öffnet."
+            "value" : "Dein Partner öffnet den Link auf dem eigenen Mac in Moments und ist dabei."
           }
         },
         "en" : {
@@ -17914,7 +17914,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "写下发生了什么、感受如何、在哪里。边写边保存。Option-Return 换行。"
+            "value" : "写下发生了什么、感受如何、在哪里。边写边保存。Option-回车换行。"
           }
         }
       }
@@ -18166,19 +18166,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Adresse"
+            "value" : "Serveradresse"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Address"
+            "value" : "Server address"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "地址"
+            "value" : "服务地址"
           }
         }
       }
@@ -18430,7 +18430,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Versuch es mit anderen Wörtern."
+            "value" : "Versuche es mit anderen Wörtern."
           }
         },
         "en" : {
@@ -19242,7 +19242,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在这里的时间是日常生活"
+            "value" : "在这里算日常"
           }
         }
       }
@@ -19252,19 +19252,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hierher zurück, samt Anreise, ist keine Reise"
+            "value" : "Heimfahrten hierher, samt Weg, zählen nicht als Reise"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Going back here, and the way there, is no trip"
+            "value" : "Trips back here, and the journey, aren't trips"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "回这里和路上转机都不算旅行"
+            "value" : "回这里、包括路上，都不算旅行"
           }
         }
       }
@@ -19286,7 +19286,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在这里是日常生活，晚上也住这里"
+            "value" : "在这里算日常，晚上也住这里"
           }
         }
       }
@@ -19296,13 +19296,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ein Besuch dort ist keine Reise"
+            "value" : "Ein Besuch dort zählt nicht als Reise"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Going back to visit is no trip"
+            "value" : "Going back to visit isn't a trip"
           }
         },
         "zh-Hans" : {
@@ -19318,13 +19318,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ein Besuch hier ist keine Reise"
+            "value" : "Ein Besuch hier zählt nicht als Reise"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A visit here is no trip"
+            "value" : "A visit here isn't a trip"
           }
         },
         "zh-Hans" : {
@@ -19670,13 +19670,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Besuche an diesen Orten sind keine Reisen"
+            "value" : "Besuche an diesen Orten zählen nicht als Reisen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Visiting these places is no trip"
+            "value" : "Visits to these places aren't trips"
           }
         },
         "zh-Hans" : {
@@ -19704,7 +19704,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在一个地方待满这么久，就算日常生活"
+            "value" : "在一个地方待这么久，就算日常"
           }
         }
       }
@@ -19714,7 +19714,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wer so viele Tage oder länger an einem Ort lebt, etwa an einem neuen Arbeitsort, hat Alltag, keine Reise."
+            "value" : "So viele Tage oder länger an einem Ort, etwa an einem neuen Arbeitsort, zählen als Alltag, nicht als Reise."
           }
         },
         "en" : {
@@ -19726,7 +19726,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在一个地方住满这么多天或更久，比如新的工作地，就算日常生活，不算旅行。"
+            "value" : "在一个地方住满这么多天或更久，比如新的工作地，就算日常，不算旅行。"
           }
         }
       }
@@ -19946,7 +19946,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "是的话，这几周算日常生活，不会算成一段长旅行。"
+            "value" : "是的话，这几周算日常，不会算成一次长途旅行。"
           }
         }
       }
@@ -20100,7 +20100,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "日常生活"
+            "value" : "日常"
           }
         }
       }
@@ -20154,19 +20154,19 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Das Kapitel bleibt, als die Art, die du schreibst, nicht als Reise"
+            "value" : "Bleibt ein Kapitel, mit der Art, die du einträgst"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keeps the chapter, as the kind you write, not as a trip"
+            "value" : "Stays a chapter, with the kind you type"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "还留着这个篇章，标成你写的类型，不算旅行"
+            "value" : "还是一个篇章，类型用你填的"
           }
         }
       }
@@ -20176,7 +20176,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dienstreise, Baustellenbesuch, Schulung …"
+            "value" : "Dienstreise, Vor-Ort-Termin, Schulung …"
           }
         },
         "en" : {
@@ -20188,7 +20188,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "出差、项目交流、培训…"
+            "value" : "出差、现场走访、培训…"
           }
         }
       }
@@ -20264,13 +20264,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ab jetzt sind Besuche in %@ (im Umkreis von %lld km) keine Reise"
+            "value" : "Besuche in %@ (im Umkreis von %lld km) zählen ab jetzt nicht als Reise"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "From now on, visits to %@ (within %lld km) are no trip"
+            "value" : "From now on, visits to %@ (within %lld km) aren't trips"
           }
         },
         "zh-Hans" : {
@@ -20418,13 +20418,13 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Besuche in %@ sind ab jetzt keine Reise."
+            "value" : "Besuche in %@ zählen ab jetzt nicht als Reise."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Visits to %@ are no trip from now on."
+            "value" : "Visits to %@ aren't trips from now on."
           }
         },
         "zh-Hans" : {
@@ -20704,7 +20704,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已存到“%@”"
+            "value" : "已存到「%@」"
           }
         }
       }
@@ -21166,7 +21166,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法保存明信片：%@"
+            "value" : "没能保存明信片：%@"
           }
         }
       }

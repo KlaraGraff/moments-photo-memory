@@ -40,7 +40,8 @@ jobs:
         run: |
           sw_vers; uname -m; csrutil status || true
           ls -la ~/Pictures || true
-          sqlite3 ~/Library/Application\ Support/com.apple.TCC/TCC.db "select service, client from access" | head -50 || echo "cannot read user TCC"
+          sqlite3 ~/Library/Application\ Support/com.apple.TCC/TCC.db "select service, client from access" | grep -iv liverpool | head -60 || echo "cannot read user TCC"
+          sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select service, client from access" | grep -i "photo\|screen\|accessib\|xctest\|bash" | head -40 || echo "cannot read system TCC"
       - name: Build the probe
         run: swiftc -O scripts/checklist/photos_probe.swift -o "$RUNNER_TEMP/photos_probe"
       - name: Run without a grant

@@ -46,7 +46,7 @@ do {
 }
 say("assets-after=\(PHAsset.fetchAssets(with: nil).count)")
 let token = PHPhotoLibrary.shared().currentChangeToken
-say("change-token=\(token.map { _ in "yes" } ?? "no")")
+say("change-token=\(String(describing: token).prefix(60))")
 if let assetID {
     let cloud = PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: [assetID])
     say("cloud-mapping=\(cloud.map { "\($0.value)" })")

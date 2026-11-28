@@ -19,7 +19,8 @@ for bundle in sorted(glob.glob(os.path.join(results, "*.xcresult"))):
             source = os.path.join(out, item["exportedFileName"])
             base = name.rsplit("_", 3)[0] if "_" in name else name
             ext = os.path.splitext(source)[1] or ".bin"
-            shutil.copy(source, os.path.join(screens, f"{base}{ext}"))
+            safe = "".join(c if c.isalnum() or c in "-_. " else "_" for c in base)[:120]
+            shutil.copy(source, os.path.join(screens, f"{safe}{ext}"))
 for png in glob.glob(os.path.join(work, "*-evidence.png")) + glob.glob(os.path.join(results, "*.png")):
     shutil.copy(png, screens)
 for path in sorted(glob.glob(os.path.join(screens, "*"))):

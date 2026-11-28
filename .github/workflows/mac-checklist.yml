@@ -67,6 +67,7 @@ jobs:
           hdiutil attach "$RUNNER_TEMP/drive.dmg"
           cp -R "/Volumes/MomentsChecklistDrive/Synthetic Trip A" "$WORK/internal/"
           defaults write com.apple.finder FXPreferredViewStyle -string Nlsv
+          defaults write com.apple.dock autohide -bool true; killall Dock || true
           killall Finder || true
           python3 scripts/checklist/grant_tcc.py user kTCCServicePhotos com.momentsphotomemory.Moments /opt/hca/hosted-compute-agent
           python3 scripts/checklist/grant_tcc.py system kTCCServiceScreenCapture org.example.MomentsUITests.xctrunner /usr/sbin/screencapture
@@ -128,7 +129,9 @@ jobs:
           defaults read com.momentsphotomemory.Moments 2>/dev/null | grep -i photosImport | cut -c1-80 || true
           defaults delete com.momentsphotomemory.Moments Moments.photosImport.changeToken || true
           "$RUNNER_TEMP/photos_tool" "$WORK/photos-state.json" cloud-check
-          bash scripts/checklist/run_tests.sh photos4 test209p4_ALibraryFromAnotherMacIsRelinked
+          bash scripts/checklist/run_tests.sh photos4 test209p4_ALibraryFromAnotherMacIsRelinked || status=$?
+          q "select substr(ZPHOTOSLOCALIDENTIFIER,1,10), count(*) from ZMEDIAITEM where ZPHOTOSLOCALIDENTIFIER is not null group by 1"
+          exit ${status:-0}
       - name: "#212 item 4: Moments' log lines by category"
         if: always()
         run: |

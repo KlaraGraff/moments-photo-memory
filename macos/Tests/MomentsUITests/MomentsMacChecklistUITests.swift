@@ -137,7 +137,11 @@ final class MomentsMacChecklistUITests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path), "The internal copy of Trip A is missing")
         var app = launch(store: store, extra: [])
         let notes = app.descendants(matching: .any).matching(identifier: "import.missingFolder")
-        XCTAssertTrue(notes.firstMatch.waitForExistence(timeout: timeout), "No missing-folder note after the drive was ejected")
+        let started = Date()
+        let shown = notes.firstMatch.waitForExistence(timeout: 120)
+        print("CHECKLIST 210-3 notes shown \(shown) after \(Int(Date().timeIntervalSince(started))) s; volumes: \((try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? [])")
+        if !shown { capture(app, named: "210-3x-no-note-evidence") }
+        XCTAssertTrue(shown, "No missing-folder note after the drive was ejected")
         waitUntil(timeout: 10) { notes.count >= 2 }
         XCTAssertEqual(notes.count, 2, "Expected a note for each of the two folders")
         let labels = notes.allElementsBoundByIndex.map { describe($0) }
@@ -238,7 +242,9 @@ final class MomentsMacChecklistUITests: XCTestCase {
         print("CHECKLIST 212-1 version text: \(text)")
         XCTAssertTrue(text.hasPrefix("Version "), "Unexpected version text: \(text)")
         captureWindow(containing: "settings.about-version", in: app, named: "212-1a-settings-about-evidence")
-        element(in: app, identifier: "settings.about-show-library").click()
+        let show = element(in: app, identifier: "settings.about-show-library")
+        bringIntoView(show, in: app)
+        show.click()
         let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
         XCTAssertTrue(finder.wait(for: .runningForeground, timeout: timeout), "Finder did not come forward")
         let selected = finder.descendants(matching: .any)
@@ -269,7 +275,9 @@ final class MomentsMacChecklistUITests: XCTestCase {
         XCTAssertTrue(element(in: app, identifier: "save.problem").waitForExistence(timeout: timeout), "The injected failed save showed nothing")
 
         _ = openAbout(in: app)
-        element(in: app, identifier: "settings.about-export-diagnostics").click()
+        let export = element(in: app, identifier: "settings.about-export-diagnostics")
+        bringIntoView(export, in: app)
+        export.click()
         let panel = app.sheets.firstMatch.exists ? app.sheets.firstMatch : app.dialogs.firstMatch
         XCTAssertTrue(app.dialogs.firstMatch.waitForExistence(timeout: timeout) || app.sheets.firstMatch.exists, "No save panel")
         _ = panel
@@ -340,9 +348,12 @@ final class MomentsMacChecklistUITests: XCTestCase {
         memory.click()
         memory.typeText("A synthetic memory written in the Library")
         memory.typeKey(.return, modifierFlags: [])
-        Thread.sleep(forTimeInterval: 2.5)
-        app.typeKey(.escape, modifierFlags: [])
-        Thread.sleep(forTimeInterval: 2)
+        Thread.sleep(forTimeInterval: 4)
+        guard photos.firstMatch.waitForExistence(timeout: 10) else {
+            capture(app, named: "215-3b-after-writing-evidence")
+            XCTFail("After writing, the Library shows no photos")
+            return
+        }
         let after = frames()
         capture(app, named: "215-3b-after-writing-evidence")
         let moved = before.filter { id, frame in after[id].map { abs($0.minY - frame.minY) > 1 || abs($0.minX - frame.minX) > 1 } ?? true }
@@ -430,7 +441,13 @@ final class MomentsMacChecklistUITests: XCTestCase {
         let app = launchUserStore(extra: [])
         let start = photoCount(in: app)
         let row = element(in: app, identifier: "photosImport.relinked")
-        XCTAssertTrue(row.waitForExistence(timeout: 90), "No found-again row")
+        let found = row.waitForExistence(timeout: 90)
+        if !found {
+            capture(app, named: "209-4x-no-found-again-row-evidence")
+            let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "photosImport.")).allElementsBoundByIndex
+            print("CHECKLIST 209-4 rows instead: \(rows.map { self.describe($0) })")
+        }
+        XCTAssertTrue(found, "No found-again row")
         print("CHECKLIST 209-4 row: \(describe(row))")
         capture(app, named: "209-4a-found-again-evidence")
         app.typeKey("p", modifierFlags: [.command, .shift])
@@ -676,6 +693,18 @@ final class MomentsMacChecklistUITests: XCTestCase {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "sleep \(delay); /usr/sbin/screencapture -x '\(out.path)'"]
         do { try process.run() } catch { print("CHECKLIST screencapture could not start: \(error)") }
+    }
+
+    /// Settings is taller than the runner's screen: scroll until the button
+    /// can be clicked.
+    private func bringIntoView(_ element: XCUIElement, in app: XCUIApplication) {
+        XCTAssertTrue(element.waitForExistence(timeout: timeout))
+        let scroll = app.windows.containing(.any, identifier: "settings.page").firstMatch.scrollViews.firstMatch
+        for delta in [-400.0, -400, -400, -400, 400, 400, 400, 400, 400, 400] where !element.isHittable {
+            if scroll.exists { scroll.scroll(byDeltaX: 0, deltaY: delta) } else { element.scroll(byDeltaX: 0, deltaY: delta) }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        print("CHECKLIST \(element.identifier) hittable: \(element.isHittable) at \(element.frame)")
     }
 
     private func attachRecording(named name: String) {

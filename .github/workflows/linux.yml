@@ -48,14 +48,17 @@ jobs:
       - name: Install Python
         id: python
         run: |
+          # apt installs the local files in dependency order (dpkg -i alone
+          # does not honour python3-minimal's pre-dependency).
           debs=/var/cache/moments-apt
-          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] && dpkg -i "$debs"/*.deb >/dev/null; then
+          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] \
+            && apt-get install -y -qq --no-install-recommends --no-download "$debs"/*.deb >/dev/null; then
             echo "installed python3 from the cache"
           else
             rm -rf "$debs" && mkdir -p "$debs"
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends --download-only -o Dir::Cache::Archives="$debs" python3 >/dev/null
-            dpkg -i "$debs"/*.deb >/dev/null
+            apt-get install -y -qq --no-install-recommends --no-download "$debs"/*.deb >/dev/null
             echo "save=true" >> "$GITHUB_OUTPUT"
           fi
           python3 --version

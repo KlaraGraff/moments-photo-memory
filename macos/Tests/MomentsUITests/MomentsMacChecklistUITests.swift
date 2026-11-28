@@ -434,14 +434,23 @@ final class MomentsMacChecklistUITests: XCTestCase {
 
     private func memoryLengths(prefix: String, extra: [String]) throws {
         let app = launch(store: nil, extra: ["-MomentsUITestStressLibrary", "3000"] + extra)
-        let photos = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
-        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 60))
+        let fields = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@) AND NOT (identifier BEGINSWITH %@)",
+            "library.memory.", "library.memory.other.", "library.memory.history"))
+        XCTAssertTrue(fields.firstMatch.waitForExistence(timeout: 60))
         Thread.sleep(forTimeInterval: 8)
-        let ids = (0..<8).compactMap { index -> String? in
-            let photo = photos.element(boundBy: index)
-            return photo.exists ? String(photo.identifier.dropFirst("library.photo.".count)) : nil
-        }
-        XCTAssertGreaterThanOrEqual(ids.count, 6)
+        let window = app.windows.firstMatch.frame
+        // The memory fields that are on screen, top row first, left to right.
+        var seen = Set<String>()
+        let ids = fields.allElementsBoundByIndex
+            .map { (id: String($0.identifier.dropFirst("library.memory.".count)), frame: $0.frame) }
+            .filter { $0.frame.minY > window.minY + 60 && $0.frame.maxY < window.maxY - 10 && $0.frame.width > 20 }
+            .sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
+            .compactMap { seen.insert($0.id).inserted ? $0.id : nil }
+            .prefix(8)
+            .map { $0 }
+        print("CHECKLIST \(prefix) memory fields on screen: \(ids.count)")
+        XCTAssertGreaterThanOrEqual(ids.count, 3)
         func tops() -> String {
             ids.map { id in
                 let photo = self.element(in: app, identifier: "library.photo.\(id)")

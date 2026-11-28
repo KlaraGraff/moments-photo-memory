@@ -76,7 +76,7 @@ Every check runs in the cheapest, fastest place that can prove it, and moves to 
 2. **GitHub hosted Mac (on demand):** whatever needs AppKit, SwiftUI, SwiftData, Vision, MapKit or PhotoKit: the app build, `MomentsTests`, the UI suite on synthetic data, the Release build and its architecture check, translations. The app ships for macOS on Apple silicon only, so `macos-latest` covers every shipped platform.
 3. **The owner's handover list (only what no runner can do):** the real Photos library and real user data, signing and notarization with `scripts/release_mac.sh`, real CloudKit sharing between two Apple IDs, upgrading a copy of the real store before a release, and problems seen only on the owner's newer macOS. Before an item goes on the list, try a substitute (synthetic data, a runner, a simulated service); it goes on the list only when none can prove it.
 
-- The handover list goes to the owner through the coordinator in batches: once five items are waiting, not one at a time. When the owner asks for a new release, send the whole pending list before the release, however short it is. Each entry says what tiers 1 and 2 already verified, with a link to the run or PR as evidence; the check itself, written so the owner can mark it pass or fail; and where any file it needs is.
+- The handover list goes to the owner through the coordinator in batches: once five items are waiting, not one at a time. **A release build never starts while any handover item is pending:** when the owner asks for a new release, send the whole pending list first, however short, and build only after every item has passed. Each entry says what tiers 1 and 2 already verified, with a link to the run or PR as evidence; the check itself, written so the owner can mark it pass or fail; and where any file it needs is.
 - A build or static check alone is not verification. Run at least one test that exercises the change (`swift test`, XCTest, or a UI test on the runner) and name it in the PR. Docs-only changes are exempt; run the privacy check instead.
 - State plainly what you did not run, why, and what could break. "Should be fine" is not verified. Never say something got faster without a before/after measurement.
 - Test data is public or synthetic. The owner's photos, EXIF, places and memories never go to the runners or any other outside service (see Privacy).
@@ -142,6 +142,7 @@ On a Mac, also `python3 tests/check-apple-host.py` and `python3 tests/check-appl
 ## Releases
 
 - Tagging and publishing need the repository owner's explicit go-ahead for each step.
+- No release build while any item on the owner's handover list is pending (see Verification).
 - Version: bug-fix releases bump the third number, features the second, a change in what the app fundamentally is the first.
 - Release notes are written for the app's two users in plain language, Chinese first, each item one or two sentences saying what it was like before and what it is like now. No implementation details; leave out problems introduced and fixed within the same cycle; merge pure UI polish into one line. State signing and notarization from the actual build, never copied from the previous release.
 

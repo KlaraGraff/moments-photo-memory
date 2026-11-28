@@ -22,13 +22,54 @@ jobs:
     container: swift:6.1-noble
     steps:
       - uses: actions/checkout@v4
+      # Build products of the last run, so unchanged files are not compiled
+      # again. Keyed on the package manifest and sources, with the manifest
+      # alone as the fallback.
+      - name: Restore the MomentsCore build
+        uses: actions/cache@v4
+        with:
+          path: macos/MomentsCore/.build
+          key: swiftpm-${{ runner.os }}-swift6.1-noble-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-${{ hashFiles('macos/MomentsCore/Sources/**', 'macos/MomentsCore/Tests/**') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-swift6.1-noble-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-
+            swiftpm-${{ runner.os }}-swift6.1-noble-
       - name: Test MomentsCore package
         run: swift test --package-path macos/MomentsCore
-      - name: Check MomentsCore does not compare Dates with >= or <=
+      # The Swift image has no Python; the check's parser needs it. The
+      # packages are downloaded once per image and kept in the Actions cache.
+      - name: Restore the Python packages
+        id: apt
+        uses: actions/cache/restore@v4
+        with:
+          path: /var/cache/moments-apt
+          key: apt-python3-${{ runner.os }}-swift6.1-noble-v1
+          restore-keys: |
+            apt-python3-${{ runner.os }}-swift6.1-noble-
+      - name: Install Python
+        id: python
         run: |
-          # The Swift image has no Python; the check's parser needs it.
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 >/dev/null
-          bash scripts/check_date_operators.sh MomentsCore macos/MomentsCore/Sources/MomentsCore
+          # apt installs the local files in dependency order (dpkg -i alone
+          # does not honour python3-minimal's pre-dependency).
+          debs=/var/cache/moments-apt
+          if [ "${{ steps.apt.outputs.cache-hit }}" = true ] \
+            && apt-get install -y -qq --no-install-recommends --no-download -o Dir::Cache::Archives="$debs" "$debs"/*.deb >/dev/null; then
+            echo "installed python3 from the cache"
+          else
+            rm -rf "$debs" && mkdir -p "$debs"
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends --download-only -o Dir::Cache::Archives="$debs" python3 >/dev/null
+            apt-get install -y -qq --no-install-recommends --no-download -o Dir::Cache::Archives="$debs" "$debs"/*.deb >/dev/null
+            echo "save=true" >> "$GITHUB_OUTPUT"
+          fi
+          python3 --version
+      - name: Save the Python packages
+        if: steps.python.outputs.save == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /var/cache/moments-apt
+          key: apt-python3-${{ runner.os }}-swift6.1-noble-v1
+      - name: Check MomentsCore does not compare Dates with >= or <=
+        run: bash scripts/check_date_operators.sh MomentsCore macos/MomentsCore/Sources/MomentsCore
 
   repo:
     name: Repository checks

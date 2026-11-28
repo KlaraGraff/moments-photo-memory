@@ -32,8 +32,9 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Set up XcodeGen
+        id: xcodegen
+        uses: ./.github/actions/setup-xcodegen
       - name: Generate Xcode project
         id: project
         run: xcodegen generate --spec macos/project.yml
@@ -84,3 +85,11 @@ jobs:
       - name: Check translations
         if: ${{ !cancelled() && steps.export.outcome == 'success' }}
         run: python3 scripts/check_localization.py "$RUNNER_TEMP/loc"
+      # Last, so the end of the log (the part reviewers can fetch) says
+      # whether the cache was used.
+      - name: Cache report
+        if: always()
+        env:
+          XCODEGEN_HIT: ${{ steps.xcodegen.outputs.cache-hit }}
+        run: |
+          echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"

@@ -33,14 +33,11 @@ jobs:
     if: needs.plan.outputs.checklist == 'true'
     runs-on: macos-latest
     timeout-minutes: 120
-    env:
-      FIX: ${{ runner.temp }}/fixtures
-      WORK: ${{ runner.temp }}/work
-      RESULTS: ${{ runner.temp }}/results
     steps:
       - uses: actions/checkout@v4
       - name: Tools
         run: |
+          { echo "FIX=$RUNNER_TEMP/fixtures"; echo "WORK=$RUNNER_TEMP/work"; echo "RESULTS=$RUNNER_TEMP/results"; } >> "$GITHUB_ENV"
           sw_vers; system_profiler SPDisplaysDataType | grep -i resolution || true
           brew install xcodegen webp
           python3 -m venv "$RUNNER_TEMP/venv"

@@ -160,7 +160,8 @@ struct ContentView: View {
             .toolbarBackground(MomentsPalette.content, for: .windowToolbar)
             .toolbarBackground(.visible, for: .windowToolbar)
         }
-        .frame(minWidth: 900, minHeight: 600)
+        // Folders and photos dragged in from Finder are imported.
+        .modifier(ImportDropTarget())
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             if libraryState.windowWidth != width { libraryState.windowWidth = width }
         }
@@ -179,12 +180,23 @@ struct ContentView: View {
             DeletionUndoBar()
         }
         .animation(reduceMotion ? nil : Motion.snap, value: shared.lastDeletion == nil)
+        // "Couldn't save your latest changes", under everything, the viewer
+        // included: below the pages, not over them, so it always takes clicks.
+        .safeAreaInset(edge: .bottom, spacing: 0) { SaveProblemStrip() }
+        // The strip shares the window's minimum size rather than adding to it.
+        .frame(minWidth: 900, minHeight: 600)
         .modifier(PhotoDeletionConfirmation())
         .sheet(isPresented: Binding(
             get: { shared.dateAdjustmentItemIDs != nil },
             set: { if !$0 { shared.dateAdjustmentItemIDs = nil } }
         )) {
             DateAdjustmentSheet(itemIDs: shared.dateAdjustmentItemIDs ?? [])
+        }
+        .sheet(isPresented: Binding(
+            get: { shared.locationItemIDs != nil },
+            set: { if !$0 { shared.locationItemIDs = nil } }
+        )) {
+            ManualLocationSheet(itemIDs: shared.locationItemIDs ?? [])
         }
         // One accent everywhere, sheets included: no system blue controls.
         .tint(MomentsPalette.accent)

@@ -1,0 +1,50 @@
+name: Set up XcodeGen
+description: >-
+  Puts a pinned XcodeGen on PATH. The release zip is downloaded once per
+  version and kept in the Actions cache, so later runs skip Homebrew and the
+  download. To move to a newer XcodeGen, change the version below.
+inputs:
+  version:
+    description: XcodeGen release to use
+    default: '2.49.0'
+runs:
+  using: composite
+  steps:
+    - name: Restore XcodeGen from the cache
+      id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.xcodegen-${{ inputs.version }}
+        key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
+        restore-keys: |
+          xcodegen-${{ runner.os }}-${{ runner.arch }}-
+    - name: Download XcodeGen
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        dest="$HOME/.xcodegen-$VERSION"
+        rm -rf "$dest" && mkdir -p "$dest"
+        zip="$RUNNER_TEMP/xcodegen.zip"
+        curl -fsSL --retry 3 -o "$zip" \
+          "https://github.com/yonaskolb/XcodeGen/releases/download/$VERSION/xcodegen.zip"
+        unzip -q "$zip" -d "$dest"
+    # Saved straight away, so a run that fails later still fills the cache.
+    - name: Save XcodeGen to the cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.xcodegen-${{ inputs.version }}
+        key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
+    - name: Put XcodeGen on PATH
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        bin="$HOME/.xcodegen-$VERSION/xcodegen/bin"
+        [ -x "$bin/xcodegen" ] || { echo "no xcodegen in $bin" >&2; exit 1; }
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/xcodegen" --version

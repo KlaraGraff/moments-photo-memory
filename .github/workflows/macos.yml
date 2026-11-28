@@ -32,8 +32,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Set up XcodeGen
+        uses: ./.github/actions/setup-xcodegen
       - name: Generate Xcode project
         id: project
         run: xcodegen generate --spec macos/project.yml

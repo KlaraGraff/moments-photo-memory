@@ -140,14 +140,16 @@ final class MomentsUITests: XCTestCase {
         // cover a few of them, the photo (if it were on top) all of them.
         if covered.height > 24, covered.width > 24 {
             let inner = covered.insetBy(dx: 10, dy: 10)
-            let points = (0..<4).flatMap { row in
-                (0..<4).map { column in
-                    CGPoint(x: inner.minX + inner.width * Double(column) / 3,
-                            y: inner.minY + inner.height * Double(row) / 3)
+            var points: [CGPoint] = []
+            for row in 0..<4 {
+                for column in 0..<4 {
+                    let x: CGFloat = inner.minX + inner.width * CGFloat(column) / 3
+                    let y: CGFloat = inner.minY + inner.height * CGFloat(row) / 3
+                    points.append(CGPoint(x: x, y: y))
                 }
             }
             let colors = try windowColors(of: app, at: points)
-            let paper = colors.filter { $0.allSatisfy { $0 > 0.9 } }.count
+            let paper = colors.filter { color in color.allSatisfy { $0 > 0.9 } }.count
             print("MEMORY-ROWS card over the photo below: \(paper) of \(colors.count) points show paper \(colors)")
             XCTAssertGreaterThanOrEqual(paper, colors.count * 2 / 3, "The photo below is drawn over the card")
         }

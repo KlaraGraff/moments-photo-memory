@@ -63,6 +63,33 @@ final class FolderImportFilesTests: XCTestCase {
         XCTAssertEqual(FolderLocationCheck.classify(resolved: false, isStale: false, existsAsFolder: false), .missing)
     }
 
+    func testAFolderOnADiskThatIsNotMountedIsOnADiskThatIsNotConnected() {
+        let mounted: Set<String> = ["/", "/Volumes/Backup Drive/"]
+        // An ejected disk image or an unplugged drive: plug it in, not find it.
+        XCTAssertEqual(FolderLocationCheck.classify(resolved: false, isStale: false, existsAsFolder: false,
+                                                    importedPath: "/Volumes/Trip Photos/Synthetic Trip A", mountedVolumes: mounted), .diskNotConnected)
+        // Deleted from a disk that is connected, or from the startup disk.
+        XCTAssertEqual(FolderLocationCheck.classify(resolved: false, isStale: false, existsAsFolder: false,
+                                                    importedPath: "/Volumes/Backup Drive/Synthetic Trip B", mountedVolumes: mounted), .missing)
+        XCTAssertEqual(FolderLocationCheck.classify(resolved: false, isStale: false, existsAsFolder: false,
+                                                    importedPath: "/private/tmp/Synthetic Trip C", mountedVolumes: mounted), .missing)
+        XCTAssertEqual(FolderLocationCheck.classify(resolved: false, isStale: false, existsAsFolder: false,
+                                                    importedPath: nil, mountedVolumes: mounted), .missing)
+        // Found is found, whatever disk it is on.
+        XCTAssertEqual(FolderLocationCheck.classify(resolved: true, isStale: false, existsAsFolder: true,
+                                                    importedPath: "/Volumes/Trip Photos/Synthetic Trip A", mountedVolumes: mounted), .found)
+    }
+
+    func testTheDiskOfAPathIsItsVolumeUnderVolumes() {
+        XCTAssertEqual(DiskVolumes.root(ofPath: "/Volumes/Trip Photos/Day 1/a.jpg"), "/Volumes/Trip Photos")
+        XCTAssertEqual(DiskVolumes.root(ofPath: "/Volumes/Trip Photos"), "/Volumes/Trip Photos")
+        XCTAssertNil(DiskVolumes.root(ofPath: "/Volumes"))
+        XCTAssertNil(DiskVolumes.root(ofPath: "/private/tmp/Volumes/x"))
+        XCTAssertTrue(DiskVolumes.isDisconnected(path: "/Volumes/Trip Photos/a.jpg", mountedVolumes: ["/"]))
+        XCTAssertFalse(DiskVolumes.isDisconnected(path: "/Volumes/Trip Photos/a.jpg", mountedVolumes: ["/", "/Volumes/Trip Photos"]))
+        XCTAssertFalse(DiskVolumes.isDisconnected(path: "/private/tmp/a.jpg", mountedVolumes: []))
+    }
+
     func testClosedMissingFoldersStayHiddenAndTheRestAreSortedByName() {
         let shown = FolderLocationCheck.toShow(
             missing: [(id: "s3", name: "Trip 10"), (id: "s1", name: "trip 2"), (id: "s2", name: "Archive")],

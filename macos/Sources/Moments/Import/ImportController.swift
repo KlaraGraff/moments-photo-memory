@@ -33,6 +33,8 @@ final class ImportController {
     /// Imported folders Moments can't find any more, without those whose
     /// note was closed.
     private(set) var missingFolders: [FolderLocations.Missing] = []
+    @ObservationIgnored private var diskObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var diskCheck: Task<Void, Never>?
     private var lastJobs: [Job] = []
     private var task: Task<Void, Never>?
     private var modelContainer: ModelContainer?
@@ -56,6 +58,7 @@ final class ImportController {
         PlaceNameBackfillScheduler.shared.start(container: container)
         if Self.checksFolderLocationsAtLaunch {
             Task { await checkFolderLocations() }
+            watchDisks()
         }
     }
 
@@ -194,8 +197,31 @@ final class ImportController {
         let stillMissing = Set(missing.map(\.id))
         let keptDismissed = dismissed.intersection(stillMissing)
         if keptDismissed != dismissed { userDefaults.set(keptDismissed.sorted(), forKey: Self.dismissedMissingFoldersKey) }
+        let byID = Dictionary(missing.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         missingFolders = FolderLocationCheck.toShow(missing: missing.map { (id: $0.id, name: $0.name) }, dismissed: keptDismissed)
-            .map { FolderLocations.Missing(id: $0.id, name: $0.name) }
+            .compactMap { byID[$0.id] }
+    }
+
+    /// Checks the folders again whenever a disk is mounted or unmounted, so
+    /// a disk someone ejects shows as not connected at once, and one plugged
+    /// back in stops showing. Several changes close together check once.
+    private func watchDisks() {
+        guard diskObservers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            diskObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.disksChanged() }
+            })
+        }
+    }
+
+    private func disksChanged() {
+        diskCheck?.cancel()
+        diskCheck = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.checkFolderLocations()
+        }
     }
 
     /// Asks where a missing folder is now and imports it from there: its

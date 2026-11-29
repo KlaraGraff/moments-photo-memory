@@ -432,6 +432,17 @@ final class MomentsMacChecklistUITests: XCTestCase {
         try memoryLengths(prefix: "215-5", extra: ["-MomentsMockTwoLineMemories"])
     }
 
+    /// Mock-up: a row is only as tall as its longest memory, at most two
+    /// lines with "…", and the field floats over the photos while typing.
+    func test215f_MemoryLengthsRowUpToTwoMockup() throws {
+        try memoryLengths(prefix: "215-6", extra: ["-MomentsMemoryMock", "rowUpToTwo"])
+    }
+
+    /// Mock-up: one line with "…" under every photo, the field floats while typing.
+    func test215g_MemoryLengthsOneLineMockup() throws {
+        try memoryLengths(prefix: "215-7", extra: ["-MomentsMemoryMock", "oneLine"])
+    }
+
     private func memoryLengths(prefix: String, extra: [String]) throws {
         let app = launch(store: nil, extra: ["-MomentsUITestStressLibrary", "3000"] + extra)
         let fields = app.descendants(matching: .any).matching(NSPredicate(
@@ -493,6 +504,11 @@ final class MomentsMacChecklistUITests: XCTestCase {
             XCTAssertTrue(field.waitForExistence(timeout: timeout))
             field.click()
             field.typeText(text)
+            if index == 2 {
+                Thread.sleep(forTimeInterval: 1.5)
+                print("CHECKLIST \(prefix) while typing \(name): photo tops \(tops())")
+                capture(app, named: "\(prefix)d0-typing-the-long-one-evidence")
+            }
             field.typeKey(.return, modifierFlags: [])
             Thread.sleep(forTimeInterval: 3)
             print("CHECKLIST \(prefix) after \(name): photo tops \(tops()); field height \(Int(field.frame.height))")
@@ -508,6 +524,39 @@ final class MomentsMacChecklistUITests: XCTestCase {
     }
 
     // MARK: For maple: Photos on a disk image that was ejected
+
+    /// The image is mounted and Moments is open; the workflow ejects it the
+    /// way Finder does while the test watches, then a photo is opened.
+    func test210g3_EjectWhileMomentsIsOpen() throws {
+        func volumes() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? []).filter { $0.hasPrefix("Trip Photos") } }
+        let started = Date()
+        let app = launch(store: try keptStore("image"), extra: [])
+        XCTAssertGreaterThanOrEqual(photoCount(in: app), 3)
+        Thread.sleep(forTimeInterval: 3)
+        print("CHECKLIST 217 open: volumes \(volumes())")
+        captureScreen(named: "217-1-open-with-the-disk-evidence")
+        var gone: TimeInterval?
+        while gone == nil, Date().timeIntervalSince(started) < 150 {
+            if volumes().isEmpty { gone = Date().timeIntervalSince(started) }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        print("CHECKLIST 217 ejected after \(gone.map { String(format: "%.1f s", $0) } ?? "never")")
+        Thread.sleep(forTimeInterval: 4)
+        print("CHECKLIST 217 4 s after eject: volumes \(volumes())")
+        captureScreen(named: "217-2-just-after-eject-evidence")
+        openFirstPhotoZoomed(in: app, named: "217-3-viewer-after-eject-evidence")
+        var back: TimeInterval?
+        let opened = Date()
+        while Date().timeIntervalSince(opened) < 15 {
+            if back == nil, !volumes().isEmpty { back = Date().timeIntervalSince(opened) }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        print("CHECKLIST 217 after opening a photo: volumes \(volumes()); back \(back.map { String(format: "%.1f s after opening it", $0) } ?? "no")")
+        app.typeKey(.escape, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 1)
+        captureScreen(named: "217-4-after-opening-a-photo-evidence")
+        app.terminate()
+    }
 
     /// Imports a folder from a disk image (the workflow attaches it).
     func test210g1_ImportFromADiskImage() throws {

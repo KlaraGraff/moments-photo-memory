@@ -1368,6 +1368,8 @@ private struct LibrarySectionView: View {
         LazyVGrid(columns: gridColumns, alignment: .leading, spacing: size.rowSpacing) {
             ForEach(items, id: \.id) { item in
                 LibraryPhotoCell(item: item, state: state, placeNotes: placeNotes, isCompact: size.isCompact, stackCount: stackCounts[item.id] ?? 1, probeToken: pageProbePhaseToken)
+                    // Mock-up only: the floating field draws over the row below.
+                    .zIndex(MemoryEditor.floatingLines != nil && state.focusedMemoryItemID == item.id ? 1 : 0)
             }
         }
         .padding(.bottom, LibrarySectionView.sectionSpacing)
@@ -1676,6 +1678,21 @@ struct PhotoMemories: View {
     }
 }
 
+/// teammate/mac-checklist only: the floating mock-up draws its own rule.
+private struct MockableMemoryChrome: ViewModifier {
+    let floats: Bool
+    let chrome: MemoryFieldChrome
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if floats {
+            content.padding(.vertical, 4)
+        } else {
+            content.modifier(chrome)
+        }
+    }
+}
+
 /// The one field under a photo: this person's own memory, written and
 /// changed in place like a caption in Photos. It saves while typing, and
 /// again on Return or when the field is left; emptying it removes the
@@ -1723,16 +1740,68 @@ struct MemoryEditor: View {
         )
     }
 
-    /// teammate/mac-checklist only: a mock-up for a screenshot, never merged.
+    /// teammate/mac-checklist only: mock-ups for screenshots, never merged.
     private static let twoLineMockup = ProcessInfo.processInfo.arguments.contains("-MomentsMockTwoLineMemories")
+    /// `-MomentsMemoryMock rowUpToTwo` or `oneLine`: the memory shows at most
+    /// that many lines under the photo, and while typing the field floats over
+    /// the photos below instead of pushing them.
+    static let floatingLines: Int? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-MomentsMemoryMock"), index + 1 < arguments.count else { return nil }
+        switch arguments[index + 1] {
+        case "rowUpToTwo": return 2
+        case "oneLine": return 1
+        default: return nil
+        }
+    }()
     private var mockCollapsed: Bool { Self.twoLineMockup && !isFocused && !isLarge }
+    private var floats: Bool { Self.floatingLines != nil && !isLarge }
+    /// The words the row is sized by: frozen while typing, so the row only
+    /// changes once typing ends.
+    @State private var layoutText: String?
 
+    @ViewBuilder
     var body: some View {
+        if floats, let lines = Self.floatingLines {
+            let draft = state.draft(for: item)
+            let shown = isFocused ? (layoutText ?? draft) : draft
+            Text(shown.isEmpty ? "Add a memory…" : shown)
+                .font(.system(.body, design: .serif))
+                .foregroundStyle(LibraryPalette.ink)
+                .lineLimit(lines)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(isFocused || draft.isEmpty ? 0 : 1)
+                .padding(.vertical, 4)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(LibraryPalette.rule).frame(height: 1).opacity(isFocused ? 0 : 1)
+                }
+                .overlay(alignment: .topLeading) {
+                    field
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, isFocused ? 8 : 0)
+                        .padding(.vertical, isFocused ? 4 : 0)
+                        .background {
+                            if isFocused {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.white)
+                                    .shadow(color: Paper.shadow.opacity(0.18), radius: 8, y: 3)
+                            }
+                        }
+                        .padding(.horizontal, isFocused ? -8 : 0)
+                        .padding(.vertical, isFocused ? -4 : 0)
+                }
+        } else {
+            field
+        }
+    }
+
+    private var field: some View {
         TextField("", text: textBinding, prompt: Text(String(localized: "Add a memory…")), axis: .vertical)
             .textFieldStyle(.plain)
             .font(.system(.body, design: .serif))
-            .foregroundStyle(mockCollapsed && !state.draft(for: item).isEmpty ? Color.clear : LibraryPalette.ink)
-            .lineLimit(isLarge ? 4...20 : (mockCollapsed ? 2...2 : 1...8))
+            .foregroundStyle((mockCollapsed || (floats && !isFocused)) && !state.draft(for: item).isEmpty ? Color.clear : LibraryPalette.ink)
+            .lineLimit(isLarge ? 4...20 : (mockCollapsed ? 2...2 : (floats && !isFocused ? 1...1 : 1...8)))
             .overlay(alignment: .topLeading) {
                 // Mock-up only: two lines and "…", the field keeps its two-line height.
                 if mockCollapsed && !state.draft(for: item).isEmpty {
@@ -1746,7 +1815,7 @@ struct MemoryEditor: View {
                 }
             }
             .focused($isFocused)
-            .modifier(MemoryFieldChrome(isLarge: isLarge, isFocused: isFocused, reduceMotion: reduceMotion))
+            .modifier(MockableMemoryChrome(floats: floats, chrome: MemoryFieldChrome(isLarge: isLarge, isFocused: isFocused, reduceMotion: reduceMotion)))
             // Return ends typing and Option-Return inserts a line break (the
             // vertical field's own behavior), so Return that confirms an input
             // method's candidate never ends half-typed words.
@@ -1769,6 +1838,7 @@ struct MemoryEditor: View {
                 if state.focusedMemoryItemID == item.id { isFocused = true }
             }
             .onChange(of: isFocused) { _, focused in
+                layoutText = focused ? state.draft(for: item) : nil
                 if focused {
                     state.focusedMemoryItemID = item.id
                     textAtFocus = state.draft(for: item)

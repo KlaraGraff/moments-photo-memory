@@ -17,6 +17,7 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/design
        'vendor/leaflet/manifest.json','docs/sharing-design.md',
        'macos/Config/Signing.xcconfig','macos/Config/Local.xcconfig.example',
        'macos/Config/Moments.entitlements','macos/Config/Moments-Info.plist',
+       'macos/Config/CloudKitSchema.ckdb',
        'macos/Sources/Moments/Assets.xcassets/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/AccentColor.colorset/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/AppIcon.appiconset/Contents.json'}

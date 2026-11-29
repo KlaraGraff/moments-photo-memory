@@ -133,6 +133,15 @@ final class MomentsUITests: XCTestCase {
         XCTAssertEqual(below.frame.minY, belowTop, accuracy: 0.5, "The photo below moved while typing")
         XCTAssertGreaterThan(memory.frame.height, lineHeight * 2.5, "The card did not grow with the words")
         XCTAssertTrue(memory.frame.intersects(below.frame), "The card does not float over the photo below")
+        // Drawn on top of it: where the card covers the photo below, the
+        // window shows the card's paper, not the photo.
+        let covered = memory.frame.intersection(below.frame)
+        if covered.height > 12 {
+            let point = CGPoint(x: covered.midX, y: covered.minY + min(covered.height - 4, 20))
+            let color = try windowColor(of: app, at: point)
+            print("MEMORY-ROWS card over the photo below at \(point): \(color)")
+            XCTAssertTrue(color.allSatisfy { $0 > 0.9 }, "The photo below is drawn over the card: \(color)")
+        }
         XCTAssertTrue(window.contains(memory.frame), "The card spills outside the window")
 
         memory.typeKey(.return, modifierFlags: [])
@@ -202,6 +211,22 @@ final class MomentsUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         XCTAssertLessThan(memory.frame.height, target.frame.height * 2.6, "After Escape the memory still takes more than two lines")
         XCTAssertTrue((memory.value as? String ?? "").contains("A long synthetic memory"), "Escape lost the words")
+    }
+
+    /// The window's color (red, green, blue from 0 to 1) at a point in
+    /// screen coordinates, read from a screenshot of the window.
+    private func windowColor(of app: XCUIApplication, at point: CGPoint) throws -> [Double] {
+        let window = app.windows.firstMatch
+        let frame = window.frame
+        let image = try XCTUnwrap(window.screenshot().image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let scale = Double(image.width) / frame.width
+        let x = Int((point.x - frame.minX) * scale)
+        let y = Int((point.y - frame.minY) * scale)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
+        return pixel.prefix(3).map { Double($0) / 255 }
     }
 
     /// Photo id to the frames of its photo and of your memory field, from one

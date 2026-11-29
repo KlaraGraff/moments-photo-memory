@@ -1,7 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Folders that were imported and can't be found any more, one line each
+/// Folders that were imported and can't be found any more, or are on a disk
+/// that isn't connected, one line each
 /// in the Library's import status bar, with a way to show Moments where the
 /// folder is now. At most three, so the bar stays small at 900×600.
 struct MissingFolderRows: View {
@@ -12,10 +13,14 @@ struct MissingFolderRows: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(controller.missingFolders.prefix(3)) { folder in
                     HStack(spacing: 10) {
-                        Image(systemName: "folder.badge.questionmark")
+                        Image(systemName: folder.diskNotConnected ? "externaldrive.badge.xmark" : "folder.badge.questionmark")
                             .foregroundStyle(Paper.muted)
                             .accessibilityHidden(true)
-                        Text(String(localized: "Can't find the folder “\(folder.name)”"))
+                        // A disk that isn't connected comes back when it is
+                        // plugged in; Find Folder… is for a copy somewhere else.
+                        Text(folder.diskNotConnected
+                             ? String(localized: "The disk with “\(folder.name)” isn't connected")
+                             : String(localized: "Can't find the folder “\(folder.name)”"))
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Button("Find Folder…") { controller.locate(folder) }

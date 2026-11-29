@@ -19,6 +19,11 @@ struct PhotoViewer: View {
     let libraryState: LibraryViewState
     @State private var item: MediaItem?
     @State private var image: NSImage?
+    /// The open photo's original is on a disk that isn't connected: the
+    /// thumbnail stays, with a note, until the disk is plugged in.
+    @State private var diskNotConnected = false
+    /// Bumped when a disk comes back, to load the original again.
+    @State private var diskReloads = 0
     @State private var player: AVPlayer?
     @State private var scopedURL: URL?
     @State private var isHovering = false
@@ -174,7 +179,7 @@ struct PhotoViewer: View {
             guard !isTyping, !isMakingPostcard, selection.pendingDeletion == nil, item?.deletedAt == nil else { return }
             deleteOpenPhoto(confirm: false)
         }
-        .task(id: request.itemID) {
+        .task(id: "\(request.itemID)#\(diskReloads)") {
             #if DEBUG
             let token = PageProbe.phaseToken
             defer {
@@ -184,6 +189,9 @@ struct PhotoViewer: View {
             #else
             await load(request.itemID, probeToken: nil)
             #endif
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            if diskNotConnected { diskReloads += 1 }
         }
         // Taken apart, a shot taken out, or Undo: the strip and the photos
         // ready to slide in follow.
@@ -609,6 +617,9 @@ struct PhotoViewer: View {
             }
             current.offset(x: pageOffset)
         }
+        .overlay(alignment: .bottom) {
+            if diskNotConnected, pageOffset == 0 { diskNote }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
     }
@@ -672,9 +683,22 @@ struct PhotoViewer: View {
                 .accessibilityLabel(title)
                 .accessibilityIdentifier("viewer.image")
                 .accessibilityValue(String(format: "%.0f%%", zoom.scale * 100))
-        } else {
+        } else if !diskNotConnected {
             ProgressView().controlSize(.small)
         }
+    }
+
+    /// Says why the photo shows only small: its disk isn't connected.
+    private var diskNote: some View {
+        Label(String(localized: "Disk not connected"), systemImage: "externaldrive.badge.xmark")
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Paper.raised, in: Capsule())
+            .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.12)))
+            .padding(.bottom, 40)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("viewer.diskNotConnected")
     }
 
     private static func fittedSize(_ size: CGSize, in bounds: CGSize) -> CGSize {
@@ -750,6 +774,7 @@ struct PhotoViewer: View {
 
     private func load(_ id: String, probeToken: UInt64?) async {
         stopVideo()
+        diskNotConnected = false
         var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         guard let found = try? modelContext.fetch(descriptor).first else {
@@ -786,6 +811,8 @@ struct PhotoViewer: View {
             // The photo on screen is the one thing downloaded from iCloud.
             if let full = await PhotoViewerImageCache.shared.load(found, allowDownload: true), !Task.isCancelled {
                 image = full
+            } else if !Task.isCancelled, found.kind != .video {
+                diskNotConnected = OriginalMediaBookmark.isOnDisconnectedDisk(found.originalBookmarkData)
             }
         }
         if !Task.isCancelled, found.kind == .video { startVideo(found) }
@@ -837,6 +864,10 @@ struct PhotoViewer: View {
            let resolved = try? OriginalMediaBookmark.resolve(bookmark) {
             if resolved.url.startAccessingSecurityScopedResource() { scopedURL = resolved.url }
             player = AVPlayer(url: resolved.url)
+            return
+        }
+        if OriginalMediaBookmark.isOnDisconnectedDisk(item.originalBookmarkData) {
+            diskNotConnected = true
             return
         }
         // Videos from the Photos library play through PhotoKit.

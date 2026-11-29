@@ -115,12 +115,31 @@ public enum FolderLocationCheck: Equatable, Sendable {
     case found
     /// Found, but the bookmark is out of date: make a new one.
     case foundWithStaleBookmark
-    /// Moved, renamed, deleted, or on a drive that isn't connected.
+    /// Moved, renamed or deleted.
     case missing
+    /// On a disk that isn't connected: an ejected disk image, a drive that
+    /// was unplugged, a network share that isn't mounted. Plugging the disk
+    /// in brings the folder back as it was.
+    case diskNotConnected
 
     public static func classify(resolved: Bool, isStale: Bool, existsAsFolder: Bool) -> FolderLocationCheck {
         guard resolved, existsAsFolder else { return .missing }
         return isStale ? .foundWithStaleBookmark : .found
+    }
+
+    /// As above; a folder that can't be found is on a disk that isn't
+    /// connected when the disk it was imported from isn't mounted now.
+    public static func classify(
+        resolved: Bool,
+        isStale: Bool,
+        existsAsFolder: Bool,
+        importedPath: String?,
+        mountedVolumes: Set<String>
+    ) -> FolderLocationCheck {
+        let check = classify(resolved: resolved, isStale: isStale, existsAsFolder: existsAsFolder)
+        guard check == .missing, let importedPath,
+              DiskVolumes.isDisconnected(path: importedPath, mountedVolumes: mountedVolumes) else { return check }
+        return .diskNotConnected
     }
 
     /// The missing folders to show: not those someone closed the note for,
@@ -135,5 +154,26 @@ public enum FolderLocationCheck: Equatable, Sendable {
                 let order = lhs.name.compare(rhs.name, options: [.caseInsensitive, .numeric])
                 return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
             }
+    }
+}
+
+/// Disks other than the startup disk: on macOS each one is mounted at
+/// /Volumes/<name>, network shares and disk images included.
+public enum DiskVolumes {
+    /// Where the disk that holds `path` is mounted, or `nil` for the startup
+    /// disk. `/Volumes/Trip Photos/Day 1/a.jpg` is on `/Volumes/Trip Photos`.
+    public static func root(ofPath path: String) -> String? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count >= 2, parts[0] == "Volumes" else { return nil }
+        return "/Volumes/" + parts[1]
+    }
+
+    /// Whether `path` was on a disk that isn't mounted now. `mountedVolumes`
+    /// are the mount points of the disks connected now; a path on the
+    /// startup disk is never on a disconnected disk.
+    public static func isDisconnected(path: String, mountedVolumes: Set<String>) -> Bool {
+        guard let root = root(ofPath: path) else { return false }
+        let mounted = Set(mountedVolumes.map { $0.hasSuffix("/") && $0.count > 1 ? String($0.dropLast()) : $0 })
+        return !mounted.contains(root)
     }
 }

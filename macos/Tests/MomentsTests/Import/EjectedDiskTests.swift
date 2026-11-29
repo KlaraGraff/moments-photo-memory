@@ -21,14 +21,58 @@ final class EjectedDiskTests: XCTestCase {
         try SyntheticMediaFixture.writeJPEG(at: photo, date: date, marker: 41)
         let bookmark = try photo.bookmarkData()
         XCTAssertNoThrow(try OriginalMediaBookmark.resolve(bookmark))
+        XCTAssertFalse(OriginalMediaBookmark.isOnDisconnectedDisk(bookmark))
 
         try disk.eject()
         XCTAssertThrowsError(try OriginalMediaBookmark.resolve(bookmark), "a photo on an ejected disk can't be read until the disk is back")
         XCTAssertFalse(disk.isAttached, "reading the photo attached the ejected disk image again")
+        XCTAssertTrue(OriginalMediaBookmark.isOnDisconnectedDisk(bookmark))
 
         try disk.attach()
         let resolved = try OriginalMediaBookmark.resolve(bookmark).url
         XCTAssertEqual(resolved.lastPathComponent, "synthetic-on-disk.jpg")
+        XCTAssertFalse(OriginalMediaBookmark.isOnDisconnectedDisk(bookmark))
+    }
+
+    func testAFolderOnAnEjectedDiskImageIsOnADiskThatIsNotConnected() async throws {
+        let disk = try SyntheticDiskImage(test: self)
+        let folder = disk.volume.appendingPathComponent("Synthetic Trip", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try SyntheticMediaFixture.writeJPEG(at: folder.appendingPathComponent("synthetic-a.jpg"), date: date, marker: 42)
+        try SyntheticMediaFixture.writeJPEG(at: folder.appendingPathComponent("synthetic-b.jpg"), date: date.addingTimeInterval(60), marker: 43)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        _ = try await makeImporter().importFolder(folder, container: container)
+        XCTAssertEqual(FolderLocations.check(in: container), [])
+
+        try disk.eject()
+        let missing = FolderLocations.check(in: container)
+        XCTAssertEqual(missing.map(\.name), ["Synthetic Trip"])
+        XCTAssertEqual(missing.map(\.diskNotConnected), [true])
+        // Thumbnails read the photos' own bookmarks: still nothing attached.
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(items.count, 2)
+        for item in items {
+            XCTAssertThrowsError(try OriginalMediaBookmark.resolve(try XCTUnwrap(item.originalBookmarkData)))
+            XCTAssertTrue(OriginalMediaBookmark.isOnDisconnectedDisk(item.originalBookmarkData))
+        }
+        XCTAssertFalse(disk.isAttached, "checking the folder or its photos attached the ejected disk image again")
+
+        try disk.attach()
+        XCTAssertEqual(FolderLocations.check(in: container), [])
+    }
+
+    func testAFolderDeletedFromAConnectedDiskIsStillMissing() async throws {
+        let disk = try SyntheticDiskImage(test: self)
+        let folder = disk.volume.appendingPathComponent("Synthetic Gone", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try SyntheticMediaFixture.writeJPEG(at: folder.appendingPathComponent("synthetic-gone.jpg"), date: date, marker: 44)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        _ = try await makeImporter().importFolder(folder, container: container)
+
+        try FileManager.default.removeItem(at: folder)
+        let missing = FolderLocations.check(in: container)
+        XCTAssertEqual(missing.map(\.name), ["Synthetic Gone"])
+        XCTAssertEqual(missing.map(\.diskNotConnected), [false])
     }
 
     private func makeImporter() -> FolderImporter {

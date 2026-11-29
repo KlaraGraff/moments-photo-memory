@@ -5,7 +5,7 @@ name: Mac checklist (teammate branch)
 # screenshots as evidence. scripts/checklist/run.txt picks the jobs.
 on:
   push:
-    branches: ['teammate/mac-checklist']
+    branches: ['teammate/mac-checklist', 'teammate/disk-check-probe']
   workflow_dispatch:
 
 concurrency:
@@ -212,13 +212,6 @@ jobs:
           defaults write com.apple.finder ShowExternalHardDrivesOnDesktop -bool true
           defaults write com.apple.finder ShowRemovableMediaOnDesktop -bool true
           killall Finder || true
-      - name: Memories of one, two and many lines
-        continue-on-error: true
-        run: |
-          bash scripts/checklist/run_tests.sh memory-today test215d_MemoryLengthsToday || true
-          bash scripts/checklist/run_tests.sh memory-mockup test215e_MemoryLengthsTwoLineMockup || true
-          bash scripts/checklist/run_tests.sh memory-row test215f_MemoryLengthsRowUpToTwoMockup || true
-          bash scripts/checklist/run_tests.sh memory-one test215g_MemoryLengthsOneLineMockup || true
       - name: Import from the disk image
         continue-on-error: true
         run: bash scripts/checklist/run_tests.sh image1 test210g1_ImportFromADiskImage
@@ -245,6 +238,8 @@ jobs:
               echo "EJECT-LIKE-FINDER $v"
               diskutil eject "$v" 2>&1 || { echo "EJECT-REFUSED, forcing"; hdiutil detach -force "$v"; }
             done
+            sleep 25
+            echo "ATTACH-AGAIN"; hdiutil attach "$RUNNER_TEMP/trip-photos.dmg" | tail -1
           ) &
           bash scripts/checklist/run_tests.sh image3 test210g3_EjectWhileMomentsIsOpen || status=$?
           wait

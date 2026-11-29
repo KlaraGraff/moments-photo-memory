@@ -526,14 +526,16 @@ final class MomentsMacChecklistUITests: XCTestCase {
     // MARK: For maple: Photos on a disk image that was ejected
 
     /// The image is mounted and Moments is open; the workflow ejects it the
-    /// way Finder does while the test watches, then a photo is opened.
+    /// way Finder does while the test watches, a photo is opened, and then
+    /// the workflow attaches the image again while the photo is open.
     func test210g3_EjectWhileMomentsIsOpen() throws {
         func volumes() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? []).filter { $0.hasPrefix("Trip Photos") } }
         let started = Date()
         let app = launch(store: try keptStore("image"), extra: [])
         XCTAssertGreaterThanOrEqual(photoCount(in: app), 3)
         Thread.sleep(forTimeInterval: 3)
-        print("CHECKLIST 217 open: volumes \(volumes())")
+        let note = element(in: app, identifier: "import.missingFolder")
+        print("CHECKLIST 217 open: volumes \(volumes()); note \(note.exists ? describe(note) : "none")")
         captureScreen(named: "217-1-open-with-the-disk-evidence")
         var gone: TimeInterval?
         while gone == nil, Date().timeIntervalSince(started) < 150 {
@@ -542,19 +544,27 @@ final class MomentsMacChecklistUITests: XCTestCase {
         }
         print("CHECKLIST 217 ejected after \(gone.map { String(format: "%.1f s", $0) } ?? "never")")
         Thread.sleep(forTimeInterval: 4)
-        print("CHECKLIST 217 4 s after eject: volumes \(volumes())")
-        captureScreen(named: "217-2-just-after-eject-evidence")
-        openFirstPhotoZoomed(in: app, named: "217-3-viewer-after-eject-evidence")
+        print("CHECKLIST 217 4 s after eject: volumes \(volumes()); note \(note.exists ? describe(note) : "none")")
+        capture(app, named: "217-2-just-after-eject-evidence")
+        let viewerNote = element(in: app, identifier: "viewer.diskNotConnected")
+        openFirstPhoto(in: app)
+        Thread.sleep(forTimeInterval: 5)
+        print("CHECKLIST 217 viewer after eject: volumes \(volumes()); viewer note \(viewerNote.exists ? describe(viewerNote) : "none")")
+        capture(app, named: "217-3-viewer-after-eject-evidence")
         var back: TimeInterval?
         let opened = Date()
-        while Date().timeIntervalSince(opened) < 15 {
-            if back == nil, !volumes().isEmpty { back = Date().timeIntervalSince(opened) }
+        while back == nil, Date().timeIntervalSince(opened) < 90 {
+            if !volumes().isEmpty { back = Date().timeIntervalSince(opened) }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        print("CHECKLIST 217 after opening a photo: volumes \(volumes()); back \(back.map { String(format: "%.1f s after opening it", $0) } ?? "no")")
+        print("CHECKLIST 217 image attached again by the workflow: \(back.map { String(format: "%.1f s after opening the photo", $0) } ?? "no")")
+        Thread.sleep(forTimeInterval: 4)
+        print("CHECKLIST 217 viewer after the disk is back: viewer note \(viewerNote.exists ? describe(viewerNote) : "none")")
+        capture(app, named: "217-4-viewer-after-the-disk-is-back-evidence")
         app.typeKey(.escape, modifierFlags: [])
-        Thread.sleep(forTimeInterval: 1)
-        captureScreen(named: "217-4-after-opening-a-photo-evidence")
+        Thread.sleep(forTimeInterval: 2)
+        print("CHECKLIST 217 library after the disk is back: note \(note.exists ? describe(note) : "none")")
+        capture(app, named: "217-5-library-after-the-disk-is-back-evidence")
         app.terminate()
     }
 
@@ -585,8 +595,15 @@ final class MomentsMacChecklistUITests: XCTestCase {
         print("CHECKLIST 216 after launch: volumes \(volumes()); image back after \(back.map { String(format: "%.1f s", $0) } ?? "never"); missing-folder note: \(note.exists ? describe(note) : "none")")
         capture(app, named: "216-2-moments-after-relaunch-evidence")
         captureScreen(named: "216-3-whole-screen-after-relaunch-evidence")
-        openFirstPhotoZoomed(in: app, named: "216-4-viewer-after-relaunch-evidence")
-        print("CHECKLIST 216 after opening a photo: volumes \(volumes())")
+        let viewerNote = element(in: app, identifier: "viewer.diskNotConnected")
+        openFirstPhoto(in: app)
+        Thread.sleep(forTimeInterval: 5)
+        print("CHECKLIST 216 after opening a photo: volumes \(volumes()); viewer note \(viewerNote.exists ? describe(viewerNote) : "none")")
+        capture(app, named: "216-4-viewer-after-relaunch-evidence")
+        app.typeKey(.escape, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertNil(back, "Moments attached the ejected disk image again")
+        XCTAssertTrue(note.exists && describe(note).contains("isn't connected"), "no disk-not-connected note")
         app.terminate()
         let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
         finder.activate()
@@ -807,6 +824,14 @@ final class MomentsMacChecklistUITests: XCTestCase {
 
     /// Opens the photo of the first grid cell and zooms it to twice its
     /// size: the stripes and fine print are sharp only from the original.
+    private func openFirstPhoto(in app: XCUIApplication) {
+        app.activate()
+        let photo = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo.")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: timeout))
+        photo.doubleClick()
+        XCTAssertTrue(element(in: app, identifier: "viewer").waitForExistence(timeout: timeout), "The viewer did not open")
+    }
+
     private func openFirstPhotoZoomed(in app: XCUIApplication, named name: String) {
         app.activate()
         let photo = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo.")).firstMatch

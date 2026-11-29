@@ -1,0 +1,81 @@
+name: Ejected disk stress (temporary)
+
+# Temporary: runs EjectedDiskTests many times on several hosted Macs, with
+# the test file from main ("before") and from this branch ("after"), to see
+# how often hdiutil fails and whether the retries hold. Removed before merge.
+on:
+  push:
+    branches: [claude/project-thread-rd8y14]
+    paths:
+      - '.github/workflows/ejected-disk-stress.yml'
+      - 'macos/Tests/MomentsTests/Import/EjectedDiskTests.swift'
+
+jobs:
+  stress:
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [before, after]
+        runner: [1, 2]
+    name: ${{ matrix.variant }} ${{ matrix.runner }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Use main's test file
+        if: matrix.variant == 'before'
+        run: git show origin/main:macos/Tests/MomentsTests/Import/EjectedDiskTests.swift > macos/Tests/MomentsTests/Import/EjectedDiskTests.swift
+      - name: Restore file times from git
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          def git(*args):
+              return subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=True).stdout
+          tracked = set(git("ls-files").splitlines())
+          seen, when = set(), None
+          for line in git("log", "--first-parent", "--diff-merges=first-parent", "--format=T%ct", "--name-only", "--no-renames", "HEAD").splitlines():
+              if line.startswith("T"):
+                  when = int(line[1:])
+              elif line in tracked and line not in seen:
+                  seen.add(line)
+                  os.utime(line, (when, when))
+          PY
+      - name: Let Xcode reuse restored build results
+        run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
+      - name: Read the Xcode version
+        id: xcode
+        run: echo "version=$(xcodebuild -version | tr -s ' \n' '-' | sed 's/-$//')" >> "$GITHUB_OUTPUT"
+      - name: Restore the build cache
+        uses: actions/cache/restore@v4.2.4
+        with:
+          path: |
+            macos/.derivedData/*
+            !macos/.derivedData/Logs
+            !macos/.derivedData/Index.noindex
+          key: deriveddata-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml') }}-${{ github.sha }}
+          restore-keys: |
+            deriveddata-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml') }}-
+            deriveddata-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+      - name: Set up XcodeGen
+        uses: ./.github/actions/setup-xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate --spec macos/project.yml
+      - name: Build for testing
+        run: xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
+      - name: Run EjectedDiskTests 30 times
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO \
+            test-without-building -only-testing:MomentsTests/EjectedDiskTests -test-iterations 30 2>&1 | tee "$RUNNER_TEMP/stress.log"
+      - name: Summary
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/stress.log"
+          echo "STRESS variant=${{ matrix.variant }} runner=${{ matrix.runner }}"
+          echo "STRESS passed: $(grep -c "' passed (" "$log" || true)"
+          echo "STRESS failed: $(grep -c "' failed (" "$log" || true)"
+          echo "STRESS hdiutil failures (each attempt):"
+          grep -E "hdiutil .*failed" "$log" | sed 's/^/STRESS   /' | sort | uniq -c | head -40 || true

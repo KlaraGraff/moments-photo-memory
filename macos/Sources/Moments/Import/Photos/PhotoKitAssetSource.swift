@@ -96,10 +96,11 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         let assets: [PHAsset]
         switch selection {
         case .all:
-            assets = Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil))
+            // A big iCloud sync can name thousands of new assets.
+            assets = Self.chunks(identifiers).flatMap { Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: $0, options: nil)) }
         case .identifiers(let selected):
             let selectedIDs = wanted.intersection(Set(selected))
-            assets = Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: Array(selectedIDs), options: nil))
+            assets = Self.chunks(Array(selectedIDs)).flatMap { Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: $0, options: nil)) }
         case .dateRange(let start, let end):
             let options = PHFetchOptions()
             options.predicate = NSPredicate(
@@ -128,7 +129,8 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         lock.lock()
         for asset in assets { assetCache[asset.localIdentifier] = asset }
         lock.unlock()
-        let found = Set(assets.map(\.localIdentifier))
+        // Screenshots are never imported (`PhotosAssetDescriptor.isSkippedOnImport`).
+        let found = Set(assets.filter { !$0.mediaSubtypes.contains(.photoScreenshot) }.map(\.localIdentifier))
         return identifiers.filter(found.contains)
     }
 

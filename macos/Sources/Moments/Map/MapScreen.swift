@@ -18,7 +18,8 @@ struct MapScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // The map's photos and places come from the shared store, which fetches
     // them once for every page.
-    private var items: [MediaItem] { store.items }
+    // Screenshots imported before they were skipped on import stay off the map.
+    private var items: [MediaItem] { store.regularItems }
     private var places: [Place] { store.places }
 
     @State private var cameraPosition = MapCameraPosition.camera(

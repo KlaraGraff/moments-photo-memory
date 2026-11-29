@@ -247,7 +247,12 @@ enum TripEdits {
             undo.correctionEntryIDs.append(id)
         }
 
-        var allItems: [MediaItem] { (try? context.fetch(FetchDescriptor<MediaItem>())) ?? [] }
+        /// Every photo an edit may count or move. Screenshots imported before
+        /// they were skipped on import are shown nowhere, so no edit touches
+        /// them or counts them.
+        var allItems: [MediaItem] {
+            (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.isScreenshot == false }))) ?? []
+        }
         var allTrips: [Trip] { (try? context.fetch(FetchDescriptor<Trip>())) ?? [] }
     }
 
@@ -383,8 +388,9 @@ enum TripEdits {
     /// Members gathered once, for a preview that follows the date pickers.
     @MainActor
     static func members(context: ModelContext, locked: Set<String> = TripAssignmentLocks.lockedIDs()) -> [Member] {
-        // Photos in Recently Deleted keep their trip but don't count in it.
-        let items = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
+        // Photos in Recently Deleted keep their trip but don't count in it;
+        // neither do old screenshots, which are shown nowhere.
+        let items = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil && $0.isScreenshot == false }))) ?? []
         let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
         return members(items, trips: trips, locked: locked)
     }
@@ -673,7 +679,7 @@ extension TripEdits {
         let rows = memberships(of: group, context: context)
         let inside = Set(rows.filter { !$0.excluded }.map(\.mediaID))
         let excluded = Set(rows.filter(\.excluded).map(\.mediaID))
-        let items = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
+        let items = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil && $0.isScreenshot == false }))) ?? []
         return items.map { item in
             Member(id: item.id, dayKey: dayKey(item), tripID: inside.contains(item.id) ? group.id : nil, isLocked: excluded.contains(item.id))
         }

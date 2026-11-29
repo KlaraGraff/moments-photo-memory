@@ -8,7 +8,8 @@ import MomentsCore
 struct ChaptersBuildInputs: Sendable {
     /// The key the result is looked up and stored under.
     let key: Int
-    /// Every photo in store order, before place hints.
+    /// Every photo the Library shows (no screenshots), in store order,
+    /// before place hints.
     let sourceItems: [TimelineItemSnapshot]
     /// The trips in store order, as plain values.
     let sourceTrips: [TimelineSourceTrip]
@@ -34,8 +35,9 @@ struct ChaptersBuildInputs: Sendable {
 struct TripsScreen: View {
     @Environment(LibraryStore.self) private var store
     // The library's photos and places come from the shared store, which
-    // fetches them once for every page.
-    private var items: [MediaItem] { store.items }
+    // fetches them once for every page. Screenshots imported before they
+    // were skipped on import stay out of every chapter.
+    private var items: [MediaItem] { store.regularItems }
     @Query private var trips: [Trip]
     @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "chapter" }) private var chapterGroups: [UserGroup]
     @Query private var groupItems: [UserGroupItem]
@@ -487,7 +489,7 @@ struct TripsScreen: View {
     ) -> ChaptersBuildInputs {
         let placeIndex = NearestPlaceIndex(places: store.places)
         let memoriesByPhotoID = Self.memoriesByPhotoID(memories)
-        let sourceItems: [TimelineItemSnapshot] = store.items.map { (item: MediaItem) -> TimelineItemSnapshot in
+        let sourceItems: [TimelineItemSnapshot] = store.regularItems.map { (item: MediaItem) -> TimelineItemSnapshot in
             TimelineItemSnapshot(item: item, placeHint: nil, memories: memoriesByPhotoID[item.persistentModelID] ?? [])
         }
         let sourceTrips: [TimelineSourceTrip] = trips.map { (trip: Trip) -> TimelineSourceTrip in
@@ -530,7 +532,7 @@ struct TripsScreen: View {
         let revisionAtStart: Int = store.photoPlaceRevision
         let placeIndex = NearestPlaceIndex(places: store.places)
         let memoriesByPhotoID = Self.memoriesByPhotoID(memories)
-        let items: [MediaItem] = store.items
+        let items: [MediaItem] = store.regularItems
         var sourceItems: [TimelineItemSnapshot] = []
         sourceItems.reserveCapacity(items.count)
         var start = 0
@@ -1102,7 +1104,7 @@ struct TripsScreen: View {
             formatter.timeStyle = .none
             parts.append(formatter.string(from: start, to: max(trip.endDate ?? start, start)))
         }
-        parts.append(String(localized: "\(trip.items.count) photos"))
+        parts.append(String(localized: "\(trip.shownItemCount) photos"))
         return parts.joined(separator: " · ")
     }
 

@@ -7,7 +7,8 @@ import SwiftData
 
 /// UI-test-only, `-MomentsUITestStressLibrary <count>`: a first import of a
 /// large library, shaped like a real one: six years of everyday photos around
-/// home, trips to many places, bursts, videos and screenshots. It goes through
+/// home, trips to many places, bursts, videos and screenshots (which the
+/// import skips, as it does for a real library). It goes through
 /// the real Apple Photos import (`PhotosImporter`) with a synthetic source and
 /// geocoder, then adds what face scanning and use leave behind (faces, notes,
 /// chapters) and starts the same background work a real import starts.

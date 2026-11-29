@@ -14,7 +14,8 @@ struct LibraryFilterChips: View {
     @Query(sort: \Person.name) private var people: [Person]
     @Query(sort: \Trip.id) private var allTrips: [Trip]
 
-    private var allItems: [MediaItem] { store.items }
+    /// The Library's photos: the menus offer nothing only screenshots have.
+    private var allItems: [MediaItem] { store.regularItems }
     private var allPlaces: [Place] { store.places }
 
     @AppStorage(LibraryFilterKeys.type) private var typeRaw = LibraryMediaTypeFilter.all.rawValue

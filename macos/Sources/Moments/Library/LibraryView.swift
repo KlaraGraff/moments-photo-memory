@@ -1,4 +1,5 @@
 import AppKit
+import MomentsCore
 import Foundation
 import SwiftUI
 import SwiftData
@@ -1285,6 +1286,9 @@ private struct LibrarySectionView: View {
 
     private var size: LibraryThumbnailSize { LibraryThumbnailSize(columns: columnCount) }
 
+    /// The photo whose memory is being typed, if any.
+    private var focusedMemoryID: String? { state.focusedMemoryItemID }
+
     @Environment(SelectionModel.self) private var selection
 
     private var sectionTripID: String? {
@@ -1368,9 +1372,13 @@ private struct LibrarySectionView: View {
         LazyVGrid(columns: gridColumns, alignment: .leading, spacing: size.rowSpacing) {
             ForEach(items, id: \.id) { item in
                 LibraryPhotoCell(item: item, state: state, placeNotes: placeNotes, isCompact: size.isCompact, stackCount: stackCounts[item.id] ?? 1, probeToken: pageProbePhaseToken)
+                    // The memory card being typed floats over the rows below.
+                    .zIndex(focusedMemoryID == item.id ? 1 : 0)
             }
         }
         .padding(.bottom, LibrarySectionView.sectionSpacing)
+        // ...and over the next section's heading.
+        .zIndex(focusedMemoryID.map { id in items.contains { $0.id == id } } == true ? 1 : 0)
     }
 
     /// A fixed number of equal columns, so when the space changes the
@@ -1644,6 +1652,10 @@ struct PhotoMemories: View {
                     Text(memory.text)
                         .font(.system(.body, design: .serif))
                         .foregroundStyle(LibraryPalette.ink)
+                        // In the grid at most two lines, like your own; the
+                        // viewer shows it all.
+                        .lineLimit(isLarge ? nil : MemoryEditor.gridLines)
+                        .truncationMode(.tail)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1673,6 +1685,22 @@ struct PhotoMemories: View {
 
     private func name(isOwn: Bool) -> String {
         AuthorNames.label(isOwn: isOwn, myName: myName, partnerName: partnerName)
+    }
+}
+
+/// `MemoryFieldChrome` for the viewer's column only.
+private struct LargeMemoryFieldChrome: ViewModifier {
+    let isLarge: Bool
+    let isFocused: Bool
+    let reduceMotion: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isLarge {
+            content.modifier(MemoryFieldChrome(isLarge: true, isFocused: isFocused, reduceMotion: reduceMotion))
+        } else {
+            content
+        }
     }
 }
 
@@ -1723,14 +1751,110 @@ struct MemoryEditor: View {
         )
     }
 
+    /// Lines a memory shows under a photo in the grid; the rest ends in "…".
+    static let gridLines = 2
+    /// Lines the floating card grows to while typing; beyond, it scrolls.
+    static let typingLines = 8
+
+    /// The words the grid line is sized by. Frozen while typing, so the
+    /// photos below never move under the words being written; the row takes
+    /// its new height once, when typing ends.
+    @State private var layoutText: String?
+    /// Near the bottom of the window the card grows upward, over this
+    /// photo, instead of past the window's edge.
+    @State private var floatsUp = false
+
+    @ViewBuilder
     var body: some View {
+        if isLarge {
+            field
+        } else {
+            gridLine
+        }
+    }
+
+    /// The ruled line under a photo. The memory is drawn as text, at most
+    /// two lines with "…", and a grid row is as tall as its longest one.
+    /// The field lies on top of it: unfocused its words are invisible (the
+    /// text shows them), focused it becomes a card floating over the photos
+    /// below, so they never move while someone types.
+    private var gridLine: some View {
+        let draft = state.draft(for: item)
+        let sized = isFocused ? (layoutText ?? draft) : draft
+        return Text(verbatim: sized.isEmpty ? " " : sized)
+            .font(.system(.body, design: .serif))
+            .foregroundStyle(LibraryPalette.ink)
+            .lineLimit(Self.gridLines)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .opacity(isFocused || draft.isEmpty ? 0 : 1)
+            .accessibilityHidden(true)
+            .overlay(alignment: floatsUp ? .bottomLeading : .topLeading) {
+                field
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, isFocused ? Self.cardInset.width : 0)
+                    .padding(.vertical, isFocused ? Self.cardInset.height : 0)
+                    .background {
+                        if isFocused {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Paper.raised)
+                                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Paper.line))
+                                .shadow(color: Paper.shadow.opacity(0.18), radius: 8, y: 3)
+                                .background { cardPlacement }
+                        }
+                    }
+                    .padding(.horizontal, isFocused ? -Self.cardInset.width : 0)
+                    .padding(.vertical, isFocused ? -Self.cardInset.height : 0)
+            }
+            .padding(.vertical, 4)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(LibraryPalette.rule)
+                    .frame(height: 1)
+                    .opacity(isFocused ? 0 : 1)
+            }
+    }
+
+    private static let cardInset = CGSize(width: 8, height: 6)
+
+    /// Decides, when typing starts, whether the card has room to grow
+    /// downward inside the window.
+    private var cardPlacement: some View {
+        GeometryReader { proxy in
+            Color.clear.onAppear {
+                floatsUp = Self.floatsUpward(proxy.frame(in: .global), in: NSApp.keyWindow)
+            }
+        }
+    }
+
+    /// Window geometry for `MemoryCardPlacement`; `frame` is in the
+    /// window's content coordinates (origin top left), as SwiftUI's global
+    /// space is on the Mac.
+    static func floatsUpward(_ frame: CGRect, in window: NSWindow?) -> Bool {
+        guard let window, let content = window.contentView else { return false }
+        let height = content.bounds.height
+        let layout = window.contentLayoutRect
+        let lineHeight = NSFont.preferredFont(forTextStyle: .body).boundingRectForFont.height
+        return MemoryCardPlacement.growsUpward(
+            lineTop: frame.minY,
+            lineBottom: frame.maxY,
+            visibleTop: height - layout.maxY,
+            visibleBottom: height - layout.minY,
+            cardHeight: Double(CGFloat(typingLines) * lineHeight + cardInset.height * 2)
+        )
+    }
+
+    private var field: some View {
         TextField("", text: textBinding, prompt: Text(String(localized: "Add a memory…")), axis: .vertical)
             .textFieldStyle(.plain)
             .font(.system(.body, design: .serif))
-            .foregroundStyle(LibraryPalette.ink)
-            .lineLimit(isLarge ? 4...20 : 1...8)
+            // In the grid the text under the field shows the words until
+            // typing starts.
+            .foregroundStyle(isLarge || isFocused || state.draft(for: item).isEmpty ? LibraryPalette.ink : Color.clear)
+            .lineLimit(isLarge ? 4...20 : (isFocused ? 1...Self.typingLines : 1...Self.gridLines))
             .focused($isFocused)
-            .modifier(MemoryFieldChrome(isLarge: isLarge, isFocused: isFocused, reduceMotion: reduceMotion))
+            // The viewer's box; the grid draws its line and card itself.
+            .modifier(LargeMemoryFieldChrome(isLarge: isLarge, isFocused: isFocused, reduceMotion: reduceMotion))
             // Return ends typing and Option-Return inserts a line break (the
             // vertical field's own behavior), so Return that confirms an input
             // method's candidate never ends half-typed words.
@@ -1753,6 +1877,8 @@ struct MemoryEditor: View {
                 if state.focusedMemoryItemID == item.id { isFocused = true }
             }
             .onChange(of: isFocused) { _, focused in
+                layoutText = focused ? state.draft(for: item) : nil
+                if !focused { floatsUp = false }
                 if focused {
                     state.focusedMemoryItemID = item.id
                     textAtFocus = state.draft(for: item)

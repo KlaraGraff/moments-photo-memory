@@ -101,6 +101,34 @@ final class TripEditsTests: XCTestCase {
         XCTAssertTrue(outcome.elsewhere.isEmpty)
     }
 
+    // MARK: Old screenshots
+
+    /// Screenshots imported before they were skipped on import are shown
+    /// nowhere: an edit neither counts nor moves them.
+    func testEditsLeaveOldScreenshotsAlone() throws {
+        let context = try makeContext()
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        context.insert(trip)
+        photo("a", on: day(10), trip: trip, in: context)
+        photo("shot-in-trip", on: day(10), trip: trip, in: context).isScreenshot = true
+        photo("free", on: day(12), trip: nil, in: context)
+        photo("shot-free", on: day(12), trip: nil, in: context).isScreenshot = true
+        try context.save()
+
+        let outcome = TripEdits.changeDates(of: trip, start: day(11), end: day(12), session: session(context), locked: [])
+        XCTAssertEqual(outcome.joined, 1)
+        XCTAssertEqual(outcome.left, 1)
+        XCTAssertEqual(try tripID(of: "free", in: context), "t")
+        XCTAssertNil(try tripID(of: "shot-free", in: context))
+        XCTAssertEqual(try tripID(of: "shot-in-trip", in: context), "t", "an old screenshot is not moved")
+
+        let group = TripEdits.createChapter(named: "Chapter", type: .celebration, symbol: nil, start: day(10), end: day(12), session: session(context))
+        let memberIDs = TripEdits.memberIDs(of: group, context: context)
+        XCTAssertFalse(memberIDs.contains("shot-free"))
+        XCTAssertFalse(memberIDs.contains("shot-in-trip"))
+        XCTAssertTrue(memberIDs.contains("free"))
+    }
+
     // MARK: Dates
 
     func testChangingDatesResortsPhotosAndUndoPutsEverythingBack() throws {

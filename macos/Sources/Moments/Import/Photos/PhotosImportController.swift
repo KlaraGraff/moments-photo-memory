@@ -245,7 +245,22 @@ public final class PhotosImportController {
     /// imported, does not show up as a new photo.
     private func insertedIdentifiers(in identifiers: [String]) async -> [String] {
         guard !identifiers.isEmpty, let selection = lastImportSelection else { return [] }
-        return (try? await importer.source.filterLocalIdentifiers(identifiers, in: selection)) ?? []
+        do {
+            return try await importer.source.filterLocalIdentifiers(identifiers, in: selection)
+        } catch {
+            // Photos could not answer. Offer what the scope alone allows
+            // rather than lose new photos; the import still leaves
+            // screenshots out.
+            switch selection {
+            case .all:
+                return identifiers
+            case .identifiers(let selected):
+                let selectedIdentifiers = Set(selected)
+                return identifiers.filter(selectedIdentifiers.contains)
+            case .albums(_), .dateRange(_, _):
+                return []
+            }
+        }
     }
 
     public func cancel() {

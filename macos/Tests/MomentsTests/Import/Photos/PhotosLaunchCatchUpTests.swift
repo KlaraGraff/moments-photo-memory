@@ -47,6 +47,34 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         XCTAssertEqual(relaunched.summary?.importedCount, 1)
     }
 
+    /// A screenshot taken while Moments was closed is never imported, so it
+    /// is not offered and does not hold the change token back.
+    func testLaunchDoesNotOfferAScreenshotAddedWhileClosed() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [asset("synthetic-launch-photo", album: nil)])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+
+        source.assets.append(PhotosAssetDescriptor(
+            localIdentifier: "synthetic-launch-shot",
+            creationDate: date.addingTimeInterval(60),
+            mediaType: .image,
+            mediaSubtypes: [.screenshot],
+            pixelWidth: 1_170,
+            pixelHeight: 2_532
+        ))
+        source.token = token("t2")
+        source.historyResult = PhotosHistory(batches: [PhotosChangeBatch(inserted: ["synthetic-launch-shot"])], token: token("t2"))
+
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertTrue(relaunched.pendingNewAssetIdentifiers.isEmpty)
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t2"))
+    }
+
     func testFirstLaunchWithoutATokenOffersNothingAndSavesOne() async throws {
         let defaults = try makeDefaults()
         let source = LaunchPhotosSource(assets: [asset("synthetic-baseline", album: nil)])

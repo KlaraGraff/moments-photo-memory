@@ -1915,8 +1915,15 @@ struct MemoryEditor: View {
                 .allowsHitTesting(false)
             }
             .onAppear {
-                // A grid line whose card is open leaves the focus to the card.
-                if state.focusedMemoryItemID == item.id, !isFloatingHere { isFocused = true }
+                if floats {
+                    // The card takes the focus only from its own line: when
+                    // a click has already moved it elsewhere (a photo, the
+                    // viewer), the card closes again instead of stealing it.
+                    if state.memoryLineFocusedID == item.id { isFocused = true }
+                } else if state.focusedMemoryItemID == item.id, !isFloatingHere {
+                    // A grid line whose card is open leaves the focus to the card.
+                    isFocused = true
+                }
             }
             .onChange(of: isFocused) { _, focused in
                 if !isLarge, !floats {
@@ -1924,13 +1931,17 @@ struct MemoryEditor: View {
                     // focus; words typed before it did are saved here.
                     if focused {
                         layoutText = state.draft(for: item)
+                        state.memoryLineFocusedID = item.id
                         state.focusedMemoryItemID = item.id
                         state.floatingMemoryItemID = item.id
                     } else {
+                        if state.memoryLineFocusedID == item.id { state.memoryLineFocusedID = nil }
                         finishEditing()
+                        closeCardUnlessFocused()
                     }
                     return
                 }
+                if floats { state.floatingMemoryHasFocus = focused }
                 if !focused, floats, state.floatingMemoryItemID == item.id {
                     state.floatingMemoryItemID = nil
                 }
@@ -1950,9 +1961,26 @@ struct MemoryEditor: View {
                 // The grid line goes away while its card is open only when
                 // the card goes too, and the card clears both itself.
                 guard !isFloatingHere else { return }
-                if floats, state.floatingMemoryItemID == item.id { state.floatingMemoryItemID = nil }
+                if floats, state.floatingMemoryItemID == item.id {
+                    state.floatingMemoryItemID = nil
+                    state.floatingMemoryHasFocus = false
+                }
                 if state.focusedMemoryItemID == item.id { state.focusedMemoryItemID = nil }
             }
+    }
+
+    /// The line handed the focus on, to its card or elsewhere. When the card
+    /// has not taken it a moment later, nobody is typing this memory: close
+    /// the card, so the viewer's arrows and Esc are not held by a stale one.
+    private func closeCardUnlessFocused() {
+        let id = item.id
+        let state = state
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard state.floatingMemoryItemID == id, !state.floatingMemoryHasFocus,
+                  state.memoryLineFocusedID != id else { return }
+            state.floatingMemoryItemID = nil
+            if state.focusedMemoryItemID == id { state.focusedMemoryItemID = nil }
+        }
     }
 
     /// Saves now and, when words were added, hands them to the AI.

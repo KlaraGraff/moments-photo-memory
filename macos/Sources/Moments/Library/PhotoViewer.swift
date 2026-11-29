@@ -325,6 +325,9 @@ struct PhotoViewer: View {
             }
             VStack(spacing: 10) {
                 StackChangeUndoBar()
+                if diskNotConnected, pageOffset == 0 {
+                    diskNote
+                }
                 if player == nil, image != nil {
                     zoomBar
                 }
@@ -617,9 +620,7 @@ struct PhotoViewer: View {
             }
             current.offset(x: pageOffset)
         }
-        .overlay(alignment: .bottom) {
-            if diskNotConnected, pageOffset == 0 { diskNote }
-        }
+
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
     }
@@ -696,7 +697,6 @@ struct PhotoViewer: View {
             .padding(.vertical, 6)
             .background(Paper.raised, in: Capsule())
             .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.12)))
-            .padding(.bottom, 40)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("viewer.diskNotConnected")
     }

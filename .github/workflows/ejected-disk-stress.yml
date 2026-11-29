@@ -15,8 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [before, after]
-        runner: [1, 2]
+        variant: [after]
+        runner: [1, 2, 3, 4]
     name: ${{ matrix.variant }} ${{ matrix.runner }}
     runs-on: macos-latest
     timeout-minutes: 60
@@ -64,18 +64,28 @@ jobs:
         run: xcodegen generate --spec macos/project.yml
       - name: Build for testing
         run: xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
-      - name: Run EjectedDiskTests 30 times
+      # The CI failure came in the whole unit suite on a fresh Mac, so run
+      # that first, then EjectedDiskTests on their own many times.
+      - name: Run the whole unit suite once
         continue-on-error: true
         run: |
           set -o pipefail
           xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO \
-            test-without-building -only-testing:MomentsTests/EjectedDiskTests -test-iterations 30 2>&1 | tee "$RUNNER_TEMP/stress.log"
+            test-without-building -only-testing:MomentsTests 2>&1 | tee "$RUNNER_TEMP/stress.log"
+      - name: Run EjectedDiskTests 20 times
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO \
+            test-without-building -only-testing:MomentsTests/EjectedDiskTests -test-iterations 20 2>&1 | tee -a "$RUNNER_TEMP/stress.log"
       - name: Summary
         if: always()
         run: |
           log="$RUNNER_TEMP/stress.log"
           echo "STRESS variant=${{ matrix.variant }} runner=${{ matrix.runner }}"
-          echo "STRESS passed: $(grep -c "' passed (" "$log" || true)"
-          echo "STRESS failed: $(grep -c "' failed (" "$log" || true)"
+          echo "STRESS EjectedDisk passed: $(grep "EjectedDiskTests" "$log" | grep -c "' passed (" || true)"
+          echo "STRESS EjectedDisk failed: $(grep "EjectedDiskTests" "$log" | grep -c "' failed (" || true)"
+          echo "STRESS all failed tests:"
+          grep "' failed (" "$log" | sed 's/^/STRESS   /' | head -20 || true
           echo "STRESS hdiutil failures (each attempt):"
           grep -E "hdiutil .*failed" "$log" | sed 's/^/STRESS   /' | sort | uniq -c | head -40 || true

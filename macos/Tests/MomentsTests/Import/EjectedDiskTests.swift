@@ -75,6 +75,32 @@ final class EjectedDiskTests: XCTestCase {
         XCTAssertEqual(missing.map(\.diskNotConnected), [false])
     }
 
+    /// hdiutil now and then fails on a hosted Mac for a moment; the helper
+    /// tries again and, when it gives up, says what hdiutil said.
+    /// (A create over an existing file always fails, so it stands in for
+    /// that moment here.)
+    func testAFailedHdiutilStepIsTriedAgainAndSaysWhy() throws {
+        let folder = try SyntheticMediaFixture.makeFolder()
+        defer { SyntheticMediaFixture.removeFolder(folder) }
+        let image = folder.appendingPathComponent("synthetic-retry.dmg")
+        let create: [String] = ["create", "-size", "1m", "-fs", "HFS+", "-volname", "Moments Retry", image.path]
+
+        try Data("in the way".utf8).write(to: image)
+        var triedAgain = 0
+        try SyntheticDiskImage.run(create, beforeTryingAgain: {
+            triedAgain += 1
+            try? FileManager.default.removeItem(at: image)
+        })
+        XCTAssertEqual(triedAgain, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
+
+        XCTAssertThrowsError(try SyntheticDiskImage.run(create, attempts: 2, pause: 0)) { error in
+            let message: String = error.localizedDescription
+            XCTAssertTrue(message.contains("failed 2 times"), message)
+            XCTAssertTrue(message.contains("create failed - "), "hdiutil's own reason is missing: \(message)")
+        }
+    }
+
     private func makeImporter() -> FolderImporter {
         FolderImporter(
             geocoder: EjectedDiskSyntheticGeocoder(),
@@ -94,7 +120,7 @@ final class EjectedDiskTests: XCTestCase {
 /// with the image before). Each step is tried again a few times, and its own
 /// error output is kept so a failure says why. (`-quiet` closes hdiutil's
 /// error output too, which is why failures used to say nothing.)
-private final class SyntheticDiskImage {
+fileprivate final class SyntheticDiskImage {
     let name = "Moments Test \(UUID().uuidString.prefix(8))"
     let image: URL
     var volume: URL { URL(fileURLWithPath: "/Volumes/\(name)", isDirectory: true) }
@@ -144,9 +170,10 @@ private final class SyntheticDiskImage {
     /// that reports an error after the volume is gone); then it isn't run
     /// again. Every failed run's exit code and output end up in the error.
     @discardableResult
-    private static func run(
+    static func run(
         _ arguments: [String],
         attempts: Int = 5,
+        pause: TimeInterval = 1,
         until done: () -> Bool = { false },
         beforeTryingAgain: () -> Void = {}
     ) throws -> String {
@@ -161,7 +188,7 @@ private final class SyntheticDiskImage {
             if done() { return result.text }
             guard attempt < attempts else { break }
             beforeTryingAgain()
-            Thread.sleep(forTimeInterval: Double(attempt))
+            Thread.sleep(forTimeInterval: pause * Double(attempt))
         }
         let command: String = arguments.joined(separator: " ")
         let reasons: String = failures.joined(separator: " | ")

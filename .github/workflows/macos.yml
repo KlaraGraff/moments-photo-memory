@@ -79,8 +79,9 @@ jobs:
           restore-keys: |
             deriveddata-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml') }}-
             deriveddata-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Set up XcodeGen
+        id: xcodegen
+        uses: ./.github/actions/setup-xcodegen
       - name: Generate Xcode project
         id: project
         run: xcodegen generate --spec macos/project.yml
@@ -142,3 +143,13 @@ jobs:
       - name: Check translations
         if: ${{ !cancelled() && steps.export.outcome == 'success' }}
         run: python3 scripts/check_localization.py "$RUNNER_TEMP/loc"
+      # Last, so the end of the log (the part reviewers can fetch) says
+      # whether the cache was used.
+      - name: Cache report
+        if: always()
+        env:
+          XCODEGEN_HIT: ${{ steps.xcodegen.outputs.cache-hit }}
+          BUILD_KEY: ${{ steps.build-cache.outputs.cache-matched-key }}
+        run: |
+          echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
+          echo "CACHE deriveddata: $([ -n "$BUILD_KEY" ] && echo "hit ($BUILD_KEY)" || echo miss)"

@@ -6,7 +6,7 @@ This file is the **only** place repository rules live. Change a rule by redesign
 
 Moments is a private macOS app for two people to organize photos, places and shared memories. macOS only; no Windows support.
 
-- The app is a **native SwiftUI app** in `macos/` (macOS 14+, SwiftData, Vision and a bundled SFace model for faces, MapKit, PhotoKit; CloudKit sharing is designed in `docs/sharing-design.md` but not built).
+- The app is a **native SwiftUI app** in `macos/` (macOS 14+, SwiftData, Vision and a bundled SFace model for faces, MapKit, PhotoKit; CloudKit sharing of chosen trips with one partner, sync layer in `MomentsCore/Sync`).
 - The web prototype in `src/` is an interaction reference only: do not embed it in the app or extend it. Never hand-edit `dist/`; it is generated.
 - A cloud sandbox can run Python, Node, the privacy check and the `MomentsCore` package tests (Linux). It cannot build the Swift app; the GitHub macOS runner does that.
 - The owner's Mac runs a newer macOS than the GitHub runner and has no Apple Intelligence, so some problems appear only there. Reproduce on the runner first; if that is impossible, say the fix is a guess and put the check on the owner's handover list (see Verification).
@@ -67,6 +67,7 @@ Default quality comes from the author's self-test plus CI. An extra independent 
 - Hosted Macs are scarce: no extra macOS jobs or workflows without a reason; prefer adding steps to `macos.yml`. A temporary switch to another runner image to reproduce a problem is fine; switch back afterwards.
 - CI builds without signing. Signing and packaging happen locally on the Mac with `scripts/release_mac.sh` (Developer ID, optional notarization, arm64 only; `--dry-run` prints the plan). Entitlements and the hardened runtime are off in committed builds, because CI signs UI-test builds ad hoc and macOS kills an ad-hoc app that claims iCloud; the script and `Local.xcconfig` turn them on. Developer credentials stay in the Mac's keychain and the gitignored `Local.xcconfig`.
 - The bundle identifier `com.momentsphotomemory.Moments` and the iCloud container `iCloud.com.momentsphotomemory.Moments` are registered with Apple and final; never rename them. Code reads the container from the Info.plist key `MomentsCloudKitContainerIdentifier`.
+- The container's Production CloudKit schema is `macos/Config/CloudKitSchema.ckdb`, generated from `SyncSchema.swift` by `scripts/cloudkit_schema.py` and checked in CI. Production only grows: a type or field can be added, never removed or retyped. A change to `SyncSchema.swift` regenerates the file, imports it into Development (CloudKit Console › Import Schema) and is deployed to Production with the owner's go-ahead before any build that writes it ships.
 
 ## Verification before handing over
 

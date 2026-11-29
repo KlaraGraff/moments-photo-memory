@@ -549,7 +549,7 @@ final class MomentsMacChecklistUITests: XCTestCase {
         let viewerNote = element(in: app, identifier: "viewer.diskNotConnected")
         openFirstPhoto(in: app)
         Thread.sleep(forTimeInterval: 5)
-        print("CHECKLIST 217 viewer after eject: volumes \(volumes()); viewer note \(viewerNote.exists ? describe(viewerNote) : "none")")
+        print("CHECKLIST 217 viewer after eject: volumes \(volumes()); viewer note \(viewerNote.exists ? "shown" : "none")")
         capture(app, named: "217-3-viewer-after-eject-evidence")
         var back: TimeInterval?
         let opened = Date()
@@ -559,7 +559,7 @@ final class MomentsMacChecklistUITests: XCTestCase {
         }
         print("CHECKLIST 217 image attached again by the workflow: \(back.map { String(format: "%.1f s after opening the photo", $0) } ?? "no")")
         Thread.sleep(forTimeInterval: 4)
-        print("CHECKLIST 217 viewer after the disk is back: viewer note \(viewerNote.exists ? describe(viewerNote) : "none")")
+        print("CHECKLIST 217 viewer after the disk is back: viewer note \(viewerNote.exists ? "shown" : "none")")
         capture(app, named: "217-4-viewer-after-the-disk-is-back-evidence")
         app.typeKey(.escape, modifierFlags: [])
         Thread.sleep(forTimeInterval: 2)
@@ -598,7 +598,7 @@ final class MomentsMacChecklistUITests: XCTestCase {
         let viewerNote = element(in: app, identifier: "viewer.diskNotConnected")
         openFirstPhoto(in: app)
         Thread.sleep(forTimeInterval: 5)
-        print("CHECKLIST 216 after opening a photo: volumes \(volumes()); viewer note \(viewerNote.exists ? describe(viewerNote) : "none")")
+        print("CHECKLIST 216 after opening a photo: volumes \(volumes()); viewer note \(viewerNote.exists ? "shown" : "none")")
         capture(app, named: "216-4-viewer-after-relaunch-evidence")
         app.typeKey(.escape, modifierFlags: [])
         Thread.sleep(forTimeInterval: 1)

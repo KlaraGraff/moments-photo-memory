@@ -162,22 +162,6 @@ jobs:
           echo "lines: $(wc -l < "$RESULTS/moments-log.txt")"
           echo "by category:"; grep -oE '\[com\.momentsphotomemory\.Moments:[A-Za-z]+\]' "$RESULTS/moments-log.txt" | sort | uniq -c || true
           tail -40 "$RESULTS/moments-log.txt"
-      - name: Eject while Moments is open
-        continue-on-error: true
-        run: |
-          for v in /Volumes/Trip\ Photos*; do [ -d "$v" ] && { hdiutil detach "$v" || hdiutil detach -force "$v"; }; done
-          hdiutil attach "$RUNNER_TEMP/trip-photos.dmg" | tail -1
-          (
-            sleep 50
-            for v in /Volumes/Trip\ Photos*; do
-              echo "EJECT-LIKE-FINDER $v"
-              diskutil eject "$v" 2>&1 || { echo "EJECT-REFUSED, forcing"; hdiutil detach -force "$v"; }
-            done
-          ) &
-          bash scripts/checklist/run_tests.sh image3 test210g3_EjectWhileMomentsIsOpen || status=$?
-          wait
-          echo "after the test:"; ls /Volumes
-          exit ${status:-0}
       - name: Evidence
         if: always()
         run: |
@@ -249,6 +233,22 @@ jobs:
           bash scripts/checklist/run_tests.sh image2 test210g2_ReopenAfterEjectingTheImage || status=$?
           echo "after the test:"; ls /Volumes
           hdiutil info | grep -E "image-path|/Volumes" || true
+          exit ${status:-0}
+      - name: Eject while Moments is open
+        continue-on-error: true
+        run: |
+          for v in /Volumes/Trip\ Photos*; do [ -d "$v" ] && { hdiutil detach "$v" || hdiutil detach -force "$v"; }; done
+          hdiutil attach "$RUNNER_TEMP/trip-photos.dmg" | tail -1
+          (
+            sleep 50
+            for v in /Volumes/Trip\ Photos*; do
+              echo "EJECT-LIKE-FINDER $v"
+              diskutil eject "$v" 2>&1 || { echo "EJECT-REFUSED, forcing"; hdiutil detach -force "$v"; }
+            done
+          ) &
+          bash scripts/checklist/run_tests.sh image3 test210g3_EjectWhileMomentsIsOpen || status=$?
+          wait
+          echo "after the test:"; ls /Volumes
           exit ${status:-0}
       - name: Evidence
         if: always()

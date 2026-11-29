@@ -240,17 +240,12 @@ public final class PhotosImportController {
         start(selection: .identifiers(ids), changeScope: lastImportSelection ?? .identifiers(ids), clearingPendingIdentifiers: Set(ids))
     }
 
+    /// The new assets an import of the last scope would bring in. Photos
+    /// answers for every scope, so a new screenshot, which is never
+    /// imported, does not show up as a new photo.
     private func insertedIdentifiers(in identifiers: [String]) async -> [String] {
         guard !identifiers.isEmpty, let selection = lastImportSelection else { return [] }
-        switch selection {
-        case .all:
-            return identifiers
-        case .identifiers(let selected):
-            let selectedIdentifiers = Set(selected)
-            return identifiers.filter(selectedIdentifiers.contains)
-        case .albums(_), .dateRange(_, _):
-            return (try? await importer.source.filterLocalIdentifiers(identifiers, in: selection)) ?? []
-        }
+        return (try? await importer.source.filterLocalIdentifiers(identifiers, in: selection)) ?? []
     }
 
     public func cancel() {

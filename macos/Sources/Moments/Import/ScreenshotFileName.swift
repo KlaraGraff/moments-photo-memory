@@ -1,6 +1,7 @@
 import Foundation
 
-/// File-name check for screenshots found in a folder import.
+/// File-name check for screenshots found in a folder import. A folder import
+/// leaves files with these names out: screenshots are never imported.
 ///
 /// Only names that a screenshot tool is known to produce count. A photo sent
 /// by a friend (for example `IMG_1234.JPG` or `mmexport123.jpg`) must never be

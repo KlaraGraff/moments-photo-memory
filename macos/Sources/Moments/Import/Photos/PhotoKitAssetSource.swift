@@ -128,7 +128,8 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         lock.lock()
         for asset in assets { assetCache[asset.localIdentifier] = asset }
         lock.unlock()
-        let found = Set(assets.map(\.localIdentifier))
+        // Screenshots are never imported (`PhotosAssetDescriptor.isSkippedOnImport`).
+        let found = Set(assets.filter { !$0.mediaSubtypes.contains(.photoScreenshot) }.map(\.localIdentifier))
         return identifiers.filter(found.contains)
     }
 

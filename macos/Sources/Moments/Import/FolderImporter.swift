@@ -141,6 +141,9 @@ struct FolderImporter {
         container: ModelContainer,
         progress: @escaping @Sendable (ImportProgress) -> Void
     ) async throws -> ImportSummary {
+        // Screenshots (known screenshot file names) are never imported and
+        // never read. Ones imported before stay as they are.
+        let urls = urls.filter { !ScreenshotFileName.looksLikeScreenshot($0.lastPathComponent) }
         guard !urls.isEmpty else { throw FolderImportError.noSupportedMedia }
         progress(ImportProgress(phase: .scanning, completed: urls.count, total: urls.count, message: String(localized: "Found media files")))
 
@@ -281,7 +284,6 @@ struct FolderImporter {
                 kind: metadata.kind,
                 width: metadata.width,
                 height: metadata.height,
-                isScreenshot: ScreenshotFileName.looksLikeScreenshot(metadata.fileName),
                 source: .file,
                 title: metadata.fileName,
                 tripID: organized.tripID,

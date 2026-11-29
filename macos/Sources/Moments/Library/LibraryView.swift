@@ -1,4 +1,5 @@
 import AppKit
+import MomentsCore
 import Foundation
 import SwiftUI
 import SwiftData
@@ -484,6 +485,17 @@ struct LibraryView: View {
                             memories: cachedSectionMemories[section.id] ?? [],
                             placeNotes: placeNotes
                         )
+                    }
+                }
+                // The memory being typed floats above every photo and heading.
+                .overlayPreferenceValue(FloatingMemoryAnchor.self) { anchor in
+                    GeometryReader { proxy in
+                        if let anchor, anchor.id == state.floatingMemoryItemID, let item = cachedItemByID[anchor.id] {
+                            let line = proxy[anchor.bounds]
+                            MemoryEditor(item: item, state: state, floats: true)
+                                .frame(width: line.width, height: line.height)
+                                .offset(x: line.minX, y: line.minY)
+                        }
                     }
                 }
                 .reportsLibraryGridColumns(to: state)
@@ -1644,6 +1656,10 @@ struct PhotoMemories: View {
                     Text(memory.text)
                         .font(.system(.body, design: .serif))
                         .foregroundStyle(LibraryPalette.ink)
+                        // In the grid at most two lines, like your own; the
+                        // viewer shows it all.
+                        .lineLimit(isLarge ? nil : MemoryEditor.gridLines)
+                        .truncationMode(.tail)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1676,6 +1692,36 @@ struct PhotoMemories: View {
     }
 }
 
+/// Where the grid line whose memory is open in the floating card sits.
+struct FloatingMemoryAnchor: PreferenceKey {
+    struct Line {
+        let id: String
+        let bounds: Anchor<CGRect>
+    }
+
+    static let defaultValue: Line? = nil
+
+    static func reduce(value: inout Line?, nextValue: () -> Line?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// `MemoryFieldChrome` for the viewer's column only.
+private struct LargeMemoryFieldChrome: ViewModifier {
+    let isLarge: Bool
+    let isFocused: Bool
+    let reduceMotion: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isLarge {
+            content.modifier(MemoryFieldChrome(isLarge: true, isFocused: isFocused, reduceMotion: reduceMotion))
+        } else {
+            content
+        }
+    }
+}
+
 /// The one field under a photo: this person's own memory, written and
 /// changed in place like a caption in Photos. It saves while typing, and
 /// again on Return or when the field is left; emptying it removes the
@@ -1692,6 +1738,8 @@ struct MemoryEditor: View {
     let item: MediaItem
     let state: LibraryViewState
     var isLarge = false
+    /// The floating card over the grid (see `floatingMemoryItemID`).
+    var floats = false
     @State private var saveTask: Task<Void, Never>?
     @State private var baseline: LibraryMemorySnapshot?
     @State private var wasEdited = false
@@ -1723,14 +1771,131 @@ struct MemoryEditor: View {
         )
     }
 
+    /// Lines a memory shows under a photo in the grid; the rest ends in "…".
+    static let gridLines = 2
+    /// Lines the floating card grows to while typing; beyond, it scrolls.
+    static let typingLines = 8
+
+    /// The words the grid line is sized by. Frozen while its card is open,
+    /// so the photos below never move under the words being written; the
+    /// row takes its new height once, when typing ends.
+    @State private var layoutText: String?
+    /// Near the bottom of the window the card grows upward, over this
+    /// photo, instead of past the window's edge.
+    @State private var floatsUp = false
+
+    @ViewBuilder
     var body: some View {
+        if isLarge {
+            field
+        } else if floats {
+            card
+        } else {
+            gridLine
+        }
+    }
+
+    /// This line's memory is open in the floating card.
+    private var isFloatingHere: Bool { !floats && state.floatingMemoryItemID == item.id }
+
+    /// The ruled line under a photo. The memory is drawn as text, at most
+    /// two lines with "…", and a grid row is as tall as its longest one.
+    /// The field lies on top with its words invisible (the text shows
+    /// them); focusing it opens the floating card in its place.
+    private var gridLine: some View {
+        let draft = state.draft(for: item)
+        let sized = isFloatingHere ? (layoutText ?? draft) : draft
+        return Text(verbatim: sized.isEmpty ? " " : sized)
+            .font(.system(.body, design: .serif))
+            .foregroundStyle(LibraryPalette.ink)
+            .lineLimit(Self.gridLines)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .opacity(isFloatingHere || draft.isEmpty ? 0 : 1)
+            .accessibilityHidden(true)
+            .anchorPreference(key: FloatingMemoryAnchor.self, value: .bounds) { bounds in
+                isFloatingHere ? FloatingMemoryAnchor.Line(id: item.id, bounds: bounds) : nil
+            }
+            .overlay(alignment: .topLeading) {
+                field
+                    .fixedSize(horizontal: false, vertical: true)
+                    .opacity(isFloatingHere ? 0 : 1)
+                    .accessibilityHidden(isFloatingHere)
+            }
+            .padding(.vertical, 4)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(LibraryPalette.rule)
+                    .frame(height: 1)
+                    .opacity(isFloatingHere ? 0 : 1)
+            }
+            .onChange(of: isFloatingHere) { _, floating in
+                if !floating { layoutText = nil }
+            }
+    }
+
+    /// The card a grid memory is typed in, laid over the page at its line:
+    /// it grows downward over the photos below, which never move, or upward
+    /// near the bottom of the window.
+    private var card: some View {
+        Color.clear
+            .overlay(alignment: floatsUp ? .bottomLeading : .topLeading) {
+                field
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Self.cardInset.width)
+                    .padding(.vertical, Self.cardInset.height)
+                    .background {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Paper.raised)
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Paper.line))
+                            .shadow(color: Paper.shadow.opacity(0.18), radius: 8, y: 3)
+                            .background { cardPlacement }
+                    }
+                    .padding(.horizontal, -Self.cardInset.width)
+                    .padding(.vertical, -Self.cardInset.height)
+            }
+    }
+
+    private static let cardInset = CGSize(width: 8, height: 6)
+
+    /// Decides, when typing starts, whether the card has room to grow
+    /// downward inside the window.
+    private var cardPlacement: some View {
+        GeometryReader { proxy in
+            Color.clear.onAppear {
+                floatsUp = Self.floatsUpward(proxy.frame(in: .global), in: NSApp.keyWindow)
+            }
+        }
+    }
+
+    /// Window geometry for `MemoryCardPlacement`; `frame` is in the
+    /// window's content coordinates (origin top left), as SwiftUI's global
+    /// space is on the Mac.
+    static func floatsUpward(_ frame: CGRect, in window: NSWindow?) -> Bool {
+        guard let window, let content = window.contentView else { return false }
+        let height = content.bounds.height
+        let layout = window.contentLayoutRect
+        let lineHeight = NSFont.preferredFont(forTextStyle: .body).boundingRectForFont.height
+        return MemoryCardPlacement.growsUpward(
+            lineTop: frame.minY,
+            lineBottom: frame.maxY,
+            visibleTop: height - layout.maxY,
+            visibleBottom: height - layout.minY,
+            cardHeight: Double(CGFloat(typingLines) * lineHeight + cardInset.height * 2)
+        )
+    }
+
+    private var field: some View {
         TextField("", text: textBinding, prompt: Text(String(localized: "Add a memory…")), axis: .vertical)
             .textFieldStyle(.plain)
             .font(.system(.body, design: .serif))
-            .foregroundStyle(LibraryPalette.ink)
-            .lineLimit(isLarge ? 4...20 : 1...8)
+            // In the grid the text under the field shows the words until
+            // typing starts.
+            .foregroundStyle(isLarge || floats || state.draft(for: item).isEmpty ? LibraryPalette.ink : Color.clear)
+            .lineLimit(isLarge ? 4...20 : (floats ? 1...Self.typingLines : 1...Self.gridLines))
             .focused($isFocused)
-            .modifier(MemoryFieldChrome(isLarge: isLarge, isFocused: isFocused, reduceMotion: reduceMotion))
+            // The viewer's box; the grid draws its line and card itself.
+            .modifier(LargeMemoryFieldChrome(isLarge: isLarge, isFocused: isFocused, reduceMotion: reduceMotion))
             // Return ends typing and Option-Return inserts a line break (the
             // vertical field's own behavior), so Return that confirms an input
             // method's candidate never ends half-typed words.
@@ -1750,9 +1915,36 @@ struct MemoryEditor: View {
                 .allowsHitTesting(false)
             }
             .onAppear {
-                if state.focusedMemoryItemID == item.id { isFocused = true }
+                if floats {
+                    // The card takes the focus only from its own line: when
+                    // a click has already moved it elsewhere (a photo, the
+                    // viewer), the card closes again instead of stealing it.
+                    if state.memoryLineFocusedID == item.id { isFocused = true }
+                } else if state.focusedMemoryItemID == item.id, !isFloatingHere {
+                    // A grid line whose card is open leaves the focus to the card.
+                    isFocused = true
+                }
             }
             .onChange(of: isFocused) { _, focused in
+                if !isLarge, !floats {
+                    // The grid line only opens the card, which takes the
+                    // focus; words typed before it did are saved here.
+                    if focused {
+                        layoutText = state.draft(for: item)
+                        state.memoryLineFocusedID = item.id
+                        state.focusedMemoryItemID = item.id
+                        state.floatingMemoryItemID = item.id
+                    } else {
+                        if state.memoryLineFocusedID == item.id { state.memoryLineFocusedID = nil }
+                        finishEditing()
+                        closeCardUnlessFocused()
+                    }
+                    return
+                }
+                if floats { state.floatingMemoryHasFocus = focused }
+                if !focused, floats, state.floatingMemoryItemID == item.id {
+                    state.floatingMemoryItemID = nil
+                }
                 if focused {
                     state.focusedMemoryItemID = item.id
                     textAtFocus = state.draft(for: item)
@@ -1766,8 +1958,29 @@ struct MemoryEditor: View {
             }
             .onDisappear {
                 finishEditing()
+                // The grid line goes away while its card is open only when
+                // the card goes too, and the card clears both itself.
+                guard !isFloatingHere else { return }
+                if floats, state.floatingMemoryItemID == item.id {
+                    state.floatingMemoryItemID = nil
+                    state.floatingMemoryHasFocus = false
+                }
                 if state.focusedMemoryItemID == item.id { state.focusedMemoryItemID = nil }
             }
+    }
+
+    /// The line handed the focus on, to its card or elsewhere. When the card
+    /// has not taken it a moment later, nobody is typing this memory: close
+    /// the card, so the viewer's arrows and Esc are not held by a stale one.
+    private func closeCardUnlessFocused() {
+        let id = item.id
+        let state = state
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard state.floatingMemoryItemID == id, !state.floatingMemoryHasFocus,
+                  state.memoryLineFocusedID != id else { return }
+            state.floatingMemoryItemID = nil
+            if state.focusedMemoryItemID == id { state.focusedMemoryItemID = nil }
+        }
     }
 
     /// Saves now and, when words were added, hands them to the AI.

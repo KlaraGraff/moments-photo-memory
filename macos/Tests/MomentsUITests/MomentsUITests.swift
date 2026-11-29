@@ -93,6 +93,174 @@ final class MomentsUITests: XCTestCase {
         capture(app, named: "library-03-memory-saved")
     }
 
+    /// A memory shows at most two lines under its photo, and a grid row is as
+    /// tall as its longest memory. While typing, the field floats as a card
+    /// over the photos below, so they hold still; the row takes its new
+    /// height once, when typing ends. The viewer shows the whole memory.
+    func testALongMemoryFloatsWhileTypingAndShowsTwoLinesInTheRow() throws {
+        let app = launch(language: "en")
+        let photos = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: launchTimeout))
+        Thread.sleep(forTimeInterval: 1)
+        let window = app.windows.firstMatch.frame
+        let (frames, fields) = try photoAndMemoryFrames(in: app)
+        let lineHeight = try XCTUnwrap(fields.values.map(\.height).filter { $0 > 4 }.min(), "No memory lines on screen")
+        // A photo with another one right below it in the same column and a
+        // second one beside it, in a row whose memories are one line each.
+        func row(of frame: CGRect) -> [String] { frames.filter { abs($0.value.minY - frame.minY) < 2 }.map(\.key) }
+        let visible = frames.filter { $0.value.minY > window.minY + 60 && $0.value.maxY < window.maxY - 260 }
+        let pair = visible.sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }.lazy.compactMap { top -> (String, String, String)? in
+            let mates = row(of: top.value)
+            guard mates.allSatisfy({ (fields[$0]?.height ?? 0) < lineHeight * 1.5 }),
+                  let below = frames.filter({ abs($0.value.minX - top.value.minX) < 2 && $0.value.minY > top.value.maxY }).min(by: { $0.value.minY < $1.value.minY }),
+                  let mate = mates.first(where: { $0 != top.key }) else { return nil }
+            return (top.key, below.key, mate)
+        }.first
+        let (writtenID, belowID, mateID) = try XCTUnwrap(pair, "No one-line row with a photo below it on screen")
+        let below = element(in: app, identifier: "library.photo.\(belowID)")
+        let belowTop = below.frame.minY
+        capture(app, named: "memory-rows-01-before-evidence")
+
+        let long = "Lunch by the harbour, then rain all afternoon, so we stayed in the café and played cards until the last ferry home"
+        let memory = element(in: app, identifier: "library.memory.\(writtenID)")
+        XCTAssertTrue(memory.waitForExistence(timeout: launchTimeout))
+        memory.click()
+        memory.typeText(long)
+        Thread.sleep(forTimeInterval: 2.5)
+        capture(app, named: "memory-rows-02-typing-floats-evidence")
+        print("MEMORY-ROWS typing: field \(memory.frame) below \(below.frame) line \(lineHeight)")
+        XCTAssertEqual(below.frame.minY, belowTop, accuracy: 0.5, "The photo below moved while typing")
+        XCTAssertGreaterThan(memory.frame.height, lineHeight * 2.5, "The card did not grow with the words")
+        XCTAssertTrue(memory.frame.intersects(below.frame), "The card does not float over the photo below")
+        // Drawn on top of it: where the card covers the photo below, the
+        // window shows the card's paper, not the photo.
+        let covered = memory.frame.intersection(below.frame)
+        // Sample a grid of points well inside that area: words in the card
+        // cover a few of them, the photo (if it were on top) all of them.
+        if covered.height > 24, covered.width > 24 {
+            let inner = covered.insetBy(dx: 10, dy: 10)
+            var points: [CGPoint] = []
+            for row in 0..<4 {
+                for column in 0..<4 {
+                    let x: CGFloat = inner.minX + inner.width * CGFloat(column) / 3
+                    let y: CGFloat = inner.minY + inner.height * CGFloat(row) / 3
+                    points.append(CGPoint(x: x, y: y))
+                }
+            }
+            let colors = try windowColors(of: app, at: points)
+            let paper = colors.filter { color in color.allSatisfy { $0 > 0.9 } }.count
+            print("MEMORY-ROWS card over the photo below: \(paper) of \(colors.count) points show paper \(colors)")
+            XCTAssertGreaterThanOrEqual(paper, colors.count * 2 / 3, "The photo below is drawn over the card")
+        }
+        XCTAssertTrue(window.contains(memory.frame), "The card spills outside the window")
+
+        memory.typeKey(.return, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 4)
+        capture(app, named: "memory-rows-03-two-lines-evidence")
+        print("MEMORY-ROWS after Return: field \(memory.frame) below \(below.frame)")
+        let grew = below.frame.minY - belowTop
+        XCTAssertGreaterThan(grew, 4, "The row did not make room for a second line")
+        XCTAssertLessThan(grew, lineHeight * 1.6, "The row grew by more than one line: \(grew) pt")
+        XCTAssertLessThan(memory.frame.height, lineHeight * 2.6, "The memory shows more than two lines in the grid")
+        XCTAssertTrue((memory.value as? String ?? "").hasSuffix(long), "The field does not hold the whole memory")
+
+        // A second long memory in the same row: the row is already two lines tall.
+        let settled = below.frame.minY
+        let mate = element(in: app, identifier: "library.memory.\(mateID)")
+        XCTAssertTrue(mate.waitForExistence(timeout: launchTimeout))
+        mate.click()
+        mate.typeText(long)
+        mate.typeKey(.return, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 4)
+        capture(app, named: "memory-rows-03b-second-in-the-row-evidence")
+        print("MEMORY-ROWS second: field \(memory.frame) mate \(mate.frame) below \(below.frame) history \(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.memory.history")).count)")
+        XCTAssertEqual(below.frame.minY, settled, accuracy: 0.5, "A second two-line memory in the row moved the photos again")
+
+        // The viewer shows it all.
+        element(in: app, identifier: "library.photo.\(writtenID)").doubleClick()
+        let viewer = element(in: app, identifier: "viewer")
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout))
+        let inViewer = viewer.descendants(matching: .any).matching(identifier: "library.memory.\(writtenID)").firstMatch
+        XCTAssertTrue(inViewer.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue((inViewer.value as? String ?? "").hasSuffix(long), "The viewer does not hold the whole memory")
+        XCTAssertGreaterThan(inViewer.frame.height, lineHeight * 2.5, "The viewer does not show the whole memory")
+        capture(app, named: "memory-rows-04-viewer-shows-all-evidence")
+    }
+
+    /// In the small window, the card for a memory near the bottom edge grows
+    /// upward and stays inside the window; Escape ends typing.
+    func testTheMemoryCardStaysInsideTheSmallWindow() throws {
+        let app = launch(language: "en", smallWindow: true)
+        let fields = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@) AND NOT (identifier BEGINSWITH %@)",
+            "library.memory.", "library.memory.other.", "library.memory.history"))
+        XCTAssertTrue(fields.firstMatch.waitForExistence(timeout: launchTimeout))
+        Thread.sleep(forTimeInterval: 1)
+        let window = app.windows.firstMatch.frame
+        var lowest: (id: String, frame: CGRect)?
+        func walk(_ node: XCUIElementSnapshot) {
+            let identifier = node.identifier
+            if identifier.hasPrefix("library.memory."), !identifier.hasPrefix("library.memory.other."), !identifier.hasPrefix("library.memory.history"),
+               node.frame.width > 20, node.frame.minY > window.minY + 60, node.frame.maxY < window.maxY - 4,
+               node.frame.maxY > (lowest?.frame.maxY ?? 0) {
+                lowest = (String(identifier.dropFirst("library.memory.".count)), node.frame)
+            }
+            node.children.forEach(walk)
+        }
+        walk(try app.windows.firstMatch.snapshot())
+        let target = try XCTUnwrap(lowest, "No memory line on screen")
+        let memory = element(in: app, identifier: "library.memory.\(target.id)")
+        memory.click()
+        memory.typeText("A long synthetic memory near the bottom of the window, long enough to need several lines in the card while it is typed")
+        Thread.sleep(forTimeInterval: 1)
+        capture(app, named: "memory-rows-05-small-window-card-evidence")
+        XCTAssertGreaterThan(memory.frame.height, target.frame.height * 2.5, "The card did not grow")
+        XCTAssertLessThanOrEqual(memory.frame.maxY, window.maxY + 0.5, "The card passes the bottom of the window")
+        XCTAssertGreaterThanOrEqual(memory.frame.minY, window.minY, "The card passes the top of the window")
+        app.typeKey(.escape, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertLessThan(memory.frame.height, target.frame.height * 2.6, "After Escape the memory still takes more than two lines")
+        XCTAssertTrue((memory.value as? String ?? "").contains("A long synthetic memory"), "Escape lost the words")
+    }
+
+    /// The window's color (red, green, blue from 0 to 1) at a point in
+    /// screen coordinates, read from a screenshot of the window.
+    private func windowColors(of app: XCUIApplication, at points: [CGPoint]) throws -> [[Double]] {
+        let window = app.windows.firstMatch
+        let frame = window.frame
+        let image = try XCTUnwrap(window.screenshot().image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let scale = Double(image.width) / frame.width
+        return try points.map { point in
+            let x = Int((point.x - frame.minX) * scale)
+            let y = Int((point.y - frame.minY) * scale)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let context = try XCTUnwrap(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
+            return pixel.prefix(3).map { Double($0) / 255 }
+        }
+    }
+
+    /// Photo id to the frames of its photo and of your memory field, from one
+    /// snapshot of the window.
+    private func photoAndMemoryFrames(in app: XCUIApplication) throws -> (photos: [String: CGRect], memories: [String: CGRect]) {
+        var photos: [String: CGRect] = [:]
+        var memories: [String: CGRect] = [:]
+        func walk(_ node: XCUIElementSnapshot) {
+            let identifier = node.identifier
+            if identifier.hasPrefix("library.photo."), node.frame.width > 20 {
+                photos[String(identifier.dropFirst("library.photo.".count))] = node.frame
+            } else if identifier.hasPrefix("library.memory."), !identifier.hasPrefix("library.memory.other."),
+                      !identifier.hasPrefix("library.memory.history"), node.frame.width > 20 {
+                memories[String(identifier.dropFirst("library.memory.".count))] = node.frame
+            }
+            node.children.forEach(walk)
+        }
+        walk(try app.windows.firstMatch.snapshot())
+        return (photos, memories)
+    }
+
     func testClickSelectsSecondClickDeselectsDoubleClickOpensTheViewer() {
         let app = launch(language: "en")
         let photos = app.descendants(matching: .any)

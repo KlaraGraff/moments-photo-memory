@@ -693,6 +693,15 @@ final class LibraryViewState {
     var scopeReturnScrollTarget: String?
     /// The photo whose memory is being typed in.
     var focusedMemoryItemID: String?
+    /// The grid photo whose memory is typed in the floating card. The card
+    /// is drawn over the whole page (lazy grids draw later photos on top of
+    /// earlier ones whatever their zIndex), at the place its line reports.
+    var floatingMemoryItemID: String?
+    /// The floating card's field has the keyboard.
+    var floatingMemoryHasFocus = false
+    /// The grid line whose (invisible) field has the keyboard, for the
+    /// moment before its card takes it over.
+    var memoryLineFocusedID: String?
     /// The card a reveal request is waiting for; lazy grids build cards only
     /// near the viewport, so the final scroll happens when this card appears.
     var pendingRevealItemID: String?

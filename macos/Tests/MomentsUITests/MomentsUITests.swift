@@ -1269,7 +1269,8 @@ final class MomentsUITests: XCTestCase {
 
     /// "Who is this?" on a chapter is where the name is typed: the group
     /// gets the name everywhere, the chapter stays open, and nothing lands
-    /// in the trip's memory line. A memory only you wrote has no "— Me".
+    /// in the trip's memory line. A memory only you wrote has no "— Me",
+    /// and emptying it then pressing Return deletes it.
     func testChapterNamesAnUnnamedFaceWhereItAsks() {
         let app = launch(language: "en", extraArguments: ["-MomentsUITestPeople"])
         element(in: app, identifier: "sidebar.trips").click()
@@ -1315,6 +1316,17 @@ final class MomentsUITests: XCTestCase {
             .firstMatch
         XCTAssertFalse(byline.exists, "A memory only you wrote still says who wrote it")
         capture(app, named: "chapter-name-03-own-memory-evidence")
+
+        // Emptying a memory and pressing Return deletes it.
+        element(in: app, identifier: "trips.memory.trip.memory").click()
+        let edit = element(in: app, identifier: "trips.memory.trip.edit")
+        XCTAssertTrue(edit.waitForExistence(timeout: launchTimeout), "Clicking your memory did not open it for editing")
+        edit.typeKey("a", modifierFlags: .command)
+        edit.typeKey(.delete, modifierFlags: [])
+        edit.typeText("\r")
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: written)
+        waitForExpectations(timeout: launchTimeout)
+        capture(app, named: "chapter-name-04-emptied-memory-evidence")
     }
 
     func testTripsOpenATripWriteItsMemoryAndOpenAPhoto() {

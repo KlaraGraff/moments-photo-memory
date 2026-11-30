@@ -1267,6 +1267,56 @@ final class MomentsUITests: XCTestCase {
         XCTAssertEqual(libraryPhotoCount(app), 2)
     }
 
+    /// "Who is this?" on a chapter is where the name is typed: the group
+    /// gets the name everywhere, the chapter stays open, and nothing lands
+    /// in the trip's memory line. A memory only you wrote has no "— Me".
+    func testChapterNamesAnUnnamedFaceWhereItAsks() {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestPeople"])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        card.click()
+        let tripMemory = element(in: app, identifier: "trips.memory.trip")
+        XCTAssertTrue(tripMemory.waitForExistence(timeout: launchTimeout), "Opening a trip did not show it")
+
+        let nameField = element(in: app, identifier: "trips.person.name.demo-cluster-1")
+        XCTAssertTrue(nameField.waitForExistence(timeout: launchTimeout), "The unnamed group on the chapter has no name field")
+        capture(app, named: "chapter-name-01-asks-evidence")
+        nameField.click()
+        nameField.typeText("Synthetic Jo\r")
+
+        let named = element(in: app, identifier: "trips.person.Synthetic Jo")
+        XCTAssertTrue(named.waitForExistence(timeout: launchTimeout), "Typing a name on the chapter did not name the group")
+        XCTAssertFalse(nameField.exists, "The group still asks who it is after being named")
+        XCTAssertTrue(tripMemory.exists, "Naming someone left the chapter")
+        let asMemory = app.staticTexts
+            .matching(NSPredicate(format: "identifier == %@ AND (value CONTAINS %@ OR label CONTAINS %@)", "trips.memory.trip.memory", "Synthetic Jo", "Synthetic Jo"))
+            .firstMatch
+        XCTAssertFalse(asMemory.exists, "The name was saved as a trip memory")
+        capture(app, named: "chapter-name-02-named-evidence")
+
+        // The same person, with the same name, in the Library's row of faces.
+        element(in: app, identifier: "sidebar.library").click()
+        XCTAssertTrue(element(in: app, identifier: "library.person.Synthetic Jo").waitForExistence(timeout: launchTimeout), "The name given on the chapter is not in the Library")
+
+        // A memory only you wrote says nothing about who wrote it.
+        element(in: app, identifier: "sidebar.trips").click()
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        card.click()
+        XCTAssertTrue(tripMemory.waitForExistence(timeout: launchTimeout))
+        tripMemory.click()
+        tripMemory.typeText("Synthetic lone memory\r")
+        let written = app.staticTexts
+            .matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Synthetic lone memory", "Synthetic lone memory"))
+            .firstMatch
+        XCTAssertTrue(written.waitForExistence(timeout: launchTimeout), "Return did not save the trip memory")
+        let byline = app.staticTexts
+            .matching(NSPredicate(format: "value BEGINSWITH %@ OR label BEGINSWITH %@", "— ", "— "))
+            .firstMatch
+        XCTAssertFalse(byline.exists, "A memory only you wrote still says who wrote it")
+        capture(app, named: "chapter-name-03-own-memory-evidence")
+    }
+
     func testTripsOpenATripWriteItsMemoryAndOpenAPhoto() {
         let app = launch(language: "en")
         element(in: app, identifier: "sidebar.trips").click()

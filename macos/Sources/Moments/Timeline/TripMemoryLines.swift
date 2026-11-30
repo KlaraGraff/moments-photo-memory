@@ -1,8 +1,10 @@
 import SwiftUI
 import SwiftData
 
-/// A trip's or a day's memories, written where they happened: each memory
-/// with who wrote it, then an empty ruled line to write another. Return
+/// A trip's or a day's memories, written where they happened, then an empty
+/// ruled line to write another. Once your partner has written here too, each
+/// memory says who wrote it; while all of them are yours there is no "— Me"
+/// to mistake for something said about the trip, as with a photo's memories. Return
 /// saves, Option-Return starts a new line, Escape cancels, and clicking
 /// elsewhere saves. Your own memories change in place when clicked; your
 /// partner's are read-only. Stored as `CollectionMemory`, the same records
@@ -90,6 +92,11 @@ struct TripMemoryLines: View {
             .help(String(localized: "Return saves. Option-Return starts a new line."))
     }
 
+    /// Someone else wrote here too, so each line says whose it is.
+    private var showsNames: Bool {
+        memories.contains { (memory: CollectionMemory) -> Bool in !AuthorNames.isLocal(memory.authorAccountID) }
+    }
+
     private func memoryRow(_ memory: CollectionMemory) -> some View {
         let isOwn = AuthorNames.isLocal(memory.authorAccountID)
         return HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -97,9 +104,11 @@ struct TripMemoryLines: View {
                 .font(.system(.body, design: .serif))
                 .foregroundStyle(Paper.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(verbatim: "— \(AuthorNames.label(isOwn: isOwn, myName: myName, partnerName: partnerName))")
-                .font(.caption)
-                .foregroundStyle(Paper.accent)
+            if showsNames {
+                Text(verbatim: "— \(AuthorNames.label(isOwn: isOwn, myName: myName, partnerName: partnerName))")
+                    .font(.caption)
+                    .foregroundStyle(Paper.accent)
+            }
             // Put here by AI from what a photo's memory said about the day or trip.
             if let noteID = memory.sourceNoteID, isOwn {
                 AIAddedMark {

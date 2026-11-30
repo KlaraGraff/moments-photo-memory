@@ -1282,7 +1282,12 @@ final class MomentsUITests: XCTestCase {
         // Something typed under "Other…" must survive a look at a photo.
         element(in: app, identifier: "chapters.ask.choice.other").click()
         let typed = element(in: app, identifier: "chapters.ask.typed")
-        XCTAssertTrue(typed.waitForExistence(timeout: launchTimeout))
+        guard typed.waitForExistence(timeout: launchTimeout) else {
+            // Artifacts often fail to download: put what the sheet shows in the log.
+            print("ASK-SHEET-BEGIN\n\(sheet.debugDescription)\nASK-SHEET-END")
+            XCTFail("\"Other…\" did not show the field for a kind")
+            return
+        }
         typed.click()
         typed.typeText("Synthetic visit")
 

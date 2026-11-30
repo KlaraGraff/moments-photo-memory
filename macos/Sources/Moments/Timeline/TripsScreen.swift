@@ -73,7 +73,7 @@ struct TripsScreen: View {
     @State private var judgeBook = ChapterJudgeStore.book()
     @State private var asking: [ChapterQuestion] = []
     /// Which question is open and what was typed, kept while a photo is large.
-    @State private var askProgress = ChapterAskProgress()
+    @State private var askProgress = ChapterAskProgressBox()
     /// The question sheet steps aside while one of its photos is open large,
     /// and comes back when the large view closes.
     @State private var isAskShowingPhoto = false
@@ -348,7 +348,7 @@ struct TripsScreen: View {
                             ChapterQuestionBanner(
                                 count: questionTrips.count,
                                 onLook: {
-                                    askProgress = ChapterAskProgress()
+                                    askProgress.value = ChapterAskProgress()
                                     asking = questionTrips.map(question(for:))
                                 },
                                 onLater: deferQuestions
@@ -433,7 +433,7 @@ struct TripsScreen: View {
         )) {
             ChapterAskSheet(
                 questions: asking,
-                progress: $askProgress,
+                progress: askProgress.value,
                 onAnswer: { setKind($0.id, $1) },
                 onLater: { question in
                     judgeBook = ChapterJudgeStore.change { $0.deferQuestion(for: question.id, now: .now) }
@@ -441,7 +441,8 @@ struct TripsScreen: View {
                 onOpenPhoto: { question, itemID in
                     isAskShowingPhoto = true
                     selection.openViewer(itemID, in: question.photoIDs)
-                }
+                },
+                onProgress: { askProgress.value = $0 }
             )
         }
         // The large view closed (Esc, Space, a click outside): the question

@@ -162,8 +162,8 @@ struct ChapterQuestion: Identifiable {
     let options: [ChapterKind]
 }
 
-/// Where the asking stands: kept by the page, so it survives the sheet
-/// stepping aside while a photo is open large.
+/// Where the asking stands: handed back to the page as it changes, so it
+/// survives the sheet stepping aside while a photo is open large.
 struct ChapterAskProgress: Equatable {
     var index = 0
     var isTyping = false
@@ -171,19 +171,45 @@ struct ChapterAskProgress: Equatable {
     var typedFailed = false
 }
 
+/// The page's copy of the progress. A plain box, not observed: keeping it
+/// up to date must not redraw the page on every key typed.
+final class ChapterAskProgressBox {
+    var value = ChapterAskProgress()
+}
+
 /// Asks about the unsure chapters one at a time: what were these days?
 /// A click on a photo, or Space, opens it large among all of the chapter's
 /// photos; closing it comes back here with nothing lost.
 struct ChapterAskSheet: View {
     let questions: [ChapterQuestion]
-    @Binding var progress: ChapterAskProgress
     /// The answer; false when a typed kind could not be kept.
     let onAnswer: (ChapterQuestion, ChapterKind) -> Bool
     let onLater: (ChapterQuestion) -> Void
     /// Opens a photo of the question in the large view.
     let onOpenPhoto: (ChapterQuestion, String) -> Void
+    /// Each change to the progress, for the page to keep.
+    let onProgress: (ChapterAskProgress) -> Void
     @Environment(\.dismiss) private var dismiss
+    /// The sheet's own state, so it redraws as it changes; it starts from
+    /// where the page last saw it.
+    @State private var progress: ChapterAskProgress
     @State private var isShowingWhy = false
+
+    init(
+        questions: [ChapterQuestion],
+        progress: ChapterAskProgress,
+        onAnswer: @escaping (ChapterQuestion, ChapterKind) -> Bool,
+        onLater: @escaping (ChapterQuestion) -> Void,
+        onOpenPhoto: @escaping (ChapterQuestion, String) -> Void,
+        onProgress: @escaping (ChapterAskProgress) -> Void
+    ) {
+        self.questions = questions
+        self.onAnswer = onAnswer
+        self.onLater = onLater
+        self.onOpenPhoto = onOpenPhoto
+        self.onProgress = onProgress
+        _progress = State(initialValue: progress)
+    }
 
     private var question: ChapterQuestion? { questions.indices.contains(progress.index) ? questions[progress.index] : nil }
 
@@ -244,6 +270,7 @@ struct ChapterAskSheet: View {
                     .accessibilityHidden(true)
             }
         }
+        .onChange(of: progress) { _, value in onProgress(value) }
         .accessibilityIdentifier("chapters.ask")
     }
 

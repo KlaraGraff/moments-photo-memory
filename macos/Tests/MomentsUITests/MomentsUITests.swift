@@ -1267,6 +1267,60 @@ final class MomentsUITests: XCTestCase {
         XCTAssertEqual(libraryPhotoCount(app), 2)
     }
 
+    /// "What were these days?": a photo in the question opens large among all
+    /// of the chapter's photos; Esc comes back to the same question with what
+    /// was typed still there, and Space opens the first photo.
+    func testAPhotoInTheChapterQuestionOpensLargeAndComesBack() {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestChapterQuestion"])
+        element(in: app, identifier: "sidebar.trips").click()
+        let look = element(in: app, identifier: "chapters.judge.banner.look")
+        XCTAssertTrue(look.waitForExistence(timeout: launchTimeout), "No chapter question was offered")
+        look.click()
+        let sheet = element(in: app, identifier: "chapters.ask")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "The question did not open")
+
+        // Something typed under "Other…" must survive a look at a photo.
+        element(in: app, identifier: "chapters.ask.choice.other").click()
+        let typed = element(in: app, identifier: "chapters.ask.typed")
+        XCTAssertTrue(typed.waitForExistence(timeout: launchTimeout))
+        typed.click()
+        typed.typeText("Synthetic visit")
+
+        let photo = element(in: app, identifier: "chapters.ask.photo.0")
+        XCTAssertTrue(photo.waitForExistence(timeout: launchTimeout), "The question shows no photo to open")
+        capture(app, named: "ask-01-question-evidence")
+        photo.click()
+        let viewer = element(in: app, identifier: "viewer")
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout), "Clicking a photo in the question did not open it large")
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: launchTimeout), "The question stayed over the large photo")
+        let counter = element(in: app, identifier: "viewer.counter")
+        XCTAssertTrue(counter.waitForExistence(timeout: launchTimeout))
+        XCTAssertEqual(counter.value as? String, "1", "The first photo of the question did not open first")
+        capture(app, named: "ask-02-large-photo-evidence")
+        // The arrows page through the chapter's photos, not only the four shown.
+        app.typeKey(.rightArrow, modifierFlags: [])
+        expectation(for: NSPredicate(format: "value == %@", "2"), evaluatedWith: counter)
+        waitForExpectations(timeout: launchTimeout)
+
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: launchTimeout), "Esc did not close the large photo")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "Closing the photo did not bring the question back")
+        XCTAssertEqual(element(in: app, identifier: "chapters.ask.typed").value as? String, "Synthetic visit", "What was typed was lost")
+        capture(app, named: "ask-03-back-to-question-evidence")
+
+        // Space opens the first photo while nothing is being typed.
+        element(in: app, identifier: "chapters.ask.photo.1").click()
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout))
+        element(in: app, identifier: "chapters.ask.back").click()
+        XCTAssertTrue(element(in: app, identifier: "chapters.ask.choice.other").waitForExistence(timeout: launchTimeout))
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout), "Space did not open the photo large")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "The question did not come back after Space")
+    }
+
     func testTripsOpenATripWriteItsMemoryAndOpenAPhoto() {
         let app = launch(language: "en")
         element(in: app, identifier: "sidebar.trips").click()

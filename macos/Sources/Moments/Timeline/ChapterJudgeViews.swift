@@ -154,26 +154,39 @@ struct ChapterQuestion: Identifiable {
     /// The city the photos were taken in, if they say.
     let place: String?
     let photos: [MediaItem]
+    /// Every photo of the chapter in order, for paging in the large view.
+    let photoIDs: [String]
     let facts: String
     let verdict: ChapterVerdict
     /// The guess first, then the other kinds the judge weighed.
     let options: [ChapterKind]
 }
 
+/// Where the asking stands: kept by the page, so it survives the sheet
+/// stepping aside while a photo is open large.
+struct ChapterAskProgress: Equatable {
+    var index = 0
+    var isTyping = false
+    var typed = ""
+    var typedFailed = false
+}
+
 /// Asks about the unsure chapters one at a time: what were these days?
+/// A click on a photo, or Space, opens it large among all of the chapter's
+/// photos; closing it comes back here with nothing lost.
 struct ChapterAskSheet: View {
     let questions: [ChapterQuestion]
+    @Binding var progress: ChapterAskProgress
     /// The answer; false when a typed kind could not be kept.
     let onAnswer: (ChapterQuestion, ChapterKind) -> Bool
     let onLater: (ChapterQuestion) -> Void
+    /// Opens a photo of the question in the large view.
+    let onOpenPhoto: (ChapterQuestion, String) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var index = 0
-    @State private var isTyping = false
-    @State private var typed = ""
-    @State private var typedFailed = false
     @State private var isShowingWhy = false
+    @FocusState private var isFocused: Bool
 
-    private var question: ChapterQuestion? { questions.indices.contains(index) ? questions[index] : nil }
+    private var question: ChapterQuestion? { questions.indices.contains(progress.index) ? questions[progress.index] : nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -183,23 +196,20 @@ struct ChapterAskSheet: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(Paper.ink)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(verbatim: "\(index + 1) / \(questions.count)")
+                    Text(verbatim: "\(progress.index + 1) / \(questions.count)")
                         .foregroundStyle(Paper.muted)
                         .monospacedDigit()
+                        .accessibilityIdentifier("chapters.ask.counter")
                 }
                 HStack(spacing: 5) {
-                    ForEach(question.photos.prefix(4), id: \.id) { item in
-                        ThumbnailView(item: item, width: 96, height: 76)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 76)
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    ForEach(Array(question.photos.prefix(4).enumerated()), id: \.element.id) { position, item in
+                        ChapterAskPhoto(item: item, position: position) { onOpenPhoto(question, item.id) }
                     }
                 }
-                .accessibilityHidden(true)
                 Text(question.facts)
                     .foregroundStyle(Paper.muted)
                     .monospacedDigit()
-                if isTyping { typing(question) } else { choices(question) }
+                if progress.isTyping { typing(question) } else { choices(question) }
                 HStack {
                     Button(String(localized: "Why ask")) { isShowingWhy = true }
                         .buttonStyle(.link)
@@ -222,6 +232,18 @@ struct ChapterAskSheet: View {
         .padding(22)
         .frame(width: 440)
         .background(Paper.raised)
+        // Space opens the first photo large, as in Finder's Quick Look;
+        // while a kind is being typed it is the field's own.
+        .focusable()
+        .focusEffectDisabled()
+        .focused($isFocused)
+        .onAppear { if !progress.isTyping { isFocused = true } }
+        .onChange(of: progress.isTyping) { _, typing in if !typing { isFocused = true } }
+        .onKeyPress(.space) {
+            guard !progress.isTyping, let question, let first = question.photos.first else { return .ignored }
+            onOpenPhoto(question, first.id)
+            return .handled
+        }
         .accessibilityIdentifier("chapters.ask")
     }
 
@@ -236,9 +258,9 @@ struct ChapterAskSheet: View {
                 choice(kind.label, isGuess: position == 0, id: kind.key) { answer(question, kind) }
             }
             choice(String(localized: "Other…"), isGuess: false, id: "other") {
-                typed = ""
-                typedFailed = false
-                isTyping = true
+                progress.typed = ""
+                progress.typedFailed = false
+                progress.isTyping = true
             }
         }
     }
@@ -261,16 +283,17 @@ struct ChapterAskSheet: View {
     private func typing(_ question: ChapterQuestion) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                TextField(String(localized: "A kind, like Project visit"), text: $typed)
+                TextField(String(localized: "A kind, like Project visit"), text: $progress.typed)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { saveTyped(question) }
                     .accessibilityIdentifier("chapters.ask.typed")
                 Button(String(localized: "Save")) { saveTyped(question) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(ChapterKind.cleanLabel(typed) == nil)
-                Button(String(localized: "Back")) { isTyping = false }
+                    .disabled(ChapterKind.cleanLabel(progress.typed) == nil)
+                Button(String(localized: "Back")) { progress.isTyping = false }
+                    .accessibilityIdentifier("chapters.ask.back")
             }
-            if typedFailed {
+            if progress.typedFailed {
                 Text(String(localized: "That can't be a kind. Try a few words."))
                     .font(.callout)
                     .foregroundStyle(Paper.accent)
@@ -279,19 +302,47 @@ struct ChapterAskSheet: View {
     }
 
     private func saveTyped(_ question: ChapterQuestion) {
-        guard let label = ChapterKind.cleanLabel(typed) else { typedFailed = true; return }
+        guard let label = ChapterKind.cleanLabel(progress.typed) else { progress.typedFailed = true; return }
         answer(question, .custom(label))
     }
 
     private func answer(_ question: ChapterQuestion, _ kind: ChapterKind) {
-        guard onAnswer(question, kind) else { typedFailed = true; return }
+        guard onAnswer(question, kind) else { progress.typedFailed = true; return }
         next()
     }
 
     private func next() {
-        isTyping = false
-        typedFailed = false
-        if index + 1 < questions.count { index += 1 } else { dismiss() }
+        progress.isTyping = false
+        progress.typedFailed = false
+        if progress.index + 1 < questions.count { progress.index += 1 } else { dismiss() }
+    }
+}
+
+/// One of the question's photos: a click opens it large.
+private struct ChapterAskPhoto: View {
+    let item: MediaItem
+    let position: Int
+    let onOpen: () -> Void
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: onOpen) {
+            ThumbnailView(item: item, width: 96, height: 76)
+                .frame(maxWidth: .infinity)
+                .frame(height: 76)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Paper.shadow.opacity(isHovering ? 0.08 : 0))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .onHover { isHovering = $0 }
+        .help(String(localized: "Open photo"))
+        .accessibilityLabel(String(localized: "Open photo"))
+        .accessibilityIdentifier("chapters.ask.photo.\(position)")
     }
 }
 

@@ -352,7 +352,9 @@ public struct PhotosImporter {
                 existing.kind = organized.metadata.kind
                 existing.width = organized.metadata.width
                 existing.height = organized.metadata.height
-                existing.isScreenshot = mapped.isScreenshot
+                // Once hidden, a photo stays hidden: `ScreenImageSweep` hides
+                // screen images that Photos never marked as screenshots.
+                if mapped.isScreenshot { existing.isScreenshot = true }
                 existing.duration = organized.metadata.duration
                 // A `.zoneUnknown` zone is only the device-zone placeholder for
                 // a city still waiting for its name. It must never replace a

@@ -10,8 +10,8 @@ final class ScreenImageJudgeTests: XCTestCase {
         ]
         XCTAssertTrue(ScreenImageJudge.isScreenImage(order))
 
-        let receipt: [(identifier: String, confidence: Float)] = [(identifier: "receipt", confidence: 0.9)]
-        XCTAssertTrue(ScreenImageJudge.isScreenImage(receipt))
+        // A sure screenshot label needs nothing else.
+        XCTAssertTrue(ScreenImageJudge.isScreenImage(order, pixelWidth: 4_032, pixelHeight: 3_024))
     }
 
     func testAnUnsureLabelKeepsThePhoto() {
@@ -34,7 +34,22 @@ final class ScreenImageJudgeTests: XCTestCase {
             (identifier: "Outdoor", confidence: 0.5),
             (identifier: "printed_page", confidence: 0.9)
         ]
-        XCTAssertFalse(ScreenImageJudge.isScreenImage(signOutdoors))
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(signOutdoors, pixelWidth: 1_170, pixelHeight: 2_532))
+    }
+
+    func testAPageLabelNeedsScreenEvidence() {
+        let receipt: [(identifier: String, confidence: Float)] = [(identifier: "receipt", confidence: 0.9)]
+        // A camera photo of a receipt: 4:3, no screenshot label.
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 4_032, pixelHeight: 3_024))
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(receipt))
+        // A phone-screen size, a long stitched image, or a little of the screenshot label.
+        XCTAssertTrue(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 1_170, pixelHeight: 2_532))
+        XCTAssertTrue(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 1_080, pixelHeight: 6_000))
+        let withScreenHint: [(identifier: String, confidence: Float)] = [
+            (identifier: "document", confidence: 0.9),
+            (identifier: "screenshot", confidence: 0.35)
+        ]
+        XCTAssertTrue(ScreenImageJudge.isScreenImage(withScreenHint, pixelWidth: 4_032, pixelHeight: 3_024))
     }
 
     func testOtherLabelsNeverHideAPhoto() {

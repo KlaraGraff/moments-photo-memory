@@ -16,14 +16,34 @@ import Vision
 enum ScreenImageSweep {
     typealias Observations = [(identifier: String, confidence: Float)]
 
+    /// A photo to look at, with what is needed to load and judge it.
+    struct PendingPhoto: Sendable {
+        let id: String
+        let photosLocalIdentifier: String?
+        let bookmark: Data?
+        let pixelWidth: Int
+        let pixelHeight: Int
+
+        var stackPhoto: PhotoStackAnalyzer.PendingPhoto {
+            PhotoStackAnalyzer.PendingPhoto(id: id, photosLocalIdentifier: photosLocalIdentifier, bookmark: bookmark)
+        }
+    }
+
     /// What one pass did.
-    struct Outcome: Equatable {
+    struct Outcome: Equatable, Sendable {
         var checked = 0
         var hidden: [String] = []
     }
 
-    /// Photos to look at, oldest first, with what is needed to load them.
-    nonisolated static func pending(container: ModelContainer, checks: ScreenImageChecks) -> [PhotoStackAnalyzer.PendingPhoto] {
+    /// What the rules and the classifier were when a photo was checked. A
+    /// newer macOS may ship a different classifier; then photos are checked
+    /// again.
+    nonisolated static var rulesKey: String {
+        "\(ScreenImageJudge.rulesVersion)-\(VNClassifyImageRequest.currentRevision)"
+    }
+
+    /// Photos to look at, by id, with what is needed to load them.
+    nonisolated static func pending(container: ModelContainer, checks: ScreenImageChecks, decisions: any DecisionStore = TripAssignmentLocks.store) -> [PendingPhoto] {
         let context = ModelContext(container)
         let videoKind = MediaKind.video.rawValue
         let descriptor = FetchDescriptor<MediaItem>(
@@ -31,68 +51,105 @@ enum ScreenImageSweep {
             sortBy: [SortDescriptor(\.id)]
         )
         guard let items = try? context.fetch(descriptor) else { return [] }
-        var result: [PendingPhoto] = []
-        for item in items {
-            // The cheap checks first, so the relationships of the many photos
-            // with a location are never read.
-            guard !checks.hasChecked(item.id),
-                  ScreenImageJudge.shouldCheck(facts(of: item, readingRelationships: false)),
-                  ScreenImageJudge.shouldCheck(facts(of: item, readingRelationships: true)) else { continue }
-            result.append(PendingPhoto(id: item.id, photosLocalIdentifier: item.photosLocalIdentifier, bookmark: item.originalBookmarkData))
+        // The cheap checks first, so the relationships of the many photos
+        // with a location are never read.
+        let candidates = items.filter { (item: MediaItem) -> Bool in
+            !checks.hasChecked(item.id) && ScreenImageJudge.shouldCheck(facts(of: item, handPlaced: false, readingRelationships: false))
         }
+        guard !candidates.isEmpty else { return [] }
+        let handPlaced = handPlacedIDs(context: context, decisions: decisions, among: nil)
+        return candidates.compactMap { (item: MediaItem) -> PendingPhoto? in
+            guard ScreenImageJudge.shouldCheck(facts(of: item, handPlaced: handPlaced.contains(item.id), readingRelationships: true)) else { return nil }
+            return PendingPhoto(id: item.id, photosLocalIdentifier: item.photosLocalIdentifier, bookmark: item.originalBookmarkData, pixelWidth: item.width, pixelHeight: item.height)
+        }
+    }
+
+    /// Photos the person placed or named by hand outside the photo's own
+    /// record: put in or taken out of a trip, chosen as a trip cover, added
+    /// to or taken out of a chapter or group, or a face named. `among` limits
+    /// the group and face reads to those photos.
+    nonisolated static func handPlacedIDs(context: ModelContext, decisions: any DecisionStore, among ids: [String]?) -> Set<String> {
+        var result = TripAssignmentLocks.lockedIDs(defaults: decisions)
+        result.formUnion(TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "").values)
+        let members: [UserGroupItem]
+        let faces: [FaceObservation]
+        if let ids {
+            members = (try? context.fetch(FetchDescriptor<UserGroupItem>(predicate: #Predicate<UserGroupItem> { ids.contains($0.mediaID) }))) ?? []
+            faces = (try? context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { ids.contains($0.mediaID) && $0.personID != nil }))) ?? []
+        } else {
+            members = (try? context.fetch(FetchDescriptor<UserGroupItem>())) ?? []
+            var named = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { $0.personID != nil })
+            named.propertiesToFetch = [\.mediaID]
+            faces = (try? context.fetch(named)) ?? []
+        }
+        result.formUnion(members.map(\.mediaID))
+        result.formUnion(faces.map(\.mediaID))
         return result
     }
 
-    typealias PendingPhoto = PhotoStackAnalyzer.PendingPhoto
-
-    nonisolated static func facts(of item: MediaItem, readingRelationships: Bool) -> ScreenImageJudge.Facts {
-        ScreenImageJudge.Facts(
+    nonisolated static func facts(of item: MediaItem, handPlaced: Bool, readingRelationships: Bool) -> ScreenImageJudge.Facts {
+        let touched: Bool = handPlaced
+            || item.userCorrectedCaptureDateUTC != nil
+            || (readingRelationships && (!item.memories.isEmpty || !item.favorites.isEmpty || !item.mediaTags.isEmpty))
+        return ScreenImageJudge.Facts(
             isVideo: item.kind == .video,
             isScreenshot: item.isScreenshot,
             isDeleted: item.deletedAt != nil,
             latitude: item.latitude,
             longitude: item.longitude,
             hasPlace: readingRelationships && (item.place != nil || !item.placeOverrides.isEmpty),
-            hasPersonalTouch: readingRelationships && (!item.memories.isEmpty || !item.favorites.isEmpty || !item.mediaTags.isEmpty),
+            hasPersonalTouch: touched,
             isOwnedHere: RecentlyDeleted.canDelete(item),
             hasLocalImage: item.photosLocalIdentifier != nil || item.originalBookmarkData != nil
         )
     }
 
     /// Looks at every photo not checked yet and hides the screen images.
-    /// Results are saved every `batchSize` photos, so a quit loses at most
-    /// one batch. `load` and `classify` are swapped out by tests.
+    /// Marks are saved every `batchSize` photos; the checks file at most once
+    /// every `checksSaveInterval` seconds and at the end, so a quit loses at
+    /// most that much checking (the photos are simply looked at again).
+    /// `load` and `classify` are swapped out by tests.
     nonisolated static func run(
         container: ModelContainer,
         checks: ScreenImageChecks,
+        decisions: any DecisionStore = TripAssignmentLocks.store,
         batchSize: Int = 25,
-        load: @Sendable (PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
+        checksSaveInterval: TimeInterval = 60,
+        load: @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
         classify: @Sendable (CGImage) -> Observations = { observations(for: $0) }
     ) async -> Outcome {
-        let pending = pending(container: container, checks: checks)
+        let pending = pending(container: container, checks: checks, decisions: decisions)
         var outcome = Outcome()
         var batch: [String: Bool] = [:]
+        var lastChecksSave = Date()
+        func flush() {
+            let hidden = apply(batch, container: container, checks: checks, decisions: decisions)
+            if let hidden {
+                outcome.hidden += hidden
+                outcome.checked += batch.count
+            }
+            batch = [:]
+            if Date().timeIntervalSince(lastChecksSave) >= checksSaveInterval {
+                try? checks.save()
+                lastChecksSave = Date()
+            }
+        }
         for photo in pending {
             if Task.isCancelled { break }
             // A photo whose picture is not on this Mac is tried again next time.
-            guard let image = await load(photo) else { continue }
-            batch[photo.id] = ScreenImageJudge.isScreenImage(classify(image))
-            if batch.count >= batchSize {
-                outcome.hidden += apply(batch, container: container, checks: checks)
-                outcome.checked += batch.count
-                batch = [:]
-            }
+            guard let image = await load(photo.stackPhoto) else { continue }
+            batch[photo.id] = ScreenImageJudge.isScreenImage(classify(image), pixelWidth: photo.pixelWidth, pixelHeight: photo.pixelHeight)
+            if batch.count >= batchSize { flush() }
         }
-        if !batch.isEmpty {
-            outcome.hidden += apply(batch, container: container, checks: checks)
-            outcome.checked += batch.count
-        }
+        if !batch.isEmpty { flush() }
+        if outcome.checked > 0 { try? checks.save() }
         return outcome
     }
 
     /// Marks the screen images of one batch and records the whole batch as
-    /// checked. Returns the ids hidden.
-    nonisolated static func apply(_ batch: [String: Bool], container: ModelContainer, checks: ScreenImageChecks) -> [String] {
+    /// checked. Returns the ids hidden, or nil when the save failed (then
+    /// nothing is recorded and the batch is looked at again next time).
+    nonisolated static func apply(_ batch: [String: Bool], container: ModelContainer, checks: ScreenImageChecks, decisions: any DecisionStore) -> [String]? {
         let screenIDs = batch.filter(\.value).map(\.key).sorted()
         var hidden: [String] = []
         if !screenIDs.isEmpty {
@@ -100,20 +157,22 @@ enum ScreenImageSweep {
             let ids = screenIDs
             let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { ids.contains($0.id) })
             let items = (try? context.fetch(descriptor)) ?? []
+            // Looked at again: the person may have written on a photo,
+            // starred it or placed it while it was being classified.
+            let handPlaced = handPlacedIDs(context: context, decisions: decisions, among: ids)
             let now = Date.now
             for item in items {
-                // Looked at again: the person may have written on it or
-                // starred it while it was being classified.
-                guard ScreenImageJudge.shouldCheck(facts(of: item, readingRelationships: true)) else { continue }
+                guard ScreenImageJudge.shouldCheck(facts(of: item, handPlaced: handPlaced.contains(item.id), readingRelationships: true)) else { continue }
                 item.isScreenshot = true
                 item.updatedAt = now
                 item.updatedBy = MomentsAccount.localID
                 hidden.append(item.id)
             }
-            guard (try? context.save()) != nil else { return [] }
+            if context.hasChanges {
+                guard (try? context.save()) != nil else { return nil }
+            }
         }
         checks.record(checked: Array(batch.keys), hidden: hidden)
-        try? checks.save()
         return hidden
     }
 
@@ -138,7 +197,7 @@ enum ScreenImageSweep {
 /// so those photos are looked at again.
 final class ScreenImageChecks: @unchecked Sendable {
     private struct Stored: Codable {
-        var rulesVersion: Int
+        var rules: String
         var checked: [String]
         var hidden: [String]
     }
@@ -148,10 +207,14 @@ final class ScreenImageChecks: @unchecked Sendable {
     private var hidden: Set<String>
     let fileURL: URL
 
-    init(fileURL: URL) {
+    let rules: String
+
+    /// Reads the file; call it off the main thread.
+    init(fileURL: URL, rules: String = ScreenImageSweep.rulesKey) {
         self.fileURL = fileURL
+        self.rules = rules
         let stored = Self.read(from: fileURL)
-        if let stored, stored.rulesVersion == ScreenImageJudge.rulesVersion {
+        if let stored, stored.rules == rules {
             checked = Set(stored.checked)
         } else {
             checked = []
@@ -181,7 +244,7 @@ final class ScreenImageChecks: @unchecked Sendable {
 
     func save() throws {
         lock.lock()
-        let stored = Stored(rulesVersion: ScreenImageJudge.rulesVersion, checked: checked.sorted(), hidden: hidden.sorted())
+        let stored = Stored(rules: rules, checked: checked.sorted(), hidden: hidden.sorted())
         lock.unlock()
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(stored).write(to: fileURL, options: .atomic)
@@ -192,7 +255,7 @@ final class ScreenImageChecks: @unchecked Sendable {
         return try? JSONDecoder().decode(Stored.self, from: data)
     }
 
-    static var defaultFileURL: URL {
+    nonisolated static var defaultFileURL: URL {
         URL.applicationSupportDirectory
             .appending(path: "Moments", directoryHint: .isDirectory)
             .appending(path: "Analysis", directoryHint: .isDirectory)
@@ -208,7 +271,8 @@ final class ScreenImageSweeper {
 
     private var task: Task<Void, Never>?
     private var runAgain = false
-    private lazy var checks = ScreenImageChecks(fileURL: ScreenImageChecks.defaultFileURL)
+    /// Read from disk by the first pass, off the main thread.
+    private var checks: ScreenImageChecks?
 
     func start(container: ModelContainer) {
         #if DEBUG
@@ -224,12 +288,15 @@ final class ScreenImageSweeper {
             runAgain = true
             return
         }
-        let checks = self.checks
+        let known = self.checks
         task = Task { [weak self] in
-            _ = await Task.detached(priority: .utility) {
-                await ScreenImageSweep.run(container: container, checks: checks)
+            let checks: ScreenImageChecks = await Task.detached(priority: .utility) { () -> ScreenImageChecks in
+                let checks = known ?? ScreenImageChecks(fileURL: ScreenImageChecks.defaultFileURL)
+                _ = await ScreenImageSweep.run(container: container, checks: checks)
+                return checks
             }.value
             guard let self else { return }
+            self.checks = checks
             self.task = nil
             if self.runAgain, !Task.isCancelled {
                 self.runAgain = false

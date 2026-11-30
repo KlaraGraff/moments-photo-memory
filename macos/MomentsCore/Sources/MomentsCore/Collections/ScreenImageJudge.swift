@@ -14,14 +14,21 @@ public enum ScreenImageJudge {
     /// checked again.
     public static let rulesVersion = 1
 
-    /// Classifier labels that mean a screen, a page or a receipt rather than
-    /// a camera photo. Names from `VNClassifyImageRequest`'s taxonomy.
-    public static let screenIdentifiers: Set<String> = [
-        "screenshot",
+    /// The classifier label for a screen. Enough on its own.
+    public static let screenshotIdentifier = "screenshot"
+
+    /// Labels for a page or a receipt. A camera photo of a ticket, a menu or a
+    /// letter gets these too, so they count only with screen evidence: a
+    /// little of the screenshot label, a phone-screen pixel size, or a long
+    /// stitched image.
+    public static let pageIdentifiers: Set<String> = [
         "document",
         "receipt",
         "printed_page"
     ]
+
+    /// Every label that can hide a photo. Names from `VNClassifyImageRequest`.
+    public static var screenIdentifiers: Set<String> { pageIdentifiers.union([screenshotIdentifier]) }
 
     /// Labels that mean a camera was there or someone is in the picture. One
     /// of these at `maximumSceneConfidence` or above keeps the photo.
@@ -46,6 +53,11 @@ public enum ScreenImageJudge {
     public static let minimumScreenConfidence: Float = 0.85
     /// A person or scene label at this confidence or above keeps the photo.
     public static let maximumSceneConfidence: Float = 0.3
+    /// The screenshot label at this confidence is screen evidence for a page label.
+    public static let screenEvidenceConfidence: Float = 0.3
+    /// Long side over short side from which an image is a stitched long
+    /// screenshot rather than a camera frame (the tallest phones are 2.2).
+    public static let longImageRatio: Double = 2.5
 
     /// What is known about a photo before its picture is looked at.
     public struct Facts: Equatable, Sendable {
@@ -105,19 +117,39 @@ public enum ScreenImageJudge {
             && facts.hasLocalImage
     }
 
-    /// True only when a screen label is highly confident and no person or
-    /// scene label is present.
-    public static func isScreenImage(_ observations: [(identifier: String, confidence: Float)]) -> Bool {
-        var screen = false
+    /// True only when the picture is highly likely a screen, and no person
+    /// or scene label is present. `pixelWidth` and `pixelHeight` are the
+    /// photo's own size (0 when unknown).
+    public static func isScreenImage(
+        _ observations: [(identifier: String, confidence: Float)],
+        pixelWidth: Int = 0,
+        pixelHeight: Int = 0
+    ) -> Bool {
+        var screenshot: Float = 0
+        var page: Float = 0
         for observation in observations {
             let identifier = observation.identifier.lowercased()
             if sceneIdentifiers.contains(identifier), observation.confidence >= maximumSceneConfidence {
                 return false
             }
-            if screenIdentifiers.contains(identifier), observation.confidence >= minimumScreenConfidence {
-                screen = true
+            if identifier == screenshotIdentifier {
+                screenshot = max(screenshot, observation.confidence)
+            } else if pageIdentifiers.contains(identifier) {
+                page = max(page, observation.confidence)
             }
         }
-        return screen
+        if screenshot >= minimumScreenConfidence { return true }
+        guard page >= minimumScreenConfidence else { return false }
+        return screenshot >= screenEvidenceConfidence || hasScreenShape(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+    }
+
+    /// A phone or tablet screen's pixel size or shape, or a long stitched image.
+    public static func hasScreenShape(pixelWidth: Int, pixelHeight: Int) -> Bool {
+        guard pixelWidth > 0, pixelHeight > 0 else { return false }
+        let long = Double(max(pixelWidth, pixelHeight))
+        let short = Double(min(pixelWidth, pixelHeight))
+        if long / short >= longImageRatio { return true }
+        let descriptor = MediaDescriptor(id: "", pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        return ScreenshotDetector().detect(descriptor).isScreenshot
     }
 }

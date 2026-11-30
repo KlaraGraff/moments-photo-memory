@@ -14,6 +14,8 @@ import XCTest
 final class ScreenImageSweepTests: XCTestCase {
     private var container: ModelContainer?
     private var checksURL: URL?
+    /// An empty decision store of the test's own, never the library's.
+    private let decisions = LibraryDecisions()
 
     override func tearDown() {
         if let checksURL { try? FileManager.default.removeItem(at: checksURL) }
@@ -24,7 +26,7 @@ final class ScreenImageSweepTests: XCTestCase {
     private func makeChecks() -> ScreenImageChecks {
         let url = FileManager.default.temporaryDirectory.appending(path: "screen-images-\(UUID().uuidString).json")
         checksURL = url
-        return ScreenImageChecks(fileURL: url)
+        return ScreenImageChecks(fileURL: url, rules: "test-rules")
     }
 
     /// A tiny image whose width tells the fake classifier what it shows.
@@ -70,23 +72,33 @@ final class ScreenImageSweepTests: XCTestCase {
         context.insert(Memory(text: "Bought it for the trip", mediaItem: written))
         let starred = add("synthetic-starred-page")
         context.insert(Favorite(isFavorite: true, mediaItem: starred))
+        _ = add("synthetic-page-in-trip-by-hand")
+        TripAssignmentLocks.lock("synthetic-page-in-trip-by-hand", defaults: decisions)
+        _ = add("synthetic-trip-cover-page")
+        decisions.set(TripCoverChoice.encode(["synthetic-trip": "synthetic-trip-cover-page"]), forKey: TripCoverChoice.defaultsKey)
+        _ = add("synthetic-page-in-chapter")
+        context.insert(UserGroupItem(groupID: "synthetic-chapter", mediaID: "synthetic-page-in-chapter", addedBy: MomentsAccount.localID))
+        let redated = add("synthetic-redated-page")
+        redated.userCorrectedCaptureDateUTC = Date(timeIntervalSince1970: 1_700_000_000)
         try context.save()
         return context
     }
 
-    private func screenshotFlags(_ context: ModelContext) throws -> [String: Bool] {
-        let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
+    /// Read through a fresh context, so nothing cached by the test's own context is read.
+    private func screenshotFlags() throws -> [String: Bool] {
+        let items: [MediaItem] = try ModelContext(try XCTUnwrap(container)).fetch(FetchDescriptor<MediaItem>())
         return Dictionary(uniqueKeysWithValues: items.map { (item: MediaItem) -> (String, Bool) in (item.id, item.isScreenshot) })
     }
 
     func testOnlyPlacelessUntouchedScreenImagesAreHidden() async throws {
-        let context = try makeLibrary()
+        _ = try makeLibrary()
         let checks = makeChecks()
         let container = try XCTUnwrap(self.container)
 
         let outcome: ScreenImageSweep.Outcome = await ScreenImageSweep.run(
             container: container,
             checks: checks,
+            decisions: decisions,
             batchSize: 2,
             load: { (photo: PhotoStackAnalyzer.PendingPhoto) -> CGImage? in await Self.fakeLoad(photo) },
             classify: { (image: CGImage) -> ScreenImageSweep.Observations in Self.fakeClassify(image) }
@@ -96,7 +108,7 @@ final class ScreenImageSweepTests: XCTestCase {
         XCTAssertEqual(Set(outcome.hidden), expectedHidden)
         XCTAssertEqual(outcome.checked, 3, "the unsure photo is checked too; the one with no image is not")
 
-        let flags: [String: Bool] = try screenshotFlags(context)
+        let flags: [String: Bool] = try screenshotFlags()
         for (id, isScreenshot) in flags {
             XCTAssertEqual(isScreenshot, expectedHidden.contains(id), id)
         }
@@ -113,15 +125,36 @@ final class ScreenImageSweepTests: XCTestCase {
         _ = await ScreenImageSweep.run(
             container: container,
             checks: checks,
+            decisions: decisions,
             load: { (photo: PhotoStackAnalyzer.PendingPhoto) -> CGImage? in await Self.fakeLoad(photo) },
             classify: { (image: CGImage) -> ScreenImageSweep.Observations in Self.fakeClassify(image) }
         )
 
         // Read back from the file, as after a relaunch.
-        let reread = ScreenImageChecks(fileURL: try XCTUnwrap(checksURL))
-        let pending: [PhotoStackAnalyzer.PendingPhoto] = ScreenImageSweep.pending(container: container, checks: reread)
+        let reread = ScreenImageChecks(fileURL: try XCTUnwrap(checksURL), rules: "test-rules")
+        let pending: [ScreenImageSweep.PendingPhoto] = ScreenImageSweep.pending(container: container, checks: reread, decisions: decisions)
         XCTAssertEqual(pending.map(\.id), ["synthetic-no-image"])
         XCTAssertEqual(reread.hiddenIDs, ["synthetic-order-page", "synthetic-zero-location-page"])
+
+        // New rules or a new classifier: everything is looked at again, and
+        // the photos hidden before stay listed.
+        let newRules = ScreenImageChecks(fileURL: try XCTUnwrap(checksURL), rules: "newer-rules")
+        XCTAssertFalse(newRules.hasChecked("synthetic-unsure"))
+        XCTAssertEqual(newRules.hiddenIDs, ["synthetic-order-page", "synthetic-zero-location-page"])
+    }
+
+    func testAPageWrittenOnWhileItWasClassifiedStaysVisible() throws {
+        let context = try makeLibrary()
+        let container = try XCTUnwrap(self.container)
+        let page = try XCTUnwrap(try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == "synthetic-order-page" })).first)
+        context.insert(Memory(text: "Written just now", mediaItem: page))
+        try context.save()
+
+        let checks = makeChecks()
+        let hidden: [String]? = ScreenImageSweep.apply(["synthetic-order-page": true, "synthetic-unsure": false], container: container, checks: checks, decisions: decisions)
+        XCTAssertEqual(hidden, [])
+        XCTAssertEqual(try screenshotFlags()["synthetic-order-page"], false)
+        XCTAssertTrue(checks.hasChecked("synthetic-order-page"))
     }
 
     func testAHiddenPageLeavesTheLibrarysRegularPhotos() async throws {
@@ -134,6 +167,7 @@ final class ScreenImageSweepTests: XCTestCase {
         _ = await ScreenImageSweep.run(
             container: container,
             checks: makeChecks(),
+            decisions: decisions,
             load: { (photo: PhotoStackAnalyzer.PendingPhoto) -> CGImage? in await Self.fakeLoad(photo) },
             classify: { (image: CGImage) -> ScreenImageSweep.Observations in Self.fakeClassify(image) }
         )
@@ -164,7 +198,7 @@ final class ScreenImageSweepTests: XCTestCase {
             .prefix(8)
             .map { (o: (identifier: String, confidence: Float)) -> String in "\(o.identifier)=\(String(format: "%.2f", o.confidence))" }
         print("SCREEN-IMAGE-PROBE order page: \(top.joined(separator: ", "))")
-        XCTAssertTrue(ScreenImageJudge.isScreenImage(observations), top.joined(separator: ", "))
+        XCTAssertTrue(ScreenImageJudge.isScreenImage(observations, pixelWidth: page.width, pixelHeight: page.height), top.joined(separator: ", "))
     }
 
     /// A synthetic outdoor picture: sky over grass with a little noise.
@@ -176,7 +210,7 @@ final class ScreenImageSweepTests: XCTestCase {
             .prefix(8)
             .map { (o: (identifier: String, confidence: Float)) -> String in "\(o.identifier)=\(String(format: "%.2f", o.confidence))" }
         print("SCREEN-IMAGE-PROBE outdoor: \(top.joined(separator: ", "))")
-        XCTAssertFalse(ScreenImageJudge.isScreenImage(observations), top.joined(separator: ", "))
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(observations, pixelWidth: picture.width, pixelHeight: picture.height), top.joined(separator: ", "))
     }
 
     private static func syntheticOrderPage() -> CGImage? {

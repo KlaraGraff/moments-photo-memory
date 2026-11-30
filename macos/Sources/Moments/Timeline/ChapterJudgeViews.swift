@@ -271,6 +271,8 @@ struct ChapterAskSheet: View {
             }
         }
         .onChange(of: progress) { _, value in onProgress(value) }
+        // A container: without it the sheet's name replaced its fields' own.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chapters.ask")
     }
 

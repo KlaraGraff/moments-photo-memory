@@ -4,14 +4,16 @@ import SwiftData
 /// A trip's or a day's memories, written where they happened: each memory
 /// with who wrote it, then an empty ruled line to write another. Return
 /// saves, Option-Return starts a new line, Escape cancels, and clicking
-/// elsewhere saves. Your own memories change in place when clicked; your
-/// partner's are read-only. Stored as `CollectionMemory`, the same records
+/// elsewhere saves. Emptying one of your memories deletes it, as with a
+/// photo's memory, and Edit > Undo brings it back. Your own memories change
+/// in place when clicked; your partner's are read-only. Stored as `CollectionMemory`, the same records
 /// AI writes from a photo's memory (marked AI, with an Undo), so both show
 /// up here and in the Library.
 struct TripMemoryLines: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PhotoNoteService.self) private var notes
+    @Environment(\.undoManager) private var undoManager
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     let scope: NoteMemoryScope
@@ -118,11 +120,7 @@ struct TripMemoryLines: View {
         .contextMenu {
             if isOwn {
                 Button(String(localized: "Edit")) { beginEditing(memory) }
-                Button(String(localized: "Delete"), role: .destructive) {
-                    if editingID == memory.id { editingID = nil }
-                    modelContext.delete(memory)
-                    modelContext.saveOrReport()
-                }
+                Button(String(localized: "Delete"), role: .destructive) { delete(memory) }
             }
         }
         .accessibilityIdentifier("\(identifier).memory")
@@ -145,18 +143,77 @@ struct TripMemoryLines: View {
         savedCount += 1
     }
 
-    /// An emptied memory keeps its words; deleting is a separate, explicit step.
+    /// Saves the memory being changed. Emptied, it is deleted.
     private func saveEdit() {
         guard let id = editingID else { return }
         editingID = nil
         let text = editText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let memory = memories.first(where: { $0.id == id }),
-              !text.isEmpty, text != memory.text else { return }
+              AuthorNames.isLocal(memory.authorAccountID) else { return }
+        if text.isEmpty {
+            delete(memory)
+            return
+        }
+        guard text != memory.text else { return }
         memory.text = text
         memory.updatedAt = .now
         // Rewritten by the person: theirs now, no longer something AI's Undo takes back.
         memory.sourceNoteID = nil
         modelContext.saveOrReport()
         savedCount += 1
+    }
+
+    /// Deletes one of your memories; Edit > Undo puts it back as it was.
+    private func delete(_ memory: CollectionMemory) {
+        if editingID == memory.id { editingID = nil }
+        let saved = DeletedCollectionMemory(memory)
+        let context = modelContext
+        context.delete(memory)
+        context.saveOrReport()
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: context) { (target: ModelContext) in
+            MainActor.assumeIsolated {
+                target.insert(saved.restored())
+                target.saveOrReport()
+            }
+        }
+        undoManager.setActionName(String(localized: "Delete"))
+    }
+}
+
+/// A deleted trip or day memory, to bring back on Undo with the same identity.
+private struct DeletedCollectionMemory {
+    let id: String
+    let scope: NoteMemoryScope
+    let scopeKey: String
+    let text: String
+    let authorAccountID: String
+    let createdAt: Date
+    let updatedAt: Date
+    let sourceNoteID: String?
+
+    init(_ memory: CollectionMemory) {
+        id = memory.id
+        scope = memory.scope
+        scopeKey = memory.scopeKey
+        text = memory.text
+        authorAccountID = memory.authorAccountID
+        createdAt = memory.createdAt
+        updatedAt = memory.updatedAt
+        sourceNoteID = memory.sourceNoteID
+    }
+
+    func restored() -> CollectionMemory {
+        let memory = CollectionMemory(
+            id: id,
+            scope: scope,
+            scopeKey: scopeKey,
+            text: text,
+            authorAccountID: authorAccountID,
+            createdAt: createdAt,
+            sourceNoteID: sourceNoteID
+        )
+        memory.updatedAt = updatedAt
+        return memory
     }
 }

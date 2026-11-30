@@ -268,6 +268,59 @@ enum PersonClue {
     }
 }
 
+/// Naming a group of faces nobody has named yet, from wherever it asks
+/// "Who is this?": the Library's heading over its photos, or a chapter's
+/// row of faces.
+@MainActor
+enum GroupNaming {
+    /// The faces a name goes to: every face still in the group outside
+    /// screenshots, the same ones the row of faces counts.
+    static func faces(ofGroup clusterID: String, store: LibraryStore) -> [FaceObservation] {
+        let itemsByID: [String: MediaItem] = store.itemsByID
+        return store.faces.filter { (face: FaceObservation) -> Bool in
+            guard face.personID == nil, face.clusterID == clusterID, let item = itemsByID[face.mediaID] else { return false }
+            return !item.isScreenshot
+        }
+    }
+
+    /// Names the group (see `PeopleStoreActions.name`) and saves. The face
+    /// picked while the group had no name stays its face, unless it joined
+    /// someone who already has one, so the person looks the same everywhere.
+    /// Returns the person the faces now belong to.
+    @discardableResult
+    static func name(
+        clusterID: String,
+        faces: [FaceObservation],
+        as value: String,
+        mergingInto target: Person?,
+        keepSeparate: Bool,
+        people: [Person],
+        store: LibraryStore,
+        context: ModelContext
+    ) -> String? {
+        let shownID: String? = PeopleStoreActions.name(
+            faces: faces,
+            as: value,
+            mergingInto: target,
+            keepSeparate: keepSeparate,
+            people: people,
+            observations: store.faces,
+            context: context
+        )
+        context.saveOrReport()
+        if let shownID {
+            let groupKey: String = PeopleStoreActions.groupKey(clusterID)
+            if let picked = PeopleStoreActions.keyFaceID(for: groupKey) {
+                if PeopleStoreActions.keyFaceID(for: shownID) == nil {
+                    store.setKeyFace(picked, for: shownID)
+                }
+                PeopleStoreActions.setKeyFace(nil, for: groupKey)
+            }
+        }
+        return shownID
+    }
+}
+
 /// A round face, or a plain disc while a group has no usable crop.
 struct PersonFace: View {
     let face: FaceObservation?
@@ -723,27 +776,16 @@ struct LibraryScopeHeading: View {
             resetName()
             return
         }
-        let shownID: String? = PeopleStoreActions.name(
+        let shownID: String? = GroupNaming.name(
+            clusterID: clusterID,
             faces: group,
             as: value,
             mergingInto: target,
             keepSeparate: keepSeparate,
             people: people,
-            observations: store.faces,
+            store: store,
             context: modelContext
         )
-        modelContext.saveOrReport()
-        // The face picked while the group had no name stays its face, unless
-        // it joined someone who already has one.
-        if let shownID {
-            let groupKey: String = PeopleStoreActions.groupKey(clusterID)
-            if let picked = PeopleStoreActions.keyFaceID(for: groupKey) {
-                if PeopleStoreActions.keyFaceID(for: shownID) == nil {
-                    store.setKeyFace(picked, for: shownID)
-                }
-                PeopleStoreActions.setKeyFace(nil, for: groupKey)
-            }
-        }
         if let target, let shownID {
             // Joined someone: their photos and these, together.
             PersonClue.showPhotos(ofPerson: shownID, name: target.name ?? value, store: store, selection: selection, replacing: true)
@@ -933,8 +975,10 @@ struct LibrarySectionFaces: View {
     }
 }
 
-/// The people in a chapter's photos, as faces with names; an unnamed group
-/// shows as "Who is this?". A face opens that person's photos in the Library.
+/// The people in a chapter's photos, as faces with names. An unnamed group
+/// asks "Who is this?" in a field right beside its face, so the name is
+/// typed where the question is. A face opens that person's photos in the
+/// Library.
 struct ChapterPeopleRow: View {
     let itemIDs: Set<String>
     /// The spacing of the stack this row sits in, taken back while there is
@@ -971,20 +1015,11 @@ struct ChapterPeopleRow: View {
             } else {
                 HStack(spacing: 12) {
                     ForEach(entries) { entry in
-                        Button { open(entry) } label: {
-                            HStack(spacing: 6) {
-                                PersonFace(face: entry.cover, size: 26)
-                                Text(verbatim: entry.name ?? String(localized: "Who is this?"))
-                                    .font(.callout)
-                                    .foregroundStyle(entry.name == nil ? Paper.muted : Paper.ink)
-                                    .lineLimit(1)
-                            }
-                            .contentShape(Rectangle())
+                        if entry.personID == nil, let clusterID = entry.clusterID {
+                            ChapterGroupNameField(entry: entry, clusterID: clusterID, people: people)
+                        } else {
+                            personButton(entry)
                         }
-                        .buttonStyle(.plain)
-                        .help(CompanionFaces.help(for: entry))
-                        .accessibilityLabel(entry.name ?? String(localized: "Who is this?"))
-                        .accessibilityIdentifier("trips.person." + (entry.name ?? entry.id))
                     }
                 }
                 .accessibilityElement(children: .contain)
@@ -997,8 +1032,146 @@ struct ChapterPeopleRow: View {
         }
     }
 
+    private func personButton(_ entry: PeopleStripEntry) -> some View {
+        Button { open(entry) } label: {
+            HStack(spacing: 6) {
+                PersonFace(face: entry.cover, size: 26)
+                Text(verbatim: entry.name ?? String(localized: "Who is this?"))
+                    .font(.callout)
+                    .foregroundStyle(entry.name == nil ? Paper.muted : Paper.ink)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(CompanionFaces.help(for: entry))
+        .accessibilityLabel(entry.name ?? String(localized: "Who is this?"))
+        .accessibilityIdentifier("trips.person." + (entry.name ?? entry.id))
+    }
+
     private func open(_ entry: PeopleStripEntry) {
         PersonClue.showPhotos(of: entry, store: store, selection: selection)
+    }
+}
+
+/// An unnamed group on a chapter: its face, which opens its photos, and
+/// "Who is this?" as a ruled field to type the name into. Return or
+/// clicking elsewhere names the group everywhere, and the chapter stays
+/// open. A name another person already has asks first whether the two are
+/// the same person, as in the Library.
+struct ChapterGroupNameField: View {
+    let entry: PeopleStripEntry
+    let clusterID: String
+    let people: [Person]
+    @Environment(LibraryStore.self) private var store
+    @Environment(SelectionModel.self) private var selection
+    @Environment(\.modelContext) private var modelContext
+    @State private var nameText = ""
+    @State private var pendingMerge: PendingMerge?
+    /// Named already: the field losing focus right after Return is not a
+    /// second answer.
+    @State private var isNamed = false
+    @FocusState private var isNaming: Bool
+
+    private struct PendingMerge: Equatable {
+        let name: String
+        let targetID: String
+        let targetName: String
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button {
+                PersonClue.showPhotos(of: entry, store: store, selection: selection)
+            } label: {
+                PersonFace(face: entry.cover, size: 26).contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "Show these photos in the Library"))
+            .accessibilityLabel(String(localized: "Who is this?"))
+            .accessibilityIdentifier("trips.person." + entry.id)
+            TextField("", text: $nameText, prompt: Text(String(localized: "Who is this?")))
+                .textFieldStyle(.plain)
+                .font(.callout)
+                .foregroundStyle(Paper.ink)
+                .frame(minWidth: 80, idealWidth: 110, maxWidth: 160)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.vertical, 2)
+                .overlay(alignment: .bottom) {
+                    // Ruled like the memory lines, so it reads as a place to type.
+                    Rectangle()
+                        .fill(isNaming ? Paper.muted.opacity(0.7) : Paper.rule)
+                        .frame(height: 1)
+                }
+                .focused($isNaming)
+                .onSubmit { commit() }
+                .onChange(of: isNaming) { _, focused in
+                    if !focused { commit() }
+                }
+                .onExitCommand {
+                    nameText = ""
+                    isNaming = false
+                }
+                .accessibilityIdentifier("trips.person.name." + clusterID)
+        }
+        .alert(
+            String(format: String(localized: "Merge with existing %@?"), pendingMerge?.targetName ?? ""),
+            isPresented: Binding(get: { pendingMerge != nil }, set: { if !$0 { pendingMerge = nil } }),
+            presenting: pendingMerge
+        ) { pending in
+            Button(String(localized: "Merge")) { resolve(pending, merge: true) }
+                .keyboardShortcut(.defaultAction)
+            Button(String(localized: "Keep separate")) { resolve(pending, merge: false) }
+            Button(String(localized: "Cancel"), role: .cancel) {
+                pendingMerge = nil
+                nameText = ""
+            }
+        }
+    }
+
+    private func commit() {
+        let value: String = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !isNamed, pendingMerge == nil else { return }
+        if let target = PeopleStoreActions.mergeCandidate(forName: value, people: people) {
+            pendingMerge = PendingMerge(name: value, targetID: target.id, targetName: target.name ?? value)
+            return
+        }
+        name(as: value, mergingInto: nil, keepSeparate: false)
+    }
+
+    /// The answer to "Merge with existing …?".
+    private func resolve(_ pending: PendingMerge, merge: Bool) {
+        pendingMerge = nil
+        let target: Person? = merge
+            ? people.first(where: { (person: Person) -> Bool in person.id == pending.targetID && !person.hidden })
+            : nil
+        // The other person went away while the question was up.
+        guard !merge || target != nil else {
+            nameText = ""
+            return
+        }
+        name(as: pending.name, mergingInto: target, keepSeparate: !merge)
+    }
+
+    private func name(as value: String, mergingInto target: Person?, keepSeparate: Bool) {
+        let faces: [FaceObservation] = GroupNaming.faces(ofGroup: clusterID, store: store)
+        // A scan regrouped these faces meanwhile: nothing here to name.
+        guard !faces.isEmpty else {
+            nameText = ""
+            return
+        }
+        isNamed = true
+        GroupNaming.name(
+            clusterID: clusterID,
+            faces: faces,
+            as: value,
+            mergingInto: target,
+            keepSeparate: keepSeparate,
+            people: people,
+            store: store,
+            context: modelContext
+        )
+        isNaming = false
     }
 }
 

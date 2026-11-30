@@ -129,7 +129,9 @@ enum ScreenImageSweep {
                 outcome.checked += batch.count
             }
             batch = [:]
-            if Date().timeIntervalSince(lastChecksSave) >= checksSaveInterval {
+            // The hidden list is the only record of what was hidden, so it
+            // is written as soon as a batch hid something.
+            if hidden?.isEmpty == false || Date().timeIntervalSince(lastChecksSave) >= checksSaveInterval {
                 try? checks.save()
                 lastChecksSave = Date()
             }
@@ -179,6 +181,8 @@ enum ScreenImageSweep {
     /// Runs Vision's on-device classifier and returns its labels.
     nonisolated static func observations(for image: CGImage) -> Observations {
         let request = VNClassifyImageRequest()
+        // The revision the checks are keyed by (`rulesKey`).
+        request.revision = VNClassifyImageRequest.currentRevision
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         do {
             try handler.perform([request])

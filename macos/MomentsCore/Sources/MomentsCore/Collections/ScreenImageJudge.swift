@@ -19,8 +19,7 @@ public enum ScreenImageJudge {
 
     /// Labels for a page or a receipt. A camera photo of a ticket, a menu or a
     /// letter gets these too, so they count only with screen evidence: a
-    /// little of the screenshot label, a phone-screen pixel size, or a long
-    /// stitched image.
+    /// little of the screenshot label, or a phone screen's tall shape.
     public static let pageIdentifiers: Set<String> = [
         "document",
         "receipt",
@@ -55,9 +54,10 @@ public enum ScreenImageJudge {
     public static let maximumSceneConfidence: Float = 0.3
     /// The screenshot label at this confidence is screen evidence for a page label.
     public static let screenEvidenceConfidence: Float = 0.3
-    /// Long side over short side from which an image is a stitched long
-    /// screenshot rather than a camera frame (the tallest phones are 2.2).
-    public static let longImageRatio: Double = 2.5
+    /// Long side over short side from which an image has a phone screen's
+    /// shape (iPhones are 2.17, tall Android phones 2.22) rather than a
+    /// camera frame's (4:3 is 1.33, 16:9 is 1.78).
+    public static let phoneScreenRatio: Double = 2.0
 
     /// What is known about a photo before its picture is looked at.
     public struct Facts: Equatable, Sendable {
@@ -143,13 +143,13 @@ public enum ScreenImageJudge {
         return screenshot >= screenEvidenceConfidence || hasScreenShape(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
     }
 
-    /// A phone or tablet screen's pixel size or shape, or a long stitched image.
+    /// A modern phone screen's shape (19.5:9 and taller) or a long stitched
+    /// image. 3:4 and 16:9 do not count: a camera photo forwarded through a
+    /// chat app is shrunk to exactly those shapes.
     public static func hasScreenShape(pixelWidth: Int, pixelHeight: Int) -> Bool {
         guard pixelWidth > 0, pixelHeight > 0 else { return false }
         let long = Double(max(pixelWidth, pixelHeight))
         let short = Double(min(pixelWidth, pixelHeight))
-        if long / short >= longImageRatio { return true }
-        let descriptor = MediaDescriptor(id: "", pixelWidth: pixelWidth, pixelHeight: pixelHeight)
-        return ScreenshotDetector().detect(descriptor).isScreenshot
+        return long / short >= phoneScreenRatio
     }
 }

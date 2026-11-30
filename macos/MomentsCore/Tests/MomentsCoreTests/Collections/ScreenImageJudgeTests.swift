@@ -42,7 +42,12 @@ final class ScreenImageJudgeTests: XCTestCase {
         // A camera photo of a receipt: 4:3, no screenshot label.
         XCTAssertFalse(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 4_032, pixelHeight: 3_024))
         XCTAssertFalse(ScreenImageJudge.isScreenImage(receipt))
-        // A phone-screen size, a long stitched image, or a little of the screenshot label.
+        // A camera photo forwarded through a chat app: shrunk to 3:4 or 16:9.
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 1_080, pixelHeight: 1_440))
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 1_440, pixelHeight: 1_080))
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 1_080, pixelHeight: 1_920))
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 1_536, pixelHeight: 2_048))
+        // A phone screen's shape, a long stitched image, or a little of the screenshot label.
         XCTAssertTrue(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 1_170, pixelHeight: 2_532))
         XCTAssertTrue(ScreenImageJudge.isScreenImage(receipt, pixelWidth: 1_080, pixelHeight: 6_000))
         let withScreenHint: [(identifier: String, confidence: Float)] = [

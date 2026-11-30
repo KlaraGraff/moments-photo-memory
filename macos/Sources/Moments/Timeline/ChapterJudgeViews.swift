@@ -184,7 +184,6 @@ struct ChapterAskSheet: View {
     let onOpenPhoto: (ChapterQuestion, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var isShowingWhy = false
-    @FocusState private var isFocused: Bool
 
     private var question: ChapterQuestion? { questions.indices.contains(progress.index) ? questions[progress.index] : nil }
 
@@ -232,17 +231,18 @@ struct ChapterAskSheet: View {
         .padding(22)
         .frame(width: 440)
         .background(Paper.raised)
-        // Space opens the first photo large, as in Finder's Quick Look;
-        // while a kind is being typed it is the field's own.
-        .focusable()
-        .focusEffectDisabled()
-        .focused($isFocused)
-        .onAppear { if !progress.isTyping { isFocused = true } }
-        .onChange(of: progress.isTyping) { _, typing in if !typing { isFocused = true } }
-        .onKeyPress(.space) {
-            guard !progress.isTyping, let question, let first = question.photos.first else { return .ignored }
-            onOpenPhoto(question, first.id)
-            return .handled
+        // Space opens the first photo large, as in Finder's Quick Look. A
+        // shortcut, not a focusable sheet: that kept clicks from the buttons.
+        // While a kind is being typed the space is the field's own.
+        .background {
+            if let question, let first = question.photos.first {
+                Button("") { onOpenPhoto(question, first.id) }
+                    .keyboardShortcut(.space, modifiers: [])
+                    .disabled(progress.isTyping)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .accessibilityIdentifier("chapters.ask")
     }

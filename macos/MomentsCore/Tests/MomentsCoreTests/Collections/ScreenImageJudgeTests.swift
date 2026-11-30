@@ -16,10 +16,13 @@ final class ScreenImageJudgeTests: XCTestCase {
 
     func testAnUnsureLabelKeepsThePhoto() {
         let unsure: [(identifier: String, confidence: Float)] = [
-            (identifier: "screenshot", confidence: 0.84),
-            (identifier: "document", confidence: 0.6)
+            (identifier: "screenshot", confidence: 0.59),
+            (identifier: "document", confidence: 0.84)
         ]
         XCTAssertFalse(ScreenImageJudge.isScreenImage(unsure))
+        // Fairly sure of a screen, but nothing else agrees: a 4:3 picture, no page label.
+        let screenOnly: [(identifier: String, confidence: Float)] = [(identifier: "screenshot", confidence: 0.7)]
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(screenOnly, pixelWidth: 4_032, pixelHeight: 3_024))
         XCTAssertFalse(ScreenImageJudge.isScreenImage([]))
     }
 
@@ -35,6 +38,26 @@ final class ScreenImageJudgeTests: XCTestCase {
             (identifier: "printed_page", confidence: 0.9)
         ]
         XCTAssertFalse(ScreenImageJudge.isScreenImage(signOutdoors, pixelWidth: 1_170, pixelHeight: 2_532))
+    }
+
+    /// What Vision gave a synthetic phone order page on the owner's Mac
+    /// (2026-11-30): both labels just under the sure threshold.
+    func testAScreenAndPageLabelThatAgreeAreEnough() {
+        let orderPage: [(identifier: String, confidence: Float)] = [
+            (identifier: "document", confidence: 0.84),
+            (identifier: "screenshot", confidence: 0.84),
+            (identifier: "printed_page", confidence: 0.07)
+        ]
+        XCTAssertTrue(ScreenImageJudge.isScreenImage(orderPage, pixelWidth: 1_170, pixelHeight: 2_532))
+        XCTAssertTrue(ScreenImageJudge.isScreenImage(orderPage, pixelWidth: 1_080, pixelHeight: 1_440), "forwarded and shrunk, still both labels")
+        let screenShaped: [(identifier: String, confidence: Float)] = [(identifier: "screenshot", confidence: 0.7)]
+        XCTAssertTrue(ScreenImageJudge.isScreenImage(screenShaped, pixelWidth: 1_170, pixelHeight: 2_532))
+        // A camera photo of a letter: page label sure, screenshot label low.
+        let letter: [(identifier: String, confidence: Float)] = [
+            (identifier: "document", confidence: 0.92),
+            (identifier: "screenshot", confidence: 0.2)
+        ]
+        XCTAssertFalse(ScreenImageJudge.isScreenImage(letter, pixelWidth: 1_080, pixelHeight: 1_440))
     }
 
     func testAPageLabelNeedsScreenEvidence() {

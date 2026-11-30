@@ -12,7 +12,7 @@ import Foundation
 public enum ScreenImageJudge {
     /// Bumped when the rules change, so photos checked under older rules are
     /// checked again.
-    public static let rulesVersion = 1
+    public static let rulesVersion = 2
 
     /// The classifier label for a screen. Enough on its own.
     public static let screenshotIdentifier = "screenshot"
@@ -54,6 +54,13 @@ public enum ScreenImageJudge {
     public static let maximumSceneConfidence: Float = 0.3
     /// The screenshot label at this confidence is screen evidence for a page label.
     public static let screenEvidenceConfidence: Float = 0.3
+    /// When the screenshot label is at least this sure, it is enough together
+    /// with a page label as sure, or with a phone screen's shape. Vision
+    /// scores a phone order page about 0.84 for both screenshot and document
+    /// (measured 2026-11-30 on the owner's Mac on a synthetic page), just
+    /// under `minimumScreenConfidence`; a camera photo of a page scores high
+    /// for document only.
+    public static let pairedScreenConfidence: Float = 0.6
     /// Long side over short side from which an image has a phone screen's
     /// shape (iPhones are 2.17, tall Android phones 2.22) rather than a
     /// camera frame's (4:3 is 1.33, 16:9 is 1.78).
@@ -138,9 +145,14 @@ public enum ScreenImageJudge {
                 page = max(page, observation.confidence)
             }
         }
+        let screenShaped = hasScreenShape(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        // Sure it is a screen.
         if screenshot >= minimumScreenConfidence { return true }
+        // Fairly sure it is a screen, and either a page or a screen's shape agrees.
+        if screenshot >= pairedScreenConfidence, page >= pairedScreenConfidence || screenShaped { return true }
+        // Sure it is a page, with some sign of a screen.
         guard page >= minimumScreenConfidence else { return false }
-        return screenshot >= screenEvidenceConfidence || hasScreenShape(pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        return screenshot >= screenEvidenceConfidence || screenShaped
     }
 
     /// A modern phone screen's shape (19.5:9 and taller) or a long stitched

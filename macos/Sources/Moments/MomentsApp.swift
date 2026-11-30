@@ -256,6 +256,9 @@ struct MomentsApp: App {
                         }
                         stackAnalyzer.configure(container: modelContainer)
                         stackAnalyzer.analyzeIfNeeded()
+                        // Order pages, forwarded screenshots and the like that
+                        // Photos did not mark as screenshots.
+                        ScreenImageSweeper.shared.start(container: modelContainer)
                         // A face scan cut short by quitting picks up here;
                         // there is no People page or button to start it.
                         peopleController.resumeIfInterrupted()
@@ -274,6 +277,7 @@ struct MomentsApp: App {
                     .onReceive(NotificationCenter.default.publisher(for: .momentsPeopleScanRequested)) { _ in
                         peopleController.scanIfNeeded()
                         stackAnalyzer.analyzeIfNeeded()
+                        ScreenImageSweeper.shared.start(container: modelContainer)
                         photoStacks.refresh(container: modelContainer)
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .momentsShowPhotosImport)) { _ in

@@ -72,6 +72,26 @@ final class ScreenshotImportSkipTests: XCTestCase {
         XCTAssertEqual(items.count, 2)
     }
 
+    /// A screen image Photos never marked (hidden by `ScreenImageSweep`)
+    /// stays hidden when Apple Photos reports a change to it.
+    func testARefreshKeepsAScreenImageHidden() async throws {
+        let source = ScreenshotSkipPhotosSource(assets: [photo("synthetic-saved-page")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let importer = PhotosImporter(source: source, geocoder: ScreenshotSkipGeocoder(), geocodeCache: ImportGeocodeCache())
+        _ = try await importer.importPhotos(selection: .all, container: container)
+
+        let context = ModelContext(container)
+        let saved = try XCTUnwrap(try context.fetch(FetchDescriptor<MediaItem>()).first)
+        saved.isScreenshot = true
+        try context.save()
+
+        _ = try await importer.importPhotos(selection: .identifiers(["synthetic-saved-page"]), container: container)
+
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(items.count, 1)
+        XCTAssertTrue(items[0].isScreenshot)
+    }
+
     func testANewScreenshotInApplePhotosIsNotOfferedAsANewPhoto() async throws {
         let source = ScreenshotSkipPhotosSource(assets: [photo("synthetic-existing")])
         let container = try MomentsPersistence.makeContainer(inMemory: true)

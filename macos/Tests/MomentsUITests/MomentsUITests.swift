@@ -1269,8 +1269,8 @@ final class MomentsUITests: XCTestCase {
 
     /// "Who is this?" on a chapter is where the name is typed: the group
     /// gets the name everywhere, the chapter stays open, and nothing lands
-    /// in the trip's memory line. A memory only you wrote has no "— Me",
-    /// and emptying it then pressing Return deletes it.
+    /// in the trip's memory line. A memory you write still says "— Me", and
+    /// emptying it then pressing Return deletes it.
     func testChapterNamesAnUnnamedFaceWhereItAsks() {
         let app = launch(language: "en", extraArguments: ["-MomentsUITestPeople"])
         element(in: app, identifier: "sidebar.trips").click()
@@ -1296,7 +1296,7 @@ final class MomentsUITests: XCTestCase {
         XCTAssertFalse(asMemory.exists, "The name was saved as a trip memory")
         capture(app, named: "chapter-name-02-named-evidence")
 
-        // A memory only you wrote says nothing about who wrote it.
+        // A memory you write still says it is yours.
         tripMemory.click()
         tripMemory.typeText("Synthetic lone memory\r")
         let written = app.staticTexts
@@ -1304,9 +1304,9 @@ final class MomentsUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(written.waitForExistence(timeout: launchTimeout), "Return did not save the trip memory")
         let byline = app.staticTexts
-            .matching(NSPredicate(format: "value BEGINSWITH %@ OR label BEGINSWITH %@", "— ", "— "))
+            .matching(NSPredicate(format: "value == %@ OR label == %@", "— Me", "— Me"))
             .firstMatch
-        XCTAssertFalse(byline.exists, "A memory only you wrote still says who wrote it")
+        XCTAssertTrue(byline.exists, "Your memory no longer says who wrote it")
         capture(app, named: "chapter-name-03-own-memory-evidence")
 
         // Emptying a memory and pressing Return deletes it.

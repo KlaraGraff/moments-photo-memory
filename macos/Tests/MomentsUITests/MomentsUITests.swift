@@ -1296,15 +1296,7 @@ final class MomentsUITests: XCTestCase {
         XCTAssertFalse(asMemory.exists, "The name was saved as a trip memory")
         capture(app, named: "chapter-name-02-named-evidence")
 
-        // The same person, with the same name, in the Library's row of faces.
-        element(in: app, identifier: "sidebar.library").click()
-        XCTAssertTrue(element(in: app, identifier: "library.person.Synthetic Jo").waitForExistence(timeout: launchTimeout), "The name given on the chapter is not in the Library")
-
         // A memory only you wrote says nothing about who wrote it.
-        element(in: app, identifier: "sidebar.trips").click()
-        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
-        card.click()
-        XCTAssertTrue(tripMemory.waitForExistence(timeout: launchTimeout))
         tripMemory.click()
         tripMemory.typeText("Synthetic lone memory\r")
         let written = app.staticTexts
@@ -1327,6 +1319,10 @@ final class MomentsUITests: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: written)
         waitForExpectations(timeout: launchTimeout)
         capture(app, named: "chapter-name-04-emptied-memory-evidence")
+
+        // The same person, with the same name, in the Library's row of faces.
+        element(in: app, identifier: "sidebar.library").click()
+        XCTAssertTrue(element(in: app, identifier: "library.person.Synthetic Jo").waitForExistence(timeout: launchTimeout), "The name given on the chapter is not in the Library")
     }
 
     func testTripsOpenATripWriteItsMemoryAndOpenAPhoto() {

@@ -330,7 +330,12 @@ final class PeopleScanController {
             let snapshot = try await Self.assignmentSnapshot(container: container)
             let assignmentTask = Task.detached(priority: .utility) {
                 guard !Task.isCancelled else { return PeopleAssignmentResult(assignments: [], clusteringStopped: true) }
-                return PeopleScanController.makeAssignmentsResult(faces: snapshot.faces, people: snapshot.people, declinedPairs: PeopleStoreActions.declinedPairs())
+                return PeopleScanController.makeAssignmentsResult(
+                    faces: snapshot.faces,
+                    people: snapshot.people,
+                    declinedPairs: PeopleStoreActions.declinedPairs(),
+                    sameCards: PeopleStoreActions.sameCardAnswers()
+                )
             }
             let assignments = await withTaskCancellationHandler(operation: {
                 await assignmentTask.value
@@ -389,6 +394,7 @@ final class PeopleScanController {
         faces: [PeopleFaceSnapshot],
         people: [PeoplePersonSnapshot],
         declinedPairs: Set<String> = [],
+        sameCards: [PeopleSameCardAnswer] = [],
         shouldStop: (@Sendable () -> Bool)? = nil
     ) -> PeopleAssignmentResult {
         let originalAssignments: [PeopleFaceAssignment] = faces.map { (face: PeopleFaceSnapshot) -> PeopleFaceAssignment in
@@ -431,6 +437,7 @@ final class PeopleScanController {
         guard let plan = PeopleAssignmentPlanner.plan(
             plannerFaces,
             declinedPairs: declinedPairs,
+            sameCards: sameCards,
             shouldStop: stop
         ) else {
             // Stopped: nothing is regrouped, the next run starts over.
@@ -478,6 +485,11 @@ enum PeopleStoreActions {
     static let questionsKey = "moments.people.questions"
     /// Pair keys the user answered "no". A "no" is never asked again.
     static let declinedPairsKey = "moments.people.declinedPairs"
+    /// "Yes, same person" answers between two unnamed cards, one entry per
+    /// answer: the face IDs of each card, comma-separated, the two cards joined
+    /// by "|". Opaque IDs only. Every grouping run joins the two cards again
+    /// (`PeopleAssignmentPlanner`, rule 3b), so a new import cannot split them.
+    static let sameCardsKey = "moments.people.sameCards"
 
     /// Where an unnamed group's key face is kept until it gets a name.
     static func groupKey(_ clusterID: String) -> String { "cluster." + clusterID }
@@ -532,6 +544,35 @@ enum PeopleStoreActions {
         Set(defaults.stringArray(forKey: declinedPairsKey) ?? [])
     }
 
+    static func sameCardAnswers(_ defaults: any DecisionStore = LibraryDecisions.shared) -> [PeopleSameCardAnswer] {
+        (defaults.stringArray(forKey: sameCardsKey) ?? []).compactMap { (entry: String) -> PeopleSameCardAnswer? in
+            let halves = entry.split(separator: "|", omittingEmptySubsequences: false)
+            guard halves.count == 2 else { return nil }
+            let first: Set<String> = Set(halves[0].split(separator: ",").map(String.init))
+            let second: Set<String> = Set(halves[1].split(separator: ",").map(String.init))
+            guard !first.isEmpty, !second.isEmpty else { return nil }
+            return PeopleSameCardAnswer(first: first, second: second)
+        }
+    }
+
+    /// The most faces kept per card for one answer. The planner finds a card
+    /// again by where most of these faces landed, so a sample works as well as
+    /// every face, and a library of large cards keeps the list small.
+    static let sameCardSampleSize = 50
+
+    /// Keeps a "yes" between two unnamed cards: the faces each card holds now
+    /// (up to ``sameCardSampleSize`` each).
+    static func rememberSameCards(first: [String], second: [String], defaults: any DecisionStore = LibraryDecisions.shared) {
+        guard !first.isEmpty, !second.isEmpty else { return }
+        let firstSample: [String] = Array(first.sorted().prefix(sameCardSampleSize))
+        let secondSample: [String] = Array(second.sorted().prefix(sameCardSampleSize))
+        let entry: String = firstSample.joined(separator: ",") + "|" + secondSample.joined(separator: ",")
+        var stored: [String] = defaults.stringArray(forKey: sameCardsKey) ?? []
+        guard !stored.contains(entry) else { return }
+        stored.append(entry)
+        defaults.set(stored, forKey: sameCardsKey)
+    }
+
     /// Inverse of `PeopleAssignmentPlanner.pairKey`: "person:<id>" /
     /// "cluster:<id>" halves joined by "|".
     static func sides(of pairKey: String) -> (PeoplePlannerSide, PeoplePlannerSide)? {
@@ -561,7 +602,8 @@ enum PeopleStoreActions {
     ///   person, confirmed by the user, and loses that person from its rejected
     ///   list.
     /// - Cluster + cluster: the second cluster's faces take the first one's
-    ///   clusterID (still unconfirmed).
+    ///   clusterID (still unconfirmed), and the answer is kept with both
+    ///   cards' faces, so later grouping runs keep the two together.
     /// - Person + person never happens; ignore it.
     /// Then the key leaves the stored questions. Save.
     static func answerSame(_ pairKey: String, observations: [FaceObservation], context: ModelContext, defaults: any DecisionStore = LibraryDecisions.shared) {
@@ -581,6 +623,13 @@ enum PeopleStoreActions {
                     face.updatedAt = .now
                 }
             case let (.cluster(targetID), .cluster(mergedID)):
+                let targetFaces: [String] = observations
+                    .filter { (face: FaceObservation) -> Bool in face.personID == nil && face.clusterID == targetID }
+                    .map(\.id)
+                let mergedFaces: [String] = observations
+                    .filter { (face: FaceObservation) -> Bool in face.personID == nil && face.clusterID == mergedID }
+                    .map(\.id)
+                rememberSameCards(first: targetFaces, second: mergedFaces, defaults: defaults)
                 for face in observations where face.personID == nil && face.clusterID == mergedID {
                     face.clusterID = targetID
                     face.updatedAt = .now

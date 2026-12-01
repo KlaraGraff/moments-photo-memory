@@ -481,6 +481,9 @@ final class LibraryStore {
     @ObservationIgnored private var faceByFaceID: [String: FaceObservation] = [:]
     /// Moves whenever any face's facts may have changed.
     @ObservationIgnored private var faceFactsGeneration = 0
+    /// Each photo's faces, so a photo's info column finds them without a
+    /// fetch over every face of the library.
+    @ObservationIgnored private var facePIDsByPhoto: [String: Set<PersistentIdentifier>] = [:]
     /// The people index for one state of the faces and the shown photos.
     private struct PeopleIndexKey: Equatable {
         let faces: Int
@@ -648,6 +651,7 @@ final class LibraryStore {
         faceIDs = [:]
         faceFacts = [:]
         faceByFaceID = [:]
+        facePIDsByPhoto = [:]
         faceSum = 0
         faceFactsGeneration &+= 1
         for face in allFaces {
@@ -658,6 +662,7 @@ final class LibraryStore {
             faceIDs[id] = facts.id
             faceFacts[id] = facts
             faceByFaceID[facts.id] = face
+            facePIDsByPhoto[facts.mediaID, default: []].insert(id)
             faceHash[id] = hash
             faceSum &+= hash
         }
@@ -1172,6 +1177,14 @@ final class LibraryStore {
         faceByFaceID[facts.id] = model
         // A save that touched the face without changing what the people
         // surfaces read keeps the index.
+        let oldPhotoID: String? = faceFacts[id]?.mediaID
+        if oldPhotoID != facts.mediaID {
+            // A face's photo is set when it is made and never changes; the
+            // lookup stays right even if one did, though an open info column
+            // would only show it with the next change to the faces list.
+            if let oldPhotoID { forgetFace(id, inPhoto: oldPhotoID) }
+            facePIDsByPhoto[facts.mediaID, default: []].insert(id)
+        }
         if faceFacts[id] != facts {
             faceFacts[id] = facts
             faceFactsGeneration &+= 1
@@ -1183,8 +1196,32 @@ final class LibraryStore {
         if let old = faceHash.removeValue(forKey: id) { faceSum &-= old }
         let model: FaceObservation? = faceByPID.removeValue(forKey: id)
         if let oldID = faceIDs.removeValue(forKey: id), let model, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
-        if faceFacts.removeValue(forKey: id) != nil { faceFactsGeneration &+= 1 }
+        if let facts = faceFacts.removeValue(forKey: id) {
+            forgetFace(id, inPhoto: facts.mediaID)
+            faceFactsGeneration &+= 1
+        }
         if model != nil { touched.faces = true }
+    }
+
+    private func forgetFace(_ id: PersistentIdentifier, inPhoto photoID: String) {
+        guard var ids = facePIDsByPhoto[photoID] else { return }
+        ids.remove(id)
+        facePIDsByPhoto[photoID] = ids.isEmpty ? nil : ids
+    }
+
+    /// The faces found in one photo, left to right, as the store lists them.
+    /// Reading it makes a view follow the faces list, so a face added to or
+    /// removed from the photo shows; a face's own changes (a name) show
+    /// through the model itself.
+    func faces(inPhoto photoID: String) -> [FaceObservation] {
+        _ = faces
+        let found: [FaceObservation] = (facePIDsByPhoto[photoID] ?? []).compactMap { (id: PersistentIdentifier) -> FaceObservation? in
+            faceByPID[id]
+        }
+        return found.sorted { (left: FaceObservation, right: FaceObservation) -> Bool in
+            if left.rectX != right.rectX { return left.rectX < right.rectX }
+            return left.id < right.id
+        }
     }
 
     // MARK: - People index

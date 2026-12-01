@@ -157,6 +157,9 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestUnlocated") {
                     try? DemoSeeder.addSyntheticUnlocatedPhoto(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestHiddenScreenImage") {
+                    try? DemoSeeder.addSyntheticHiddenScreenImage(context: container.mainContext)
+                }
             }
             if isUITesting || testStoreURL != nil, let count = Self.uiTestStressCount {
                 // -MomentsUITestStressNoTrip: no chapter, so the Library lists them by month.

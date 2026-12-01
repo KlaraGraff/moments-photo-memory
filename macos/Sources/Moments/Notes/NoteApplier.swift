@@ -111,7 +111,7 @@ public enum NoteApplier {
         // unrecorded writes behind.
         let nearbyIDs = Set(suggestions.filter { suggestionIDs.contains($0.id) && $0.kind == .placeCorrection && $0.applyToNearby }
             .flatMap(\.nearbyMediaIDs))
-        let nearbyItems = nearbyIDs.isEmpty ? [] : try context.fetch(FetchDescriptor<MediaItem>()).filter { nearbyIDs.contains($0.id) }
+        let nearbyItems = nearbyIDs.isEmpty ? [] : try ChunkedFetch.itemsOrThrow(withIDs: nearbyIDs, context: context)
         for index in suggestions.indices where suggestionIDs.contains(suggestions[index].id) && suggestions[index].decision == .pending {
             let suggestion = suggestions[index]
             switch suggestion.kind {

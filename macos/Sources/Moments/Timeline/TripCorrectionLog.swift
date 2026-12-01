@@ -255,9 +255,9 @@ final class TripCorrectionSnapshotBuilder {
     func chapter(_ group: UserGroup) -> TripCorrectionSnapshot {
         let rows: [UserGroupItem] = TripEdits.memberships(of: group, context: context)
         let inside: Set<String> = Set(rows.filter { (row: UserGroupItem) -> Bool in !row.excluded }.map(\.mediaID))
-        let all: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
-        let items: [MediaItem] = all.filter { (item: MediaItem) -> Bool in
-            inside.contains(item.id) && item.deletedAt == nil
+        // Only the chapter's own photos; `make` puts them in order.
+        let items: [MediaItem] = ChunkedFetch.items(withIDs: inside, context: context).filter { (item: MediaItem) -> Bool in
+            item.deletedAt == nil
         }
         let info: ChapterInfo = group.chapterInfo
         return make(

@@ -277,8 +277,11 @@ enum ImportSources {
             let id = source.id
             // Also unlink the photos already in Recently Deleted, so a later
             // recover doesn't tie them to a source that is gone.
-            let all = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
-            for item in all where item.importSourceIDs.contains(id) {
+            // The store narrows to rows whose list mentions the id; the
+            // exact check below drops an id that only contains it.
+            let mentioning = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.importSourceIDsRaw?.contains(id) ?? false })
+            let candidates = (try? context.fetch(mentioning)) ?? []
+            for item in candidates where item.importSourceIDs.contains(id) {
                 item.importSourceIDs.removeAll { $0 == id }
                 // Kept if another folder still holds it.
                 if item.importSourceIDs.isEmpty, item.deletedAt == nil { leaving.append(item) }

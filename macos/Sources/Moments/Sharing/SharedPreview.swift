@@ -1,6 +1,7 @@
 import CoreGraphics
 import CryptoKit
 import Foundation
+import os
 import ImageIO
 import MomentsCore
 import UniformTypeIdentifiers
@@ -93,16 +94,19 @@ struct SharedPreviewFiles {
     /// The preview to show for a photo that came from the other person, if
     /// it has arrived.
     static func previewURL(for item: MediaItem) -> URL? {
-        guard item.sourceRaw == SyncModelCoding.sharedSourceRaw, let files = standard else { return nil }
-        let url = files.url(mediaID: item.id)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        guard item.sourceRaw == SyncModelCoding.sharedSourceRaw else { return nil }
+        return presence.url(mediaID: item.id, in: standard)
     }
+
+    /// Which previews are on disk, remembered per photo for the screens.
+    static let presence = PreviewPresence()
 
     func url(mediaID: String) -> URL {
         folder.appending(path: SyncDigest.hex(mediaID) + "-" + SyncDigest.hex(String(mediaID.reversed())) + ".jpg")
     }
 
     func write(_ data: Data, mediaID: String) throws -> URL {
+        defer { Self.presence.forget(mediaID: mediaID) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = url(mediaID: mediaID)
         try data.write(to: url, options: .atomic)
@@ -115,5 +119,43 @@ struct SharedPreviewFiles {
 
     func remove(mediaID: String) {
         try? FileManager.default.removeItem(at: url(mediaID: mediaID))
+        Self.presence.forget(mediaID: mediaID)
+    }
+}
+
+/// Whether each photo's preview is on disk. Cells ask on every refresh, so
+/// the answer is remembered: finding the folder, naming the file and asking
+/// the disk happen once per photo. Writing or removing a preview forgets
+/// that photo's answer.
+final class PreviewPresence: Sendable {
+    private struct State {
+        /// The file, or nil when there was none yet.
+        var found: [String: URL?] = [:]
+        /// Bumped by every write and removal.
+        var generation = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// `files` is only worked out when the answer isn't known yet.
+    func url(mediaID: String, in files: @autoclosure () -> SharedPreviewFiles?) -> URL? {
+        let (known, generation) = state.withLock { ($0.found[mediaID], $0.generation) }
+        if let known { return known }
+        guard let files = files() else { return nil }
+        let url = files.url(mediaID: mediaID)
+        let found: URL? = FileManager.default.fileExists(atPath: url.path) ? url : nil
+        // A preview written or removed while the disk was asked may have
+        // made this answer old: keep it only when nothing changed meanwhile.
+        state.withLock { state in
+            if state.generation == generation { state.found[mediaID] = .some(found) }
+        }
+        return found
+    }
+
+    func forget(mediaID: String) {
+        state.withLock { state in
+            state.found.removeValue(forKey: mediaID)
+            state.generation &+= 1
+        }
     }
 }

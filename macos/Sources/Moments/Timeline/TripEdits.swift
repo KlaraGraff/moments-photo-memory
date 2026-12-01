@@ -293,8 +293,7 @@ enum TripEdits {
                 trip.updatedAt = now
             }
         }
-        let items = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
-        for item in items {
+        for item in ChunkedFetch.items(withIDs: undo.items.keys, context: context) {
             guard let previous = undo.items[item.id] else { continue }
             let trip = previous.flatMap { tripByID[$0] }
             item.trip = trip
@@ -331,7 +330,7 @@ enum TripEdits {
         }
         if !undo.memberships.isEmpty {
             let memberships = Dictionary(
-                ((try? context.fetch(FetchDescriptor<UserGroupItem>())) ?? []).map { ($0.id, $0) },
+                ChunkedFetch.memberships(withIDs: undo.memberships.keys, context: context).map { ($0.id, $0) },
                 uniquingKeysWith: { first, _ in first }
             )
             for (id, state) in undo.memberships {
@@ -350,7 +349,7 @@ enum TripEdits {
         let createdGroups = Set(undo.groups.filter { $0.value == nil }.map(\.key))
         if !createdGroups.isEmpty {
             // Rows added to a created chapter after it was made go with it.
-            for membership in (try? context.fetch(FetchDescriptor<UserGroupItem>())) ?? [] where createdGroups.contains(membership.groupID) {
+            for membership in ChunkedFetch.memberships(inGroups: createdGroups, context: context) {
                 context.delete(membership)
             }
         }

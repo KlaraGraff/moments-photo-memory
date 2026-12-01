@@ -151,7 +151,8 @@ enum AppIdentityMigration {
 extension MomentsPersistence {
     /// This build's folder for files that are not the store: see
     /// ``AppIdentityMigration/dataFolderName(forStoreFolder:)``. Worked out
-    /// once per launch, without creating anything.
+    /// once per launch. It creates no file or folder; like opening the store,
+    /// it may record the store-folder choice on a first launch.
     static let appDataFolder: URL = defaultAppDataFolder()
 
     static func defaultAppDataFolder(

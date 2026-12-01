@@ -299,12 +299,39 @@ final class AppIdentityMigrationTests: XCTestCase {
         try FileManager.default.createDirectory(at: previewFolder, withIntermediateDirectories: true)
         try Data().write(to: previewFolder.appending(path: "Moments.store"))
 
+        let storeFolder: URL = MomentsPersistence.defaultStoreFolder(
+            applicationSupportDirectory: support,
+            bundleIdentifier: releaseID,
+            defaults: defaults
+        )
         let folder: URL = MomentsPersistence.defaultAppDataFolder(
             applicationSupportDirectory: support,
             bundleIdentifier: releaseID,
             defaults: defaults
         )
 
+        XCTAssertEqual(storeFolder.lastPathComponent, "Moments People Preview")
+        XCTAssertEqual(folder.lastPathComponent, "Moments")
+    }
+
+    /// The preview build, placeholder builds and a recorded name that is not
+    /// a plain folder name all keep their files in `Moments`, as before.
+    func testOtherBuildsKeepTheirFilesInMoments() {
+        let support: URL = makeSupportFolder()
+        for identifier in ["org.example.Moments.peoplepreview", "org.example.Moments", nil] as [String?] {
+            let folder: URL = MomentsPersistence.defaultAppDataFolder(
+                applicationSupportDirectory: support,
+                bundleIdentifier: identifier,
+                defaults: defaults
+            )
+            XCTAssertEqual(folder.lastPathComponent, "Moments", identifier ?? "nil")
+        }
+        defaults.set("../elsewhere", forKey: AppIdentityMigration.storeFolderKey)
+        let folder: URL = MomentsPersistence.defaultAppDataFolder(
+            applicationSupportDirectory: support,
+            bundleIdentifier: releaseID,
+            defaults: defaults
+        )
         XCTAssertEqual(folder.lastPathComponent, "Moments")
     }
 

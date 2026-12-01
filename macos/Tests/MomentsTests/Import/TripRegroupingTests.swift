@@ -112,17 +112,29 @@ final class TripRegroupingTests: XCTestCase {
         let old = try XCTUnwrap(try context.fetch(FetchDescriptor<Trip>()).first { $0.id == "old" })
         let mixed = photo("their-away", day: 31, hour: 20, latitude: 15.0, longitude: 25.0, trip: old, in: context)
         mixed.ownerAccountID = "partner-account"
+        // A photo of theirs that synced before its trip points at it by id only.
+        let waiting = Trip(id: "their-waiting-trip", name: "Trip March 2026", suggestionStatusRaw: "suggestion")
+        context.insert(waiting)
+        let early = photo("their-early", day: 120, latitude: 15.0, longitude: 25.0, trip: nil, in: context)
+        early.ownerAccountID = "partner-account"
+        early.tripID = "their-waiting-trip"
         try context.save()
 
         _ = try TripRegrouping.regroup(context: context, locked: [], calendar: utc)
 
-        let items = try context.fetch(FetchDescriptor<MediaItem>())
-        let trips = try context.fetch(FetchDescriptor<Trip>())
-        XCTAssertTrue(items.filter { $0.id.hasPrefix("their-") && $0.id != "their-away" }.allSatisfy { $0.tripID == "their-trip" })
-        XCTAssertEqual(items.first { $0.id == "their-away" }?.tripID, "old")
-        XCTAssertTrue(trips.contains { $0.id == "their-trip" })
+        let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
+        let trips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
+        let theirIDs: [MediaItem] = items.filter { (item: MediaItem) -> Bool in
+            item.id.hasPrefix("their-") && item.id != "their-away" && item.id != "their-early"
+        }
+        XCTAssertTrue(theirIDs.allSatisfy { (item: MediaItem) -> Bool in item.tripID == "their-trip" })
+        XCTAssertEqual(items.first { (item: MediaItem) -> Bool in item.id == "their-away" }?.tripID, "old")
+        XCTAssertTrue(trips.contains { (trip: Trip) -> Bool in trip.id == "their-trip" })
+        XCTAssertTrue(trips.contains { (trip: Trip) -> Bool in trip.id == "their-waiting-trip" })
+        XCTAssertEqual(items.first { (item: MediaItem) -> Bool in item.id == "their-early" }?.tripID, "their-waiting-trip")
         // A trip that holds a partner's photo is kept whole, home days included.
-        XCTAssertTrue(items.filter { $0.id.hasPrefix("home") }.allSatisfy { $0.tripID == "old" })
+        let homeItems: [MediaItem] = items.filter { (item: MediaItem) -> Bool in item.id.hasPrefix("home") }
+        XCTAssertTrue(homeItems.allSatisfy { (item: MediaItem) -> Bool in item.tripID == "old" })
     }
 
     func testPhotosTakenOutOfTripsAndEditedTripsStay() throws {

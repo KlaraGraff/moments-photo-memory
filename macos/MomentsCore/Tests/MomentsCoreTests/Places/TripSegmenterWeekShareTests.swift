@@ -95,6 +95,57 @@ final class TripSegmenterWeekShareTests: XCTestCase {
         XCTAssertTrue(result.frequentPlaces.isEmpty)
     }
 
+    /// Someone who works at a site 70 km away for some weeks, Monday to
+    /// Friday, home every weekend: the site is like a second home, so the
+    /// work weeks are daily life, not one trip each, and no frequent place.
+    func testAWeeklyCommuteToAFarWorkSiteIsNoTrip() {
+        let cases: [(libraryDays: Int, firstWeek: Int, weeks: Int)] = [
+            (libraryDays: 3 * 365, firstWeek: 60, weeks: 26),
+            (libraryDays: 365, firstWeek: 20, weeks: 13),
+            (libraryDays: 2 * 365, firstWeek: 40, weeks: 19)
+        ]
+        for entry in cases {
+            let workDays: Range<Int> = (entry.firstWeek * 7)..<((entry.firstWeek + entry.weeks) * 7)
+            var homeStops: [PhotoStop] = []
+            var workStops: [PhotoStop] = []
+            for day in 0..<entry.libraryDays {
+                let weekday: Int = day % 7
+                if workDays.contains(day), weekday < 5 {
+                    workStops.append(stop("work-\(day)-a", day: day, hour: 9, at: nearTown))
+                    workStops.append(stop("work-\(day)-b", day: day, hour: 17, at: nearTown))
+                } else if workDays.contains(day) || day % 3 == 0 {
+                    homeStops.append(stop("home-\(day)", day: day, hour: 12, at: home))
+                }
+            }
+            let result: TripSegmenter.Result = TripSegmenter().segment(homeStops + workStops)
+            let label: String = "\(entry.weeks) weeks in \(entry.libraryDays) days"
+
+            XCTAssertTrue(result.trips.isEmpty, "\(label): \(result.trips.count) trips")
+            XCTAssertTrue(result.atUsualPlaceIDs.isSuperset(of: Set(workStops.map { (item: PhotoStop) -> String in item.id })), label)
+            XCTAssertTrue(result.frequentPlaces.isEmpty, label)
+        }
+    }
+
+    /// A second home 250 km away, one week in every four for a year, photos
+    /// every day at both: both are daily life.
+    func testASecondHomeOneWeekInFourStaysDailyLife() {
+        var homeStops: [PhotoStop] = []
+        var secondStops: [PhotoStop] = []
+        for day in 0..<365 {
+            if (day / 7) % 4 == 3 {
+                secondStops.append(stop("second-\(day)-a", day: day, hour: 10, at: hamburg))
+                secondStops.append(stop("second-\(day)-b", day: day, hour: 16, at: hamburg))
+            } else {
+                homeStops.append(stop("home-\(day)-a", day: day, hour: 10, at: home))
+                homeStops.append(stop("home-\(day)-b", day: day, hour: 16, at: home))
+            }
+        }
+        let result: TripSegmenter.Result = TripSegmenter().segment(homeStops + secondStops)
+
+        XCTAssertTrue(result.trips.isEmpty, "\(result.trips.count) trips")
+        XCTAssertTrue(result.frequentPlaces.isEmpty)
+    }
+
     private func stop(_ id: String, day: Int, hour: Double, at place: GeoPoint) -> PhotoStop {
         let seconds: Double = Double(day) * 86_400 + hour * 3_600
         return PhotoStop(id: id, date: origin.addingTimeInterval(seconds), coordinate: place)

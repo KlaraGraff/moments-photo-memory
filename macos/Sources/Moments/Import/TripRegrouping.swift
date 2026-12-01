@@ -77,8 +77,15 @@ enum TripRegrouping {
         let remembered = Set(try context.fetch(FetchDescriptor<CollectionMemory>(
             predicate: #Predicate { $0.scopeRaw == tripScope }
         )).map(\.scopeKey))
-        let kept = Set(trips.filter { trip in
-            isTouched(trip, remembered: remembered, covered: covered, locked: locked) || trip.items.contains { !isMine($0) }
+        // A partner's photo can point at its trip by id alone, when it
+        // synced before the trip did.
+        let partnerTripIDs: Set<String> = Set(items.compactMap { (item: MediaItem) -> String? in
+            isMine(item) ? nil : (item.trip?.id ?? item.tripID)
+        })
+        let kept: Set<String> = Set(trips.filter { (trip: Trip) -> Bool in
+            isTouched(trip, remembered: remembered, covered: covered, locked: locked)
+                || partnerTripIDs.contains(trip.id)
+                || trip.items.contains { (item: MediaItem) -> Bool in !isMine(item) }
         }.map(\.id))
 
         let tripIDs = Set(trips.map(\.id))
@@ -92,7 +99,7 @@ enum TripRegrouping {
         guard !free.isEmpty else {
             // Nothing moves, but a trip left without photos still goes away.
             var outcome = Outcome()
-            outcome.removed = removeTripsWithoutPhotos(trips, remembered: remembered, covered: covered, locked: locked, context: context)
+            outcome.removed = removeTripsWithoutPhotos(trips, remembered: remembered, covered: covered, locked: locked, partnerTripIDs: partnerTripIDs, context: context)
             try context.save()
             return outcome
         }
@@ -171,7 +178,7 @@ enum TripRegrouping {
         }
         // A trip nothing is left in goes, whatever its status says.
         let remaining = trips.filter { !replaced.contains($0.id) && !reused.contains($0.id) }
-        outcome.removed += removeTripsWithoutPhotos(remaining, remembered: remembered, covered: covered, locked: locked, context: context)
+        outcome.removed += removeTripsWithoutPhotos(remaining, remembered: remembered, covered: covered, locked: locked, partnerTripIDs: partnerTripIDs, context: context)
         try context.save()
         return outcome
     }
@@ -190,6 +197,7 @@ enum TripRegrouping {
         remembered: Set<String>,
         covered: Set<String>,
         locked: Set<String>,
+        partnerTripIDs: Set<String>,
         context: ModelContext
     ) -> Int {
         var removed = 0
@@ -197,7 +205,8 @@ enum TripRegrouping {
             let status: String? = trip.suggestionStatusRaw
             let untouchedStatus: Bool = status == nil || status == "" || status == "suggestion"
             let hasLockedPhoto: Bool = trip.items.contains { (item: MediaItem) -> Bool in locked.contains(item.id) }
-            let hasPartnerPhoto: Bool = trip.items.contains { (item: MediaItem) -> Bool in !isMine(item) }
+            let hasPartnerPhoto: Bool = partnerTripIDs.contains(trip.id)
+                || trip.items.contains { (item: MediaItem) -> Bool in !isMine(item) }
             let onlyDeletedPhotos: Bool = trip.items.allSatisfy { (item: MediaItem) -> Bool in item.deletedAt != nil }
             guard untouchedStatus,
                   trip.updatedBy == nil,

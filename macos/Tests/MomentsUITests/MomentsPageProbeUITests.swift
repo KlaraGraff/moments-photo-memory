@@ -58,7 +58,7 @@ final class MomentsPageProbeUITests: XCTestCase {
             "person photos", "back from person photos",
             "Library search", "Library search cleared",
             "Library search typing", "Library search typing cleared",
-            "write a memory", "upgrade backup"
+            "write a memory"
         ].filter { !skipped.contains($0) }
         for phase in phases {
             XCTAssertTrue(text.contains("page report (\(phase)):"), "Missing \(phase) report")

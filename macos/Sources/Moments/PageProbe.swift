@@ -232,11 +232,6 @@ enum PageProbe {
         if let photo = newestPhotoWithoutMemoryID() {
             await measure("write a memory", waitsForContent: false) { writeMemory(on: photo) }
         }
-        // The copy a new build makes before it opens a library with an older
-        // schema (LibraryBackup.backUpBeforeUpgradeIfNeeded), timed on this
-        // library. At launch it runs on the main thread before the window
-        // shows, so the phase's longest stall is how long that launch waits.
-        await measure("upgrade backup", waitsForContent: false) { timeUpgradeBackup() }
         write()
         status.begin("done")
         if let folder { FileManager.default.createFile(atPath: folder.appending(path: "page-report-done").path, contents: nil) }
@@ -389,26 +384,6 @@ enum PageProbe {
     /// Posted by "back from person photos"; the window answers it as a click
     /// on its back button.
     static let pressBack = Notification.Name("MomentsPageProbePressBack")
-
-    /// Makes a "before update" backup of the probe's store the way a launch
-    /// does, notes its size and time, then removes the copy again.
-    private static func timeUpgradeBackup() {
-        guard let storeURL = container?.configurations.first?.url else {
-            note("upgrade backup: no store file")
-            return
-        }
-        let scratch = FileManager.default.temporaryDirectory.appending(path: "moments-probe-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let location = LibraryLocation(storeURL: storeURL, correctionLogURL: scratch.appending(path: "corrections.jsonl"))
-        let size: Double = Double(LibraryBackup.librarySize(location)) / 1_048_576
-        let started: CFTimeInterval = CACurrentMediaTime()
-        do {
-            let folder: URL = try LibraryBackup.makeBackup(.beforeUpgrade, location: location, defaults: .standard)
-            note(String(format: "upgrade backup: %.2f s for %.0f MB", CACurrentMediaTime() - started, size))
-            try? FileManager.default.removeItem(at: folder)
-        } catch {
-            note("upgrade backup failed: \(error)")
-        }
-    }
 
     /// Whether phase `name` runs in this probe (it was not skipped).
     private static func ran(_ name: String) -> Bool { !skipped.contains(name) }

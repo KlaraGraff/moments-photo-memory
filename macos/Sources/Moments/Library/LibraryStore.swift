@@ -1772,6 +1772,13 @@ final class LibraryStore {
         return key
     }
 
+    /// One photo's `stackFieldsHash` as the store last read it, or nil for a
+    /// photo the store does not hold. `PhotoStackModel` rereads only the
+    /// photos whose hash moved.
+    func stackFieldsHash(forPhoto id: PersistentIdentifier) -> Int? {
+        stackHash[id]
+    }
+
     private func bumpRevisionIfNeeded() {
         let next = measures
         let layout = layoutSum

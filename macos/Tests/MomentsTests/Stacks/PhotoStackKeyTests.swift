@@ -175,4 +175,54 @@ final class PhotoStackKeyTests: XCTestCase {
         XCTAssertTrue(afterSubset.isEmpty, "a subset must be hashed, so the burst is gone")
         withExtendedLifetime(container) {}
     }
+
+    /// With the store's per-photo hashes, a key change rereads only the
+    /// photos whose stack fields moved, and folds exactly as reading every
+    /// photo does.
+    func testOnlyPhotosWhoseFieldsMovedAreReadAgain() throws {
+        let context: ModelContext = try makeContext()
+        _ = try insertSyntheticPhotos(context)
+        let store: LibraryStore = makeStore(context: context)
+        let stacks: PhotoStackModel = makeStacks()
+        let hashOf: (PersistentIdentifier) -> Int? = { (id: PersistentIdentifier) -> Int? in
+            store.stackFieldsHash(forPhoto: id)
+        }
+
+        let first: PhotoStackIndex = stacks.update(
+            items: store.items,
+            decisions: [],
+            waits: true,
+            photosKey: store.stackFieldsKey,
+            photoCount: store.items.count,
+            fieldsHash: hashOf
+        )
+        XCTAssertEqual(first.stacks.count, 1)
+        let readAtFirst: Int = stacks.photosRead
+        XCTAssertEqual(readAtFirst, store.items.count, "the first update reads every photo")
+
+        // One shot gets a far-off hash and leaves the burst.
+        let moved: MediaItem = try XCTUnwrap(store.items.first { (item: MediaItem) -> Bool in item.id == "stack-key-5" })
+        moved.perceptualHash = "FFFFFFFFFFFFFFFF"
+        try context.save()
+        store.refreshNow()
+
+        let second: PhotoStackIndex = stacks.update(
+            items: store.items,
+            decisions: [],
+            waits: true,
+            photosKey: store.stackFieldsKey,
+            photoCount: store.items.count,
+            fieldsHash: hashOf
+        )
+        XCTAssertEqual(stacks.photosRead - readAtFirst, 1, "only the changed photo is read again")
+
+        // A fresh model that reads every photo folds the same way.
+        let fresh: PhotoStackIndex = makeStacks().update(items: store.items, decisions: [], waits: true)
+        let secondMembers: [String] = second.stacks.values.map { (stack: PhotoStack) -> String in stack.memberIDs.joined(separator: ",") }.sorted()
+        let freshMembers: [String] = fresh.stacks.values.map { (stack: PhotoStack) -> String in stack.memberIDs.joined(separator: ",") }.sorted()
+        XCTAssertFalse(freshMembers.isEmpty)
+        XCTAssertEqual(secondMembers, freshMembers)
+        XCTAssertNil(second.stack(containing: "stack-key-5"), "the changed shot left the burst")
+        withExtendedLifetime(container) {}
+    }
 }

@@ -39,6 +39,16 @@ final class PhotoStackModel {
     @ObservationIgnored private var photosKeyBySource: [Int: Int] = [:]
     /// How many source keys are remembered; a handful of screens is all there is.
     private static let memoLimit = 8
+    /// Each photo's stack fields as last read, with the store's per-photo
+    /// hash of those fields at the time. When the photos key moves (during an
+    /// import it moves with every batch), only photos whose hash moved are
+    /// read again; reading every photo's fields took about 0.2 s of the main
+    /// thread at 50,000 photos.
+    @ObservationIgnored private var readPhotos: [PersistentIdentifier: (fieldsHash: Int, photo: StackPhoto?)] = [:]
+    #if DEBUG
+    /// Photos whose fields were read again, for tests.
+    @ObservationIgnored private(set) var photosRead = 0
+    #endif
 
     struct Change: Equatable {
         enum Kind: Equatable { case cover, unstack, remove }
@@ -103,23 +113,32 @@ final class PhotoStackModel {
     /// store list's count: when the list handed in has another size, it is a
     /// subset (or another list) and is hashed as before, so a subset can never
     /// be folded with the full set's key.
+    ///
+    /// `fieldsHash` is the store's per-photo hash of the same fields
+    /// (`LibraryStore.stackFieldsHash(forPhoto:)`); with it, a photo whose
+    /// hash did not move keeps what was read from it last time.
     @discardableResult
     func update(
         items: [MediaItem],
         decisions records: [UserGroup],
         waits: Bool = false,
         photosKey storePhotosKey: Int,
-        photoCount: Int
+        photoCount: Int,
+        fieldsHash: ((PersistentIdentifier) -> Int?)? = nil
     ) -> PhotoStackIndex {
-        let photosKey: Int = items.count == photoCount ? storePhotosKey : Self.key(of: items)
-        return apply(items: items, records: records, waits: waits, photosKey: photosKey)
+        // A subset is hashed from its models, so the store's hashes (which
+        // may lag them) are not used for it either.
+        let isStoreList: Bool = items.count == photoCount
+        let photosKey: Int = isStoreList ? storePhotosKey : Self.key(of: items)
+        return apply(items: items, records: records, waits: waits, photosKey: photosKey, fieldsHash: isStoreList ? fieldsHash : nil)
     }
 
     private func apply(
         items: [MediaItem],
         records: [UserGroup],
         waits: Bool,
-        photosKey: Int
+        photosKey: Int,
+        fieldsHash: ((PersistentIdentifier) -> Int?)? = nil
     ) -> PhotoStackIndex {
         let decisionsKey = Self.key(of: records)
         guard photosKey != self.photosKey || decisionsKey != self.decisionsKey || analysis.revision != detectedRevision else {
@@ -127,7 +146,11 @@ final class PhotoStackModel {
         }
         let isFirst = detectedRevision == nil
         if photosKey != self.photosKey {
-            photos = Self.photos(of: items)
+            if let fieldsHash {
+                photos = rereadPhotos(of: items, fieldsHash: fieldsHash)
+            } else {
+                photos = Self.photos(of: items)
+            }
             self.photosKey = photosKey
             photosVersion += 1
         }
@@ -246,14 +269,59 @@ final class PhotoStackModel {
 
     /// Photos that can stack: no videos, no screenshots.
     nonisolated private static func photos(of items: [MediaItem]) -> [StackPhoto] {
-        items.compactMap { item -> StackPhoto? in
-            guard item.kind != .video, !item.isScreenshot else { return nil }
-            return StackPhoto(
-                id: item.id,
-                captureDate: item.effectiveCaptureDate,
-                perceptualHash: StackPhoto.hash(fromHex: item.perceptualHash)
-            )
+        items.compactMap { (item: MediaItem) -> StackPhoto? in photo(of: item) }
+    }
+
+    /// The same list as `photos(of:)`, in the same order, reading only the
+    /// photos whose fields hash moved since the last read. A photo the store
+    /// has no hash for is read and not remembered. Photos no longer handed in
+    /// are forgotten.
+    ///
+    /// A photo that is read is remembered under the hash of the fields just
+    /// read, not under the store's hash: the store can lag the model (a save
+    /// it has not applied yet), and an entry filed under the store's older
+    /// hash could later be handed back for fields that changed and changed
+    /// back. Filed this way, an entry is reused only when the store's hash
+    /// says the fields are exactly the ones it was read from.
+    private func rereadPhotos(of items: [MediaItem], fieldsHash: (PersistentIdentifier) -> Int?) -> [StackPhoto] {
+        var next: [PersistentIdentifier: (fieldsHash: Int, photo: StackPhoto?)] = [:]
+        next.reserveCapacity(items.count)
+        var result: [StackPhoto] = []
+        result.reserveCapacity(items.count)
+        for item in items {
+            let id: PersistentIdentifier = item.persistentModelID
+            let photo: StackPhoto?
+            if let hash: Int = fieldsHash(id) {
+                if let known = readPhotos[id], known.fieldsHash == hash {
+                    photo = known.photo
+                    next[id] = known
+                } else {
+                    photo = Self.photo(of: item)
+                    next[id] = (fieldsHash: LibraryStore.stackFieldsHash(of: item), photo: photo)
+                    #if DEBUG
+                    photosRead += 1
+                    #endif
+                }
+            } else {
+                photo = Self.photo(of: item)
+                #if DEBUG
+                photosRead += 1
+                #endif
+            }
+            if let photo { result.append(photo) }
         }
+        readPhotos = next
+        return result
+    }
+
+    /// One photo's stack fields, or nil for a video or a screenshot.
+    nonisolated private static func photo(of item: MediaItem) -> StackPhoto? {
+        guard item.kind != .video, !item.isScreenshot else { return nil }
+        return StackPhoto(
+            id: item.id,
+            captureDate: item.effectiveCaptureDate,
+            perceptualHash: StackPhoto.hash(fromHex: item.perceptualHash)
+        )
     }
 
     /// Screens pass the same photos in different orders, so per-photo

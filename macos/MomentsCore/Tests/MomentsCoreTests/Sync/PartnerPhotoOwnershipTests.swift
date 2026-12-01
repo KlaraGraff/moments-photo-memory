@@ -1375,6 +1375,10 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         var placeText: SyncRecord = placeNote("his-pn", place: "Old Town", text: "years of his words about this place")
         placeText["sourceNoteID"] = .reference("his-note")
         owner.edit(placeText)
+        // The words that lost a conflict between two of his Macs.
+        var kept: SyncRecord = SyncMerger.keptRevision(of: placeText, text: "his older words about this place")
+        kept["editedBy"] = .string(SyncAccountMap.localAlias)
+        owner.edit(kept)
         owner.edit(SyncRecord(type: .collectionMemory, id: "his-trip-line", fields: [
             "scopeRaw": .string("trip"), "scopeKey": .string("t1"), "text": .string("his line about his trip"),
             "authorAccountID": .string(SyncAccountMap.localAlias), "createdAt": .date(SyncFixtures.t0),
@@ -1388,6 +1392,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         ownerReconciles()
         owner.driver.send()
         XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.placeNote, "his-pn")), "his place note stays on his Mac")
+        XCTAssertNotNil(owner.local.record(for: kept.key), "with its earlier version")
         XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.collectionMemory, "his-trip-line")))
 
         partnerCatchesUp()
@@ -1406,7 +1411,47 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         InMemorySyncDriver(coordinator: relaunched, server: server).send()
 
         XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.placeNote, "his-pn")), "and after a relaunch")
+        XCTAssertNotNil(owner.local.record(for: kept.key))
         XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.collectionMemory, "his-trip-line")))
+    }
+
+    func testHisPlaceNoteFromANoteOnHisUnsharedPhotoLeavesWhenHeUnsharesBeforeQuitting() throws {
+        try share(ownerRecords: [
+            SyncFixtures.place("p1", name: "Old Town"),
+            SyncFixtures.trip("t9"), SyncFixtures.media("m9", trip: "t9")
+        ])
+        var m1: SyncRecord = media(owner, "m1")!
+        m1["placeID"] = .reference("p1")
+        owner.edit(m1)
+        owner.edit(SyncRecord(type: .photoNote, id: "his-own-note", fields: [
+            "mediaID": .reference("m9"), "authorAccountID": .string(SyncAccountMap.localAlias),
+            "text": .string("a note under his unshared photo"), "createdAt": .date(SyncFixtures.t0), "updatedAt": .date(SyncFixtures.t0)
+        ]))
+        var fromNote: SyncRecord = placeNote("his-pn", place: "Old Town", text: "his words about the place")
+        fromNote["sourceNoteID"] = .reference("his-own-note")
+        owner.edit(fromNote)
+        owner.edit(placeNote("his-pn2", place: "Old Town", text: "typed by hand"))
+        ownerReconciles()
+        owner.driver.send()
+        XCTAssertTrue(zoneHas(.placeNote, "his-pn"))
+        XCTAssertTrue(zoneHas(.placeNote, "his-pn2"))
+
+        // He unshares and the app quits before the scope update runs.
+        try owner.coordinator.flush()
+        sharedTrips = []
+        let relaunched = SyncCoordinator(
+            accounts: owner.coordinator.accounts,
+            state: try SyncStateStore(folder: owner.folder),
+            database: .privateDatabase,
+            local: owner.local
+        )
+        let records: [SyncRecord] = Array(owner.local.records.values)
+        relaunched.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(sharedTrips), records: records))
+        relaunched.reconcile(localRecords: records)
+        InMemorySyncDriver(coordinator: relaunched, server: server).send()
+        XCTAssertFalse(zoneHas(.placeNote, "his-pn2"))
+        XCTAssertFalse(zoneHas(.placeNote, "his-pn"), "made from a note or typed, his place note leaves")
+        XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.placeNote, "his-pn")))
     }
 
     func testHerMacWaitsForTheWholeZoneOnlyWhenSomethingWouldLeave() throws {

@@ -232,9 +232,13 @@ public final class SyncCoordinator {
     }
 
     /// The photo a record is, or hangs off however far down: a comment or
-    /// an earlier version under a memory on it, a note made from a photo
-    /// note. Parents are looked up in the zone first (every type a
-    /// reference may point at), then on this Mac.
+    /// an earlier version under a memory on it, the other person's note
+    /// about a place or day made from a photo note. Parents are looked up in
+    /// the zone first (every type a reference may point at), then on this
+    /// Mac. This person's own note about a place, a day or a trip (and its
+    /// earlier versions) is about more than the photo note it came from (a
+    /// place note holds all their words about the place): it hangs off no
+    /// photo, and follows the rules for their own records.
     private func photoKey(of record: SyncRecord, depth: Int = 0) -> SyncRecordKey? {
         guard depth < 4 else { return nil }
         func up(_ types: [SyncRecordType], _ field: String) -> SyncRecordKey? {
@@ -254,6 +258,7 @@ public final class SyncCoordinator {
         case .memoryRevision:
             return up([.memory, .photoNote, .placeNote, .collectionMemory], "memoryID")
         case .placeNote, .collectionMemory:
+            if accounts.canEdit(record) { return nil }
             return up([.photoNote], "sourceNoteID")
         case .place, .tag, .trip, .userGroup:
             return nil
@@ -289,17 +294,7 @@ public final class SyncCoordinator {
         if base.type == .mediaItem {
             return accounts.role(of: base.fields["ownerAccountID"]?.stringValue) != .me
         }
-        if isOwnNoteAboutMore(base) { return false }
         return photoOwner(of: base).map { $0 != .me } ?? false
-    }
-
-    /// This person's note about a place, a day or a trip. One made from a
-    /// note on a photo points at that note, but it is about more than the
-    /// photo (a place note holds all their words about the place): it is
-    /// theirs, whoever's photo it came from, and leaves the zone as their
-    /// own records do, staying here.
-    private func isOwnNoteAboutMore(_ base: SyncRecord) -> Bool {
-        (base.type == .placeNote || base.type == .collectionMemory) && accounts.canEdit(base)
     }
 
     /// On the owner's Mac: something of this person's whose chain up to its
@@ -338,7 +333,7 @@ public final class SyncCoordinator {
     /// on it. Like the photo, it stays in the zone, with the photo on the
     /// other Mac.
     private func wentWithOthersPhoto(_ base: SyncRecord, isHere: (SyncRecordKey) -> Bool) -> Bool {
-        guard base.type != .mediaItem, !isOwnNoteAboutMore(base), photoOwner(of: base).map({ $0 != .me }) ?? false,
+        guard base.type != .mediaItem, photoOwner(of: base).map({ $0 != .me }) ?? false,
               let photo = photoKey(of: base), photo != base.key else { return false }
         return !isHere(photo)
     }

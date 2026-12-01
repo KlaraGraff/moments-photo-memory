@@ -597,6 +597,7 @@ final class LibraryStoreTests: XCTestCase {
 
     // 10
     func testRowsAnotherContextInsertedArriveInChunkedFetches() async throws {
+        guard #available(macOS 15, *) else { throw XCTSkip("The chunked fetch runs on macOS 15 and later") }
         let context: ModelContext = try makeContext()
         context.insert(MediaItem(id: "photo-old", captureDate: base))
         try context.save()

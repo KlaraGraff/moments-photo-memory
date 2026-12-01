@@ -71,12 +71,16 @@ enum PageProbe {
     static func startIfRequested() {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-MomentsUITestPageProbe"), index + 1 < arguments.count else { return }
+        // The probe writes a memory and search text: only ever into a test
+        // store, never the user's library.
+        guard arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") else { return }
         let url = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         folder = url
         if let skip = arguments.firstIndex(of: "-MomentsUITestPageProbeSkip"), skip + 1 < arguments.count {
             skipped = Set(arguments[skip + 1].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         }
+        skipped = withLibraryPhases(skipped)
         MainThreadSampler.prepareForStuckStacks()
         startHeartbeat(folder: url)
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, activity in
@@ -201,6 +205,14 @@ enum PageProbe {
             // it runs (Views.goBack), so the way back restores the scroll.
             await measure("back from person photos", waitsForContent: ran("person photos")) {
                 NotificationCenter.default.post(name: PageProbe.pressBack, object: nil)
+                // A build from before the window answered the probe (a
+                // measure_ref run): leave the person's photos directly.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1))
+                    guard PageProbe.activePhaseName == "back from person photos", selection?.libraryScope != nil else { return }
+                    PageProbe.note("Back was not answered; the scope was cleared instead")
+                    selection?.libraryScope = nil
+                }
             }
         }
         // Searching the Library: words pasted in at once (photo notes), then a
@@ -384,6 +396,21 @@ enum PageProbe {
     /// Posted by "back from person photos"; the window answers it as a click
     /// on its back button.
     static let pressBack = Notification.Name("MomentsPageProbePressBack")
+
+    /// The phases after "Library again" act on the Library already on
+    /// screen (a person's photos, the searches, a memory). Without it they
+    /// would wait for a Library that is not there, so they are left out too.
+    nonisolated static func withLibraryPhases(_ skipped: Set<String>) -> Set<String> {
+        guard skipped.contains("Library again") else { return skipped }
+        return skipped.union(libraryOnScreenPhases)
+    }
+
+    nonisolated static let libraryOnScreenPhases: Set<String> = [
+        "person photos", "back from person photos",
+        "Library search", "Library search cleared",
+        "Library search typing", "Library search typing cleared",
+        "write a memory"
+    ]
 
     /// Whether phase `name` runs in this probe (it was not skipped).
     private static func ran(_ name: String) -> Bool { !skipped.contains(name) }

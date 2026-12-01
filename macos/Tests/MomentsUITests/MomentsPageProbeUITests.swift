@@ -19,6 +19,15 @@ final class MomentsPageProbeUITests: XCTestCase {
         let count = Int(environment["MOMENTS_PAGE_STRESS_COUNT"] ?? "") ?? 5_000
         // Phases the run leaves out, e.g. "Map" while that page freezes the app.
         let skipped = Set((environment["MOMENTS_PAGE_SKIP"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        // As the probe does: without "Library again" the phases that act on
+        // the Library already on screen are left out too.
+        let libraryOnScreen: Set<String> = [
+            "person photos", "back from person photos",
+            "Library search", "Library search cleared",
+            "Library search typing", "Library search typing cleared",
+            "write a memory"
+        ]
+        let leftOut: Set<String> = skipped.contains("Library again") ? skipped.union(libraryOnScreen) : skipped
         let folderURL = URL(fileURLWithPath: folder)
         try? FileManager.default.removeItem(at: folderURL)
         let app = XCUIApplication()
@@ -59,7 +68,7 @@ final class MomentsPageProbeUITests: XCTestCase {
             "Library search", "Library search cleared",
             "Library search typing", "Library search typing cleared",
             "write a memory"
-        ].filter { !skipped.contains($0) }
+        ].filter { !leftOut.contains($0) }
         for phase in phases {
             XCTAssertTrue(text.contains("page report (\(phase)):"), "Missing \(phase) report")
         }

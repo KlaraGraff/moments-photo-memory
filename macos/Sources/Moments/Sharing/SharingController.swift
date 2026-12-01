@@ -56,8 +56,8 @@ final class SharingController {
     private var engineContextID: ObjectIdentifier?
     private var saveObserver: NSObjectProtocol?
     private var pendingReconcile: Task<Void, Never>?
-    /// The reconcile and sync pass under way, if any.
-    private var runningPass: Task<Void, Never>?
+    /// The sync under way, if any.
+    private var runningSync: Task<Void, Never>?
 
     /// The container identifier from Info.plist, if this build has a real one.
     static var configuredContainerIdentifier: String? {
@@ -462,19 +462,21 @@ final class SharingController {
         guard let engine else { return }
         let scope: SharingScope? = settings.role == .owner ? settings.scope : nil
         pendingReconcile?.cancel()
-        let previous = runningPass
         pendingReconcile = Task {
             if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
             guard !Task.isCancelled else { return }
-            // A pass that started runs to its end: a newer request waits for
-            // it instead of cancelling a fetch or a send halfway.
-            await previous?.value
+            // The queue is brought up to date at once, even while an
+            // earlier pass is sending (a trip unshared mid-send stops going
+            // out). The sync itself waits for the one under way instead of
+            // cancelling its fetch or send halfway.
+            await engine.reconcile(sharingScope: scope)
             guard !Task.isCancelled else { return }
+            let previous = runningSync
             let pass = Task {
-                await engine.reconcile(sharingScope: scope)
+                await previous?.value
                 await engine.syncNow()
             }
-            runningPass = pass
+            runningSync = pass
             await pass.value
         }
     }

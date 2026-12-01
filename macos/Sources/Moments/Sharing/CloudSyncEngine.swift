@@ -47,6 +47,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Counts fetched batches, so a reconcile that waited can tell its
     /// snapshot is out of date.
     private var fetchedBatches = 0
+    /// Counts reconciles: one that waited for previews while a newer one
+    /// started (a trip unshared meanwhile) leaves the queue to the newer.
+    private var reconciles = 0
     /// The engine's own context, so the app can tell its saves (fetched
     /// changes) from the person's edits.
     nonisolated let contextID: ObjectIdentifier
@@ -124,13 +127,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// shared photos that have none yet, queues the differences and asks the
     /// engine to send. Called a moment after local saves settle.
     func reconcile(sharingScope: SharingScope?) async {
+        reconciles += 1
+        let this = reconciles
         do {
             var records = try allRecords()
             var keys = sharedKeys(sharingScope: sharingScope, records: records)
             let batches = fetchedBatches
             // Take the snapshot again after new previews, or when a fetch
             // landed while the previews were made.
-            if await producePreviews(for: keys) > 0 || batches != fetchedBatches {
+            let made = await producePreviews(for: keys)
+            guard this == reconciles else { return }
+            if made > 0 || batches != fetchedBatches {
                 records = try allRecords()
                 keys = sharedKeys(sharingScope: sharingScope, records: records)
             }
@@ -329,9 +336,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .didFetchChanges:
             // A fetch that failed partway leaves the zone partial here.
             coordinator.zoneIsComplete = !zoneFetchFailed
-            if !zoneFetchFailed, !fetchedSinceStart || fetchBroughtDeletions {
+            if !zoneFetchFailed, !fetchedSinceStart || fetchBroughtDeletions || coordinator.waitedForWholeZone {
                 fetchedSinceStart = true
                 fetchBroughtDeletions = false
+                coordinator.waitedForWholeZone = false
                 onFetchSettled?()
             }
             // The first download is done; from now on new words are news.

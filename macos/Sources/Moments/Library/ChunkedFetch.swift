@@ -3,14 +3,14 @@ import SwiftData
 
 /// Rows by id, a few hundred ids to a query, so a large change stays under
 /// the store's limit on values in one query and reads only the rows it
-/// names, never the whole table.
+/// names, never the whole table. All or nothing: when one query fails the
+/// non-throwing forms return no rows at all, as the whole-table read they
+/// replace did, so an undo never puts back half a change.
 enum ChunkedFetch {
     static let chunkSize = 400
 
     static func items<S: Sequence>(withIDs ids: S, context: ModelContext) -> [MediaItem] where S.Element == String {
-        chunks(ids).flatMap { chunk in
-            (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
-        }
+        (try? itemsOrThrow(withIDs: ids, context: context)) ?? []
     }
 
     /// `items(withIDs:context:)` for a caller that must know a query failed.
@@ -23,14 +23,26 @@ enum ChunkedFetch {
     }
 
     static func memberships<S: Sequence>(withIDs ids: S, context: ModelContext) -> [UserGroupItem] where S.Element == String {
-        chunks(ids).flatMap { chunk in
-            (try? context.fetch(FetchDescriptor<UserGroupItem>(predicate: #Predicate { chunk.contains($0.id) }))) ?? []
+        do {
+            var found: [UserGroupItem] = []
+            for chunk in chunks(ids) {
+                found += try context.fetch(FetchDescriptor<UserGroupItem>(predicate: #Predicate { chunk.contains($0.id) }))
+            }
+            return found
+        } catch {
+            return []
         }
     }
 
     static func memberships<S: Sequence>(inGroups groupIDs: S, context: ModelContext) -> [UserGroupItem] where S.Element == String {
-        chunks(groupIDs).flatMap { chunk in
-            (try? context.fetch(FetchDescriptor<UserGroupItem>(predicate: #Predicate { chunk.contains($0.groupID) }))) ?? []
+        do {
+            var found: [UserGroupItem] = []
+            for chunk in chunks(groupIDs) {
+                found += try context.fetch(FetchDescriptor<UserGroupItem>(predicate: #Predicate { chunk.contains($0.groupID) }))
+            }
+            return found
+        } catch {
+            return []
         }
     }
 

@@ -195,6 +195,34 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m1"])
     }
 
+    /// A tag or place leaves the zone when the other Mac no longer shares a
+    /// photo that uses it; this Mac's own photos keep it, and a chapter this
+    /// person made stays too. One only the other Mac's photos used goes.
+    func testDeletionFromTheZoneKeepsWhatThisMacsOwnPhotosUse() throws {
+        let context: ModelContext = try makeContext()
+        try seedLibrary(context)
+        let theirs = MediaItem(id: "shared-1", captureDate: t0, width: 10, height: 10, title: "", updatedAt: t0)
+        theirs.sourceRaw = SyncModelCoding.sharedSourceRaw
+        let theirTag = Tag(id: "tg2", displayName: "Theirs", updatedAt: t0)
+        context.insert(theirs)
+        context.insert(theirTag)
+        context.insert(MediaTag(id: "shared-1:tg2", updatedAt: t0, mediaItem: theirs, tag: theirTag))
+        try context.save()
+        let receiver: SwiftDataSyncStore = store(context, account: partnerAccount, partner: ownerAccount)
+
+        for key in [SyncRecordKey(.tag, "tg1"), SyncRecordKey(.place, "p-spot"), SyncRecordKey(.place, "p-city"), SyncRecordKey(.userGroup, "g1"), SyncRecordKey(.tag, "tg2")] {
+            receiver.applyDeletion(key)
+        }
+        try receiver.save()
+
+        let tags: [String] = try context.fetch(FetchDescriptor<Tag>()).map(\.id).sorted()
+        XCTAssertEqual(tags, ["tg1"], "the tag on this Mac's photo stays; the other Mac's goes")
+        let places: [String] = try context.fetch(FetchDescriptor<Place>()).map(\.id).sorted()
+        XCTAssertEqual(places, ["p-city", "p-spot"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<UserGroup>()).map(\.id), ["g1"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "m1" }?.tags.map(\.id), ["tg1"])
+    }
+
     /// On her Mac his shared trip is deleted and his photo taken out of it
     /// (a merge the wrong way round, say). Reconcile puts both back in
     /// SwiftData and sends nothing, so his Mac keeps them.

@@ -38,14 +38,23 @@ struct SyncModelApplier {
     /// The server deleted the record. A photo that leaves the share is
     /// removed from this Mac only if it came from the other Mac; this
     /// person's own photo (and its original) is never deleted by sync.
+    /// Likewise a place or tag this person's own photos still use, and a
+    /// chapter this person made, only left the share: they stay here.
     func delete(_ key: SyncRecordKey) throws {
         let id = key.id
         switch key.type {
         case .mediaItem:
             guard let item = try find(MediaItem.self, #Predicate { $0.id == id }) else { return }
-            if item.sourceRaw == SyncModelCoding.sharedSourceRaw { context.delete(item) }
-        case .place: try deleteModel(Place.self, #Predicate { $0.id == id })
-        case .tag: try deleteModel(Tag.self, #Predicate { $0.id == id })
+            if !Self.isOwn(item) { context.delete(item) }
+        case .place:
+            guard let place = try find(Place.self, #Predicate { $0.id == id }) else { return }
+            let usedHere = place.items.contains(where: Self.isOwn)
+                || place.children.contains { $0.items.contains(where: Self.isOwn) }
+            if !usedHere { context.delete(place) }
+        case .tag:
+            guard let tag = try find(Tag.self, #Predicate { $0.id == id }) else { return }
+            let usedHere = tag.mediaTags.contains { $0.mediaItem.map(Self.isOwn) ?? false }
+            if !usedHere { context.delete(tag) }
         case .trip: try deleteModel(Trip.self, #Predicate { $0.id == id })
         case .memory: try deleteModel(Memory.self, #Predicate { $0.id == id })
         case .memoryRevision: try deleteModel(MemoryRevision.self, #Predicate { $0.id == id })
@@ -53,7 +62,9 @@ struct SyncModelApplier {
         case .mediaTag: try deleteModel(MediaTag.self, #Predicate { $0.id == id })
         case .favorite: try deleteModel(Favorite.self, #Predicate { $0.id == id })
         case .placeOverride: try deleteModel(PlaceOverride.self, #Predicate { $0.id == id })
-        case .userGroup: try deleteModel(UserGroup.self, #Predicate { $0.id == id })
+        case .userGroup:
+            guard let group = try find(UserGroup.self, #Predicate { $0.id == id }) else { return }
+            if !AuthorNames.isLocal(group.ownerAccountID) { context.delete(group) }
         case .userGroupItem: try deleteModel(UserGroupItem.self, #Predicate { $0.id == id })
         case .photoNote: try deleteModel(PhotoNote.self, #Predicate { $0.id == id })
         case .placeNote: try deleteModel(PlaceNote.self, #Predicate { $0.id == id })
@@ -374,6 +385,11 @@ struct SyncModelApplier {
     private func insert<Model: PersistentModel>(_ model: Model) -> Model {
         context.insert(model)
         return model
+    }
+
+    /// A photo added on this Mac, not one that came from the other Mac.
+    private static func isOwn(_ item: MediaItem) -> Bool {
+        item.sourceRaw != SyncModelCoding.sharedSourceRaw
     }
 
     private func deleteModel<Model: PersistentModel>(_ type: Model.Type, _ predicate: Predicate<Model>) throws {

@@ -147,6 +147,16 @@ final class PeopleEngineTests: XCTestCase {
         XCTAssertTrue(autoFace?.confirmed ?? false)
     }
 
+    /// Running on battery alone never pauses the People scan; Low Power Mode
+    /// and a hot Mac do.
+    func testOnlyLowPowerModeOrAHotMacPausesTheScan() {
+        XCTAssertFalse(FaceClustering.powerPauses(lowPowerMode: false, thermalState: .nominal))
+        XCTAssertFalse(FaceClustering.powerPauses(lowPowerMode: false, thermalState: .fair))
+        XCTAssertTrue(FaceClustering.powerPauses(lowPowerMode: true, thermalState: .nominal))
+        XCTAssertTrue(FaceClustering.powerPauses(lowPowerMode: false, thermalState: .serious))
+        XCTAssertTrue(FaceClustering.powerPauses(lowPowerMode: false, thermalState: .critical))
+    }
+
     func testZeroFaceItemIsMarkedScanned() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let store = PeopleScanStore(modelContainer: container)

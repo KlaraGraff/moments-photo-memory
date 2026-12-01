@@ -19,8 +19,8 @@ enum MainThreadSampler {
     private nonisolated(unsafe) static var recording = false
     private nonisolated(unsafe) static var mainThread: pthread_t?
     private nonisolated(unsafe) static var installed = false
-    /// Stops the previous run's thread when a new run starts right away.
-    private nonisolated(unsafe) static var generation = 0
+    /// The running sampler thread's run; `start` and `stopAndReport` stop it.
+    private nonisolated(unsafe) static var current: Run?
     private nonisolated(unsafe) static var interval: UInt32 = 2_000
     private nonisolated(unsafe) static var startedAt: UInt64 = 0
     /// When the buffer filled up (uptime in ns, 0 if it did not); the report
@@ -64,15 +64,47 @@ enum MainThreadSampler {
         _ = frames
         _ = depths
         _ = times
-        generation += 1
-        let run = generation
+        current?.stop()
+        let run = Run(interval: self.interval, target: pthread_self())
+        current = run
         installHandlerIfNeeded()
         recording = true
         Thread.detachNewThread {
-            while recording, generation == run, let mainThread {
-                pthread_kill(mainThread, SIGUSR2)
-                usleep(interval)
+            while !run.isStopped {
+                pthread_kill(run.target, SIGUSR2)
+                usleep(run.interval)
             }
+        }
+    }
+
+    /// One sampler thread's run. The thread reads its stop flag behind a
+    /// lock. It used to read plain globals, which an optimised build may load
+    /// once, before the loop: the -O probes sampled "after import" every
+    /// 12-14 ms although its interval was 50 ms, which fits the import
+    /// phase's 10 ms thread never stopping. The extra samples filled the
+    /// buffer early, so the 50k probe lost its worst stall.
+    private final class Run: @unchecked Sendable {
+        let interval: UInt32
+        /// The main thread, which the run signals.
+        let target: pthread_t
+        private let lock = NSLock()
+        private var stopped = false
+
+        init(interval: UInt32, target: pthread_t) {
+            self.interval = interval
+            self.target = target
+        }
+
+        var isStopped: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return stopped
+        }
+
+        func stop() {
+            lock.lock()
+            stopped = true
+            lock.unlock()
         }
     }
 
@@ -99,6 +131,8 @@ enum MainThreadSampler {
     /// phase's other work.
     static func stopAndReport(top: Int = 45, ownTop: Int = 60, selfTop: Int = 30, stall: (start: Double, end: Double)? = nil) -> String {
         recording = false
+        current?.stop()
+        current = nil
         var stallCount = 0
         var stallInclusive: [String: Int] = [:]
         // Inside the stall: the top of each stack, and the call out of the
@@ -160,7 +194,14 @@ enum MainThreadSampler {
                 }
             }
         }
-        var text = "main thread samples: \(count) (every \(Double(interval) / 1_000) ms)"
+        var text = "main thread samples: \(count) (every \(Double(interval) / 1_000) ms"
+        // The spacing the samples actually had, which shows a second thread
+        // or a slow signal at once.
+        if count > 1 {
+            let spanned: Double = Double(times[count - 1] - times[0]) / 1e6
+            text += String(format: "; measured %.1f ms", spanned / Double(count - 1))
+        }
+        text += ")"
         if fullAt > startedAt {
             text += String(format: ", buffer full after %.1f s: the rest of the phase is not in this profile", Double(fullAt - startedAt) / 1e9)
         }

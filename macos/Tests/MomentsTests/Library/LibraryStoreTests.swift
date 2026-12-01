@@ -908,7 +908,7 @@ final class LibraryStoreTests: XCTestCase {
     }
 
     // 13
-    func testKnownBatchOfFourThousandStillAppliesInOneGo() async throws {
+    func testKnownBatchOfFourThousandAppliesInSlicesAsOneRefresh() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container
         let context = container.mainContext
@@ -927,7 +927,7 @@ final class LibraryStoreTests: XCTestCase {
 
         let arrived = await waitUntil(timeout: 30) { store.items.count == 4_000 }
         XCTAssertTrue(arrived, "the store never applied the batch; items count is \(store.items.count)")
-        XCTAssertEqual(store.refreshCount, refreshes + 1, "a batch below the limit still applies in one go")
+        XCTAssertEqual(store.refreshCount, refreshes + 1, "the slices of one batch count as one refresh")
         XCTAssertEqual(store.fullFetchCount, fullFetches)
         XCTAssertEqual(store.revision, revision + 1)
     }

@@ -128,6 +128,39 @@ final class PhotosImportTests: XCTestCase {
         XCTAssertEqual(summary.tripCount, 0)
     }
 
+    func testIncrementalRefreshNeverAddsPhotosToATripFromTheOtherMac() async throws {
+        let date = Date(timeIntervalSince1970: 1_767_225_600)
+        let coordinate = GeoPoint(latitude: 0.01, longitude: 0.02)
+        let source = SyntheticPhotosSource(assets: [
+            PhotosAssetDescriptor(localIdentifier: "synthetic-received-old", creationDate: date, location: coordinate, mediaType: .image, pixelWidth: 100, pixelHeight: 80)
+        ])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let importer = PhotosImporter(source: source, geocoder: SyntheticPhotosGeocoder(), geocodeCache: ImportGeocodeCache())
+
+        _ = try await importer.importPhotos(selection: .all, container: container)
+        // The same photo as if it had arrived from the other person's Mac.
+        let context = ModelContext(container)
+        let received: Trip = try XCTUnwrap(context.fetch(FetchDescriptor<Trip>()).first)
+        let receivedEnd: Date? = received.endDate
+        for item in try context.fetch(FetchDescriptor<MediaItem>()) {
+            item.sourceRaw = SyncModelCoding.sharedSourceRaw
+        }
+        try context.save()
+
+        source.assets = [
+            PhotosAssetDescriptor(localIdentifier: "synthetic-received-new", creationDate: date.addingTimeInterval(120), location: coordinate, mediaType: .image, pixelWidth: 100, pixelHeight: 80)
+        ]
+        _ = try await importer.importPhotos(selection: .identifiers(["synthetic-received-new"]), container: container)
+
+        let refreshed = ModelContext(container)
+        let trips: [Trip] = try refreshed.fetch(FetchDescriptor<Trip>())
+        let newItem: MediaItem = try XCTUnwrap(refreshed.fetch(FetchDescriptor<MediaItem>()).first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-received-new" })
+        let original: Trip = try XCTUnwrap(trips.first { (trip: Trip) -> Bool in trip.id == received.id })
+        XCTAssertEqual(trips.count, 2)
+        XCTAssertNotEqual(newItem.tripID, received.id)
+        XCTAssertEqual(original.endDate, receivedEnd, "the other Mac's trip keeps its dates")
+    }
+
     func testIncrementalRefreshDoesNotAttachDistantAssetToConfirmedTrip() async throws {
         let date = Date(timeIntervalSince1970: 1_767_225_600)
         let source = SyntheticPhotosSource(assets: [

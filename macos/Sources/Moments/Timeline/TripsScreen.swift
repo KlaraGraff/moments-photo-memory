@@ -1021,13 +1021,16 @@ struct TripsScreen: View {
         let remembered = TripRegrouping.rememberedTripIDs(context: modelContext)
         let covered = Set(TripCoverChoice.decode(coverStore).keys)
         let locked = TripAssignmentLocks.lockedIDs()
+        // From the saved settings too, so a shared trip is safe before
+        // iCloud answers at launch.
+        let shared = SharingController.sharingOnThisMac(context: modelContext)
         var remove: [Trip] = []
         var ask: [String] = []
         let byID = tripByID
         for id in candidates {
             guard let trip = byID[id] else { continue }
-            let touched = TripRegrouping.isTouched(trip, remembered: remembered, covered: covered, locked: locked)
-                || trip.confirmedAt != nil || sharing?.isShared(tripID: id) == true
+            let touched = TripRegrouping.isTouched(trip, remembered: remembered, covered: covered, locked: locked, sharing: shared)
+                || trip.confirmedAt != nil
             if touched {
                 ask.append(id)
             } else if selection.openTripID != id && notice == nil {

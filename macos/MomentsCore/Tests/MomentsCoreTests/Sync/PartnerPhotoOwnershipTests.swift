@@ -35,9 +35,11 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         owner.coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(sharedTrips), records: records))
     }
 
-    /// What the app does a moment after saves settle on her Mac: one
-    /// snapshot, the scope from it, then reconcile against that snapshot.
+    /// What the app does a moment after saves settle on her Mac: moves of
+    /// his photos undone, one snapshot, the scope from it, then reconcile
+    /// against that snapshot.
     private func partnerReconciles() {
+        partner.coordinator.putBackMoves(in: Array(partner.local.records.values))
         let records: [SyncRecord] = Array(partner.local.records.values)
         updatePartnerScope(records)
         partner.coordinator.reconcile(localRecords: records)
@@ -53,6 +55,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
 
     /// The same on his Mac.
     private func ownerReconciles() {
+        owner.coordinator.putBackMoves(in: Array(owner.local.records.values))
         let records: [SyncRecord] = Array(owner.local.records.values)
         owner.coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(sharedTrips), records: records))
         owner.coordinator.reconcile(localRecords: records)
@@ -1475,5 +1478,60 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         partnerReconciles()
         partner.driver.send()
         XCTAssertFalse(zoneHas(.mediaItem, "her-1"))
+    }
+
+    // MARK: Eighth review
+
+    func testHisHandMoveOfHerPhotoKeepsHisPlaceNoteMadeFromHisNoteOnIt() throws {
+        try share(partnerRecords: [SyncFixtures.trip("her-trip"), SyncFixtures.media("her-1", trip: "her-trip")])
+        herPhotoJoins("her-1")
+        owner.edit(SyncRecord(type: .photoNote, id: "his-note", fields: [
+            "mediaID": .reference("her-1"), "authorAccountID": .string(SyncAccountMap.localAlias),
+            "text": .string("a note under her photo"), "createdAt": .date(SyncFixtures.t0), "updatedAt": .date(SyncFixtures.t0)
+        ]))
+        var placeText: SyncRecord = placeNote("his-pn", place: "Old Town", text: "years of his words about this place")
+        placeText["sourceNoteID"] = .reference("his-note")
+        owner.edit(placeText)
+        ownerReconciles()
+        owner.driver.send()
+        partner.driver.fetch()
+        XCTAssertNotNil(partner.local.record(for: SyncRecordKey(.placeNote, "his-pn")))
+
+        var moved: SyncRecord = media(owner, "her-1")!
+        moved["tripID"] = nil
+        moved["updatedAt"] = .date(SyncFixtures.at(60))
+        owner.local.write(moved)
+        ownerReconciles()
+        XCTAssertEqual(queued(owner), [], "a hand move that is undone sends nothing")
+        XCTAssertEqual(media(owner, "her-1")?["tripID"], .reference("t1"))
+        owner.driver.send()
+        partner.driver.fetch()
+        XCTAssertNotNil(partner.local.record(for: SyncRecordKey(.placeNote, "his-pn")), "his words stay on her Mac")
+    }
+
+    func testHerHandMoveOfHisPhotoKeepsHerPlaceNoteMadeFromHerNoteOnIt() throws {
+        try share(partnerRecords: [SyncFixtures.trip("her-trip")])
+        partner.edit(SyncRecord(type: .photoNote, id: "her-note", fields: [
+            "mediaID": .reference("m1"), "authorAccountID": .string(SyncAccountMap.localAlias),
+            "text": .string("a note under his photo"), "createdAt": .date(SyncFixtures.t0), "updatedAt": .date(SyncFixtures.t0)
+        ]))
+        var placeText: SyncRecord = placeNote("her-pn", place: "Old Town", text: "her words about this place")
+        placeText["sourceNoteID"] = .reference("her-note")
+        partner.edit(placeText)
+        partnerReconciles()
+        partner.driver.send()
+        owner.driver.fetch()
+        XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.placeNote, "her-pn")))
+
+        var moved: SyncRecord = media(partner, "m1")!
+        moved["tripID"] = .reference("her-trip")
+        moved["updatedAt"] = .date(SyncFixtures.at(40))
+        partner.local.write(moved)
+        partnerReconciles()
+        XCTAssertEqual(queued(partner), [], "a hand move that is undone sends nothing")
+        XCTAssertEqual(media(partner, "m1")?["tripID"], .reference("t1"))
+        partner.driver.send()
+        owner.driver.fetch()
+        XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.placeNote, "her-pn")), "her words stay on his Mac")
     }
 }

@@ -91,6 +91,27 @@ public final class SyncCoordinator {
         pending.enqueueSave(record.key)
     }
 
+    /// Undoes what this Mac may not do to the other person's photos (a hand
+    /// move out of their shared trip, a move into Recently Deleted; see
+    /// ``keepingOwnersChoices(_:)``) before the scope is worked out, so the
+    /// scope sees each photo where it belongs and nothing that only seemed
+    /// to leave with it is taken out of the zone. `records` is the snapshot
+    /// the scope will be worked out from. Returns whether anything was put
+    /// back: take the snapshot again then.
+    @discardableResult
+    public func putBackMoves(in records: [SyncRecord]) -> Bool {
+        var putBack = false
+        for record in records where record.type == .mediaItem {
+            guard let base = state.base(for: record.key),
+                  accounts.role(of: base.fields["ownerAccountID"]?.stringValue) != .me else { continue }
+            let kept = ownersChoices(record, keptFrom: base)
+            guard kept != record else { continue }
+            local.apply(Self.sameApartFromStamp(kept, base) ? base : kept)
+            putBack = true
+        }
+        return putBack
+    }
+
     /// Fields of a photo that only the person who added it decides: which
     /// trip it is in, and whether it is deleted.
     static let ownerOnlyMediaFields = ["tripID", "deletedAt", "deletedBy"]

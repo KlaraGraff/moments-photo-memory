@@ -131,6 +131,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let this = reconciles
         do {
             var records = try allRecords()
+            // A move of the other person's photo this Mac may not make is
+            // undone first, so the scope never sees it.
+            if coordinator.putBackMoves(in: records) {
+                try store.save()
+                records = try allRecords()
+            }
             var keys = sharedKeys(sharingScope: sharingScope, records: records)
             let batches = fetchedBatches
             // Take the snapshot again after new previews, or when a fetch

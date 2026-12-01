@@ -1300,7 +1300,12 @@ final class LibraryStore {
                 newPIDs.append(id)
             }
         }
-        for (id, model) in Self.newModels(MediaItem.self, newPIDs, in: context) { result[id] = model }
+        let newPhotos: [PersistentIdentifier: MediaItem] = Self.newModels(newPIDs, in: context) { (chunk: [PersistentIdentifier]) throws -> [MediaItem] in
+            let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.persistentModelID) })
+            let found: [MediaItem] = try context.fetch(descriptor)
+            return found
+        }
+        for (id, model) in newPhotos { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
         result.reserveCapacity(result.count + wantedPIDs.count)
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {
@@ -1318,26 +1323,32 @@ final class LibraryStore {
     /// one query per chunk. One `model(for:)` each handed back faults whose
     /// values were then read row by row, and every such read waited for the
     /// store while the background work was saving: seconds of the freeze
-    /// after a big import. An id the fetch does not return is asked for on
-    /// its own, as before.
+    /// after a big import. `fetch` runs one chunk; each caller writes its
+    /// own concrete predicate. If a fetch fails or finds none of its rows,
+    /// its ids are asked for one by one, as before; an id a fetch that found
+    /// the others did not return is a row a later save removed, and is left
+    /// out (then applied as removed).
     private static func newModels<Model: PersistentModel>(
-        _ type: Model.Type,
         _ ids: [PersistentIdentifier],
-        in context: ModelContext
+        in context: ModelContext,
+        fetch: ([PersistentIdentifier]) throws -> [Model]
     ) -> [PersistentIdentifier: Model] {
         var result: [PersistentIdentifier: Model] = [:]
         guard !ids.isEmpty else { return result }
         result.reserveCapacity(ids.count)
         for chunk in ids.chunked(every: fetchChunkSize) {
-            let descriptor = FetchDescriptor<Model>(predicate: #Predicate<Model> { chunk.contains($0.persistentModelID) })
-            let found: [Model] = (try? context.fetch(descriptor)) ?? []
-            for model in found { result[model.persistentModelID] = model }
-        }
-        #if DEBUG
-        newModelsFetched += result.count
-        #endif
-        for id in ids where result[id] == nil {
-            if let model = context.model(for: id) as? Model { result[id] = model }
+            // Nothing back for a chunk of rows just saved means the fetch did
+            // not work, not that every row went away again: ask one by one.
+            if let found = try? fetch(chunk), !found.isEmpty {
+                for model in found { result[model.persistentModelID] = model }
+                #if DEBUG
+                newModelsFetched += found.count
+                #endif
+            } else {
+                for id in chunk {
+                    if let model = context.model(for: id) as? Model { result[id] = model }
+                }
+            }
         }
         return result
     }
@@ -1360,7 +1371,12 @@ final class LibraryStore {
                 newPIDs.append(id)
             }
         }
-        for (id, model) in Self.newModels(FaceObservation.self, newPIDs, in: context) { result[id] = model }
+        let newFaces: [PersistentIdentifier: FaceObservation] = Self.newModels(newPIDs, in: context) { (chunk: [PersistentIdentifier]) throws -> [FaceObservation] in
+            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            let found: [FaceObservation] = try context.fetch(descriptor)
+            return found
+        }
+        for (id, model) in newFaces { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
         result.reserveCapacity(result.count + wantedPIDs.count)
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {

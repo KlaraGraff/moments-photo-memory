@@ -287,11 +287,11 @@ public struct PhotosImporter {
                             // A trip from the other person's Mac is theirs:
                             // new photos here never join it on their own.
                             .filter {
-                                !TripRegrouping.isReceived($0) && canReuseExistingTrip(
+                                canReuseExistingTrip(
                                     $0,
                                     trip: trip,
                                     newMedia: newMedia
-                                )
+                                ) && !TripRegrouping.isReceived($0)
                             }
                             .min { lhs, rhs in
                                 tripTimeDistance(lhs, trip: trip) == tripTimeDistance(rhs, trip: trip)

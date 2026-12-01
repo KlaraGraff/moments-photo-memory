@@ -55,7 +55,7 @@ enum KnownPlaceStore {
             context: context,
             locked: TripAssignmentLocks.lockedIDs(defaults: defaults),
             covered: covered,
-            shared: SharingController.tripsSharedFromThisMac(context: context),
+            sharing: SharingController.sharingOnThisMac(context: context),
             configuration: configuration
         )
         EventSuggestions.suggest(in: context, defaults: defaults)

@@ -91,19 +91,24 @@ final class SharingController {
         storeFolder.appending(path: "Sync", directoryHint: .isDirectory)
     }
 
-    /// The trips this Mac shares, read from the saved sync settings, so it
-    /// is known at launch before iCloud answers. Regrouping leaves them
-    /// alone. Test processes never read the real library folder.
-    static func tripsSharedFromThisMac(context: ModelContext) -> Set<String> {
-        var tripIDs: Set<String> = current?.sharedTripIDs ?? []
-        guard !AppIdentityMigration.isTestProcess, let root = stateRoot else { return tripIDs }
-        let saved = SyncStateStore.tripsSharedAsOwner(root: root)
-        tripIDs.formUnion(saved.tripIDs)
-        if saved.sharesEverything {
+    /// The trips this Mac shares, and whether it receives shared trips, from
+    /// the saved sync settings and this session, so it is known at launch
+    /// before iCloud answers. Regrouping and the chapter judge leave shared
+    /// trips alone. Test processes never read the real library folder.
+    static func sharingOnThisMac(context: ModelContext) -> TripRegrouping.Sharing {
+        var sharing = TripRegrouping.Sharing(
+            tripIDs: current?.sharedTripIDs ?? [],
+            receivesShares: current?.phase == .shared(isOwner: false)
+        )
+        guard !AppIdentityMigration.isTestProcess, let root = stateRoot else { return sharing }
+        let saved = SyncStateStore.sharingOnThisMac(root: root)
+        sharing.tripIDs.formUnion(saved.ownerTripIDs)
+        sharing.receivesShares = sharing.receivesShares || saved.receivesShares
+        if saved.ownerSharesEverything {
             let all: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
-            tripIDs.formUnion(all.map(\.id))
+            sharing.tripIDs.formUnion(all.map(\.id))
         }
-        return tripIDs
+        return sharing
     }
 
     func configure(container: ModelContainer) {

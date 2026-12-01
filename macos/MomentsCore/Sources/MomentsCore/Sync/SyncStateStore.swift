@@ -90,25 +90,46 @@ public final class SyncStateStore {
         root.appendingPathComponent("account-" + SyncDigest.hex(accountID), isDirectory: true)
     }
 
-    /// The trips this Mac shares as the owner, for every account that has
-    /// sync state under `root`. Read only: nothing is created, and a missing
-    /// or unreadable folder counts as sharing nothing. Lets code that runs
-    /// before iCloud answers (regrouping trips at launch) leave shared trips
-    /// alone. A whole-library share is reported through `sharesEverything`.
-    public static func tripsSharedAsOwner(root: URL, fileManager: FileManager = .default) -> (tripIDs: Set<String>, sharesEverything: Bool) {
-        guard let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return ([], false) }
-        var tripIDs = Set<String>()
-        var everything = false
+    /// What the saved sync settings under `root` say about sharing on this
+    /// Mac, for every account that has sync state there. Read only: nothing
+    /// is created, and a missing or unreadable folder counts as no sharing.
+    /// Lets code that runs before iCloud answers (regrouping trips at launch)
+    /// leave shared trips alone.
+    public struct SharingOnThisMac: Equatable, Sendable {
+        /// Trips this Mac shares as the owner.
+        public var ownerTripIDs: Set<String> = []
+        /// The owner shares the whole library.
+        public var ownerSharesEverything = false
+        /// This Mac has joined the other person's share, so trips arrive
+        /// here, sometimes before their photos.
+        public var receivesShares = false
+
+        public init(ownerTripIDs: Set<String> = [], ownerSharesEverything: Bool = false, receivesShares: Bool = false) {
+            self.ownerTripIDs = ownerTripIDs
+            self.ownerSharesEverything = ownerSharesEverything
+            self.receivesShares = receivesShares
+        }
+    }
+
+    public static func sharingOnThisMac(root: URL, fileManager: FileManager = .default) -> SharingOnThisMac {
+        var found = SharingOnThisMac()
+        guard let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return found }
         for folder in folders where folder.lastPathComponent.hasPrefix("account-") {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent("settings.json")),
-                  let settings = try? decoder.decode(Settings.self, from: data),
-                  settings.role == .owner else { continue }
-            switch settings.scope {
-            case .wholeLibrary: everything = true
-            case .selectedTrips(let ids): tripIDs.formUnion(ids)
+                  let settings = try? decoder.decode(Settings.self, from: data) else { continue }
+            switch settings.role {
+            case .owner?:
+                switch settings.scope {
+                case .wholeLibrary: found.ownerSharesEverything = true
+                case .selectedTrips(let ids): found.ownerTripIDs.formUnion(ids)
+                }
+            case .participant?:
+                found.receivesShares = true
+            case nil:
+                break
             }
         }
-        return (tripIDs, everything)
+        return found
     }
 
     // MARK: Engine state

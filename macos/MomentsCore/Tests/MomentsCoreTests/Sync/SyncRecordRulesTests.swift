@@ -326,26 +326,25 @@ final class SyncStateStoreTests: XCTestCase {
         XCTAssertNil(store.base(for: SyncRecordKey(.trip, "t1")))
     }
 
-    func testTripsSharedAsOwnerReadsOnlyOwnerSettings() throws {
+    func testSharingOnThisMacReadsTheSavedSettings() throws {
         let root: URL = SyncFixtures.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }
-        let none: (tripIDs: Set<String>, sharesEverything: Bool) = SyncStateStore.tripsSharedAsOwner(root: root.appendingPathComponent("missing"))
-        XCTAssertEqual(none.tripIDs, [])
-        XCTAssertFalse(none.sharesEverything)
+        XCTAssertEqual(SyncStateStore.sharingOnThisMac(root: root.appendingPathComponent("missing")), SyncStateStore.SharingOnThisMac())
+
+        let notYet = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "never-shared"))
+        try notYet.saveSettings(SyncStateStore.Settings(scope: .selectedTrips(["n1"])))
+        XCTAssertEqual(SyncStateStore.sharingOnThisMac(root: root), SyncStateStore.SharingOnThisMac())
 
         let owner = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.ownerAccount))
         try owner.saveSettings(SyncStateStore.Settings(scope: .selectedTrips(["t1", "t2"]), role: .owner))
+        XCTAssertEqual(SyncStateStore.sharingOnThisMac(root: root), SyncStateStore.SharingOnThisMac(ownerTripIDs: ["t1", "t2"]))
+
         let participant = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.partnerAccount))
         try participant.saveSettings(SyncStateStore.Settings(scope: .selectedTrips(["p1"]), role: .participant))
-        let notYet = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "never-shared"))
-        try notYet.saveSettings(SyncStateStore.Settings(scope: .selectedTrips(["n1"])))
-
-        let found: (tripIDs: Set<String>, sharesEverything: Bool) = SyncStateStore.tripsSharedAsOwner(root: root)
-        XCTAssertEqual(found.tripIDs, ["t1", "t2"])
-        XCTAssertFalse(found.sharesEverything)
+        XCTAssertEqual(SyncStateStore.sharingOnThisMac(root: root), SyncStateStore.SharingOnThisMac(ownerTripIDs: ["t1", "t2"], receivesShares: true))
 
         try owner.saveSettings(SyncStateStore.Settings(scope: .wholeLibrary, role: .owner))
-        XCTAssertTrue(SyncStateStore.tripsSharedAsOwner(root: root).sharesEverything)
+        XCTAssertTrue(SyncStateStore.sharingOnThisMac(root: root).ownerSharesEverything)
     }
 
     func testAccountFolderDoesNotContainTheAccountID() {

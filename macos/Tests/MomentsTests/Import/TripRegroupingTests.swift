@@ -299,7 +299,7 @@ final class TripRegroupingTests: XCTestCase {
         context.insert(emptyShared)
         try context.save()
 
-        _ = try TripRegrouping.regroup(context: context, locked: [], shared: ["shared", "shared-empty"], calendar: utc)
+        _ = try TripRegrouping.regroup(context: context, locked: [], sharing: TripRegrouping.Sharing(tripIDs: ["shared", "shared-empty"]), calendar: utc)
 
         let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
         let tripIDs: Set<String> = Set(try context.fetch(FetchDescriptor<Trip>()).map { (trip: Trip) -> String in trip.id })
@@ -319,6 +319,35 @@ final class TripRegroupingTests: XCTestCase {
 
         XCTAssertTrue(TripRegrouping.isTouched(received, remembered: [], covered: [], locked: []))
         XCTAssertFalse(TripRegrouping.isTouched(own, remembered: [], covered: [], locked: []))
-        XCTAssertTrue(TripRegrouping.isTouched(own, remembered: [], covered: [], locked: [], shared: ["own"]))
+        XCTAssertTrue(TripRegrouping.isTouched(own, remembered: [], covered: [], locked: [], sharing: TripRegrouping.Sharing(tripIDs: ["own"])))
+    }
+
+    func testATripWhosePhotosAreStillOnTheWayStaysOnAMacThatReceivesShares() throws {
+        let context = try makeContext()
+        seedOldImport(in: context)
+        // The trip record arrived; its photos have not yet.
+        let arriving = Trip(id: "arriving", name: "", suggestionStatusRaw: "suggestion")
+        context.insert(arriving)
+        try context.save()
+
+        _ = try TripRegrouping.regroup(context: context, locked: [], sharing: TripRegrouping.Sharing(receivesShares: true), calendar: utc)
+
+        let tripIDs: Set<String> = Set(try context.fetch(FetchDescriptor<Trip>()).map { (trip: Trip) -> String in trip.id })
+        XCTAssertTrue(tripIDs.contains("arriving"))
+        let ownHome: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>()).filter { (item: MediaItem) -> Bool in item.id.hasPrefix("home") }
+        XCTAssertTrue(ownHome.allSatisfy { (item: MediaItem) -> Bool in item.tripID == nil }, "this Mac's own trips are still regrouped")
+    }
+
+    func testATripWhosePhotosAreStillOnTheWayStaysWhenNothingElseMoves() throws {
+        let context = try makeContext()
+        let arriving = Trip(id: "arriving", name: "", suggestionStatusRaw: "suggestion")
+        context.insert(arriving)
+        try context.save()
+
+        _ = try TripRegrouping.regroup(context: context, locked: [], sharing: TripRegrouping.Sharing(receivesShares: true), calendar: utc)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>()).map { (trip: Trip) -> String in trip.id }, ["arriving"])
+
+        _ = try TripRegrouping.regroup(context: context, locked: [], calendar: utc)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<Trip>()).isEmpty, "without sharing an empty leftover still goes")
     }
 }

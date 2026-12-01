@@ -35,6 +35,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// False while this database is downloaded for the first time, so
     /// joining a share does not announce everything already in it.
     private var announcesArrivals = false
+    /// Called once a fetch has brought the whole zone and something may be
+    /// left to tidy: after the first fetch since start, and after a fetch
+    /// that brought deletions (the partner's Mac then takes her own things
+    /// out of the zone).
+    private var onFetchSettled: (@Sendable () -> Void)?
+    private var fetchedSinceStart = false
+    private var fetchBroughtDeletions = false
     /// The engine's own context, so the app can tell its saves (fetched
     /// changes) from the person's edits.
     nonisolated let contextID: ObjectIdentifier
@@ -85,6 +92,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onArrivals = handler
     }
 
+    func setFetchSettledHandler(_ handler: @escaping @Sendable () -> Void) {
+        onFetchSettled = handler
+    }
+
     /// Creates the engine from its saved state. The owner also makes sure the
     /// shared zone exists.
     func start() {
@@ -95,6 +106,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
+        // Until the first fetch is done, the zone here may be partial.
+        coordinator.zoneIsComplete = false
+        fetchedSinceStart = false
         if scope == .privateDatabase {
             engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
         }
@@ -228,6 +242,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             for deletion in changes.deletions where deletion.recordID.zoneID == zoneID {
                 guard let type = SyncRecordType(rawValue: deletion.recordType) else { continue }
                 coordinator.fetchedDeletion(type: type, recordName: deletion.recordID.recordName)
+                fetchBroughtDeletions = true
             }
             saveLocal()
             mirrorPendingIntoEngine()
@@ -295,7 +310,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 shareEnded()
             }
 
+        case .willFetchChanges:
+            coordinator.zoneIsComplete = false
+
         case .didFetchChanges:
+            coordinator.zoneIsComplete = true
+            if !fetchedSinceStart || fetchBroughtDeletions {
+                fetchedSinceStart = true
+                fetchBroughtDeletions = false
+                onFetchSettled?()
+            }
             // The first download is done; from now on new words are news.
             announcesArrivals = true
             status.lastSync = .now

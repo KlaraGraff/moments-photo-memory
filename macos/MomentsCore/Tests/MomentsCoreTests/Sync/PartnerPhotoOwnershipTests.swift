@@ -666,7 +666,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         assertHerWordsStayedHers()
     }
 
-    func testHisOwnWordsOnHerPhotoLeaveTheZoneWithTheShare() throws {
+    func testHisOwnWordsOnHerPhotoStayWithHerPhoto() throws {
         try share(partnerRecords: [
             SyncFixtures.trip("her-trip"),
             SyncFixtures.media("her-1", trip: "her-trip"),
@@ -683,14 +683,25 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
 
         sharedTrips = []
         ownerReconciles()
+        XCTAssertEqual(queued(owner).filter { (line: String) -> Bool in line.contains("her-") || line.contains("his-on-hers") || line.contains("his-c") }, [], "nothing on her photo is deleted from the zone")
+        // Her photo leaves his Mac, and the app deletes a photo's memories
+        // with it; the zone keeps his words on her photo.
+        XCTAssertNil(owner.text(of: "his-on-hers"))
         owner.driver.send()
         partnerCatchesUp()
 
-        XCTAssertEqual(server.recordCount, 0, "his words do not stay behind in the zone")
-        XCTAssertNil(partner.text(of: "his-on-hers"), "and leave her Mac")
-        XCTAssertNil(partner.local.record(for: SyncRecordKey(.comment, "his-c")))
-        XCTAssertEqual(owner.text(of: "his-on-hers"), "his reply", "they stay on his Mac")
+        XCTAssertEqual(partner.text(of: "his-on-hers"), "his reply", "his words stay with her photo on her Mac")
+        XCTAssertNotNil(partner.local.record(for: SyncRecordKey(.comment, "his-c")))
         XCTAssertEqual(partner.text(of: "her-mem"), "her words")
+        XCTAssertFalse(zoneHas(.mediaItem, "her-1"), "her Mac took her photo out")
+        XCTAssertTrue(zoneHas(.memory, "his-on-hers"))
+        XCTAssertNil(owner.text(of: "his-on-hers"), "the zone echoing his own save does not bring it back here")
+
+        // His Mac forgets what it set aside on a photo that is gone, and
+        // deletes nothing.
+        ownerReconciles()
+        XCTAssertEqual(queued(owner), [])
+        XCTAssertFalse(owner.coordinator.isInZone(SyncRecordKey(.memory, "his-on-hers")))
     }
 
     func testTheSameFileJoinedThenUnsharedKeepsHerWordsOnHerMac() throws {
@@ -724,6 +735,9 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
             SyncFixtures.memory("her-mem", media: "her-1", text: "her words")
         ])
         herPhotoJoins("her-1")
+        owner.edit(SyncFixtures.memory("his-on-hers", media: "her-1", text: "his reply", at: 35))
+        owner.driver.send()
+        partner.driver.fetch()
         ownerReconciles()
         sharedTrips = []
         ownerReconciles()
@@ -737,6 +751,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
 
         XCTAssertEqual(media(owner, "her-1")?["tripID"], .reference("t1"), "her photo is back in his trip")
         XCTAssertEqual(owner.text(of: "her-mem"), "her words")
+        XCTAssertEqual(owner.text(of: "his-on-hers"), "his reply", "his words on it come back too")
         XCTAssertTrue(zoneHas(.mediaItem, "her-1"))
         XCTAssertEqual(media(partner, "her-1")?["tripID"], .reference("t1"))
         ownerReconciles()
@@ -925,5 +940,128 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
 
         XCTAssertEqual(queued(partner), [])
         XCTAssertTrue(zoneHas(.collectionMemory, "her-day"))
+    }
+
+    // MARK: Her Mac before the whole zone has arrived
+
+    func testHerSecondMacTakesNothingOutWhileTheZoneIsStillArriving() throws {
+        try share(partnerRecords: [
+            SyncFixtures.trip("her-trip"),
+            SyncFixtures.media("her-1", trip: "her-trip"),
+            dayMemory("her-day", text: "a long walk")
+        ])
+        herPhotoJoins("her-1")
+        partner.edit(SyncFixtures.memory("her-on-his", media: "m1", text: "her words on his photo"))
+        partnerReconciles()
+        partner.driver.send()
+
+        // Her second Mac has heard of her own photo and words, not yet of
+        // his trip and photos, and reconciles in between.
+        let second = try SimulatedDevice(account: SyncFixtures.partnerAccount, partner: SyncFixtures.ownerAccount, server: server, database: .sharedDatabase)
+        second.coordinator.zoneIsComplete = false
+        for (type, id) in [(SyncRecordType.mediaItem, "her-1"), (.collectionMemory, "her-day"), (.memory, "her-on-his")] {
+            let name: String = SyncRecordName.make(type: type, id: id)
+            let record: SyncRecord = try XCTUnwrap(server.record(type: type, recordName: name))
+            second.coordinator.fetched(record, recordName: name, systemFields: nil)
+        }
+        let records: [SyncRecord] = Array(second.local.records.values)
+        second.coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips([]), records: records))
+        second.coordinator.reconcile(localRecords: records)
+
+        XCTAssertTrue(second.coordinator.pending.isEmpty, "nothing of hers leaves the zone on a partial view")
+    }
+
+    // MARK: A day leaving his scope and coming back
+
+    func testHerDayNoteStaysOnHisMacWhenHisDayLeavesAndComesBack() throws {
+        try share(partnerRecords: [
+            SyncFixtures.trip("her-trip"),
+            SyncFixtures.media("her-1", trip: "her-trip"),
+            dayMemory("her-day", text: "a long walk")
+        ])
+        herPhotoJoins("her-1")
+        ownerReconciles()
+        XCTAssertEqual(owner.local.record(for: SyncRecordKey(.collectionMemory, "her-day"))?["text"], .string("a long walk"))
+
+        // He moves his photos of that day out of the shared trip, then back.
+        let before: [SyncRecord] = ["m1", "m2"].map { media(owner, $0)! }
+        owner.local.write(SyncFixtures.trip("his-other"))
+        for record in before {
+            var moved: SyncRecord = record
+            moved["tripID"] = .reference("his-other")
+            owner.local.write(moved)
+        }
+        ownerReconciles()
+        for record in before { owner.local.write(record) }
+        ownerReconciles()
+        owner.driver.send()
+        partnerCatchesUp()
+
+        XCTAssertEqual(owner.local.record(for: SyncRecordKey(.collectionMemory, "her-day"))?["text"], .string("a long walk"), "her note was never his to take away")
+        XCTAssertTrue(zoneHas(.collectionMemory, "her-day"))
+    }
+
+    // MARK: Previews come back with her photo
+
+    func testHerPreviewStaysHereWhileHerPhotoIsSetAside() throws {
+        try share(partnerRecords: [
+            SyncFixtures.trip("her-trip"),
+            SyncFixtures.media("her-1", trip: "her-trip"),
+            preview(of: "her-1")
+        ])
+        herPhotoJoins("her-1")
+        ownerReconciles()
+        let previewKey = SyncRecordKey(.previewAsset, "preview:her-1")
+        XCTAssertNotNil(owner.local.record(for: previewKey))
+
+        sharedTrips = []
+        ownerReconciles()
+        XCTAssertNil(media(owner, "her-1"))
+        XCTAssertNotNil(owner.local.record(for: previewKey), "the preview file stays for the photo's return")
+        sharedTrips = ["t1"]
+        ownerReconciles()
+
+        XCTAssertNotNil(media(owner, "her-1"))
+        XCTAssertTrue(owner.coordinator.isInZone(previewKey), "nothing of it was let go")
+        XCTAssertEqual(queued(owner), [])
+        XCTAssertTrue(zoneHas(.previewAsset, "preview:her-1"))
+    }
+
+    // MARK: A hand move just before quitting
+
+    func testAHandMoveMadeJustBeforeQuittingIsUndoneAtRelaunch() throws {
+        sharedTrips = ["t1", "t3"]
+        try share(
+            partnerRecords: [SyncFixtures.trip("her-trip"), SyncFixtures.media("her-1", trip: "her-trip")],
+            ownerRecords: [SyncFixtures.trip("t3", name: "Second shared trip"), SyncFixtures.media("m3", trip: "t3")]
+        )
+        herPhotoJoins("her-1")
+        ownerReconciles()
+        try owner.coordinator.state.saveSettings(SyncStateStore.Settings(scope: .selectedTrips(["t1", "t3"]), role: .owner))
+        try owner.coordinator.flush()
+
+        // Moved by hand and quit before any reconcile; her change arrives
+        // first after the relaunch.
+        var moved: SyncRecord = media(owner, "her-1")!
+        moved["tripID"] = .reference("t3")
+        owner.local.write(moved)
+        var edited: SyncRecord = media(partner, "her-1")!
+        edited["timeZoneIdentifier"] = .string("Etc/GMT-1")
+        edited["updatedAt"] = .date(SyncFixtures.at(95))
+        partner.edit(edited)
+        partner.driver.send()
+        let relaunched = SyncCoordinator(
+            accounts: owner.coordinator.accounts,
+            state: try SyncStateStore(folder: owner.folder),
+            database: .privateDatabase,
+            local: owner.local
+        )
+        let driver = InMemorySyncDriver(coordinator: relaunched, server: server)
+        driver.fetch()
+        driver.send()
+
+        XCTAssertEqual(media(owner, "her-1")?["tripID"], .reference("t1"), "t1 is still here and shared")
+        let zone: SyncRecord? = server.record(type: .mediaItem, recordName: SyncRecordName.make(type: .mediaItem, id: "her-1"))
+        XCTAssertEqual(zone?["tripID"], .reference("t1"))
     }
 }

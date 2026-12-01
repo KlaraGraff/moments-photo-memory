@@ -427,10 +427,16 @@ final class SharingController {
         let arrivals: @Sendable ([SyncArrival]) -> Void = { arrivals in
             Task { @MainActor in PartnerNotifier.post(arrivals) }
         }
+        // A reconcile after the zone has settled, so what left the share
+        // is tidied without waiting for the next edit.
+        let settled: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.scheduleSync(after: 2) }
+        }
         Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
             await engine.setArrivalsHandler(arrivals)
+            await engine.setFetchSettledHandler(settled)
             await engine.start()
         }
         observeSaves()

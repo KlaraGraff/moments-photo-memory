@@ -48,6 +48,16 @@ public final class SyncCoordinator {
     private var deferred = Set<SyncRecordKey>()
     /// What the resolver produced last time.
     private var scopeKeys: Set<SyncRecordKey>?
+    /// Whether this Mac holds the whole zone as of its last fetch. While a
+    /// fetch is under way, or before the first one after launch, the
+    /// partner's Mac takes nothing out of the zone by scope: a photo or a
+    /// note whose trip or photo has not arrived yet would look as if it had
+    /// left. The app clears it when a fetch starts and sets it when the
+    /// fetch is done; tests leave it set.
+    public var zoneIsComplete = true
+    /// The trips the saved settings share, for the time before the first
+    /// scope after launch.
+    private lazy var savedScope: SharingScope = state.loadSettings().scope
 
     public init(accounts: SyncAccountMap, state: SyncStateStore, database: SyncDatabaseScope, local: SyncLocalStore) {
         self.accounts = accounts
@@ -121,13 +131,15 @@ public final class SyncCoordinator {
     /// another trip when that trip is merged away or deleted, and out of the
     /// share when the trip is no longer shared here. While its trip is still
     /// here and shared, it stays in it. Before the first scope after launch
-    /// nothing here says which trips are shared yet, so a change queued in
-    /// the last session, checked when it was made, goes out as it is.
+    /// the trips the saved settings share stand in for the scope.
     private func followsItsTrip(from reference: SyncRecord) -> Bool {
-        guard database == .privateDatabase else { return false }
-        guard let sharedTrips = sharedTripIDs else { return true }
-        guard let source = ref(reference, "tripID") else { return false }
-        return !sharedTrips.contains(source) || local.record(for: SyncRecordKey(.trip, source)) == nil
+        guard database == .privateDatabase, let source = ref(reference, "tripID") else { return false }
+        if local.record(for: SyncRecordKey(.trip, source)) == nil { return true }
+        if let sharedTrips = sharedTripIDs { return !sharedTrips.contains(source) }
+        switch savedScope {
+        case .selectedTrips(let ids): return !ids.contains(source)
+        case .wholeLibrary: return false
+        }
     }
 
     /// The other person's photo, on the owner's Mac, now in no shared trip.
@@ -216,14 +228,16 @@ public final class SyncCoordinator {
 
     /// The photo a record is, or hangs off however far down: a comment or
     /// an earlier version under a memory on it, a note made from a photo
-    /// note. Parents are looked up in the zone first, then on this Mac.
+    /// note. Parents are looked up in the zone first (every type a
+    /// reference may point at), then on this Mac.
     private func photoKey(of record: SyncRecord, depth: Int = 0) -> SyncRecordKey? {
         guard depth < 4 else { return nil }
-        func up(_ type: SyncRecordType, _ field: String) -> SyncRecordKey? {
+        func up(_ types: [SyncRecordType], _ field: String) -> SyncRecordKey? {
             guard let id = ref(record, field) else { return nil }
-            let key = SyncRecordKey(type, id)
-            guard let parent = state.base(for: key) ?? local.record(for: key) else { return nil }
-            return photoKey(of: parent, depth: depth + 1)
+            let keys = types.map { SyncRecordKey($0, id) }
+            let parent = keys.lazy.compactMap { self.state.base(for: $0) }.first
+                ?? keys.lazy.compactMap { self.local.record(for: $0) }.first
+            return parent.flatMap { photoKey(of: $0, depth: depth + 1) }
         }
         switch record.type {
         case .mediaItem:
@@ -231,15 +245,11 @@ public final class SyncCoordinator {
         case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote, .placeOverride:
             return ref(record, "mediaID").map { SyncRecordKey(.mediaItem, $0) }
         case .comment:
-            return up(.memory, "memoryID")
+            return up([.memory], "memoryID")
         case .memoryRevision:
-            let types: [SyncRecordType] = [.memory, .photoNote, .placeNote, .collectionMemory]
-            for type in types {
-                if let key = up(type, "memoryID") { return key }
-            }
-            return nil
+            return up([.memory, .photoNote, .placeNote, .collectionMemory], "memoryID")
         case .placeNote, .collectionMemory:
-            return up(.photoNote, "sourceNoteID")
+            return up([.photoNote], "sourceNoteID")
         case .place, .tag, .trip, .userGroup:
             return nil
         }
@@ -264,15 +274,28 @@ public final class SyncCoordinator {
         photoOwner(of: record) == .me
     }
 
-    /// What only the other person's Mac takes out of the zone: their photo,
-    /// anything they wrote, and the tags, chapter rows and preview on their
-    /// photo (nobody signs those, so a deletion could not tell a tag taken
-    /// off from a photo leaving the share).
-    private func isTheirs(_ base: SyncRecord) -> Bool {
+    /// The other person's photo, or anything on it: their words and this
+    /// person's, tags, chapter rows, its preview. On the owner's Mac these
+    /// leave the share with the photo and are set aside (``setAside(_:)``),
+    /// never deleted from the zone: the photo's owner takes them out. This
+    /// person's words on it stay with the photo on the other Mac (here the
+    /// app deletes a photo's memories with it), and come back with it.
+    private func isOnOthersPhoto(_ base: SyncRecord) -> Bool {
         if base.type == .mediaItem {
             return accounts.role(of: base.fields["ownerAccountID"]?.stringValue) != .me
         }
-        return !accounts.canEdit(base) || restsOnOthersPhoto(base)
+        return photoOwner(of: base).map { $0 != .me } ?? false
+    }
+
+    /// On the owner's Mac: something set aside with the other person's
+    /// photo after their Mac took the photo (or the memory it hangs off)
+    /// out of the zone. Nothing is left to come back to, so this Mac
+    /// forgets it and leaves the zone copy to the other Mac.
+    private func outlivedWhatItHangsOff(_ base: SyncRecord, isHere: (SyncRecordKey) -> Bool) -> Bool {
+        guard database == .privateDatabase else { return false }
+        let anchors = anchorKeys(of: base).filter { $0.type != .trip }
+        guard !anchors.isEmpty else { return false }
+        return !anchors.contains { state.baseEntry(for: $0) != nil || isHere($0) }
     }
 
     /// Words or choices this person signs (memories, notes, comments,
@@ -316,9 +339,11 @@ public final class SyncCoordinator {
     }
 
     /// The other person's photo purged here (with the tags and chapter rows
-    /// that went with it). Only its owner takes it out of the zone; this
-    /// Mac drops its copy and its zone copy.
+    /// that went with it), or something set aside on a photo their Mac has
+    /// since taken out. Only the photo's owner takes it out of the zone;
+    /// this Mac drops its copy and its zone copy.
     private func letGo(_ key: SyncRecordKey) {
+        setAsideKeys.remove(key)
         pending.discard(key)
         state.removeBase(key)
         sharedKeys?.remove(key)
@@ -342,19 +367,36 @@ public final class SyncCoordinator {
         sharedKeys?.remove(key)
         deferred.remove(key)
         setAsideKeys.insert(key)
-        local.applyDeletion(key)
+        // A preview is only a file here: it stays, ready for the photo's
+        // return, and goes when the zone copy does.
+        if key.type != .previewAsset { local.applyDeletion(key) }
+    }
+
+    /// A fetched record this Mac set aside, whose photo is still outside the
+    /// trips shared here or gone from the zone. The zone echoing this Mac's
+    /// own save, or the photo's owner changing it, does not bring it back.
+    private func staysSetAside(_ record: SyncRecord) -> Bool {
+        guard setAsideKeys.contains(record.key) else { return false }
+        guard let photo = zonePhoto(of: record), let tripID = ref(photo, "tripID") else { return true }
+        guard let sharedTrips = sharedTripIDs else { return false }
+        return !sharedTrips.contains(tripID)
     }
 
     /// Puts back what was set aside on the other person's photos in trips
     /// shared again here (``setAside(_:)``).
     private func restoreSetAside(trips: Set<String>) {
         guard !trips.isEmpty else { return }
+        var returning: [SyncRecord] = []
         for key in state.allBaseKeys() {
-            guard let base = state.base(for: key), isTheirs(base),
-                  let tripID = zonePhoto(of: base).flatMap({ ref($0, "tripID") }), trips.contains(tripID),
-                  local.record(for: key) == nil else { continue }
-            setAsideKeys.remove(key)
-            local.apply(base)
+            guard let base = state.base(for: key), isOnOthersPhoto(base),
+                  let tripID = zonePhoto(of: base).flatMap({ ref($0, "tripID") }), trips.contains(tripID) else { continue }
+            returning.append(base)
+        }
+        // Photos before what hangs off them.
+        returning.sort { $0.type.uploadRank < $1.type.uploadRank }
+        for base in returning {
+            setAsideKeys.remove(base.key)
+            if local.record(for: base.key) == nil { local.apply(base) }
         }
     }
 
@@ -396,7 +438,13 @@ public final class SyncCoordinator {
         var deleting: [SyncRecordKey] = []
         var lettingGo: [SyncRecordKey] = []
         for key in state.allBaseKeys() where !present.contains(key) && pending.pending(key) == nil {
-            guard !setAsideKeys.contains(key), let base = state.base(for: key), accounts.canEdit(base) else { continue }
+            guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
+            if setAsideKeys.contains(key) {
+                // Set aside with the other person's photo, which their Mac
+                // has since taken out: nothing is left to come back to.
+                if outlivedWhatItHangsOff(base, isHere: { present.contains($0) }) { lettingGo.append(key) }
+                continue
+            }
             // Put back after the snapshot was taken (``restoreSetAside(trips:)``).
             if local.record(for: key) != nil { continue }
             if keepsTripInZone(key) { continue }
@@ -405,6 +453,8 @@ public final class SyncCoordinator {
             // left the share with its trip is set aside, not gone.
             if isOthersPhoto(key) || wentWithOthersPhoto(base, isHere: { present.contains($0) }) {
                 if !leftTheShareHere(base) { lettingGo.append(key) }
+            } else if outlivedWhatItHangsOff(base, isHere: { present.contains($0) }) {
+                lettingGo.append(key)
             } else {
                 deleting.append(key)
             }
@@ -470,16 +520,19 @@ public final class SyncCoordinator {
             }
             // Decided before anything changes, while every photo is in the
             // zone copy. The other person's photo that this Mac only moved
-            // stays: reconcile puts it back. Theirs are set aside; this
-            // person's own leave the zone and stay here.
+            // stays: reconcile puts it back. Their photos, with all that is
+            // on them, are set aside; this person's own records leave the
+            // zone and stay here. What the other person wrote elsewhere (on
+            // this person's photos, about a day or a place) is theirs to
+            // take out: their Mac does once no shared trip holds it.
             var deleting: [SyncRecordKey] = []
             var settingAside: [SyncRecordKey] = []
             for key in leaving.sorted() where !setAsideKeys.contains(key) {
                 guard let base = state.base(for: key),
                       !hangsOffOthersPhotoStillShared(base, sharedTrips: sharedTrips) else { continue }
-                if isTheirs(base) {
+                if isOnOthersPhoto(base) {
                     settingAside.append(key)
-                } else {
+                } else if accounts.canEdit(base) {
                     deleting.append(key)
                 }
             }
@@ -496,10 +549,11 @@ public final class SyncCoordinator {
             // trip holds any more (a note about a day or a place). Checked
             // against the zone itself, so a move made while the app was
             // closed counts too. Nothing leaves while one of his trips is
-            // only missing here: reconcile puts it back first.
+            // only missing here (reconcile puts it back first), or while
+            // the zone is not all here yet (``zoneIsComplete``).
             let aTripIsMissingHere = state.allBaseKeys().contains { $0.type == .trip && local.record(for: $0) == nil }
             var leaving: [SyncRecordKey] = []
-            for key in state.allBaseKeys() where !keys.contains(key) && pending.pending(key)?.operation != .delete {
+            for key in state.allBaseKeys() where zoneIsComplete && !keys.contains(key) && pending.pending(key)?.operation != .delete {
                 guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
                 if hangsOffOwnPhoto(base) {
                     if onlyItsTripIsMissingHere(base) { continue }
@@ -757,9 +811,10 @@ public final class SyncCoordinator {
             if editedHere, kept != mine { local.apply(kept) }
         }
         state.setBase(server, recordName: recordName, systemFields: systemFields)
+        if staysSetAside(server) { return nil }
         sharedKeys?.insert(key)
-        // Changed by its owner since this Mac set it aside: the next scope
-        // update looks at it afresh.
+        // Its photo is in a trip shared here again: the next scope update
+        // looks at it afresh.
         setAsideKeys.remove(key)
         if editedHere { pending.enqueueSave(key) }
         if pending.hasPendingSave(key), let mine = local.record(for: key) {

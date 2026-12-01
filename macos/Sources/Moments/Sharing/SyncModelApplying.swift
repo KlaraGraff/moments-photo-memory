@@ -391,7 +391,6 @@ struct SyncModelApplier {
         return model
     }
 
-    /// A photo added on this Mac, not one that came from the other Mac.
     /// Whether this Mac's own photos lie in the place or in a place inside
     /// it.
     private static func isUsedHere(_ place: Place, depth: Int = 0) -> Bool {
@@ -400,6 +399,7 @@ struct SyncModelApplier {
         return place.children.contains { isUsedHere($0, depth: depth + 1) }
     }
 
+    /// A photo added on this Mac, not one that came from the other Mac.
     private static func isOwn(_ item: MediaItem) -> Bool {
         item.sourceRaw != SyncModelCoding.sharedSourceRaw
     }

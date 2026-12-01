@@ -596,6 +596,40 @@ final class LibraryStoreTests: XCTestCase {
     }
 
     // 10
+    func testRowsAnotherContextInsertedArriveInChunkedFetches() async throws {
+        let context: ModelContext = try makeContext()
+        context.insert(MediaItem(id: "photo-old", captureDate: base))
+        try context.save()
+        let store: LibraryStore = makeStore(context: context)
+        let fetchedBefore: Int = LibraryStore.newModelsFetched
+
+        // An import's context: 300 photos and a face in each, more than one
+        // fetch chunk of each.
+        let other = ModelContext(try XCTUnwrap(container))
+        for index in 0..<300 {
+            let photoID: String = "photo-\(index)"
+            other.insert(MediaItem(id: photoID, captureDate: base.addingTimeInterval(Double(index + 1) * 60)))
+            other.insert(FaceObservation(
+                id: "face-\(index)",
+                mediaID: photoID,
+                rect: Self.faceRect,
+                embedding: Data(),
+                cropData: Data([1]),
+                quality: 0.5,
+                clusterID: "pending-\(index % 7)"
+            ))
+        }
+        try other.save()
+
+        let arrived: Bool = await waitUntil(timeout: 5) { store.items.count == 301 && store.faces.count == 300 }
+        XCTAssertTrue(arrived, "the store never listed the new rows")
+        XCTAssertEqual(LibraryStore.newModelsFetched - fetchedBefore, 600, "every new row should come from a chunked fetch")
+        let last: MediaItem? = store.items.last
+        XCTAssertEqual(last?.id, "photo-299")
+        let clusters: Set<String> = Set(store.faces.compactMap { (face: FaceObservation) -> String? in face.clusterID })
+        XCTAssertEqual(clusters.count, 7)
+    }
+
     func testFiftyFaceInsertAppliesWithoutAFullFetch() async throws {
         let context = try makeContext()
         for index in 0..<2_000 {

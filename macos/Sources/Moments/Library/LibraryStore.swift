@@ -1291,14 +1291,16 @@ final class LibraryStore {
         var result: [PersistentIdentifier: MediaItem] = [:]
         var wantedIDs = Set<String>()
         var wantedPIDs = Set<PersistentIdentifier>()
+        var newPIDs: [PersistentIdentifier] = []
         for id in ids where id.entityName == String(describing: MediaItem.self) {
             if let known = itemKeys[id]?.id ?? itemByPID[id]?.id {
                 wantedIDs.insert(known)
                 wantedPIDs.insert(id)
-            } else if let model = context.model(for: id) as? MediaItem {
-                result[id] = model
+            } else {
+                newPIDs.append(id)
             }
         }
+        for (id, model) in Self.newModels(MediaItem.self, newPIDs, in: context) { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
         result.reserveCapacity(result.count + wantedPIDs.count)
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {
@@ -1311,18 +1313,54 @@ final class LibraryStore {
         return result
     }
 
+    /// Rows the store does not list yet (an import's or a face scan's), by
+    /// persistent id: fetched a chunk at a time, so their values arrive with
+    /// one query per chunk. One `model(for:)` each handed back faults whose
+    /// values were then read row by row, and every such read waited for the
+    /// store while the background work was saving: seconds of the freeze
+    /// after a big import. An id the fetch does not return is asked for on
+    /// its own, as before.
+    private static func newModels<Model: PersistentModel>(
+        _ type: Model.Type,
+        _ ids: [PersistentIdentifier],
+        in context: ModelContext
+    ) -> [PersistentIdentifier: Model] {
+        var result: [PersistentIdentifier: Model] = [:]
+        guard !ids.isEmpty else { return result }
+        result.reserveCapacity(ids.count)
+        for chunk in ids.chunked(every: fetchChunkSize) {
+            let descriptor = FetchDescriptor<Model>(predicate: #Predicate<Model> { chunk.contains($0.persistentModelID) })
+            let found: [Model] = (try? context.fetch(descriptor)) ?? []
+            for model in found { result[model.persistentModelID] = model }
+        }
+        #if DEBUG
+        newModelsFetched += result.count
+        #endif
+        for id in ids where result[id] == nil {
+            if let model = context.model(for: id) as? Model { result[id] = model }
+        }
+        return result
+    }
+
+    #if DEBUG
+    /// New rows `newModels` found with a chunked fetch, for tests.
+    static var newModelsFetched = 0
+    #endif
+
     private func refreshedFaceModels(for ids: [PersistentIdentifier], in context: ModelContext) -> [PersistentIdentifier: FaceObservation] {
         var result: [PersistentIdentifier: FaceObservation] = [:]
         var wantedIDs = Set<String>()
         var wantedPIDs = Set<PersistentIdentifier>()
+        var newPIDs: [PersistentIdentifier] = []
         for id in ids where id.entityName == String(describing: FaceObservation.self) {
             if let known = faceIDs[id] {
                 wantedIDs.insert(known)
                 wantedPIDs.insert(id)
-            } else if let model = context.model(for: id) as? FaceObservation {
-                result[id] = model
+            } else {
+                newPIDs.append(id)
             }
         }
+        for (id, model) in Self.newModels(FaceObservation.self, newPIDs, in: context) { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
         result.reserveCapacity(result.count + wantedPIDs.count)
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {

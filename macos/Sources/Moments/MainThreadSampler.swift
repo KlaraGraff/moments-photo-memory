@@ -159,8 +159,17 @@ enum MainThreadSampler {
         if let stall {
             text += String(format: "during the longest stall (%.0f ms, %d samples), Moments code only:\n", (stall.end - stall.start) * 1000, stallCount)
             let own = stallInclusive.filter { (entry: (key: String, value: Int)) -> Bool in entry.key.contains("Moments.") && !entry.key.contains("$main") }
-            for (symbol, hits) in own.sorted(by: { $0.value > $1.value }).prefix(ownTop) {
+            let ranked = own.sorted { (left: (key: String, value: Int), right: (key: String, value: Int)) -> Bool in left.value > right.value }
+            for (symbol, hits) in ranked.prefix(ownTop) {
                 text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(stallCount, 1)), String(symbol.prefix(240)))
+            }
+            // A stall that began before sampling did, or after the buffer
+            // filled, has no samples; one with only a few (a phase sampled
+            // every 50 ms) says little.
+            if stallCount == 0 {
+                text += "  (no samples: it began before sampling started or after the sample buffer filled)\n"
+            } else if stallCount < 5 {
+                text += "  (too few samples to rely on)\n"
             }
         }
         text += "self (top of stack):\n"

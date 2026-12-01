@@ -458,10 +458,6 @@ final class PeopleScanController {
         return PeopleAssignmentResult(assignments: assignments, clusteringStopped: false, questions: plan.questions)
     }
 
-    nonisolated static func makeAssignments(faces: [PeopleFaceSnapshot], people: [PeoplePersonSnapshot]) -> [PeopleFaceAssignment] {
-        makeAssignmentsResult(faces: faces, people: people).assignments
-    }
-
     nonisolated private static func decode(_ data: Data) -> [Float]? {
         guard data.count % MemoryLayout<Float>.size == 0 else { return nil }
         return data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }

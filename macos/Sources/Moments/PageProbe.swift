@@ -426,7 +426,8 @@ enum PageProbe {
         // named jobs that ran inside it: one long stall is often several
         // unrelated jobs run back to back, and removing one leaves the
         // others. Only a stall worth explaining gets a list.
-        let overLimit: [Stretch] = mine.filter { (stretch: Stretch) -> Bool in stretch.length >= 0.1 }
+        // The same rule as `stalls>100ms` above.
+        let overLimit: [Stretch] = mine.filter { (stretch: Stretch) -> Bool in stretch.length > 0.1 }
         let worstFirst: [Stretch] = overLimit.sorted { (left: Stretch, right: Stretch) -> Bool in left.length > right.length }
         let worst: [Stretch] = Array(worstFirst.prefix(5))
         if !worst.isEmpty {
@@ -482,12 +483,12 @@ enum PageProbe {
     /// Waits (at most two minutes) for the background place naming to stop,
     /// so a phase after it measures its own work only.
     private static func waitForPlaceNames(limit: TimeInterval = 120) async {
-        let started: CFTimeInterval = CACurrentMediaTime()
+        let waitStarted: CFTimeInterval = CACurrentMediaTime()
         status.set(detail: "waiting for place names")
-        while PlaceNameBackfillScheduler.shared.isRunning, CACurrentMediaTime() - started < limit {
+        while PlaceNameBackfillScheduler.shared.isRunning, CACurrentMediaTime() - waitStarted < limit {
             try? await Task.sleep(for: .milliseconds(200))
         }
-        let waited: CFTimeInterval = CACurrentMediaTime() - started
+        let waited: CFTimeInterval = CACurrentMediaTime() - waitStarted
         if waited >= 0.5 {
             let still: String = PlaceNameBackfillScheduler.shared.isRunning ? ", still naming" : ""
             report += String(format: "note: waited %.1f s for place names%@\n", waited, still)

@@ -21,6 +21,13 @@
 # refuses to start on battery (face scanning pauses there, so runs are not
 # comparable) or while another xcodebuild runs (a second build on the Mac
 # skews every number).
+#
+# Side effects on the Mac: the test build shares the real app's bundle id, and
+# a UI-test launch clears saved filters and search. The script saves that
+# app's preferences before it starts and puts them back when it ends (also on
+# Ctrl-C). The CI watchdog it reuses stops any process named Moments when a
+# run hangs, which is why it refuses to start while a Moments app is open.
+# DIR must be new or empty, or hold an earlier run of this script.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,13 +45,21 @@ while [[ $# -gt 0 ]]; do
     --runs) runs="$2"; shift 2 ;;
     --sql) sql=1; shift ;;
     --allow-battery) allow_battery=1; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 [[ -n "$out" ]] || { echo "give --out DIR" >&2; exit 2; }
+[[ "$runs" =~ ^[1-9][0-9]*$ ]] || { echo "--runs must be a whole number, 1 or more" >&2; exit 2; }
+[[ "$count" =~ ^[1-9][0-9]*$ ]] || { echo "--count must be a whole number, 1 or more" >&2; exit 2; }
+marker=".page-probe-runs"
+if [[ -d "$out" && -n "$(ls -A "$out")" && ! -f "$out/$marker" ]]; then
+  echo "$out holds files this script did not write: give a new or empty folder" >&2
+  exit 2
+fi
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
+touch "$out/$marker"
 
 if pgrep -x xcodebuild >/dev/null; then
   echo "another xcodebuild is running; wait for it to finish (numbers measured beside a build are skewed)" >&2
@@ -59,9 +74,26 @@ if pgrep -x Moments >/dev/null; then
   exit 3
 fi
 
+bundle_id="com.momentsphotomemory.Moments"
+defaults_saved="$out/defaults-before.plist"
+had_defaults=0
+if defaults export "$bundle_id" "$defaults_saved" 2>/dev/null; then had_defaults=1; fi
+log_pid=""
+restore() {
+  if [[ -n "$log_pid" ]]; then kill "$log_pid" 2>/dev/null || true; log_pid=""; fi
+  if [[ $had_defaults -eq 1 ]]; then
+    defaults import "$bundle_id" "$defaults_saved" || echo "could not restore $bundle_id preferences from $defaults_saved" >&2
+  else
+    defaults delete "$bundle_id" 2>/dev/null || true
+  fi
+}
+trap restore EXIT
+trap 'exit 130' INT TERM
+
 derived="$out/DerivedData"
 optimise=(SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule GCC_OPTIMIZATION_LEVEL=s)
-signing=(CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=-)
+# Ad-hoc signing without the app's iCloud entitlements, as CI builds it.
+signing=(CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- MOMENTS_ENTITLEMENTS= MOMENTS_HARDENED_RUNTIME=NO)
 
 cd "$repo_root"
 echo "measuring $(git rev-parse --short HEAD) with $count synthetic photos, skipping '${skip}', $runs runs"
@@ -81,7 +113,7 @@ run_once() {
   mkdir -p "$dir"
   { date; pmset -g batt; } > "$dir/power.txt"
   cat "$dir/power.txt"
-  local log_pid=""
+  log_pid=""
   if [[ "$sql_debug" == 1 ]]; then
     log stream --level debug --style compact --predicate 'process == "Moments"' > "$dir/sql.log" 2>&1 &
     log_pid=$!
@@ -107,7 +139,7 @@ run_once() {
       test-without-building > "$dir/test.log" 2>&1
   local status=$?
   set -e
-  if [[ -n "$log_pid" ]]; then kill "$log_pid" 2>/dev/null || true; fi
+  if [[ -n "$log_pid" ]]; then kill "$log_pid" 2>/dev/null || true; log_pid=""; fi
   if [[ -f "$dir/pages/page-report.txt" ]]; then
     cp "$dir/pages/page-report.txt" "$dir/page-report.txt"
   fi

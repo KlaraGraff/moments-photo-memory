@@ -144,7 +144,8 @@ final class LibraryPhotoFactsCache {
         var readInSlice = 0
         #if DEBUG
         var sliceStarted: CFTimeInterval = CACurrentMediaTime()
-        defer { PageProbe.job("photo facts: read slice", since: sliceStarted) }
+        // The last, partial slice; nothing when the loop ended on a yield.
+        defer { if readInSlice > 0 { PageProbe.job("photo facts: read slice", since: sliceStarted) } }
         #endif
         for photoID in ids {
             if store.isRemovedPendingRebuild(photoID) { continue }

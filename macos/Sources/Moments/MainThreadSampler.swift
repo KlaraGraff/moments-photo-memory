@@ -15,8 +15,25 @@ enum MainThreadSampler {
     /// When each sample was taken (uptime in ns, the clock `CACurrentMediaTime`
     /// counts), so a report can single out the samples inside one stall.
     private static let times = UnsafeMutablePointer<UInt64>.allocate(capacity: maxSamples)
-    private nonisolated(unsafe) static var count = 0
-    private nonisolated(unsafe) static var recording = false
+    /// The counters the signal handler and the main thread both change live
+    /// in raw memory, not in stored statics: a debug build checks every
+    /// access to a stored static for exclusivity, and a signal landing while
+    /// the main thread changes one (`stretchEnded` rewinding `count`) would
+    /// be reported as a simultaneous access and stop the app. Raw memory is
+    /// not checked. Allocated and zeroed once, before any signal is sent.
+    private static let shared: UnsafeMutablePointer<Int> = {
+        let pointer = UnsafeMutablePointer<Int>.allocate(capacity: 6)
+        pointer.initialize(repeating: 0, count: 6)
+        return pointer
+    }()
+    private static var count: Int {
+        get { shared[0] }
+        set { shared[0] = newValue }
+    }
+    private static var recording: Bool {
+        get { shared[1] != 0 }
+        set { shared[1] = newValue ? 1 : 0 }
+    }
     private nonisolated(unsafe) static var mainThread: pthread_t?
     private nonisolated(unsafe) static var installed = false
     /// The running sampler thread's run; `start` and `stopAndReport` stop it.
@@ -25,7 +42,10 @@ enum MainThreadSampler {
     private nonisolated(unsafe) static var startedAt: UInt64 = 0
     /// When the buffer filled up (uptime in ns, 0 if it did not); the report
     /// says so. A plain clock read is safe inside the signal handler.
-    private nonisolated(unsafe) static var fullAt: UInt64 = 0
+    private static var fullAt: UInt64 {
+        get { UInt64(bitPattern: Int64(shared[2])) }
+        set { shared[2] = Int(Int64(bitPattern: newValue)) }
+    }
     /// One stack taken on request from another thread while the main thread
     /// does not answer (see `stuckStacks`), apart from the profile buffers.
     private static let stuckMaxDepth = 128
@@ -40,11 +60,20 @@ enum MainThreadSampler {
     /// only briefly are dropped. 0 keeps every sample.
     private nonisolated(unsafe) static var keepThreshold: Double = 0
     /// Samples up to here belong to stretches that were kept.
-    private nonisolated(unsafe) static var keptCount = 0
+    private static var keptCount: Int {
+        get { shared[3] }
+        set { shared[3] = newValue }
+    }
     /// Samples the full buffer refused: in the current stretch, and in the
     /// stretches that were kept.
-    private nonisolated(unsafe) static var refusedInStretch = 0
-    private nonisolated(unsafe) static var refusedKept = 0
+    private static var refusedInStretch: Int {
+        get { shared[4] }
+        set { shared[4] = newValue }
+    }
+    private static var refusedKept: Int {
+        get { shared[5] }
+        set { shared[5] = newValue }
+    }
 
     /// Call on the main thread before `stuckStacks` may be used.
     static func prepareForStuckStacks() {
@@ -52,6 +81,7 @@ enum MainThreadSampler {
         // Allocate and initialise here: the signal handler must not malloc
         // or run a lazy initialiser.
         _ = stuckFrames
+        _ = shared
         stuckDepth = 0
         stuckWanted = false
         installHandlerIfNeeded()
@@ -72,6 +102,7 @@ enum MainThreadSampler {
     /// `keepThreshold`).
     static func start(interval: UInt32 = 2_000, covering seconds: Double = 0, keepingOnlyStretchesOf threshold: Double = 0) {
         mainThread = pthread_self()
+        _ = shared
         count = 0
         keptCount = 0
         refusedInStretch = 0

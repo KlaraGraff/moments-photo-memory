@@ -212,6 +212,8 @@ final class PhotoStackKeyTests: XCTestCase {
         }
 
         check("start")
+        let fullFetches: Int = store.fullFetchCount
+        var refreshes: Int = store.refreshCount
         XCTAssertEqual(store.liveStackPhotos().count, 6, "the video and the screenshot are left out")
 
         let inserted: MediaItem = MediaItem(
@@ -221,30 +223,40 @@ final class PhotoStackKeyTests: XCTestCase {
             perceptualHash: "0000000000000003"
         )
         context.insert(inserted)
+        refreshes = store.refreshCount
         try context.save()
-        let applied1: Bool = await waitUntil(timeout: 3) { () -> Bool in store.liveStackPhotos() == expected() }
-        XCTAssertTrue(applied1, "the save must arrive through the incremental path")
+        let applied1: Bool = await waitUntil(timeout: 3) { () -> Bool in store.refreshCount > refreshes }
+        XCTAssertTrue(applied1, "the save must be applied")
+        XCTAssertEqual(store.fullFetchCount, fullFetches, "applied save by save, not by a full fetch")
         check("after an insert")
+        XCTAssertTrue(store.liveStackPhotos().contains { (photo: StackPhoto) -> Bool in photo.id == "stack-key-inserted" })
 
         let moved: MediaItem = try XCTUnwrap(store.itemsByID["stack-key-5"])
         moved.perceptualHash = "FFFFFFFFFFFFFFFF"
+        refreshes = store.refreshCount
         try context.save()
-        let applied2: Bool = await waitUntil(timeout: 3) { () -> Bool in store.liveStackPhotos() == expected() }
-        XCTAssertTrue(applied2, "the save must arrive through the incremental path")
+        let applied2: Bool = await waitUntil(timeout: 3) { () -> Bool in store.refreshCount > refreshes }
+        XCTAssertTrue(applied2, "the save must be applied")
+        XCTAssertEqual(store.fullFetchCount, fullFetches, "applied save by save, not by a full fetch")
         check("after a hash edit")
 
         inserted.isScreenshot = true
+        refreshes = store.refreshCount
         try context.save()
-        let applied3: Bool = await waitUntil(timeout: 3) { () -> Bool in store.liveStackPhotos() == expected() }
-        XCTAssertTrue(applied3, "the save must arrive through the incremental path")
+        let applied3: Bool = await waitUntil(timeout: 3) { () -> Bool in store.refreshCount > refreshes }
+        XCTAssertTrue(applied3, "the save must be applied")
+        XCTAssertEqual(store.fullFetchCount, fullFetches, "applied save by save, not by a full fetch")
         check("after a screenshot edit")
 
         let trashed: MediaItem = try XCTUnwrap(store.itemsByID["stack-key-1"])
         trashed.deletedAt = base.addingTimeInterval(1_000)
+        refreshes = store.refreshCount
         try context.save()
-        let applied4: Bool = await waitUntil(timeout: 3) { () -> Bool in store.liveStackPhotos() == expected() }
-        XCTAssertTrue(applied4, "the save must arrive through the incremental path")
+        let applied4: Bool = await waitUntil(timeout: 3) { () -> Bool in store.refreshCount > refreshes }
+        XCTAssertTrue(applied4, "the save must be applied")
+        XCTAssertEqual(store.fullFetchCount, fullFetches, "applied save by save, not by a full fetch")
         check("after a delete")
+        XCTAssertFalse(store.liveStackPhotos().contains { (photo: StackPhoto) -> Bool in photo.id == "stack-key-1" })
 
         // A full refresh reads the same list.
         store.refreshNow()

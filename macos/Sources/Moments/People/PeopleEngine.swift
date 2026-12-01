@@ -2,8 +2,6 @@ import AppKit
 import CoreImage
 import CoreML
 import Foundation
-import IOKit.ps
-import IOKit.pwr_mgt
 import Vision
 
 public struct FaceCandidate: Sendable, Equatable {
@@ -331,13 +329,18 @@ public enum FaceClustering {
         guard !lhs.isEmpty, lhs.count == rhs.count else { return 1 }
         return 1 - zip(lhs, rhs).reduce(Float.zero) { $0 + $1.0 * $1.1 }
     }
+    /// Face scanning and grouping wait while this is true. Running on battery
+    /// alone does not count: most people use a MacBook unplugged, and the
+    /// owner's own switch for saving power is Low Power Mode.
     public static var isPowerPaused: Bool {
-        let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-        let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String?
-        return source == kIOPSBatteryPowerValue ||
-            ProcessInfo.processInfo.isLowPowerModeEnabled ||
-            ProcessInfo.processInfo.thermalState == .serious ||
-            ProcessInfo.processInfo.thermalState == .critical
+        powerPauses(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                    thermalState: ProcessInfo.processInfo.thermalState)
+    }
+
+    /// Pauses in Low Power Mode or when macOS reports the Mac as hot
+    /// (`.serious` or `.critical`).
+    public static func powerPauses(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> Bool {
+        lowPowerMode || thermalState == .serious || thermalState == .critical
     }
 
     private static func normalize(_ vector: [Float]) -> [Float] {
@@ -454,12 +457,6 @@ public actor PeopleScanPipeline {
     }
 
     private static var shouldPause: Bool { FaceClustering.isPowerPaused }
-
-    private static var isOnBattery: Bool {
-        let snapshot = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-        let source = IOPSGetProvidingPowerSourceType(snapshot)?.takeUnretainedValue() as String?
-        return source == kIOPSBatteryPowerValue
-    }
 
     private static func jpegData(_ image: CGImage) -> Data? {
         NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.86])

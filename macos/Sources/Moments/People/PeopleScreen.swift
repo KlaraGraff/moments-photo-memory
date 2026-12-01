@@ -327,22 +327,33 @@ final class PeopleScanController {
                 progress = PeopleScanDisplayProgress(completed: completed, total: total, skippedUnavailable: skippedUnavailable, isPaused: false)
             }
             guard !Task.isCancelled else { throw CancellationError() }
-            let snapshot = try await Self.assignmentSnapshot(container: container)
-            let assignmentTask = Task.detached(priority: .utility) {
-                guard !Task.isCancelled else { return PeopleAssignmentResult(assignments: [], clusteringStopped: true) }
-                return PeopleScanController.makeAssignmentsResult(
-                    faces: snapshot.faces,
-                    people: snapshot.people,
-                    declinedPairs: PeopleStoreActions.declinedPairs(),
-                    sameCards: PeopleStoreActions.sameCardAnswers()
-                )
-            }
-            let assignments = await withTaskCancellationHandler(operation: {
-                await assignmentTask.value
-            }, onCancel: {
-                assignmentTask.cancel()
-            })
-            try Task.checkCancellation()
+            var snapshot: PeopleStoreAssignmentSnapshot
+            var assignments: PeopleAssignmentResult
+            repeat {
+                // In Low Power Mode or on a hot Mac the grouping waits, checking
+                // every 30 seconds like the face scan, and then runs, instead of
+                // giving up until the next launch or import.
+                while FaceClustering.isPowerPaused {
+                    try await Task.sleep(nanoseconds: 30_000_000_000)
+                }
+                let current = try await Self.assignmentSnapshot(container: container)
+                snapshot = current
+                let assignmentTask = Task.detached(priority: .utility) {
+                    guard !Task.isCancelled else { return PeopleAssignmentResult(assignments: [], clusteringStopped: true) }
+                    return PeopleScanController.makeAssignmentsResult(
+                        faces: current.faces,
+                        people: current.people,
+                        declinedPairs: PeopleStoreActions.declinedPairs(),
+                        sameCards: PeopleStoreActions.sameCardAnswers()
+                    )
+                }
+                assignments = await withTaskCancellationHandler(operation: {
+                    await assignmentTask.value
+                }, onCancel: {
+                    assignmentTask.cancel()
+                })
+                try Task.checkCancellation()
+            } while assignments.clusteringStopped && FaceClustering.isPowerPaused
             guard !assignments.clusteringStopped else {
                 guard activeScanID == scanID else { return }
                 activePipeline = nil
@@ -456,10 +467,6 @@ final class PeopleScanController {
             assignments[plannerIndex].assignmentSource = "auto"
         }
         return PeopleAssignmentResult(assignments: assignments, clusteringStopped: false, questions: plan.questions)
-    }
-
-    nonisolated static func makeAssignments(faces: [PeopleFaceSnapshot], people: [PeoplePersonSnapshot]) -> [PeopleFaceAssignment] {
-        makeAssignmentsResult(faces: faces, people: people).assignments
     }
 
     nonisolated private static func decode(_ data: Data) -> [Float]? {

@@ -127,7 +127,16 @@ final class PeopleEngineTests: XCTestCase {
             PeopleFaceSnapshot(id: "auto-face", personID: "synthetic-person", clusterID: nil, confirmed: true, assignmentSource: "auto", rejectedPersonIDs: "", embedding: embedding([-1, 0]), mediaID: "photo-auto"),
             PeopleFaceSnapshot(id: "candidate", personID: nil, clusterID: "pending-candidate", confirmed: false, assignmentSource: "auto", rejectedPersonIDs: "", embedding: embedding([1, 0]), mediaID: "photo-candidate")
         ]
-        let assignments = PeopleScanController.makeAssignments(faces: faces, people: [PeoplePersonSnapshot(id: "synthetic-person")])
+        // `shouldStop: { false }`: the default stop check also stops when the
+        // Mac runs on battery, in Low Power Mode or is hot, which would leave
+        // every face as it was and fail this test on a laptop off the charger.
+        let result = PeopleScanController.makeAssignmentsResult(
+            faces: faces,
+            people: [PeoplePersonSnapshot(id: "synthetic-person")],
+            shouldStop: { false }
+        )
+        XCTAssertFalse(result.clusteringStopped)
+        let assignments = result.assignments
         let candidate = assignments.first { $0.id == "candidate" }
         XCTAssertEqual(candidate?.personID, "synthetic-person")
         XCTAssertEqual(candidate?.assignmentSource, "auto")
@@ -136,6 +145,16 @@ final class PeopleEngineTests: XCTestCase {
         let autoFace = assignments.first { $0.id == "auto-face" }
         XCTAssertEqual(autoFace?.personID, "synthetic-person")
         XCTAssertTrue(autoFace?.confirmed ?? false)
+    }
+
+    /// Running on battery alone never pauses the People scan; Low Power Mode
+    /// and a hot Mac do.
+    func testOnlyLowPowerModeOrAHotMacPausesTheScan() {
+        XCTAssertFalse(FaceClustering.powerPauses(lowPowerMode: false, thermalState: .nominal))
+        XCTAssertFalse(FaceClustering.powerPauses(lowPowerMode: false, thermalState: .fair))
+        XCTAssertTrue(FaceClustering.powerPauses(lowPowerMode: true, thermalState: .nominal))
+        XCTAssertTrue(FaceClustering.powerPauses(lowPowerMode: false, thermalState: .serious))
+        XCTAssertTrue(FaceClustering.powerPauses(lowPowerMode: false, thermalState: .critical))
     }
 
     func testZeroFaceItemIsMarkedScanned() async throws {

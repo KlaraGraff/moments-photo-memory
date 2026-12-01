@@ -1772,6 +1772,7 @@ private struct TripShelfView: View {
             }
             .scrollIndicators(.automatic)
             .background(Paper.canvas)
+            .accessibilityIdentifier("trips.shelf")
             // The same filters and search as the Library, from a Filter button.
             .compactLibraryFilters()
             .task(id: companionsKey) {

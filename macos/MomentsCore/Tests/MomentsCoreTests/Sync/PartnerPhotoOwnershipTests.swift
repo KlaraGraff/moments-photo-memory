@@ -527,9 +527,15 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
             local: partner.local
         )
         let records: [SyncRecord] = Array(partner.local.records.values)
-        relaunched.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: records))
+        let keys: Set<SyncRecordKey> = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: records)
+        relaunched.updateSharedKeys(keys)
+        XCTAssertNil(relaunched.pending.pending(SyncRecordKey(.mediaItem, "her-1")), "nothing leaves before the first fetch")
+        // The first fetch after launch, then the tidy-up it asks for.
+        let driver = InMemorySyncDriver(coordinator: relaunched, server: server)
+        driver.fetch()
+        relaunched.updateSharedKeys(keys)
         relaunched.reconcile(localRecords: records)
-        InMemorySyncDriver(coordinator: relaunched, server: server).send()
+        driver.send()
 
         XCTAssertFalse(zoneHas(.mediaItem, "her-1"))
         XCTAssertTrue(zoneHas(.mediaItem, "m1"), "his photos stay in the zone")
@@ -1063,5 +1069,177 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         XCTAssertEqual(media(owner, "her-1")?["tripID"], .reference("t1"), "t1 is still here and shared")
         let zone: SyncRecord? = server.record(type: .mediaItem, recordName: SyncRecordName.make(type: .mediaItem, id: "her-1"))
         XCTAssertEqual(zone?["tripID"], .reference("t1"))
+    }
+
+    // MARK: What his words hang off, deleted or taken out
+
+    func testHisReplyLeavesTheZoneWhenSheDeletesHerMemoryOnHisPhoto() throws {
+        try share()
+        partner.edit(SyncFixtures.memory("her-mem", media: "m1", text: "her words", at: 10))
+        partner.driver.send()
+        owner.driver.fetch()
+        owner.edit(SyncFixtures.comment("his-c", memory: "her-mem", text: "his reply", at: 20))
+        owner.driver.send()
+        partner.driver.fetch()
+
+        // She deletes her memory; the app deletes its comments with it.
+        partner.local.remove(SyncRecordKey(.memory, "her-mem"))
+        partner.local.remove(SyncRecordKey(.comment, "his-c"))
+        partnerReconciles()
+        partner.driver.send()
+        owner.driver.fetch()
+        owner.local.remove(SyncRecordKey(.comment, "his-c"))
+        ownerReconciles()
+        owner.driver.send()
+
+        XCTAssertFalse(zoneHas(.comment, "his-c"), "no reply is left behind in the zone")
+    }
+
+    func testHisPurgeOfHerDeletedPhotoKeepsHisWordsWithHerPhoto() throws {
+        try share(partnerRecords: [SyncFixtures.trip("her-trip"), SyncFixtures.media("her-1", trip: "her-trip")])
+        herPhotoJoins("her-1")
+        owner.edit(SyncFixtures.memory("his-on-hers", media: "her-1", text: "his words", at: 35))
+        owner.driver.send()
+        partner.driver.fetch()
+        ownerReconciles()
+
+        var deleted: SyncRecord = media(partner, "her-1")!
+        deleted["deletedAt"] = .date(SyncFixtures.at(40))
+        deleted["deletedBy"] = .string(SyncAccountMap.localAlias)
+        deleted["updatedAt"] = .date(SyncFixtures.at(40))
+        partner.edit(deleted)
+        partner.driver.send()
+        owner.driver.fetch()
+
+        // He empties Recently Deleted: the photo and its memories go here.
+        owner.local.remove(SyncRecordKey(.mediaItem, "her-1"))
+        owner.local.remove(SyncRecordKey(.memory, "his-on-hers"))
+        ownerReconciles()
+        XCTAssertEqual(queued(owner), [], "nothing on her photo is deleted from the zone")
+        owner.driver.send()
+
+        // She puts her photo back.
+        var restored: SyncRecord = media(partner, "her-1")!
+        restored["deletedAt"] = nil
+        restored["deletedBy"] = nil
+        restored["updatedAt"] = .date(SyncFixtures.at(50))
+        partner.edit(restored)
+        partner.driver.sync()
+        XCTAssertEqual(partner.text(of: "his-on-hers"), "his words", "his words stay with her photo")
+    }
+
+    func testHisWordsLeaveTheZoneWhenSheDeletesHerPhotoForGood() throws {
+        try share(partnerRecords: [SyncFixtures.trip("her-trip"), SyncFixtures.media("her-1", trip: "her-trip")])
+        herPhotoJoins("her-1")
+        owner.edit(SyncFixtures.memory("his-on-hers", media: "her-1", text: "his words", at: 35))
+        owner.driver.send()
+        partner.driver.fetch()
+        ownerReconciles()
+
+        var deleted: SyncRecord = media(partner, "her-1")!
+        deleted["deletedAt"] = .date(SyncFixtures.at(40))
+        deleted["deletedBy"] = .string(SyncAccountMap.localAlias)
+        deleted["updatedAt"] = .date(SyncFixtures.at(40))
+        partner.edit(deleted)
+        partner.driver.send()
+        owner.driver.fetch()
+        ownerReconciles()
+
+        // She empties Recently Deleted; the app deletes the photo's
+        // memories with it on both Macs.
+        partner.local.remove(SyncRecordKey(.mediaItem, "her-1"))
+        partner.local.remove(SyncRecordKey(.memory, "his-on-hers"))
+        partnerReconciles()
+        partner.driver.send()
+        owner.driver.fetch()
+        owner.local.remove(SyncRecordKey(.memory, "his-on-hers"))
+        ownerReconciles()
+        owner.driver.send()
+
+        XCTAssertFalse(zoneHas(.mediaItem, "her-1"))
+        XCTAssertFalse(zoneHas(.memory, "his-on-hers"), "nothing is left behind for a photo deleted for good")
+    }
+
+    func testHerPhotoMovedIntoAnotherSharedTripBringsItsWordsBack() throws {
+        sharedTrips = ["t1", "t3"]
+        try share(
+            partnerRecords: [
+                SyncFixtures.trip("her-trip"),
+                SyncFixtures.media("her-1", trip: "her-trip"),
+                SyncFixtures.memory("her-mem", media: "her-1", text: "her words")
+            ],
+            ownerRecords: [SyncFixtures.trip("t3", name: "Second shared trip"), SyncFixtures.media("m3", trip: "t3")]
+        )
+        herPhotoJoins("her-1")
+        owner.edit(SyncFixtures.memory("his-on-hers", media: "her-1", text: "his words", at: 35))
+        owner.driver.send()
+        partner.driver.fetch()
+        ownerReconciles()
+
+        // He stops sharing t1; before her Mac hears of it she moves her
+        // photo into t3, which he still shares.
+        sharedTrips = ["t3"]
+        ownerReconciles()
+        owner.driver.send()
+        XCTAssertNil(owner.text(of: "his-on-hers"))
+        var moved: SyncRecord = media(partner, "her-1")!
+        moved["tripID"] = .reference("t3")
+        moved["updatedAt"] = .date(SyncFixtures.at(60))
+        partner.local.write(moved)
+        partnerReconciles()
+        partner.driver.send()
+        owner.driver.fetch()
+        ownerReconciles()
+
+        XCTAssertEqual(media(owner, "her-1")?["tripID"], .reference("t3"))
+        XCTAssertEqual(owner.text(of: "his-on-hers"), "his words", "his words come back with her photo")
+        XCTAssertEqual(owner.text(of: "her-mem"), "her words", "and hers")
+        XCTAssertEqual(queued(owner).filter { (line: String) -> Bool in line.hasPrefix("delete") }, [])
+
+        // A relaunch finds everything in place.
+        try owner.coordinator.flush()
+        let relaunched = SyncCoordinator(
+            accounts: owner.coordinator.accounts,
+            state: try SyncStateStore(folder: owner.folder),
+            database: .privateDatabase,
+            local: owner.local
+        )
+        let records: [SyncRecord] = Array(owner.local.records.values)
+        relaunched.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(sharedTrips), records: records))
+        relaunched.reconcile(localRecords: records)
+        XCTAssertFalse(relaunched.pending.nextBatch().contains { (change: SyncPendingChange) -> Bool in change.operation == .delete })
+    }
+
+    func testHisWordsStayWithHerPhotoWhenSheTakesItBackOut() throws {
+        try share(partnerRecords: [
+            SyncFixtures.trip("her-trip"),
+            SyncFixtures.media("her-1", trip: "her-trip"),
+            SyncFixtures.memory("her-mem", media: "her-1", text: "her words")
+        ])
+        herPhotoJoins("her-1")
+        owner.edit(SyncFixtures.memory("his-on-hers", media: "her-1", text: "his words", at: 35))
+        owner.driver.send()
+        partner.driver.fetch()
+        ownerReconciles()
+
+        // She takes her photo back into her own trip.
+        var back: SyncRecord = media(partner, "her-1")!
+        back["tripID"] = .reference("her-trip")
+        back["updatedAt"] = .date(SyncFixtures.at(60))
+        partner.local.write(back)
+        partnerReconciles()
+        partner.driver.send()
+        owner.driver.fetch()
+        // The app deletes the photo's memories with it on his Mac.
+        owner.local.remove(SyncRecordKey(.memory, "his-on-hers"))
+        ownerReconciles()
+
+        XCTAssertEqual(queued(owner), [], "his Mac deletes nothing on her photo")
+        owner.driver.send()
+        partner.driver.sync()
+        XCTAssertTrue(zoneHas(.memory, "his-on-hers"))
+        XCTAssertEqual(partner.text(of: "his-on-hers"), "his words", "his words stay with her photo on her Mac")
+        XCTAssertEqual(partner.text(of: "her-mem"), "her words")
+        XCTAssertFalse(owner.coordinator.isInZone(SyncRecordKey(.memory, "his-on-hers")))
     }
 }

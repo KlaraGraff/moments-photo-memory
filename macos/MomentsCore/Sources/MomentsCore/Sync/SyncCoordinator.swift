@@ -52,9 +52,9 @@ public final class SyncCoordinator {
     /// fetch is under way, or before the first one after launch, the
     /// partner's Mac takes nothing out of the zone by scope: a photo or a
     /// note whose trip or photo has not arrived yet would look as if it had
-    /// left. The app clears it when a fetch starts and sets it when the
-    /// fetch is done; tests leave it set.
-    public var zoneIsComplete = true
+    /// left. It starts cleared on the partner's Mac; the app clears it when
+    /// a fetch starts and sets it when a fetch is done without errors.
+    public var zoneIsComplete: Bool
     /// The trips the saved settings share, for the time before the first
     /// scope after launch.
     private lazy var savedScope: SharingScope = state.loadSettings().scope
@@ -65,6 +65,7 @@ public final class SyncCoordinator {
         self.database = database
         self.local = local
         self.pending = state.loadPending()
+        self.zoneIsComplete = database == .privateDatabase
     }
 
     // MARK: Local changes
@@ -287,15 +288,46 @@ public final class SyncCoordinator {
         return photoOwner(of: base).map { $0 != .me } ?? false
     }
 
-    /// On the owner's Mac: something set aside with the other person's
-    /// photo after their Mac took the photo (or the memory it hangs off)
-    /// out of the zone. Nothing is left to come back to, so this Mac
-    /// forgets it and leaves the zone copy to the other Mac.
-    private func outlivedWhatItHangsOff(_ base: SyncRecord, isHere: (SyncRecordKey) -> Bool) -> Bool {
-        guard database == .privateDatabase else { return false }
+    /// What a record of this person's became when what it hangs off left
+    /// the zone (see ``whatBecameOf(_:isHere:)``).
+    private enum Anchor {
+        /// What it hangs off is still in the zone or here.
+        case stillThere
+        /// It hung off the other person's photo, which their Mac took out
+        /// of the share and keeps: so do they keep this record. This Mac
+        /// forgets it and leaves the zone copy to the other Mac.
+        case leftWithItsPhoto
+        /// What it hung off was deleted (a memory deleted, a photo deleted
+        /// for good): it is deleted too, as the app deleted it here.
+        case deleted
+    }
+
+    /// Zone records deleted by the other Mac during this session, so a
+    /// record that hung off one can tell a photo taken out of the share
+    /// from one deleted. After a relaunch nothing is known, and a record is
+    /// taken as gone with its photo, which keeps the words.
+    private var goneFromZone: [SyncRecordKey: SyncRecord] = [:]
+
+    /// On the owner's Mac: whether what a record hangs off is gone from the
+    /// zone, and how. Followed up to the photo through the zone copies, and
+    /// through what was deleted from the zone in this session.
+    private func whatBecameOf(_ base: SyncRecord, isHere: (SyncRecordKey) -> Bool) -> Anchor {
+        guard database == .privateDatabase else { return .stillThere }
         let anchors = anchorKeys(of: base).filter { $0.type != .trip }
-        guard !anchors.isEmpty else { return false }
-        return !anchors.contains { state.baseEntry(for: $0) != nil || isHere($0) }
+        guard !anchors.isEmpty, !anchors.contains(where: { state.baseEntry(for: $0) != nil || isHere($0) }) else { return .stillThere }
+        var current = base
+        for _ in 0..<8 {
+            let up = anchorKeys(of: current).filter { $0.type != .trip }
+            guard let next = up.lazy.compactMap({ self.state.base(for: $0) ?? self.goneFromZone[$0] }).first else { break }
+            if next.type == .mediaItem {
+                // The memory it hung off was deleted, the photo is still
+                // there; or the photo was in Recently Deleted when it went.
+                if state.baseEntry(for: next.key) != nil || next.fields["deletedAt"] != nil { return .deleted }
+                return .leftWithItsPhoto
+            }
+            current = next
+        }
+        return .leftWithItsPhoto
     }
 
     /// Words or choices this person signs (memories, notes, comments,
@@ -305,18 +337,14 @@ public final class SyncCoordinator {
         return accounts.canEdit(record)
     }
 
-    /// A tag, chapter row or preview on the other person's photo.
-    private func restsOnOthersPhoto(_ base: SyncRecord) -> Bool {
-        let types: Set<SyncRecordType> = [.mediaTag, .userGroupItem, .previewAsset]
-        guard types.contains(base.type) else { return false }
-        return photoOwner(of: base).map { $0 != .me } ?? false
-    }
-
-    /// A tag, chapter row or preview that disappeared here together with
-    /// the other person's photo it rests on (the photo was purged here, and
-    /// its rows with it). Like the photo, it stays in the zone.
+    /// Something that disappeared here together with the other person's
+    /// photo it rests on (the photo was purged here, and what was on it
+    /// with it): a tag, chapter row or preview, or this person's own words
+    /// on it. Like the photo, it stays in the zone, with the photo on the
+    /// other Mac.
     private func wentWithOthersPhoto(_ base: SyncRecord, isHere: (SyncRecordKey) -> Bool) -> Bool {
-        guard restsOnOthersPhoto(base), let photo = photoKey(of: base), photo != base.key else { return false }
+        guard base.type != .mediaItem, photoOwner(of: base).map({ $0 != .me }) ?? false,
+              let photo = photoKey(of: base), photo != base.key else { return false }
         return !isHere(photo)
     }
 
@@ -382,14 +410,22 @@ public final class SyncCoordinator {
         return !sharedTrips.contains(tripID)
     }
 
+    /// The other person's photos that were set aside here and came back
+    /// with a fetch, into a trip shared here.
+    private var photosBack = Set<SyncRecordKey>()
+
     /// Puts back what was set aside on the other person's photos in trips
-    /// shared again here (``setAside(_:)``).
+    /// shared again here, or on their photos that came back by themselves
+    /// (``setAside(_:)``).
     private func restoreSetAside(trips: Set<String>) {
-        guard !trips.isEmpty else { return }
+        let photos = photosBack
+        photosBack.removeAll()
+        guard !trips.isEmpty || !photos.isEmpty else { return }
         var returning: [SyncRecord] = []
         for key in state.allBaseKeys() {
-            guard let base = state.base(for: key), isOnOthersPhoto(base),
-                  let tripID = zonePhoto(of: base).flatMap({ ref($0, "tripID") }), trips.contains(tripID) else { continue }
+            guard let base = state.base(for: key), isOnOthersPhoto(base), let photo = zonePhoto(of: base) else { continue }
+            let tripID = ref(photo, "tripID")
+            guard photos.contains(photo.key) || tripID.map({ trips.contains($0) }) ?? false else { continue }
             returning.append(base)
         }
         // Photos before what hangs off them.
@@ -441,8 +477,13 @@ public final class SyncCoordinator {
             guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
             if setAsideKeys.contains(key) {
                 // Set aside with the other person's photo, which their Mac
-                // has since taken out: nothing is left to come back to.
-                if outlivedWhatItHangsOff(base, isHere: { present.contains($0) }) { lettingGo.append(key) }
+                // has since taken out (or deleted): nothing is left to come
+                // back to.
+                switch whatBecameOf(base, isHere: { present.contains($0) }) {
+                case .stillThere: break
+                case .leftWithItsPhoto: lettingGo.append(key)
+                case .deleted: deleting.append(key)
+                }
                 continue
             }
             // Put back after the snapshot was taken (``restoreSetAside(trips:)``).
@@ -453,14 +494,18 @@ public final class SyncCoordinator {
             // left the share with its trip is set aside, not gone.
             if isOthersPhoto(key) || wentWithOthersPhoto(base, isHere: { present.contains($0) }) {
                 if !leftTheShareHere(base) { lettingGo.append(key) }
-            } else if outlivedWhatItHangsOff(base, isHere: { present.contains($0) }) {
+            } else if whatBecameOf(base, isHere: { present.contains($0) }) == .leftWithItsPhoto {
                 lettingGo.append(key)
             } else {
                 deleting.append(key)
             }
         }
         for key in lettingGo { letGo(key) }
-        for key in deleting { pending.enqueueDelete(key) }
+        for key in deleting {
+            setAsideKeys.remove(key)
+            pending.enqueueDelete(key)
+        }
+        goneFromZone.removeAll()
     }
 
     /// The zone holds this record as the other person's photo.
@@ -527,13 +572,20 @@ public final class SyncCoordinator {
             // take out: their Mac does once no shared trip holds it.
             var deleting: [SyncRecordKey] = []
             var settingAside: [SyncRecordKey] = []
+            var lettingGo: [SyncRecordKey] = []
             for key in leaving.sorted() where !setAsideKeys.contains(key) {
                 guard let base = state.base(for: key),
                       !hangsOffOthersPhotoStillShared(base, sharedTrips: sharedTrips) else { continue }
                 if isOnOthersPhoto(base) {
                     settingAside.append(key)
                 } else if accounts.canEdit(base) {
-                    deleting.append(key)
+                    // On the other person's photo, which their Mac took out
+                    // of the share: it stays with the photo on their Mac.
+                    if whatBecameOf(base, isHere: { local.record(for: $0) != nil }) == .leftWithItsPhoto {
+                        lettingGo.append(key)
+                    } else {
+                        deleting.append(key)
+                    }
                 }
             }
             for key in deleting {
@@ -541,6 +593,7 @@ public final class SyncCoordinator {
                 sharedKeys?.remove(key)
             }
             for key in settingAside { setAside(key) }
+            for key in lettingGo { letGo(key) }
         } else {
             // The partner takes out only her own things: her photos that
             // left the shared trips (moved back to one of her trips, a join
@@ -813,9 +866,10 @@ public final class SyncCoordinator {
         state.setBase(server, recordName: recordName, systemFields: systemFields)
         if staysSetAside(server) { return nil }
         sharedKeys?.insert(key)
-        // Its photo is in a trip shared here again: the next scope update
-        // looks at it afresh.
-        setAsideKeys.remove(key)
+        // Its photo is in a trip shared here again (the other person moved
+        // it there): it comes back, and the next scope update brings back
+        // what was set aside with it.
+        if setAsideKeys.remove(key) != nil, key.type == .mediaItem { photosBack.insert(key) }
         if editedHere { pending.enqueueSave(key) }
         if pending.hasPendingSave(key), let mine = local.record(for: key) {
             let result = merged(base: base, local: mine, server: server)
@@ -843,6 +897,10 @@ public final class SyncCoordinator {
     public func fetchedDeletion(type: SyncRecordType, recordName: String) {
         guard let key = localKey(type: type, recordName: recordName),
               state.baseEntry(for: key) != nil else { return }
+        let anchorTypes: Set<SyncRecordType> = [.mediaItem, .memory, .photoNote, .placeNote, .collectionMemory, .place]
+        if database == .privateDatabase, anchorTypes.contains(key.type), let base = state.base(for: key) {
+            goneFromZone[key] = base
+        }
         pending.discard(key)
         state.removeBase(key)
         sharedKeys?.remove(key)

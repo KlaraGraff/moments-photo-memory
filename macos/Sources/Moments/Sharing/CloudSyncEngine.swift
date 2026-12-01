@@ -42,6 +42,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onFetchSettled: (@Sendable () -> Void)?
     private var fetchedSinceStart = false
     private var fetchBroughtDeletions = false
+    /// The zone could not be fetched in full during the current fetch.
+    private var zoneFetchFailed = false
+    /// Counts fetched batches, so a reconcile that waited can tell its
+    /// snapshot is out of date.
+    private var fetchedBatches = 0
     /// The engine's own context, so the app can tell its saves (fetched
     /// changes) from the person's edits.
     nonisolated let contextID: ObjectIdentifier
@@ -122,7 +127,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         do {
             var records = try allRecords()
             var keys = sharedKeys(sharingScope: sharingScope, records: records)
-            if await producePreviews(for: keys) > 0 {
+            let batches = fetchedBatches
+            // Take the snapshot again after new previews, or when a fetch
+            // landed while the previews were made.
+            if await producePreviews(for: keys) > 0 || batches != fetchedBatches {
                 records = try allRecords()
                 keys = sharedKeys(sharingScope: sharingScope, records: records)
             }
@@ -244,6 +252,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 coordinator.fetchedDeletion(type: type, recordName: deletion.recordID.recordName)
                 fetchBroughtDeletions = true
             }
+            fetchedBatches += 1
             saveLocal()
             mirrorPendingIntoEngine()
             if !arrivals.isEmpty { onArrivals?(arrivals) }
@@ -312,10 +321,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
         case .willFetchChanges:
             coordinator.zoneIsComplete = false
+            zoneFetchFailed = false
+
+        case .didFetchRecordZoneChanges(let event):
+            if event.zoneID == zoneID, event.error != nil { zoneFetchFailed = true }
 
         case .didFetchChanges:
-            coordinator.zoneIsComplete = true
-            if !fetchedSinceStart || fetchBroughtDeletions {
+            // A fetch that failed partway leaves the zone partial here.
+            coordinator.zoneIsComplete = !zoneFetchFailed
+            if !zoneFetchFailed, !fetchedSinceStart || fetchBroughtDeletions {
                 fetchedSinceStart = true
                 fetchBroughtDeletions = false
                 onFetchSettled?()

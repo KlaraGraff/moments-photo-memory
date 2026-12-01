@@ -32,7 +32,10 @@ final class UpgradeBackupTimingTests: XCTestCase {
         let built: String = try await Self.makeLibrary(count: count, at: location.storeURL)
         let megabytes: Double = Double(LibraryBackup.librarySize(location)) / 1_048_576
 
-        // At launch the store is not open yet; here it was closed above.
+        // At launch the store is not open yet and its log is folded in. Here
+        // the container may still be open until the run loop turns, with a
+        // large write-ahead log, which the copy then also reads: the time is
+        // at most what a launch waits.
         var lines: [String] = ["library: \(built), \(String(format: "%.0f", megabytes)) MB"]
         for run in 1...2 {
             let started: CFTimeInterval = CACurrentMediaTime()
@@ -61,7 +64,10 @@ final class UpgradeBackupTimingTests: XCTestCase {
             geocodeCache: ImportGeocodeCache(fileURL: nil)
         )
         let summary: ImportSummary = try await importer.importPhotos(selection: .all, container: container)
-        let traces: String = try StressLibrary.addUseTraces(container: container)
+        // Off the main actor, as the app runs it.
+        let traces: String = try await Task.detached(priority: .utility) { () throws -> String in
+            try StressLibrary.addUseTraces(container: container)
+        }.value
         return "imported \(summary.importedCount), \(traces)"
     }
 }

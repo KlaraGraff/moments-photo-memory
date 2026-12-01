@@ -475,10 +475,11 @@ struct TripsScreen: View {
         .task(id: joinOfferKey) { await findJoinOffers() }
     }
 
-    /// Moves when what the join offers are worked out from changes.
+    /// Moves when what the join offers are worked out from changes:
+    /// `wantedBuild` moves with the page's inputs, without hashing them again.
     private var joinOfferKey: Int {
         var hasher = Hasher()
-        hasher.combine(inputKey)
+        hasher.combine(wantedBuild)
         hasher.combine(sharing?.sharedTripIDs ?? [])
         hasher.combine(sharing?.phase == .shared(isOwner: false))
         return hasher.finalize()
@@ -497,7 +498,7 @@ struct TripsScreen: View {
             if !joinOffers.isEmpty { joinOffers = [:] }
             return
         }
-        let offers = await SharedTripJoining.offers(items: items, received: received)
+        let offers = await SharedTripJoining.offers(items: items, trips: trips, received: received)
         guard !Task.isCancelled else { return }
         joinOffers = offers
     }
@@ -783,7 +784,9 @@ struct TripsScreen: View {
             addPhotos: { ids, target in
                 edit(String(localized: "Added")) { session in
                     switch target {
-                    case let .trip(trip): TripEdits.add(ids, to: trip, session: session)
+                    case let .trip(trip):
+                        // The other person's trip keeps its dates and name.
+                        TripEdits.add(ids, to: trip, session: session, keepsTarget: isReceivedNow(trip))
                     case let .group(group): TripEdits.add(ids, to: group, session: session)
                     }
                 }
@@ -791,6 +794,8 @@ struct TripsScreen: View {
             removeDay: { day, target in
                 edit(String(localized: "Day taken out")) { session in
                     switch target {
+                    case let .trip(trip) where isReceivedNow(trip):
+                        SharedTripJoining.removeDay(day, from: trip, session: session)
                     case let .trip(trip): TripEdits.removeDay(day, from: trip, session: session)
                     case let .group(group): TripEdits.removeDay(day, from: group, session: session)
                     }
@@ -803,23 +808,28 @@ struct TripsScreen: View {
             },
             merge: { other, trip in
                 // A trip the other person shared is never merged away here:
-                // this person's trip joins it instead.
-                if receivedTripIDs.contains(other.id) {
-                    guard !receivedTripIDs.contains(trip.id) else { return }
+                // this person's trip joins it instead, without her deleted
+                // photos and old screenshots.
+                if isReceivedNow(other) {
+                    guard !isReceivedNow(trip) else { return }
                     let name = other.effectiveName
-                    edit(String(localized: "Merged into “\(name)”")) { TripEdits.merge(trip, into: other, session: $0) }
+                    edit(String(localized: "Merged into “\(name)”")) { SharedTripJoining.merge(trip, into: other, session: $0) }
                     withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
                         selection.openTripID = other.id
                     }
                     return
                 }
                 let name = other.effectiveName
+                if isReceivedNow(trip) {
+                    edit(String(localized: "Merged “\(name)” into this trip")) { SharedTripJoining.merge(other, into: trip, session: $0) }
+                    return
+                }
                 edit(String(localized: "Merged “\(name)” into this trip")) { TripEdits.merge(other, into: trip, session: $0) }
             },
             delete: { target in
                 if case let .group(group) = target, !UserGroupRuleEngine.canDelete(group) { return }
                 // Only the person who shared a trip deletes it.
-                if case let .trip(trip) = target, receivedTripIDs.contains(trip.id) { return }
+                if case let .trip(trip) = target, isReceivedNow(trip) { return }
                 let name = target.name
                 closeTrip()
                 // Brought back with Undo, the judge asks about it rather
@@ -850,7 +860,7 @@ struct TripsScreen: View {
                 }
             },
             notTrip: { trip in
-                guard !receivedTripIDs.contains(trip.id) else { return }
+                guard !isReceivedNow(trip) else { return }
                 notTripRequest = NotTripRequest(trip: trip, summary: notTripSummary(trip), place: KnownPlaceStore.placeOfTrip(trip.items))
             },
             setCover: { tripID, itemID in
@@ -912,6 +922,8 @@ struct TripsScreen: View {
     }
 
     private func changeDates(_ target: ChapterTarget, start: Date, end: Date) {
+        // The other person's trip keeps the dates they gave it.
+        if case let .trip(trip) = target, isReceivedNow(trip) { return }
         let session = TripEdits.Session(context: modelContext)
         guard case let .trip(trip) = target else {
             if case let .group(group) = target {
@@ -1009,10 +1021,11 @@ struct TripsScreen: View {
     // MARK: Chapter kinds
 
     /// Trips the judge is not sure about and has not put off, newest first.
+    /// The other person's trips are theirs to answer for.
     private var questionTrips: [Trip] {
         let now = Date.now
         return trips
-            .filter { judgeBook.isQuestion($0.id, now: now) && !$0.items.isEmpty }
+            .filter { judgeBook.isQuestion($0.id, now: now) && !$0.items.isEmpty && !receivedTripIDs.contains($0.id) }
             .sorted { ($0.startDate ?? .distantPast) > ($1.startDate ?? .distantPast) }
     }
 
@@ -1048,13 +1061,26 @@ struct TripsScreen: View {
     private func judgeState(for tripID: String) -> ChapterJudgeState? {
         guard let stored = judgeBook.verdicts[tripID], let kind = judgeBook.shownKind(for: tripID), kind != .daily else { return nil }
         let others = judgeBook.candidates.filter { $0 != kind }
+        // "Daily life" takes the trip away: never offered on the other
+        // person's trip.
+        let daily: [ChapterKind] = receivedTripIDs.contains(tripID) ? [] : [.daily]
         return ChapterJudgeState(
             kind: kind,
             verdict: stored.verdict,
             action: judgeBook.action(for: tripID),
             showsCheck: judgeBook.showsCheck(tripID, now: .now),
-            choices: Array(others.prefix(4)) + [.daily]
+            choices: Array(others.prefix(4)) + daily
         )
+    }
+
+    /// A trip the other person shared with this Mac. Read again here, not
+    /// only from `receivedTripIDs`, so an edit right after launch, before
+    /// the join offers are worked out, still leaves their trip alone.
+    private func isReceivedNow(_ trip: Trip) -> Bool {
+        if receivedTripIDs.contains(trip.id) { return true }
+        guard TripRegrouping.isReceived(trip) else { return false }
+        let sharing = SharingController.sharingOnThisMac(context: modelContext)
+        return sharing.receivesShares && !sharing.tripIDs.contains(trip.id)
     }
 
     /// Judges the trips that need it, then settles the ones it is sure were
@@ -1129,6 +1155,8 @@ struct TripsScreen: View {
     private func setKind(_ tripID: String, _ kind: ChapterKind) -> Bool {
         guard let trip = tripByID[tripID], !trip.isDeleted,
               let evidence = ChapterJudgeEvidence.evidence(of: trip, places: placeBook, found: foundPlaces) else { return true }
+        // Only the person who shared a trip takes it away.
+        if kind == .daily, isReceivedNow(trip) { return true }
         let before = ChapterJudgeStore.book().entries(for: [tripID])
         var kept = false
         judgeBook = ChapterJudgeStore.change { kept = $0.decide(kind, for: trip.id, title: trip.effectiveName, evidence: evidence, now: .now) }
@@ -1924,7 +1952,8 @@ private struct TripCoverCard: View {
         .foregroundStyle(Paper.muted)
         .lineLimit(1)
         .minimumScaleFactor(0.85)
-        if let target {
+        // The other person's trip keeps the dates they gave it.
+        if let target, !actions.isReceived(trip.id) {
             TripDatesControl(
                 startDate: target.startDate,
                 endDate: target.endDate,
@@ -2110,13 +2139,14 @@ private struct TripDetailView: View {
                             Text(span)
                                 .font(.system(size: 21, weight: .medium, design: .serif))
                                 .foregroundStyle(Paper.ink)
-                            if target != nil {
+                            if target != nil, !isReceived {
                                 Image(systemName: "calendar")
                                     .font(.callout)
                                     .foregroundStyle(Paper.accent)
                             }
                         }
-                        if let target {
+                        // The other person's trip keeps the dates they gave it.
+                        if let target, !isReceived {
                             TripDatesControl(
                                 startDate: target.startDate,
                                 endDate: target.endDate,
@@ -2191,6 +2221,8 @@ private struct TripDetailView: View {
                 .padding(.bottom, 30)
 
                 LazyVStack(alignment: .leading, spacing: 40) {
+                    // Which days hold whose photos, read once for every day's menu.
+                    let sharedDays = model.map { SharedTripJoining.days(of: $0) }
                     ForEach(trip.days) { day in
                         if monthStarts.contains(day.id), let date = day.date {
                             Text(date, format: .dateTime.month(.wide).year().locale(locale))
@@ -2207,7 +2239,7 @@ private struct TripDetailView: View {
                             } ?? [],
                             itemByID: itemByID,
                             onOpen: open,
-                            dayActions: dayActions(for: day)
+                            dayActions: dayActions(for: day, sharedDays: sharedDays)
                         )
                     }
                 }
@@ -2293,11 +2325,15 @@ private struct TripDetailView: View {
         #endif
     }
 
-    private func dayActions(for day: TimelineDay) -> TripDayActions? {
+    /// On the other person's trip a day can only lose this person's own
+    /// photos; a split never leaves the other person's photos behind.
+    private func dayActions(for day: TimelineDay, sharedDays: (own: Set<String>, othersLast: String?)?) -> TripDayActions? {
         guard let target, day.date != nil, let key = day.memoryKey else { return nil }
+        if isReceived, !(sharedDays?.own.contains(key) ?? false) { return nil }
+        let cutsOthers = sharedDays?.othersLast.map { key <= $0 } ?? false
         return TripDayActions(
             remove: { actions.removeDay(key, target) },
-            split: day.id == firstDatedDayID || model == nil || isReceived ? nil : { if let model { actions.split(key, model) } }
+            split: day.id == firstDatedDayID || model == nil || isReceived || cutsOthers ? nil : { if let model { actions.split(key, model) } }
         )
     }
 

@@ -170,7 +170,8 @@ public struct SamePhotoMatcher: Sendable {
     }
 }
 
-/// A shared trip and the photos it holds now.
+/// A shared trip and the photos the other person has in it now. Her own
+/// photos already in it are left out: they say nothing about where he was.
 public struct SharedTripPhotos: Equatable, Sendable {
     public var tripID: String
     public var photos: [JoinPhoto]
@@ -250,16 +251,19 @@ public struct SharedTripJoinPlanner: Sendable {
         let own = mine.filter { (photo: JoinPhoto) -> Bool in
             photo.tripID.map { !sharedIDs.contains($0) } ?? true
         }
-        let located = own.filter { $0.location != nil }.sorted { $0.captureDate < $1.captureDate }
         let trips = shared.map { TripFacts($0) }
+        let points = places(of: own)
 
         // Each photo goes to at most one shared trip: the one with a photo
-        // closest in time.
+        // closest in time. What each trip makes of it is kept for below.
         var verdicts: [String: (trip: Int, verdict: Verdict)] = [:]
+        var seen: [String: [Int: Verdict]] = [:]
         for photo in own {
+            if Task.isCancelled { return [] }
             var best: (trip: Int, verdict: Verdict, gap: TimeInterval)?
             for (index, trip) in trips.enumerated() where trip.covers(photo) {
-                let verdict = place(of: photo, in: trip, borrowing: located)
+                let verdict = place(points[photo.id], at: photo.captureDate, in: trip)
+                seen[photo.id, default: [:]][index] = verdict
                 guard verdict != .far else { continue }
                 let gap = trip.gap(to: photo.captureDate)
                 if best == nil || verdict.rank < best!.verdict.rank || (verdict.rank == best!.verdict.rank && gap < best!.gap) {
@@ -280,13 +284,14 @@ public struct SharedTripJoinPlanner: Sendable {
             if let found = verdicts[photo.id], found.verdict == .near { joining[found.trip, default: []].insert(photo.id) }
         }
         for (_, photos) in byOwnTrip.sorted(by: { $0.key < $1.key }) {
+            if Task.isCancelled { return [] }
             let tripsHere = Set(photos.compactMap { verdicts[$0.id]?.trip })
             for trip in tripsHere.sorted() {
                 var near: [JoinPhoto] = []
                 var unknown: [JoinPhoto] = []
                 var far = 0
-                for photo in photos where trips[trip].covers(photo) {
-                    let verdict = place(of: photo, in: trips[trip], borrowing: located)
+                for photo in photos {
+                    guard let verdict = seen[photo.id]?[trip] else { continue }
                     if verdict == .far { far += 1; continue }
                     // A photo closer in time to another shared trip goes there.
                     guard verdicts[photo.id]?.trip == trip else { continue }
@@ -339,22 +344,56 @@ public struct SharedTripJoinPlanner: Sendable {
         }
     }
 
-    private func place(of photo: JoinPhoto, in trip: TripFacts, borrowing located: [JoinPhoto]) -> Verdict {
-        guard !trip.located.isEmpty else { return .near }
-        guard let point = photo.location ?? borrowedLocation(for: photo, from: located) else { return .unknown }
-        let close = trip.located.filter { abs($0.captureDate.timeIntervalSince(photo.captureDate)) <= neighbourWindow }
+    /// Where each photo was taken: its own place, or one borrowed from her
+    /// nearest photo in time within `borrowWindow`.
+    private func places(of photos: [JoinPhoto]) -> [String: GeoPoint] {
+        let located = photos.filter { $0.location != nil }.sorted { $0.captureDate < $1.captureDate }
+        var points: [String: GeoPoint] = [:]
+        points.reserveCapacity(photos.count)
+        for photo in photos {
+            if let point = photo.location ?? borrowedLocation(for: photo, from: located) { points[photo.id] = point }
+        }
+        return points
+    }
+
+    /// A trip without places says nothing about where he was: nothing of
+    /// hers is near it.
+    private func place(_ point: GeoPoint?, at date: Date, in trip: TripFacts) -> Verdict {
+        guard !trip.located.isEmpty, let point else { return .unknown }
+        let close = trip.located.filter { abs($0.captureDate.timeIntervalSince(date)) <= neighbourWindow }
         let compared = close.isEmpty ? trip.located : close
         let nearest = compared.compactMap { $0.location?.distance(to: point) }.min() ?? .infinity
         return nearest <= nearbyMeters ? .near : .far
     }
 
-    /// The place of her nearest photo in time that has one, within the window.
+    /// The place of her nearest photo in time that has one, within the
+    /// window. `located` is sorted by time.
     private func borrowedLocation(for photo: JoinPhoto, from located: [JoinPhoto]) -> GeoPoint? {
+        guard !located.isEmpty else { return nil }
+        // The first photo taken at or after this one.
+        var low = 0
+        var high = located.count
+        while low < high {
+            let middle = (low + high) / 2
+            if located[middle].captureDate < photo.captureDate { low = middle + 1 } else { high = middle }
+        }
         var best: (gap: TimeInterval, point: GeoPoint)?
-        for other in located where other.id != photo.id {
-            let gap = abs(other.captureDate.timeIntervalSince(photo.captureDate))
-            guard gap <= borrowWindow, let point = other.location else { continue }
-            if best == nil || gap < best!.gap { best = (gap, point) }
+        var index = low
+        while index < located.count {
+            let other = located[index]
+            let gap = other.captureDate.timeIntervalSince(photo.captureDate)
+            if gap > borrowWindow { break }
+            if other.id != photo.id, let point = other.location, best == nil || gap < best!.gap { best = (gap, point) }
+            index += 1
+        }
+        index = low - 1
+        while index >= 0 {
+            let other = located[index]
+            let gap = photo.captureDate.timeIntervalSince(other.captureDate)
+            if gap > borrowWindow { break }
+            // On a tie the earlier photo lends its place.
+            if other.id != photo.id, let point = other.location, best == nil || gap <= best!.gap { best = (gap, point) }
+            index -= 1
         }
         return best?.point
     }

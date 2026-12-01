@@ -66,6 +66,17 @@ final class SharedTripJoiningTests: XCTestCase {
         try items(context).first { $0.id == id }?.tripID
     }
 
+    private func trips(_ context: ModelContext) throws -> [Trip] {
+        try context.fetch(FetchDescriptor<Trip>())
+    }
+
+    /// The offers on her Mac, from the live photos as the Trips page has them.
+    private func offers(_ context: ModelContext) async throws -> [String: JoinSuggestion] {
+        let live: [MediaItem] = try items(context).filter { $0.deletedAt == nil && !$0.isScreenshot }
+        let all: [Trip] = try trips(context)
+        return await SharedTripJoining.offers(items: live, trips: all, received: ["t1"], defaults: defaults)
+    }
+
     /// His trip t1 (10th–12th, two photos) and her own trip with three
     /// photos of the same days.
     private func seed(_ context: ModelContext) throws -> (his: Trip, hers: Trip) {
@@ -96,21 +107,75 @@ final class SharedTripJoiningTests: XCTestCase {
     func testHerPhotosOfTheSameDaysAreOfferedForHisTrip() async throws {
         let context = try makeContext()
         _ = try seed(context)
-        let all = try items(context)
-        let offers = await SharedTripJoining.offers(items: all, received: ["t1"], defaults: defaults)
-        XCTAssertEqual(offers["t1"]?.photoIDs, ["h1", "h2", "h3"])
-        XCTAssertEqual(offers["t1"]?.emptiedTripIDs, ["her-trip"])
+        let found = try await offers(context)
+        XCTAssertEqual(found["t1"]?.photoIDs, ["h1", "h2", "h3"])
+        XCTAssertEqual(found["t1"]?.emptiedTripIDs, ["her-trip"])
     }
 
     func testNoThanksIsRememberedForThesePhotos() async throws {
         let context = try makeContext()
         _ = try seed(context)
-        let all = try items(context)
-        let first = await SharedTripJoining.offers(items: all, received: ["t1"], defaults: defaults)
+        let first = try await offers(context)
         let offer = try XCTUnwrap(first["t1"])
         SharedTripJoining.decline(offer, defaults: defaults)
-        let again = await SharedTripJoining.offers(items: all, received: ["t1"], defaults: defaults)
+        let again = try await offers(context)
         XCTAssertNil(again["t1"])
+    }
+
+    func testHerPhotosAlreadyInHisTripDoNotWidenWhatIsOffered() async throws {
+        let context = try makeContext()
+        let trips = try seed(context)
+        // Her photo from the 9th is in his trip already; her loose photo of
+        // the 9th is not offered because of it: his photos start on the 10th.
+        photo("early", on: 9, trip: trips.his, in: context)
+        photo("loose", on: 9, hour: 15, trip: nil, in: context)
+        try context.save()
+        let found = try await offers(context)
+        XCTAssertEqual(found["t1"]?.photoIDs, ["h1", "h2", "h3"])
+    }
+
+    func testOnlyPhotosNearHisDaysAndTheirWholeTripsAreGathered() throws {
+        let context = try makeContext()
+        _ = try seed(context)
+        let far = Trip(id: "far-trip", name: "Spring", startDate: day(1, hour: 0), endDate: day(2, hour: 23))
+        context.insert(far)
+        photo("spring", on: 1, trip: far, in: context)
+        photo("later", on: 25, trip: nil, in: context)
+        // A trip of hers that starts on his last day counts whole.
+        let long = Trip(id: "long-trip", name: "Road", startDate: day(12, hour: 0), endDate: day(20, hour: 23))
+        context.insert(long)
+        photo("road-1", on: 12, hour: 18, trip: long, in: context)
+        photo("road-2", on: 20, trip: long, in: context)
+        try context.save()
+        let live: [MediaItem] = try items(context)
+        let all: [Trip] = try trips(context)
+        let gathered = SharedTripJoining.inputs(items: live, trips: all, received: ["t1"])
+        XCTAssertEqual(gathered.shared.map(\.tripID), ["t1"])
+        XCTAssertEqual(Set(gathered.shared[0].photos.map(\.id)), ["m1", "m2"], "his photos only")
+        XCTAssertEqual(Set(gathered.mine.map(\.id)), ["h1", "h2", "h3", "road-1", "road-2"])
+    }
+
+    func testPhotosSheTookOutAreNotOfferedAgain() async throws {
+        let context = try makeContext()
+        let trips = try seed(context)
+        let found = try await offers(context)
+        let offer = try XCTUnwrap(found["t1"])
+        SharedTripJoining.join(offer, into: trips.his, session: session(context))
+        SharedTripJoining.takeOutOwnPhotos(from: trips.his, session: session(context), defaults: defaults)
+        let again = try await offers(context)
+        XCTAssertNil(again["t1"])
+    }
+
+    func testADayOfHersTakenOutOfHisTripIsNotOfferedAgain() async throws {
+        let context = try makeContext()
+        let trips = try seed(context)
+        TripEdits.add(["h1"], to: trips.his, session: session(context), keepsTarget: true)
+        SharedTripJoining.removeDay("2026-08-10", from: trips.his, session: session(context), defaults: defaults)
+        XCTAssertNil(try tripID(of: "h1", in: context))
+        XCTAssertEqual(try tripID(of: "m1", in: context), "t1", "his photo of that day stays")
+        XCTAssertEqual(trips.his.startDate, day(10, hour: 0), "his trip keeps its dates")
+        let again = try await offers(context)
+        XCTAssertEqual(again["t1"]?.photoIDs, ["h2", "h3"])
     }
 
     // MARK: Joining
@@ -118,17 +183,16 @@ final class SharedTripJoiningTests: XCTestCase {
     func testJoiningMergesHerTripIntoHisAndUndoBringsItBack() async throws {
         let context = try makeContext()
         let trips = try seed(context)
-        let all = try items(context)
-        let offers = await SharedTripJoining.offers(items: all, received: ["t1"], defaults: defaults)
         let edit = session(context)
-        let offer = try XCTUnwrap(offers["t1"])
+        let found = try await offers(context)
+        let offer = try XCTUnwrap(found["t1"])
         let joined = SharedTripJoining.join(offer, into: trips.his, session: edit)
 
         XCTAssertEqual(joined, 3)
         for id in ["h1", "h2", "h3", "m1", "m2"] {
             XCTAssertEqual(try tripID(of: id, in: context), "t1", id)
         }
-        XCTAssertFalse(try context.fetch(FetchDescriptor<Trip>()).contains { $0.id == "her-trip" }, "her trip merged into his")
+        XCTAssertFalse(try self.trips(context).contains { $0.id == "her-trip" }, "her trip merged into his")
 
         TripEdits.undo(edit.undo, context: context, defaults: defaults)
         for id in ["h1", "h2", "h3"] {
@@ -137,12 +201,74 @@ final class SharedTripJoiningTests: XCTestCase {
         XCTAssertEqual(try tripID(of: "m1", in: context), "t1")
     }
 
+    func testJoiningLeavesHerDeletedPhotosAndScreenshotsOutOfHisTrip() async throws {
+        let context = try makeContext()
+        let trips = try seed(context)
+        let deleted = photo("deleted", on: 11, hour: 16, trip: trips.hers, in: context)
+        deleted.deletedAt = day(13)
+        let screenshot = photo("screenshot", on: 11, hour: 17, trip: trips.hers, in: context)
+        screenshot.isScreenshot = true
+        try context.save()
+        let edit = session(context)
+        let found = try await offers(context)
+        let offer = try XCTUnwrap(found["t1"])
+        XCTAssertEqual(offer.emptiedTripIDs, ["her-trip"])
+        let joined = SharedTripJoining.join(offer, into: trips.his, session: edit)
+
+        XCTAssertEqual(joined, 3, "the notice counts only the photos offered")
+        XCTAssertNil(try tripID(of: "deleted", in: context), "never shared")
+        XCTAssertNil(try tripID(of: "screenshot", in: context), "never shared")
+        XCTAssertFalse(try self.trips(context).contains { $0.id == "her-trip" })
+
+        TripEdits.undo(edit.undo, context: context, defaults: defaults)
+        XCTAssertEqual(try tripID(of: "deleted", in: context), "her-trip")
+        XCTAssertEqual(try tripID(of: "screenshot", in: context), "her-trip")
+    }
+
+    func testAPhotoAddedToHerTripAfterTheOfferKeepsHerTrip() async throws {
+        let context = try makeContext()
+        let trips = try seed(context)
+        let found = try await offers(context)
+        let offer = try XCTUnwrap(found["t1"])
+        photo("new", on: 11, hour: 18, trip: trips.hers, in: context)
+        try context.save()
+        let joined = SharedTripJoining.join(offer, into: trips.his, session: session(context))
+
+        XCTAssertEqual(joined, 3)
+        XCTAssertEqual(try tripID(of: "new", in: context), "her-trip", "only offered photos move")
+        XCTAssertTrue(try self.trips(context).contains { $0.id == "her-trip" })
+    }
+
+    func testJoiningKeepsHisTripsNameAndDatesAndUndoKeepsHisLaterRename() async throws {
+        let context = try makeContext()
+        let trips = try seed(context)
+        // Her photo of the 9th joins with the rest of her trip.
+        photo("h0", on: 9, trip: trips.hers, in: context)
+        try context.save()
+        let edit = session(context)
+        let found = try await offers(context)
+        let offer = try XCTUnwrap(found["t1"])
+        XCTAssertTrue(offer.photoIDs.contains("h0"))
+        SharedTripJoining.join(offer, into: trips.his, session: edit)
+
+        XCTAssertEqual(trips.his.name, "Seaside")
+        XCTAssertEqual(trips.his.startDate, day(10, hour: 0), "his dates are his")
+        XCTAssertEqual(trips.his.endDate, day(12, hour: 23))
+        XCTAssertNil(trips.his.updatedBy)
+
+        // He renames it on his Mac; then she undoes the join.
+        trips.his.overrideName = "Our seaside"
+        try context.save()
+        TripEdits.undo(edit.undo, context: context, defaults: defaults)
+        XCTAssertEqual(trips.his.overrideName, "Our seaside")
+    }
+
     func testTakingHerPhotosOutLeavesHisAndMakesATripOfHerOwn() throws {
         let context = try makeContext()
         let trips = try seed(context)
-        TripEdits.add(["h1", "h2"], to: trips.his, session: session(context))
+        TripEdits.add(["h1", "h2"], to: trips.his, session: session(context), keepsTarget: true)
 
-        let own = SharedTripJoining.takeOutOwnPhotos(from: trips.his, session: session(context))
+        let own = SharedTripJoining.takeOutOwnPhotos(from: trips.his, session: session(context), defaults: defaults)
         let ownID = try XCTUnwrap(own?.id)
         XCTAssertEqual(try tripID(of: "h1", in: context), ownID)
         XCTAssertEqual(try tripID(of: "h2", in: context), ownID)
@@ -169,12 +295,26 @@ final class SharedTripJoiningTests: XCTestCase {
         XCTAssertEqual(try tripID(of: "m1", in: context), "t1", "his stays")
     }
 
-    func testSplittingLeavesHisPhotosInTheFirstPart() throws {
+    func testSplittingNeverLeavesTheOtherPersonsPhotosBehind() throws {
         let context = try makeContext()
         let trips = try seed(context)
         TripEdits.add(["h2"], to: trips.his, session: session(context))
-        let part = TripEdits.split(trips.his, at: "2026-08-11", session: session(context))
-        XCTAssertEqual(try tripID(of: "h2", in: context), part?.id)
+        XCTAssertNil(TripEdits.split(trips.his, at: "2026-08-11", session: session(context)), "his photo of the 12th would be cut off")
+        XCTAssertEqual(try tripID(of: "h2", in: context), "t1")
+
+        photo("h9", on: 13, trip: trips.his, in: context)
+        try context.save()
+        let part = TripEdits.split(trips.his, at: "2026-08-13", session: session(context))
+        XCTAssertEqual(try tripID(of: "h9", in: context), part?.id, "after his last day a split is fine")
         XCTAssertEqual(try tripID(of: "m2", in: context), "t1")
+    }
+
+    func testTheDaysHoldingWhosePhotos() throws {
+        let context = try makeContext()
+        let trips = try seed(context)
+        TripEdits.add(["h2"], to: trips.his, session: session(context), keepsTarget: true)
+        let days = SharedTripJoining.days(of: trips.his)
+        XCTAssertEqual(days.own, ["2026-08-11"])
+        XCTAssertEqual(days.othersLast, "2026-08-12")
     }
 }

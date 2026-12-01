@@ -147,10 +147,52 @@ final class SharedTripJoinPlannerTests: XCTestCase {
         XCTAssertEqual(byTrip, ["t1": ["morning"], "t2": ["evening"]])
     }
 
-    func testATripWithNoPlacesAtAllGoesByItsDays() {
-        let mine: [JoinPhoto] = [JoinFixtures.photo("any", day: 1, at: JoinFixtures.home)]
-        let found: [JoinSuggestion] = suggestion([JoinFixtures.histrip(at: nil)], mine)
-        XCTAssertEqual(found.first?.photoIDs, ["any"])
+    func testATripWithNoPlacesOffersNothing() {
+        // His camera had no GPS: where he was is unknown, so her photos at
+        // home on those days, in a trip or not, are not offered.
+        let mine: [JoinPhoto] = [
+            JoinFixtures.photo("loose", day: 1, at: JoinFixtures.home),
+            JoinFixtures.photo("in-trip", day: 1, hour: 13, at: JoinFixtures.home, trip: "her-trip"),
+            JoinFixtures.photo("no-place", day: 1, hour: 14, at: nil, trip: "her-trip")
+        ]
+        XCTAssertEqual(suggestion([JoinFixtures.histrip(at: nil)], mine), [])
+    }
+
+    func testAPhotoBorrowsThePlaceOfHerNearestPhotoEitherSide() {
+        // Many photos of hers at home in the morning, one more at home at
+        // 10:00 and one away at 12:42: the nearest in time lends its place,
+        // whichever side it is on.
+        var mine: [JoinPhoto] = (0..<40).map { (index: Int) -> JoinPhoto in
+            JoinFixtures.photo("home-\(index)", day: 1, hour: 6 + Double(index) * 0.05, at: JoinFixtures.home)
+        }
+        mine.append(JoinFixtures.photo("home-late", day: 1, hour: 10, at: JoinFixtures.home))
+        mine.append(JoinFixtures.photo("away", day: 1, hour: 12.7, at: JoinFixtures.away))
+        mine.append(JoinFixtures.photo("borrowing", day: 1, hour: 12, at: nil))
+        mine.append(JoinFixtures.photo("at-home", day: 1, hour: 10.33, at: nil))
+        let found: [JoinSuggestion] = suggestion([JoinFixtures.histrip()], mine)
+        XCTAssertEqual(found.first?.photoIDs, ["borrowing", "away"], "the one at 10:20 borrows home, 20 minutes before, and stays out")
+    }
+
+    func testAPhotoTooFarInTimeFromAnyPlaceBorrowsNone() {
+        let mine: [JoinPhoto] = [
+            JoinFixtures.photo("away", day: 1, hour: 8, at: JoinFixtures.away),
+            JoinFixtures.photo("late", day: 1, hour: 11.5, at: nil)
+        ]
+        let found: [JoinSuggestion] = suggestion([JoinFixtures.histrip()], mine)
+        XCTAssertEqual(found.first?.photoIDs, ["away"], "3.5 hours is past the window")
+    }
+
+    func testAStoppedSearchOffersNothing() async {
+        let planner = self.planner
+        let mine: [JoinPhoto] = (0...2).map { (day: Int) -> JoinPhoto in
+            JoinFixtures.photo("her-\(day)", day: day, trip: "her-trip")
+        }
+        let task = Task { () -> [JoinSuggestion] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return planner.suggestions(shared: [JoinFixtures.histrip()], mine: mine)
+        }
+        let found: [JoinSuggestion] = await task.value
+        XCTAssertEqual(found, [])
     }
 
     func testThePhotoBothOfThemHaveIsNamed() {

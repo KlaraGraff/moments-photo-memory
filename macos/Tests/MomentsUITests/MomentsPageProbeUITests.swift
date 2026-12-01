@@ -98,7 +98,24 @@ final class MomentsPageProbeUITests: XCTestCase {
                 pageOnScreen = page
             }
         }
-        let contentPhases = shellPhases
+        // Steps on the Library already on screen still wait for its new
+        // grid; a clearing or back step whose partner was skipped changes
+        // nothing, so it has no content to wait for.
+        let partnerOf: [String: String] = [
+            "back from person photos": "person photos",
+            "Library search cleared": "Library search",
+            "Library search typing cleared": "Library search typing"
+        ]
+        let libraryContentPhases: [String] = [
+            "person photos", "back from person photos",
+            "Library search", "Library search cleared",
+            "Library search typing", "Library search typing cleared"
+        ].filter { (phase: String) -> Bool in
+            guard phases.contains(phase) else { return false }
+            guard let partner = partnerOf[phase] else { return true }
+            return phases.contains(partner)
+        }
+        let contentPhases: [String] = shellPhases + libraryContentPhases.filter { (phase: String) -> Bool in !shellPhases.contains(phase) }
         let pagePhases = phases.filter { $0 != "first import" && !$0.hasPrefix("after import") }
         let pageReportLines = text
             .split(separator: "\n")

@@ -188,7 +188,7 @@ enum PageProbe {
         await measure("Chapters again") { selection?.requestedDestination = .trips }
         if let trip = largestTripID() {
             await measure("chapter with most photos") { selection?.openTripID = trip }
-            await measure("back to chapters") { selection?.openTripID = nil }
+            await measure("back to chapters", waitsForContent: ran("chapter with most photos")) { selection?.openTripID = nil }
         }
         await measure("Library again") { selection?.requestedDestination = .library }
         // People: one person's photos, as a click on a face in the people row
@@ -197,12 +197,18 @@ enum PageProbe {
             await measure("person photos") {
                 selection?.showInLibrary(person.photoIDs, title: person.name, personID: person.id)
             }
-            await measure("back from person photos") { selection?.libraryScope = nil }
+            // The window's back button, through the same action a click on
+            // it runs (Views.goBack), so the way back restores the scroll.
+            await measure("back from person photos", waitsForContent: ran("person photos")) {
+                NotificationCenter.default.post(name: PageProbe.pressBack, object: nil)
+            }
         }
         // Searching the Library: words pasted in at once (photo notes), then a
         // place name typed a letter at a time, each cleared afterwards.
         await measure("Library search") { setSearch("Synthetic photo") }
-        await measure("Library search cleared") { setSearch("") }
+        // A clearing step alone (its search skipped) changes nothing on the
+        // page, so it does not wait for content that never comes.
+        await measure("Library search cleared", waitsForContent: ran("Library search")) { setSearch("") }
         typingFinished = false
         await measure("Library search typing") {
             Task { @MainActor in
@@ -219,10 +225,11 @@ enum PageProbe {
         } describe: {
             "typing the search"
         }
-        await measure("Library search typing cleared") { setSearch("") }
-        // A memory written on the newest photo and saved the way the memory
-        // editor saves one, with the Library on screen.
-        if let photo = newestPhotoID() {
+        await measure("Library search typing cleared", waitsForContent: ran("Library search typing")) { setSearch("") }
+        // A memory written on the newest photo without one (not a screen
+        // image) and saved the way the memory editor saves one, with the
+        // Library on screen.
+        if let photo = newestPhotoWithoutMemoryID() {
             await measure("write a memory", waitsForContent: false) { writeMemory(on: photo) }
         }
         write()
@@ -359,6 +366,28 @@ enum PageProbe {
         return try? context.fetch(descriptor).first?.id
     }
 
+    /// The newest photo a memory can be written on: not deleted, not a
+    /// video or a screen image, and without a memory yet, so the phase
+    /// measures a first memory every run.
+    private static func newestPhotoWithoutMemoryID() -> String? {
+        guard let context = container?.mainContext else { return nil }
+        let video = MediaKind.video.rawValue
+        var descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate { $0.deletedAt == nil && $0.kindRaw != video && $0.isScreenshot == false },
+            sortBy: [SortDescriptor(\.captureDate, order: .reverse)]
+        )
+        descriptor.fetchLimit = 200
+        let items: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+        return items.first { (item: MediaItem) -> Bool in item.memories.isEmpty }?.id
+    }
+
+    /// Posted by "back from person photos"; the window answers it as a click
+    /// on its back button.
+    static let pressBack = Notification.Name("MomentsPageProbePressBack")
+
+    /// Whether phase `name` runs in this probe (it was not skipped).
+    private static func ran(_ name: String) -> Bool { !skipped.contains(name) }
+
     /// Set by the typing in "Library search typing" when its last letter is in.
     private static var typingFinished = false
 
@@ -367,25 +396,27 @@ enum PageProbe {
         UserDefaults.standard.set(text, forKey: LibraryFilterKeys.query)
     }
 
-    /// The named person on the most photos, with those photos, the way
-    /// `PersonClue.showPhotos` collects them (no screenshots).
+    /// The shown person on the most photos, with those photos, the way
+    /// `PersonClue.showPhotos` collects them: hidden (ignored) people are
+    /// left out, and so are screen images and deleted photos.
     private static func mostPhotographedPerson() -> (id: String, name: String, photoIDs: Set<String>)? {
         guard let context = container?.mainContext,
-              let people = try? context.fetch(FetchDescriptor<Person>()) else { return nil }
+              let people = try? context.fetch(FetchDescriptor<Person>(predicate: #Predicate { $0.hidden == false })) else { return nil }
+        let excludedItems: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(
+            predicate: #Predicate { $0.isScreenshot == true || $0.deletedAt != nil }
+        ))) ?? []
+        let excluded: Set<String> = Set(excludedItems.map { (item: MediaItem) -> String in item.id })
         var best: (id: String, name: String, photoIDs: Set<String>)?
         for person in people {
             let personID: String? = person.id
             let faces = (try? context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID == personID }))) ?? []
             var ids = Set<String>()
-            for face in faces { ids.insert(face.mediaID) }
+            for face in faces where !excluded.contains(face.mediaID) { ids.insert(face.mediaID) }
             if ids.count > (best?.photoIDs.count ?? 0) {
                 best = (id: person.id, name: person.name ?? person.id, photoIDs: ids)
             }
         }
-        guard let best else { return nil }
-        let screenshots = Set(((try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.isScreenshot == true }))) ?? []).map(\.id))
-        let photoIDs = best.photoIDs.subtracting(screenshots)
-        return photoIDs.isEmpty ? nil : (id: best.id, name: best.name, photoIDs: photoIDs)
+        return best
     }
 
     /// Writes a new memory on `photoID` and saves, as the Library's memory

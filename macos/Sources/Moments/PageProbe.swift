@@ -71,12 +71,16 @@ enum PageProbe {
     static func startIfRequested() {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-MomentsUITestPageProbe"), index + 1 < arguments.count else { return }
+        // The probe writes a memory and search text: only ever into a test
+        // store, never the user's library.
+        guard arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") else { return }
         let url = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         folder = url
         if let skip = arguments.firstIndex(of: "-MomentsUITestPageProbeSkip"), skip + 1 < arguments.count {
             skipped = Set(arguments[skip + 1].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         }
+        skipped = withLibraryPhases(skipped)
         MainThreadSampler.prepareForStuckStacks()
         startHeartbeat(folder: url)
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, activity in
@@ -188,9 +192,58 @@ enum PageProbe {
         await measure("Chapters again") { selection?.requestedDestination = .trips }
         if let trip = largestTripID() {
             await measure("chapter with most photos") { selection?.openTripID = trip }
-            await measure("back to chapters") { selection?.openTripID = nil }
+            await measure("back to chapters", waitsForContent: ran("chapter with most photos")) { selection?.openTripID = nil }
         }
         await measure("Library again") { selection?.requestedDestination = .library }
+        // People: one person's photos, as a click on a face in the people row
+        // opens them, and back. The faces are looked up before the phase.
+        if let person = mostPhotographedPerson() {
+            await measure("person photos") {
+                selection?.showInLibrary(person.photoIDs, title: person.name, personID: person.id)
+            }
+            // The window's back button, through the same action a click on
+            // it runs (Views.goBack), so the way back restores the scroll.
+            await measure("back from person photos", waitsForContent: ran("person photos")) {
+                NotificationCenter.default.post(name: PageProbe.pressBack, object: nil)
+                // A build from before the window answered the probe (a
+                // measure_ref run): leave the person's photos directly.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1))
+                    guard PageProbe.activePhaseName == "back from person photos", selection?.libraryScope != nil else { return }
+                    PageProbe.note("Back was not answered; the scope was cleared instead")
+                    selection?.libraryScope = nil
+                }
+            }
+        }
+        // Searching the Library: words pasted in at once (photo notes), then a
+        // place name typed a letter at a time, each cleared afterwards.
+        await measure("Library search") { setSearch("Synthetic photo") }
+        // A clearing step alone (its search skipped) changes nothing on the
+        // page, so it does not wait for content that never comes.
+        await measure("Library search cleared", waitsForContent: ran("Library search")) { setSearch("") }
+        typingFinished = false
+        await measure("Library search typing") {
+            Task { @MainActor in
+                var typed = ""
+                for letter in "City 42" {
+                    typed.append(letter)
+                    PageProbe.setSearch(typed)
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+                PageProbe.typingFinished = true
+            }
+        } until: {
+            typingFinished
+        } describe: {
+            "typing the search"
+        }
+        await measure("Library search typing cleared", waitsForContent: ran("Library search typing")) { setSearch("") }
+        // A memory written on the newest photo without one (not a screen
+        // image) and saved the way the memory editor saves one, with the
+        // Library on screen.
+        if let photo = newestPhotoWithoutMemoryID() {
+            await measure("write a memory", waitsForContent: false) { writeMemory(on: photo) }
+        }
         write()
         status.begin("done")
         if let folder { FileManager.default.createFile(atPath: folder.appending(path: "page-report-done").path, contents: nil) }
@@ -323,6 +376,95 @@ enum PageProbe {
         )
         descriptor.fetchLimit = 1
         return try? context.fetch(descriptor).first?.id
+    }
+
+    /// The newest photo a memory can be written on: not deleted, not a
+    /// video or a screen image, and without a memory yet, so the phase
+    /// measures a first memory every run.
+    private static func newestPhotoWithoutMemoryID() -> String? {
+        guard let context = container?.mainContext else { return nil }
+        let video = MediaKind.video.rawValue
+        var descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate { $0.deletedAt == nil && $0.kindRaw != video && $0.isScreenshot == false },
+            sortBy: [SortDescriptor(\.captureDate, order: .reverse)]
+        )
+        descriptor.fetchLimit = 200
+        let items: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+        return items.first { (item: MediaItem) -> Bool in item.memories.isEmpty }?.id
+    }
+
+    /// Posted by "back from person photos"; the window answers it as a click
+    /// on its back button.
+    static let pressBack = Notification.Name("MomentsPageProbePressBack")
+
+    /// The phases after "Library again" act on the Library already on
+    /// screen (a person's photos, the searches, a memory). Without it they
+    /// would wait for a Library that is not there, so they are left out too.
+    nonisolated static func withLibraryPhases(_ skipped: Set<String>) -> Set<String> {
+        guard skipped.contains("Library again") else { return skipped }
+        return skipped.union(libraryOnScreenPhases)
+    }
+
+    nonisolated static let libraryOnScreenPhases: Set<String> = [
+        "person photos", "back from person photos",
+        "Library search", "Library search cleared",
+        "Library search typing", "Library search typing cleared",
+        "write a memory"
+    ]
+
+    /// Whether phase `name` runs in this probe (it was not skipped).
+    private static func ran(_ name: String) -> Bool { !skipped.contains(name) }
+
+    /// Set by the typing in "Library search typing" when its last letter is in.
+    private static var typingFinished = false
+
+    /// What the Library's search field holds (`LibraryFilterKeys.query`).
+    private static func setSearch(_ text: String) {
+        UserDefaults.standard.set(text, forKey: LibraryFilterKeys.query)
+    }
+
+    /// The shown person on the most photos, with those photos, the way
+    /// `PersonClue.showPhotos` collects them: hidden (ignored) people are
+    /// left out, and so are screen images and deleted photos.
+    private static func mostPhotographedPerson() -> (id: String, name: String, photoIDs: Set<String>)? {
+        guard let context = container?.mainContext,
+              let people = try? context.fetch(FetchDescriptor<Person>(predicate: #Predicate { $0.hidden == false })) else { return nil }
+        let excludedItems: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(
+            predicate: #Predicate { $0.isScreenshot == true || $0.deletedAt != nil }
+        ))) ?? []
+        let excluded: Set<String> = Set(excludedItems.map { (item: MediaItem) -> String in item.id })
+        var best: (id: String, name: String, photoIDs: Set<String>)?
+        for person in people {
+            let personID: String? = person.id
+            let faces = (try? context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID == personID }))) ?? []
+            var ids = Set<String>()
+            for face in faces where !excluded.contains(face.mediaID) { ids.insert(face.mediaID) }
+            if ids.count > (best?.photoIDs.count ?? 0) {
+                best = (id: person.id, name: person.name ?? person.id, photoIDs: ids)
+            }
+        }
+        return best
+    }
+
+    /// Writes a new memory on `photoID` and saves, as the Library's memory
+    /// editor does for a photo without one. Synthetic text only.
+    private static func writeMemory(on photoID: String) {
+        guard let context = container?.mainContext else { return }
+        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })
+        descriptor.fetchLimit = 1
+        guard let item = try? context.fetch(descriptor).first else { return }
+        context.insert(Memory(
+            text: "Synthetic probe memory",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            updatedBy: MomentsAccount.localID,
+            mediaItem: item
+        ))
+        do {
+            try context.save()
+        } catch {
+            note("memory save failed: \(error)")
+        }
     }
 
     private static func largestTripID() -> String? {

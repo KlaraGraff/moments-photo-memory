@@ -98,45 +98,6 @@ final class TripRegroupingTests: XCTestCase {
     /// The partner's trips arrive untouched by hand on this Mac. A regroup
     /// here must not split them or move their photos, or the change would
     /// sync back and rearrange the partner's own trips.
-    func testThePartnersPhotosAndTheirTripsStay() throws {
-        let context = try makeContext()
-        seedOldImport(in: context)
-        let theirs = Trip(id: "their-trip", name: "Trip February 2026", suggestionStatusRaw: "suggestion")
-        context.insert(theirs)
-        // Their days at home and away, in one trip they never edited.
-        for day in 90..<100 {
-            let item = photo("their-\(day)", day: day, latitude: 10.0, longitude: 20.0, trip: theirs, in: context)
-            item.ownerAccountID = "partner-account"
-        }
-        // One of their photos sits in a trip made from this Mac's photos.
-        let old = try XCTUnwrap(try context.fetch(FetchDescriptor<Trip>()).first { $0.id == "old" })
-        let mixed = photo("their-away", day: 31, hour: 20, latitude: 15.0, longitude: 25.0, trip: old, in: context)
-        mixed.ownerAccountID = "partner-account"
-        // A photo of theirs that synced before its trip points at it by id only.
-        let waiting = Trip(id: "their-waiting-trip", name: "Trip March 2026", suggestionStatusRaw: "suggestion")
-        context.insert(waiting)
-        let early = photo("their-early", day: 120, latitude: 15.0, longitude: 25.0, trip: nil, in: context)
-        early.ownerAccountID = "partner-account"
-        early.tripID = "their-waiting-trip"
-        try context.save()
-
-        _ = try TripRegrouping.regroup(context: context, locked: [], calendar: utc)
-
-        let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
-        let trips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
-        let theirIDs: [MediaItem] = items.filter { (item: MediaItem) -> Bool in
-            item.id.hasPrefix("their-") && item.id != "their-away" && item.id != "their-early"
-        }
-        XCTAssertTrue(theirIDs.allSatisfy { (item: MediaItem) -> Bool in item.tripID == "their-trip" })
-        XCTAssertEqual(items.first { (item: MediaItem) -> Bool in item.id == "their-away" }?.tripID, "old")
-        XCTAssertTrue(trips.contains { (trip: Trip) -> Bool in trip.id == "their-trip" })
-        XCTAssertTrue(trips.contains { (trip: Trip) -> Bool in trip.id == "their-waiting-trip" })
-        XCTAssertEqual(items.first { (item: MediaItem) -> Bool in item.id == "their-early" }?.tripID, "their-waiting-trip")
-        // A trip that holds a partner's photo is kept whole, home days included.
-        let homeItems: [MediaItem] = items.filter { (item: MediaItem) -> Bool in item.id.hasPrefix("home") }
-        XCTAssertTrue(homeItems.allSatisfy { (item: MediaItem) -> Bool in item.tripID == "old" })
-    }
-
     func testPhotosTakenOutOfTripsAndEditedTripsStay() throws {
         let context = try makeContext()
         seedOldImport(in: context)
@@ -293,5 +254,103 @@ final class TripRegroupingTests: XCTestCase {
         let ids: Set<String> = Set(trips.map { (trip: Trip) -> String in trip.id })
         XCTAssertTrue(ids.contains("cover"), "a trip given a cover stays even when it is empty")
         XCTAssertTrue(ids.contains("memory-trip"), "a trip with a memory stays even when it is empty")
+    }
+
+    /// Daily life at home in a trip nobody touched: without the sharing
+    /// guard, regrouping would empty it and delete it.
+    @discardableResult
+    private func seedUntouchedHomeTrip(id: String, received: Bool, in context: ModelContext) -> Trip {
+        let trip = Trip(id: id, name: "", suggestionStatusRaw: "suggestion")
+        context.insert(trip)
+        for day in 70..<76 {
+            let item: MediaItem = photo("\(id)-\(day)", day: day, latitude: 10.0, longitude: 20.0, trip: trip, in: context)
+            if received { item.sourceRaw = SyncModelCoding.sharedSourceRaw }
+        }
+        return trip
+    }
+
+    func testATripFromThePartnersMacIsNeverRegrouped() throws {
+        let context = try makeContext()
+        seedOldImport(in: context)
+        seedUntouchedHomeTrip(id: "received", received: true, in: context)
+        let emptied = Trip(id: "received-empty", name: "", suggestionStatusRaw: "suggestion")
+        context.insert(emptied)
+        let gone: MediaItem = photo("received-deleted", day: 80, latitude: 10.0, longitude: 20.0, trip: emptied, in: context)
+        gone.sourceRaw = SyncModelCoding.sharedSourceRaw
+        gone.deletedAt = .now
+        try context.save()
+
+        _ = try TripRegrouping.regroup(context: context, locked: [], calendar: utc)
+
+        let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
+        let tripIDs: Set<String> = Set(try context.fetch(FetchDescriptor<Trip>()).map { (trip: Trip) -> String in trip.id })
+        XCTAssertTrue(tripIDs.contains("received"), "a trip that came from the other Mac stays")
+        XCTAssertTrue(tripIDs.contains("received-empty"), "even with only Recently Deleted photos left")
+        let receivedItems: [MediaItem] = items.filter { (item: MediaItem) -> Bool in item.id.hasPrefix("received-") && item.deletedAt == nil }
+        XCTAssertEqual(receivedItems.count, 6)
+        XCTAssertTrue(receivedItems.allSatisfy { (item: MediaItem) -> Bool in item.tripID == "received" && item.trip?.id == "received" })
+        let ownHome: [MediaItem] = items.filter { (item: MediaItem) -> Bool in item.id.hasPrefix("home") }
+        XCTAssertTrue(ownHome.allSatisfy { (item: MediaItem) -> Bool in item.tripID == nil }, "this Mac's own trips are still regrouped")
+    }
+
+    func testATripThisMacSharesIsNeverRegrouped() throws {
+        let context = try makeContext()
+        seedOldImport(in: context)
+        seedUntouchedHomeTrip(id: "shared", received: false, in: context)
+        seedUntouchedHomeTrip(id: "not-shared", received: false, in: context)
+        let emptyShared = Trip(id: "shared-empty", name: "", suggestionStatusRaw: "suggestion")
+        context.insert(emptyShared)
+        try context.save()
+
+        _ = try TripRegrouping.regroup(context: context, locked: [], sharing: TripRegrouping.Sharing(tripIDs: ["shared", "shared-empty"]), calendar: utc)
+
+        let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
+        let tripIDs: Set<String> = Set(try context.fetch(FetchDescriptor<Trip>()).map { (trip: Trip) -> String in trip.id })
+        XCTAssertTrue(tripIDs.contains("shared"))
+        XCTAssertTrue(tripIDs.contains("shared-empty"), "an empty shared trip is not swept away")
+        XCTAssertFalse(tripIDs.contains("not-shared"), "the same trip unshared is regrouped as before")
+        let sharedItems: [MediaItem] = items.filter { (item: MediaItem) -> Bool in item.id.hasPrefix("shared-") }
+        XCTAssertEqual(sharedItems.count, 6)
+        XCTAssertTrue(sharedItems.allSatisfy { (item: MediaItem) -> Bool in item.tripID == "shared" })
+    }
+
+    func testSharedAndReceivedTripsCountAsTouched() throws {
+        let context = try makeContext()
+        let received: Trip = seedUntouchedHomeTrip(id: "received", received: true, in: context)
+        let own: Trip = seedUntouchedHomeTrip(id: "own", received: false, in: context)
+        try context.save()
+
+        XCTAssertTrue(TripRegrouping.isTouched(received, remembered: [], covered: [], locked: []))
+        XCTAssertFalse(TripRegrouping.isTouched(own, remembered: [], covered: [], locked: []))
+        XCTAssertTrue(TripRegrouping.isTouched(own, remembered: [], covered: [], locked: [], sharing: TripRegrouping.Sharing(tripIDs: ["own"])))
+    }
+
+    func testATripWhosePhotosAreStillOnTheWayStaysOnAMacThatReceivesShares() throws {
+        let context = try makeContext()
+        seedOldImport(in: context)
+        // The trip record arrived; its photos have not yet.
+        let arriving = Trip(id: "arriving", name: "", suggestionStatusRaw: "suggestion")
+        context.insert(arriving)
+        try context.save()
+
+        _ = try TripRegrouping.regroup(context: context, locked: [], sharing: TripRegrouping.Sharing(receivesShares: true), calendar: utc)
+
+        let tripIDs: Set<String> = Set(try context.fetch(FetchDescriptor<Trip>()).map { (trip: Trip) -> String in trip.id })
+        XCTAssertTrue(tripIDs.contains("arriving"))
+        let ownHome: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>()).filter { (item: MediaItem) -> Bool in item.id.hasPrefix("home") }
+        XCTAssertTrue(ownHome.allSatisfy { (item: MediaItem) -> Bool in item.tripID == nil }, "this Mac's own trips are still regrouped")
+    }
+
+    func testATripWhosePhotosAreStillOnTheWayStaysWhenNothingElseMoves() throws {
+        let context = try makeContext()
+        let arriving = Trip(id: "arriving", name: "", suggestionStatusRaw: "suggestion")
+        context.insert(arriving)
+        try context.save()
+
+        _ = try TripRegrouping.regroup(context: context, locked: [], sharing: TripRegrouping.Sharing(receivesShares: true), calendar: utc)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>()).map { (trip: Trip) -> String in trip.id }, ["arriving"])
+
+        _ = try TripRegrouping.regroup(context: context, locked: [], calendar: utc)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<Trip>()).isEmpty, "without sharing an empty leftover still goes")
     }
 }

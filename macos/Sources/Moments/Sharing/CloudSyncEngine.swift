@@ -114,6 +114,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             coordinator.updateSharedKeys(keys)
             coordinator.reconcile(localRecords: records)
+            // Reconcile puts back what this Mac may not change: the other
+            // person's photo moved or deleted here, the owner's trip deleted
+            // on the partner's Mac.
+            try store.save()
             try coordinator.flush()
         } catch {
             report(error: error)

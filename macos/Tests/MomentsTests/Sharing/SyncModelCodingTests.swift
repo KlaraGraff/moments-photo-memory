@@ -195,6 +195,47 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m1"])
     }
 
+    /// On her Mac his shared trip is deleted and his photo taken out of it
+    /// (a merge the wrong way round, say). Reconcile puts both back in
+    /// SwiftData and sends nothing, so his Mac keeps them.
+    func testHerMacPutsBackHisTripAndPhotoThroughSwiftData() throws {
+        let server = InMemorySyncServer()
+        let hisContext: ModelContext = try makeContext()
+        try seedLibrary(hisContext)
+        let herContext: ModelContext = try makeContext()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "moments-sync-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let his: SwiftDataSyncStore = store(hisContext, account: ownerAccount, partner: partnerAccount)
+        let hers: SwiftDataSyncStore = store(herContext, account: partnerAccount, partner: ownerAccount)
+        let hisSync = SyncCoordinator(accounts: his.accounts, state: try SyncStateStore(folder: folder.appending(path: "his")), database: .privateDatabase, local: his)
+        let herSync = SyncCoordinator(accounts: hers.accounts, state: try SyncStateStore(folder: folder.appending(path: "hers")), database: .sharedDatabase, local: hers)
+        let hisRecords: [SyncRecord] = try his.allRecords()
+        hisSync.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: hisRecords))
+        InMemorySyncDriver(coordinator: hisSync, server: server).send()
+        InMemorySyncDriver(coordinator: herSync, server: server).fetch()
+        try hers.save()
+
+        let photo: MediaItem = try XCTUnwrap(herContext.fetch(FetchDescriptor<MediaItem>()).first)
+        photo.trip = nil
+        photo.tripID = nil
+        photo.updatedAt = t0.addingTimeInterval(120)
+        let trip: Trip = try XCTUnwrap(herContext.fetch(FetchDescriptor<Trip>()).first)
+        herContext.delete(trip)
+        try herContext.save()
+
+        let herRecords: [SyncRecord] = try hers.allRecords()
+        herSync.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips([]), records: herRecords))
+        herSync.reconcile(localRecords: herRecords)
+        try hers.save()
+
+        XCTAssertTrue(herSync.pending.isEmpty, "nothing of his is changed or deleted from her Mac")
+        let trips: [String] = try herContext.fetch(FetchDescriptor<Trip>()).map(\.id)
+        XCTAssertEqual(trips, ["t1"])
+        let back: MediaItem? = try herContext.fetch(FetchDescriptor<MediaItem>()).first
+        XCTAssertEqual(back?.tripID, "t1")
+        XCTAssertEqual(back?.trip?.id, "t1")
+    }
+
     /// The whole path on SwiftData: his Mac shares one trip, hers receives
     /// it, she writes a memory, he receives it under her name.
     func testTwoMacsShareATripThroughSwiftData() throws {

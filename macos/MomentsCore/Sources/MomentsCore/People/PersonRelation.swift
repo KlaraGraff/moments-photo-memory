@@ -181,12 +181,23 @@ public enum PersonRelation: Hashable, Sendable {
         return words.filter { (word: String) -> Bool in seen.insert(SearchFolding.fold(word)).inserted }
     }
 
-    /// The choice's Chinese label and the Chinese ones of its common words.
+    /// The choice's Chinese label and the Chinese ones of its common words,
+    /// leaving out any word that holds another choice's label: "男朋友" holds
+    /// "朋友", so it would make a search for friends find the sweetheart.
     static func chineseWords(of kind: Kind) -> [String] {
+        let otherLabels: [String] = Kind.allCases
+            .filter { (other: Kind) -> Bool in other != kind }
+            .map { (other: Kind) -> String in chineseLabel(of: other) }
         let all: [String] = labels(of: kind) + synonyms(of: kind)
         return all.filter { (word: String) -> Bool in
-            word.unicodeScalars.contains { (scalar: Unicode.Scalar) -> Bool in scalar.properties.isIdeographic }
+            let isChinese: Bool = word.unicodeScalars.contains { (scalar: Unicode.Scalar) -> Bool in scalar.properties.isIdeographic }
+            return isChinese && !otherLabels.contains { (label: String) -> Bool in word.contains(label) }
         }
+    }
+
+    /// The choice's Chinese label, the first of `labels(of:)`.
+    static func chineseLabel(of kind: Kind) -> String {
+        labels(of: kind).first ?? ""
     }
 
     static let familyWord = "家人"

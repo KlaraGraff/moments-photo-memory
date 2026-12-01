@@ -70,6 +70,21 @@ final class PersonRelationTests: XCTestCase {
         }
     }
 
+    func testSearchingOneRelationDoesNotFindAnother() {
+        // "朋友" must not find the sweetheart through "男朋友"; only the
+        // deliberate wider groups (a best friend is a friend) may overlap.
+        for kind in PersonRelation.Kind.allCases {
+            let words: [String] = PersonRelation.kind(kind).searchWords
+            for other in PersonRelation.Kind.allCases where other != kind {
+                if kind == .bestFriend && other == .friend { continue }
+                let label: String = PersonRelation.labels(of: other)[0]
+                XCTAssertFalse(words.contains { (word: String) -> Bool in word.contains(label) }, "\(kind) is found by \(label)")
+            }
+        }
+        XCTAssertTrue(PersonRelation.kind(.partner).searchWords.contains("男友"))
+        XCTAssertFalse(PersonRelation.kind(.partner).searchWords.contains("男朋友"))
+    }
+
     // MARK: - Everyone's relations
 
     func testMeAndTheSweetheartAreOnePersonEach() {

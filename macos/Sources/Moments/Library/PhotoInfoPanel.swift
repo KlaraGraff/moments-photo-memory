@@ -436,7 +436,11 @@ struct PhotoInfoPanel: View {
         var hasher = Hasher()
         hasher.combine(store.photoFaceRevision)
         hasher.combine(store.relationRevision)
-        hasher.combine(people.count)
+        for person in people {
+            hasher.combine(person.id)
+            hasher.combine(person.name)
+            hasher.combine(person.hidden)
+        }
         for face in visibleFaces {
             hasher.combine(face.id)
             hasher.combine(face.personID)

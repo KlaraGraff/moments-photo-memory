@@ -175,4 +175,90 @@ final class PhotoStackKeyTests: XCTestCase {
         XCTAssertTrue(afterSubset.isEmpty, "a subset must be hashed, so the burst is gone")
         withExtendedLifetime(container) {}
     }
+
+    /// The store's own list of stack photos is the list the model would read
+    /// from the store's photos itself, after inserts, edits and deletes, and
+    /// folds the same way.
+    func testStorePhotosMatchWhatTheModelWouldRead() async throws {
+        let context: ModelContext = try makeContext()
+        _ = try insertSyntheticPhotos(context)
+        let store: LibraryStore = makeStore(context: context)
+
+        func expected() -> [StackPhoto] {
+            store.items.compactMap { (item: MediaItem) -> StackPhoto? in
+                guard item.kind != .video, !item.isScreenshot else { return nil }
+                return StackPhoto(
+                    id: item.id,
+                    captureDate: item.effectiveCaptureDate,
+                    perceptualHash: StackPhoto.hash(fromHex: item.perceptualHash)
+                )
+            }
+        }
+        func members(_ index: PhotoStackIndex) -> [String] {
+            index.stacks.values.map { (stack: PhotoStack) -> String in stack.memberIDs.joined(separator: ",") }.sorted()
+        }
+        func check(_ label: String) {
+            XCTAssertEqual(store.liveStackPhotos(), expected(), label)
+            let fromStore: PhotoStackIndex = makeStacks().update(
+                items: store.items,
+                decisions: [],
+                waits: true,
+                photosKey: store.stackFieldsKey,
+                photoCount: store.items.count,
+                storePhotos: store.liveStackPhotos
+            )
+            let fromModels: PhotoStackIndex = makeStacks().update(items: store.items, decisions: [], waits: true)
+            XCTAssertEqual(members(fromStore), members(fromModels), label)
+        }
+
+        check("start")
+        XCTAssertEqual(store.liveStackPhotos().count, 6, "the video and the screenshot are left out")
+
+        let inserted: MediaItem = MediaItem(
+            id: "stack-key-inserted",
+            captureDate: base.addingTimeInterval(3.5),
+            kind: .photo,
+            perceptualHash: "0000000000000003"
+        )
+        context.insert(inserted)
+        try context.save()
+        let applied1: Bool = await waitUntil(timeout: 3) { () -> Bool in store.liveStackPhotos() == expected() }
+        XCTAssertTrue(applied1, "the save must arrive through the incremental path")
+        check("after an insert")
+
+        let moved: MediaItem = try XCTUnwrap(store.itemsByID["stack-key-5"])
+        moved.perceptualHash = "FFFFFFFFFFFFFFFF"
+        try context.save()
+        let applied2: Bool = await waitUntil(timeout: 3) { () -> Bool in store.liveStackPhotos() == expected() }
+        XCTAssertTrue(applied2, "the save must arrive through the incremental path")
+        check("after a hash edit")
+
+        inserted.isScreenshot = true
+        try context.save()
+        let applied3: Bool = await waitUntil(timeout: 3) { () -> Bool in store.liveStackPhotos() == expected() }
+        XCTAssertTrue(applied3, "the save must arrive through the incremental path")
+        check("after a screenshot edit")
+
+        let trashed: MediaItem = try XCTUnwrap(store.itemsByID["stack-key-1"])
+        trashed.deletedAt = base.addingTimeInterval(1_000)
+        try context.save()
+        let applied4: Bool = await waitUntil(timeout: 3) { () -> Bool in store.liveStackPhotos() == expected() }
+        XCTAssertTrue(applied4, "the save must arrive through the incremental path")
+        check("after a delete")
+
+        // A full refresh reads the same list.
+        store.refreshNow()
+        check("after a full refresh")
+        withExtendedLifetime(container) {}
+    }
+
+    /// Polls every 50 ms, like the app's settle timer would.
+    private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) async -> Bool {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
 }

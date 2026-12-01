@@ -461,6 +461,13 @@ final class LibraryStore {
     /// photo itself. A favorite or a rename leaves it alone.
     @ObservationIgnored private var stackHash: [PersistentIdentifier: Int] = [:]
     @ObservationIgnored private var stackSum = 0
+    /// What the stacks fold each photo by, read together with its stack hash;
+    /// a video or a screenshot has no entry. `PhotoStackModel` takes the live
+    /// ones from here (`liveStackPhotos()`) instead of reading every model on
+    /// the main thread each time the photos key moves during an import.
+    @ObservationIgnored private var stackPhotoByPID: [PersistentIdentifier: StackPhoto] = [:]
+    /// The persistent ids of `items`, in the same order.
+    @ObservationIgnored private var itemPIDs: [PersistentIdentifier] = []
     /// The same sum over the live photos only, which is exactly the set a page
     /// hands `PhotoStackModel`. `stackSum` also covers Recently Deleted, so it
     /// cannot answer for a page's photo list.
@@ -622,6 +629,7 @@ final class LibraryStore {
         itemHash = [:]
         layoutHash = [:]
         stackHash = [:]
+        stackPhotoByPID = [:]
         itemKeys = [:]
         itemSum = 0
         layoutSum = 0
@@ -632,11 +640,13 @@ final class LibraryStore {
             let id = item.persistentModelID
             let hash = Self.hash(of: item)
             let layout = Self.layoutHash(of: item)
-            let stack = Self.stackFieldsHash(of: item)
+            let fields: StackFields = Self.stackFields(of: item)
+            let stack: Int = fields.hash
             itemByPID[id] = item
             itemHash[id] = hash
             layoutHash[id] = layout
             stackHash[id] = stack
+            stackPhotoByPID[id] = fields.photo
             itemKeys[id] = PhotoKeys(item: item)
             itemSum &+= hash
             layoutSum &+= layout
@@ -1102,10 +1112,12 @@ final class LibraryStore {
         }
         let hash = Self.hash(of: model)
         let layout = Self.layoutHash(of: model)
-        let stack = Self.stackFieldsHash(of: model)
+        let fields: StackFields = Self.stackFields(of: model)
+        let stack: Int = fields.hash
         itemHash[id] = hash
         layoutHash[id] = layout
         stackHash[id] = stack
+        stackPhotoByPID[id] = fields.photo
         #if DEBUG
         // How many existing photos a batch really moved in a page's layout:
         // the size a page would have to patch instead of rebuilding.
@@ -1159,6 +1171,7 @@ final class LibraryStore {
             }
         }
         itemKeys[id] = nil
+        stackPhotoByPID[id] = nil
         if itemByPID.removeValue(forKey: id) != nil {
             touched.photoLists = true
             touched.photoMembershipChanged = true
@@ -1534,6 +1547,7 @@ final class LibraryStore {
         // a second on the main thread for 50,000 photos.
         var liveKeys: [PhotoKeys] = []
         var liveModels: [MediaItem] = []
+        var livePIDs: [PersistentIdentifier] = []
         var goneKeys: [PhotoKeys] = []
         var goneModels: [MediaItem] = []
         liveKeys.reserveCapacity(itemByPID.count)
@@ -1543,6 +1557,7 @@ final class LibraryStore {
             if keys.deletedAt == nil {
                 liveKeys.append(keys)
                 liveModels.append(item)
+                livePIDs.append(id)
             } else {
                 goneKeys.append(keys)
                 goneModels.append(item)
@@ -1564,6 +1579,8 @@ final class LibraryStore {
         var regular: [MediaItem] = []
         var screenshots: [MediaItem] = []
         var nextItemIDs: [String] = []
+        var nextItemPIDs: [PersistentIdentifier] = []
+        nextItemPIDs.reserveCapacity(liveOrder.count)
         var nextRegularIDs: [String] = []
         var nextScreenshotIDs: [String] = []
         var byID: [String: MediaItem] = [:]
@@ -1577,6 +1594,7 @@ final class LibraryStore {
             let item: MediaItem = liveModels[index]
             liveItems.append(item)
             nextItemIDs.append(keys.id)
+            nextItemPIDs.append(livePIDs[index])
             if keys.isScreenshot {
                 screenshots.append(item)
                 nextScreenshotIDs.append(keys.id)
@@ -1596,6 +1614,7 @@ final class LibraryStore {
         if !screenshotItems.elementsEqual(screenshots, by: { $0 === $1 }) { screenshotItems = screenshots }
         if !deletedItems.elementsEqual(goneItems, by: { $0 === $1 }) { deletedItems = goneItems }
         itemIDs = nextItemIDs
+        itemPIDs = nextItemPIDs
         regularIDs = nextRegularIDs
         screenshotIDs = nextScreenshotIDs
         if byID.count != itemsByID.count || byID.contains(where: { itemsByID[$0.key] !== $0.value }) {
@@ -1777,6 +1796,18 @@ final class LibraryStore {
         return key
     }
 
+    /// The live photos that can stack (no videos, no screenshots), in `items`
+    /// order, as the store last read them: the list `PhotoStackModel` would
+    /// read from `items` itself, for the same `stackFieldsKey`.
+    func liveStackPhotos() -> [StackPhoto] {
+        var result: [StackPhoto] = []
+        result.reserveCapacity(itemPIDs.count)
+        for id in itemPIDs {
+            if let photo = stackPhotoByPID[id] { result.append(photo) }
+        }
+        return result
+    }
+
     private func bumpRevisionIfNeeded() {
         let next = measures
         let layout = layoutSum
@@ -1881,14 +1912,40 @@ final class LibraryStore {
     /// library. `perceptualHash` is the field no other sum here covers: it
     /// arrives after import, and a burst only folds once it is there.
     nonisolated static func stackFieldsHash(of item: MediaItem) -> Int {
+        stackFields(of: item, wantsPhoto: false).hash
+    }
+
+    /// A photo's stack hash and what the stacks fold it by, from one read of
+    /// its fields; `photo` is nil for a video or a screenshot (and when not
+    /// wanted).
+    struct StackFields {
+        let hash: Int
+        let photo: StackPhoto?
+    }
+
+    nonisolated static func stackFields(of item: MediaItem, wantsPhoto: Bool = true) -> StackFields {
+        let id: String = item.id
+        let captureDate: Date? = item.effectiveCaptureDate
+        let perceptualHash: String? = item.perceptualHash
+        let kindRaw: String = item.kindRaw
+        let isScreenshot: Bool = item.isScreenshot
         var hasher = Hasher()
-        hasher.combine(item.id)
-        hasher.combine(item.effectiveCaptureDate)
-        hasher.combine(item.perceptualHash)
-        hasher.combine(item.kindRaw)
-        hasher.combine(item.isScreenshot)
+        hasher.combine(id)
+        hasher.combine(captureDate)
+        hasher.combine(perceptualHash)
+        hasher.combine(kindRaw)
+        hasher.combine(isScreenshot)
         hasher.combine(item.deletedAt)
-        return hasher.finalize()
+        let hash: Int = hasher.finalize()
+        // The same rule as `PhotoStackModel`: no videos, no screenshots.
+        let kind: MediaKind = MediaKind(rawValue: kindRaw) ?? .photo
+        guard wantsPhoto, kind != .video, !isScreenshot else { return StackFields(hash: hash, photo: nil) }
+        let photo = StackPhoto(
+            id: id,
+            captureDate: captureDate,
+            perceptualHash: StackPhoto.hash(fromHex: perceptualHash)
+        )
+        return StackFields(hash: hash, photo: photo)
     }
 
     /// The face's fields the people surfaces read, each read once.

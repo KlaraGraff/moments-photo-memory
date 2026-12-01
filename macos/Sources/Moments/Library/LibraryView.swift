@@ -711,7 +711,8 @@ struct LibraryView: View {
             items: allItems,
             decisions: stackRecords,
             photosKey: stackPhotosKey,
-            photoCount: stackPhotoCount
+            photoCount: stackPhotoCount,
+            storePhotos: store.liveStackPhotos
         )
         cachedSectionItems = result.sectionItems
         if result.sectionDayKeys != cachedSectionDayKeys {
@@ -780,7 +781,8 @@ struct LibraryView: View {
             items: allItems,
             decisions: stackRecords,
             photosKey: stackPhotosKey,
-            photoCount: stackPhotoCount
+            photoCount: stackPhotoCount,
+            storePhotos: store.liveStackPhotos
         )
         #if DEBUG
         step("stacks update")
@@ -951,7 +953,8 @@ struct LibraryView: View {
             items: all,
             decisions: stackRecords,
             photosKey: stackPhotosKey,
-            photoCount: stackPhotoCount
+            photoCount: stackPhotoCount,
+            storePhotos: store.liveStackPhotos
         )
         #if DEBUG
         step("stacks update")
@@ -1074,7 +1077,8 @@ struct LibraryView: View {
             items: all,
             decisions: stackRecords,
             photosKey: stackPhotosKey,
-            photoCount: stackPhotoCount
+            photoCount: stackPhotoCount,
+            storePhotos: store.liveStackPhotos
         )
         guard stacks.generation == old.stackGeneration else { return false }
 

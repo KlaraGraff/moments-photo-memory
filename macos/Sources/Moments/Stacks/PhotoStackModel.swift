@@ -103,23 +103,37 @@ final class PhotoStackModel {
     /// store list's count: when the list handed in has another size, it is a
     /// subset (or another list) and is hashed as before, so a subset can never
     /// be folded with the full set's key.
+    ///
+    /// `storePhotos` hands over the store's own list of those photos' stack
+    /// fields (`LibraryStore.liveStackPhotos()`), read when the store applied
+    /// each save; with it a moved key costs no read of any model. It is only
+    /// used for the store's own list, like the key.
     @discardableResult
     func update(
         items: [MediaItem],
         decisions records: [UserGroup],
         waits: Bool = false,
         photosKey storePhotosKey: Int,
-        photoCount: Int
+        photoCount: Int,
+        storePhotos: (() -> [StackPhoto])? = nil
     ) -> PhotoStackIndex {
-        let photosKey: Int = items.count == photoCount ? storePhotosKey : Self.key(of: items)
-        return apply(items: items, records: records, waits: waits, photosKey: photosKey)
+        let isStoreList: Bool = items.count == photoCount
+        let photosKey: Int = isStoreList ? storePhotosKey : Self.key(of: items)
+        return apply(
+            items: items,
+            records: records,
+            waits: waits,
+            photosKey: photosKey,
+            storePhotos: isStoreList ? storePhotos : nil
+        )
     }
 
     private func apply(
         items: [MediaItem],
         records: [UserGroup],
         waits: Bool,
-        photosKey: Int
+        photosKey: Int,
+        storePhotos: (() -> [StackPhoto])? = nil
     ) -> PhotoStackIndex {
         let decisionsKey = Self.key(of: records)
         guard photosKey != self.photosKey || decisionsKey != self.decisionsKey || analysis.revision != detectedRevision else {
@@ -127,7 +141,11 @@ final class PhotoStackModel {
         }
         let isFirst = detectedRevision == nil
         if photosKey != self.photosKey {
-            photos = Self.photos(of: items)
+            if let storePhotos {
+                photos = storePhotos()
+            } else {
+                photos = Self.photos(of: items)
+            }
             self.photosKey = photosKey
             photosVersion += 1
         }

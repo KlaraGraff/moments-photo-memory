@@ -474,36 +474,44 @@ enum TripEdits {
     // MARK: By hand
 
     /// Photos join the trip, and its dates stretch to hold them.
+    /// `keepsTarget`: the trip is the other person's, so its dates and name
+    /// stay theirs, and Undo leaves them alone too.
     @MainActor
-    static func add(_ itemIDs: [String], to trip: Trip, session: Session) {
+    static func add(_ itemIDs: [String], to trip: Trip, session: Session, keepsTarget: Bool = false) {
         let wanted = Set(itemIDs)
         let items = session.allItems.filter { wanted.contains($0.id) }
         guard !items.isEmpty else { return }
         let oldStart = firstDay(of: trip)
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
         let before = [log.trip(trip)]
-        session.record(trip)
+        if !keepsTarget { session.record(trip) }
         for item in items { session.move(item, to: trip, lock: true) }
-        stretchDates(of: trip, toHold: items.compactMap { dayKey($0) }, calendar: session.calendar)
-        rename(trip, start: trip.startDate ?? oldStart, oldStart: oldStart, session: session)
-        session.touch(trip)
+        if !keepsTarget {
+            stretchDates(of: trip, toHold: items.compactMap { dayKey($0) }, calendar: session.calendar)
+            rename(trip, start: trip.startDate ?? oldStart, oldStart: oldStart, session: session)
+            session.touch(trip)
+        }
         session.save()
         session.noteCorrection(.addPhotos, before: before, after: [log.trip(trip)], movedPhotoIDs: items.map(\.id).sorted())
     }
 
-    /// One day's photos leave the trip; a first or last day also leaves its dates.
+    /// One day's photos leave the trip; a first or last day also leaves its
+    /// dates. `keepsTarget`: the trip is the other person's, so only this
+    /// person's photos leave and its dates and name stay.
     @MainActor
-    static func removeDay(_ key: String, from trip: Trip, session: Session) {
+    static func removeDay(_ key: String, from trip: Trip, session: Session, keepsTarget: Bool = false) {
         let calendar = session.calendar
-        let leaving = trip.items.filter { dayKey($0) == key }
+        // The other person's photos of that day stay: only they move them.
+        let leaving = trip.items.filter { dayKey($0) == key && !SharedTripJoining.isOthers($0) }
         guard !leaving.isEmpty else { return }
         let oldStart = firstDay(of: trip)
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
         let before = [log.trip(trip)]
-        session.record(trip)
+        if !keepsTarget { session.record(trip) }
         for item in leaving { session.move(item, to: nil, lock: true) }
-        let remaining = trip.items.filter { $0.tripID == trip.id && dayKey($0) != key }.compactMap { dayKey($0) }
-        if let first = remaining.min(), let last = remaining.max() {
+        let gone = Set(leaving.map(\.id))
+        let remaining = trip.items.filter { $0.tripID == trip.id && !gone.contains($0.id) }.compactMap { dayKey($0) }
+        if !keepsTarget, let first = remaining.min(), let last = remaining.max() {
             if let start = trip.startDate, dayKey(start, calendar: calendar) == key || dayKey(start, calendar: calendar) > first,
                let day = dayStart(first, calendar: calendar) {
                 trip.startDate = day
@@ -513,8 +521,10 @@ enum TripEdits {
                 trip.endDate = endOfDay(day, calendar: calendar)
             }
         }
-        rename(trip, start: trip.startDate ?? oldStart, oldStart: oldStart, session: session)
-        session.touch(trip)
+        if !keepsTarget {
+            rename(trip, start: trip.startDate ?? oldStart, oldStart: oldStart, session: session)
+            session.touch(trip)
+        }
         session.save()
         session.noteCorrection(.removeDay, before: before, after: [log.trip(trip)], movedPhotoIDs: leaving.map(\.id).sorted(), note: key)
     }
@@ -526,7 +536,10 @@ enum TripEdits {
     static func split(_ trip: Trip, at key: String, session: Session) -> Trip? {
         let calendar = session.calendar
         guard let cut = dayStart(key, calendar: calendar) else { return nil }
+        // Only the other person moves their photos: a cut with any of theirs
+        // on or after it would leave them outside the first part's dates.
         let later = trip.items.filter { (dayKey($0) ?? "") >= key }
+        guard !later.contains(where: SharedTripJoining.isOthers) else { return nil }
         let earlier = trip.items.filter { dayKey($0).map { $0 < key } ?? false }
         guard !later.isEmpty, !earlier.isEmpty else { return nil }
         let oldStart = firstDay(of: trip)
@@ -562,14 +575,16 @@ enum TripEdits {
     }
 
     /// `other`'s photos and trip memories move into `trip`, its dates widen
-    /// to hold both, and `other` goes away.
+    /// to hold both, and `other` goes away. `keepsTarget`: `trip` is the
+    /// other person's, so its dates and name stay theirs, and Undo leaves
+    /// them alone too.
     @MainActor
-    static func merge(_ other: Trip, into trip: Trip, session: Session) {
+    static func merge(_ other: Trip, into trip: Trip, session: Session, keepsTarget: Bool = false) {
         guard other.id != trip.id else { return }
         let oldStart = firstDay(of: trip)
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
         let before = [log.trip(trip), log.trip(other)]
-        session.record(trip)
+        if !keepsTarget { session.record(trip) }
         session.record(other)
         let moving = other.items
         for item in moving { session.move(item, to: trip, lock: true) }
@@ -577,13 +592,15 @@ enum TripEdits {
         for memory in memories where memory.scope == .trip && memory.scopeKey == other.id {
             session.rekey(memory, to: trip.id)
         }
-        let starts = [trip.startDate, other.startDate].compactMap { $0 }
-        let ends = [trip.endDate, other.endDate].compactMap { $0 }
-        if let first = starts.min() { trip.startDate = first }
-        if let last = ends.max() { trip.endDate = last }
-        stretchDates(of: trip, toHold: moving.compactMap { dayKey($0) }, calendar: session.calendar)
-        rename(trip, start: trip.startDate ?? oldStart, oldStart: oldStart, session: session)
-        session.touch(trip)
+        if !keepsTarget {
+            let starts = [trip.startDate, other.startDate].compactMap { $0 }
+            let ends = [trip.endDate, other.endDate].compactMap { $0 }
+            if let first = starts.min() { trip.startDate = first }
+            if let last = ends.max() { trip.endDate = last }
+            stretchDates(of: trip, toHold: moving.compactMap { dayKey($0) }, calendar: session.calendar)
+            rename(trip, start: trip.startDate ?? oldStart, oldStart: oldStart, session: session)
+            session.touch(trip)
+        }
         // Saved before the delete, so it cannot take the photos' new trip along.
         session.save()
         session.context.delete(other)
@@ -596,6 +613,34 @@ enum TripEdits {
         )
     }
 
+    /// These photos leave the trip and become a trip of their own, named
+    /// after their places, the way a split names its second part. The trip
+    /// they leave is not changed otherwise, and Undo leaves it alone.
+    @MainActor
+    @discardableResult
+    static func takeOut(_ items: [MediaItem], from trip: Trip, session: Session) -> Trip? {
+        let calendar = session.calendar
+        let keys = items.compactMap { dayKey($0) }.sorted()
+        guard let first = keys.first, let last = keys.last,
+              let start = dayStart(first, calendar: calendar), let end = dayStart(last, calendar: calendar) else { return nil }
+        let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
+        let before = [log.trip(trip)]
+        let own = Trip(name: "", startDate: start, endDate: endOfDay(end, calendar: calendar), updatedAt: session.now, updatedBy: MomentsAccount.localID)
+        session.context.insert(own)
+        session.created(own)
+        for item in items { session.move(item, to: own, lock: true) }
+        own.name = defaultName(items: items, start: start, calendar: calendar)
+            ?? TripNaming.name(cities: [], countries: [], start: start, index: 1, calendar: calendar)
+        session.save()
+        session.noteCorrection(
+            .split,
+            before: before,
+            after: [log.trip(trip), log.trip(own)],
+            movedPhotoIDs: items.map(\.id).sorted()
+        )
+        return own
+    }
+
     // MARK: Helpers
 
     /// A photo pointing at a trip that no longer exists counts as in no trip,
@@ -604,7 +649,9 @@ enum TripEdits {
         let known = Set(trips.map(\.id))
         return items.map { item in
             let tripID = (item.trip?.id ?? item.tripID).flatMap { known.contains($0) ? $0 : nil }
-            return Member(id: item.id, dayKey: dayKey(item), tripID: tripID, isLocked: locked.contains(item.id))
+            // The other person's photos move only on their Mac.
+            let isLocked = locked.contains(item.id) || SharedTripJoining.isOthers(item)
+            return Member(id: item.id, dayKey: dayKey(item), tripID: tripID, isLocked: isLocked)
         }
     }
 

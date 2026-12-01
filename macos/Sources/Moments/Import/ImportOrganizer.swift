@@ -6,6 +6,11 @@ public actor ImportGeocodeCache {
     private let fileURL: URL?
     private var isDirty = false
 
+    /// Where the app keeps the cache: this build's data folder.
+    static var defaultFileURL: URL {
+        MomentsPersistence.appDataFolder.appending(path: "import-geocoding.json")
+    }
+
     public init(fileURL: URL? = nil) {
         self.fileURL = fileURL
         if let fileURL,

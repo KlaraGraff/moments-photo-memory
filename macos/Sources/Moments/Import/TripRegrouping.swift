@@ -14,8 +14,10 @@ import SwiftData
 /// (`TripAssignmentLocks`) never move; and a photo in no trip was taken out
 /// by hand (imports used to put every photo in one), so it stays out. An
 /// old trip that keeps most of its photos keeps its id, and empty old trips
-/// go away. It runs on the main context before importing can start, so it
-/// never races an import or an edit.
+/// go away. Shared trips are never regrouped: neither one this Mac shares
+/// nor one that arrived from the other person's Mac, whose photos stay in
+/// it. It runs on the main context before importing can start, so it never
+/// races an import or an edit.
 enum TripRegrouping {
     static let versionKey = "moments.trip.groupingVersion"
     static let currentVersion = TripSegmenter.rulesVersion
@@ -29,23 +31,36 @@ enum TripRegrouping {
     /// Regroups once per rules version; later calls with the same version do nothing.
     @MainActor
     @discardableResult
-    static func runOnce(context: ModelContext, defaults: any DecisionStore = TripAssignmentLocks.store) throws -> Outcome? {
+    static func runOnce(context: ModelContext, defaults: any DecisionStore = TripAssignmentLocks.store, shared: Set<String>? = nil) throws -> Outcome? {
         guard defaults.integer(forKey: versionKey) < currentVersion else { return nil }
         let covered = Set(TripCoverChoice.decode(defaults.string(forKey: TripCoverChoice.defaultsKey) ?? "").keys)
-        let outcome = try regroup(context: context, locked: TripAssignmentLocks.lockedIDs(defaults: defaults), covered: covered)
+        let outcome = try regroup(
+            context: context,
+            locked: TripAssignmentLocks.lockedIDs(defaults: defaults),
+            covered: covered,
+            shared: shared ?? SharingController.tripsSharedFromThisMac(context: context)
+        )
         defaults.set(currentVersion, forKey: versionKey)
         return outcome
     }
 
     /// A person did something with the trip: named, confirmed, merged or
-    /// split it, wrote about it, chose its cover or placed a photo in it.
-    /// Imports and the chapter judge never change such a trip.
-    static func isTouched(_ trip: Trip, remembered: Set<String>, covered: Set<String>, locked: Set<String>) -> Bool {
+    /// split it, wrote about it, chose its cover, placed a photo in it or
+    /// shared it. A trip that came from the other person's Mac counts too:
+    /// it is theirs. Imports and the chapter judge never change such a trip.
+    static func isTouched(_ trip: Trip, remembered: Set<String>, covered: Set<String>, locked: Set<String>, shared: Set<String> = []) -> Bool {
         // Every hand edit sets `updatedBy`; imports never do.
         trip.overrideName != nil || !trip.isSuggestion || trip.updatedBy != nil
             || trip.mergeOverrideID != nil || trip.splitOverrideDayKeys != nil
             || remembered.contains(trip.id) || covered.contains(trip.id)
+            || shared.contains(trip.id) || isReceived(trip)
             || trip.items.contains { locked.contains($0.id) }
+    }
+
+    /// The trip holds photos that arrived from the other person's Mac.
+    static func isReceived(_ trip: Trip) -> Bool {
+        let received: String = SyncModelCoding.sharedSourceRaw
+        return trip.items.contains { (item: MediaItem) -> Bool in item.sourceRaw == received }
     }
 
     /// The trips with a memory written about them.
@@ -60,6 +75,7 @@ enum TripRegrouping {
         context: ModelContext,
         locked: Set<String>,
         covered: Set<String> = [],
+        shared: Set<String> = [],
         configuration: ImportConfiguration = ImportConfiguration(),
         calendar: Calendar = .current
     ) throws -> Outcome {
@@ -69,20 +85,22 @@ enum TripRegrouping {
         let remembered = Set(try context.fetch(FetchDescriptor<CollectionMemory>(
             predicate: #Predicate { $0.scopeRaw == tripScope }
         )).map(\.scopeKey))
-        let kept = Set(trips.filter { isTouched($0, remembered: remembered, covered: covered, locked: locked) }.map(\.id))
+        let kept = Set(trips.filter { isTouched($0, remembered: remembered, covered: covered, locked: locked, shared: shared) }.map(\.id))
 
         let tripIDs = Set(trips.map(\.id))
         let undated = ImportCaptureDateSource.fileDateFallback.rawValue
+        let received = SyncModelCoding.sharedSourceRaw
         let free = items.filter { item in
+            // The other person's photos stay in the trips they shared.
             guard !locked.contains(item.id), item.effectiveCaptureDate != nil,
-                  item.captureDateSourceRaw != undated else { return false }
+                  item.captureDateSourceRaw != undated, item.sourceRaw != received else { return false }
             guard let tripID = item.trip?.id ?? item.tripID else { return false }
             return !kept.contains(tripID) && tripIDs.contains(tripID)
         }
         guard !free.isEmpty else {
             // Nothing moves, but a trip left without photos still goes away.
             var outcome = Outcome()
-            outcome.removed = removeTripsWithoutPhotos(trips, remembered: remembered, covered: covered, locked: locked, context: context)
+            outcome.removed = removeTripsWithoutPhotos(trips, remembered: remembered, covered: covered, locked: locked, shared: shared, context: context)
             try context.save()
             return outcome
         }
@@ -161,7 +179,7 @@ enum TripRegrouping {
         }
         // A trip nothing is left in goes, whatever its status says.
         let remaining = trips.filter { !replaced.contains($0.id) && !reused.contains($0.id) }
-        outcome.removed += removeTripsWithoutPhotos(remaining, remembered: remembered, covered: covered, locked: locked, context: context)
+        outcome.removed += removeTripsWithoutPhotos(remaining, remembered: remembered, covered: covered, locked: locked, shared: shared, context: context)
         try context.save()
         return outcome
     }
@@ -169,9 +187,10 @@ enum TripRegrouping {
     /// Deletes a trip only when no person touched it and it has no photo left
     /// outside Recently Deleted. Only trips with no hand edits are removed:
     /// status `nil`, `""` or `"suggestion"`, `updatedBy == nil`,
-    /// `confirmedAt == nil`, no `overrideName`, no trip memory, no cover and no
-    /// locked photo. A trip a person made or confirmed stays even when it is
-    /// empty, and its Recently Deleted photos keep pointing at it, so Recover
+    /// `confirmedAt == nil`, no `overrideName`, no trip memory, no cover, no
+    /// locked photo, and not shared either way. A trip a person made or
+    /// confirmed stays even when it is empty, and its Recently Deleted photos
+    /// keep pointing at it, so Recover
     /// puts them back in their trips. The sweep only clears leftovers no person
     /// touched: empty suggestions and trips left by an old import. When such a
     /// leftover goes, its Recently Deleted photos lose the trip first.
@@ -180,6 +199,7 @@ enum TripRegrouping {
         remembered: Set<String>,
         covered: Set<String>,
         locked: Set<String>,
+        shared: Set<String>,
         context: ModelContext
     ) -> Int {
         var removed = 0
@@ -194,6 +214,8 @@ enum TripRegrouping {
                   trip.overrideName == nil,
                   !remembered.contains(trip.id),
                   !covered.contains(trip.id),
+                  !shared.contains(trip.id),
+                  !isReceived(trip),
                   !hasLockedPhoto,
                   onlyDeletedPhotos else { continue }
             for item in trip.items {

@@ -326,6 +326,28 @@ final class SyncStateStoreTests: XCTestCase {
         XCTAssertNil(store.base(for: SyncRecordKey(.trip, "t1")))
     }
 
+    func testTripsSharedAsOwnerReadsOnlyOwnerSettings() throws {
+        let root: URL = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let none: (tripIDs: Set<String>, sharesEverything: Bool) = SyncStateStore.tripsSharedAsOwner(root: root.appendingPathComponent("missing"))
+        XCTAssertEqual(none.tripIDs, [])
+        XCTAssertFalse(none.sharesEverything)
+
+        let owner = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.ownerAccount))
+        try owner.saveSettings(SyncStateStore.Settings(scope: .selectedTrips(["t1", "t2"]), role: .owner))
+        let participant = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.partnerAccount))
+        try participant.saveSettings(SyncStateStore.Settings(scope: .selectedTrips(["p1"]), role: .participant))
+        let notYet = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "never-shared"))
+        try notYet.saveSettings(SyncStateStore.Settings(scope: .selectedTrips(["n1"])))
+
+        let found: (tripIDs: Set<String>, sharesEverything: Bool) = SyncStateStore.tripsSharedAsOwner(root: root)
+        XCTAssertEqual(found.tripIDs, ["t1", "t2"])
+        XCTAssertFalse(found.sharesEverything)
+
+        try owner.saveSettings(SyncStateStore.Settings(scope: .wholeLibrary, role: .owner))
+        XCTAssertTrue(SyncStateStore.tripsSharedAsOwner(root: root).sharesEverything)
+    }
+
     func testAccountFolderDoesNotContainTheAccountID() {
         let root = URL(fileURLWithPath: "/tmp/root")
         let folder: URL = SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.ownerAccount)

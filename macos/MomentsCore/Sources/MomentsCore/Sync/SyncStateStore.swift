@@ -90,6 +90,27 @@ public final class SyncStateStore {
         root.appendingPathComponent("account-" + SyncDigest.hex(accountID), isDirectory: true)
     }
 
+    /// The trips this Mac shares as the owner, for every account that has
+    /// sync state under `root`. Read only: nothing is created, and a missing
+    /// or unreadable folder counts as sharing nothing. Lets code that runs
+    /// before iCloud answers (regrouping trips at launch) leave shared trips
+    /// alone. A whole-library share is reported through `sharesEverything`.
+    public static func tripsSharedAsOwner(root: URL, fileManager: FileManager = .default) -> (tripIDs: Set<String>, sharesEverything: Bool) {
+        guard let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return ([], false) }
+        var tripIDs = Set<String>()
+        var everything = false
+        for folder in folders where folder.lastPathComponent.hasPrefix("account-") {
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent("settings.json")),
+                  let settings = try? decoder.decode(Settings.self, from: data),
+                  settings.role == .owner else { continue }
+            switch settings.scope {
+            case .wholeLibrary: everything = true
+            case .selectedTrips(let ids): tripIDs.formUnion(ids)
+            }
+        }
+        return (tripIDs, everything)
+    }
+
     // MARK: Engine state
 
     public func engineState(for scope: SyncDatabaseScope) -> Data? {

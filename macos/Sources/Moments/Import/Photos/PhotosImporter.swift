@@ -284,8 +284,10 @@ public struct PhotosImporter {
                     tripModels[trip.id] = existing
                 } else if reuseExistingClusters,
                           let existing = (existingTripsByID.values
+                            // A trip from the other person's Mac is theirs:
+                            // new photos here never join it on their own.
                             .filter {
-                                canReuseExistingTrip(
+                                !TripRegrouping.isReceived($0) && canReuseExistingTrip(
                                     $0,
                                     trip: trip,
                                     newMedia: newMedia

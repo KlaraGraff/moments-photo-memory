@@ -91,6 +91,21 @@ final class SharingController {
         storeFolder.appending(path: "Sync", directoryHint: .isDirectory)
     }
 
+    /// The trips this Mac shares, read from the saved sync settings, so it
+    /// is known at launch before iCloud answers. Regrouping leaves them
+    /// alone. Test processes never read the real library folder.
+    static func tripsSharedFromThisMac(context: ModelContext) -> Set<String> {
+        var tripIDs: Set<String> = current?.sharedTripIDs ?? []
+        guard !AppIdentityMigration.isTestProcess, let root = stateRoot else { return tripIDs }
+        let saved = SyncStateStore.tripsSharedAsOwner(root: root)
+        tripIDs.formUnion(saved.tripIDs)
+        if saved.sharesEverything {
+            let all: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+            tripIDs.formUnion(all.map(\.id))
+        }
+        return tripIDs
+    }
+
     func configure(container: ModelContainer) {
         guard modelContainer == nil else { return }
         modelContainer = container

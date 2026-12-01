@@ -154,6 +154,9 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestBurst") {
                     try? DemoSeeder.addSyntheticBurst(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestLongStay") {
+                    try? DemoSeeder.addSyntheticLongStayYear(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestUnlocated") {
                     try? DemoSeeder.addSyntheticUnlocatedPhoto(context: container.mainContext)
                 }

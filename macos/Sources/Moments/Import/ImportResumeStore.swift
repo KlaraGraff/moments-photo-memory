@@ -47,8 +47,7 @@ actor ImportResumeStore {
                 .appending(path: "MomentsTestImportResume-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
         }
         #endif
-        return URL.applicationSupportDirectory
-            .appending(path: "Moments", directoryHint: .isDirectory)
+        return MomentsPersistence.appDataFolder
             .appending(path: "ImportResume", directoryHint: .isDirectory)
     }
 

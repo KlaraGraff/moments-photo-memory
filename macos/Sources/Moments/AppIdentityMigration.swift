@@ -121,6 +121,23 @@ enum AppIdentityMigration {
         return chosen
     }
 
+    /// The folder under Application Support for the app's other files
+    /// (thumbnails, analysis results, the geocode caches, the trip correction
+    /// log), given the store folder's name.
+    ///
+    /// Every build used to write them to `Moments`, whatever its store folder.
+    /// The release build and the preview build keep doing so, so nothing they
+    /// wrote moves and nothing is lost. A side-by-side build with a store
+    /// folder of its own (such as a sharing test build) keeps these files in
+    /// that folder instead, so it no longer reads or writes the release
+    /// build's.
+    static func dataFolderName(forStoreFolder storeFolder: String) -> String {
+        if storeFolder == storeFolderName || storeFolder == previewStoreFolderName {
+            return storeFolderName
+        }
+        return storeFolder
+    }
+
     /// One path component under Application Support: not empty, no slash,
     /// not `.` or `..`, and no leading dot (which would hide the folder).
     static func isPlainFolderName(_ name: String) -> Bool {
@@ -128,5 +145,26 @@ enum AppIdentityMigration {
         guard !trimmed.isEmpty, trimmed == name else { return false }
         guard !name.contains("/"), !name.contains(":"), !name.hasPrefix(".") else { return false }
         return true
+    }
+}
+
+extension MomentsPersistence {
+    /// This build's folder for files that are not the store: see
+    /// ``AppIdentityMigration/dataFolderName(forStoreFolder:)``. Worked out
+    /// once per launch, without creating anything.
+    static let appDataFolder: URL = defaultAppDataFolder()
+
+    static func defaultAppDataFolder(
+        applicationSupportDirectory: URL = URL.applicationSupportDirectory,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        defaults: UserDefaults = .standard
+    ) -> URL {
+        let storeFolder = defaultStoreFolder(
+            applicationSupportDirectory: applicationSupportDirectory,
+            bundleIdentifier: bundleIdentifier,
+            defaults: defaults
+        )
+        let name = AppIdentityMigration.dataFolderName(forStoreFolder: storeFolder.lastPathComponent)
+        return applicationSupportDirectory.appending(path: name, directoryHint: .isDirectory)
     }
 }

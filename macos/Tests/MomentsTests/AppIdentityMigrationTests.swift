@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import MomentsCore
 @testable import Moments
 
 /// The switch from placeholder bundle identifiers to the release one. Every
@@ -245,5 +246,93 @@ final class AppIdentityMigrationTests: XCTestCase {
         )
 
         XCTAssertEqual(folder.lastPathComponent, "Moments People Preview")
+    }
+
+    // MARK: - Files that are not the store
+
+    func testReleaseAndPreviewBuildsKeepTheirFilesInMoments() {
+        XCTAssertEqual(AppIdentityMigration.dataFolderName(forStoreFolder: "Moments"), "Moments")
+        XCTAssertEqual(AppIdentityMigration.dataFolderName(forStoreFolder: "Moments People Preview"), "Moments")
+    }
+
+    func testASideBySideBuildKeepsItsFilesWithItsLibrary() {
+        XCTAssertEqual(AppIdentityMigration.dataFolderName(forStoreFolder: "Moments Sharing Test"), "Moments Sharing Test")
+    }
+
+    private func makeSupportFolder() -> URL {
+        FileManager.default.temporaryDirectory
+            .appending(path: "AppIdentityMigrationTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+    }
+
+    /// The release build reads the files the previous version left in
+    /// `Moments`: the folder does not change.
+    func testTheReleaseBuildStillReadsFilesThePreviousVersionWrote() async throws {
+        let support: URL = makeSupportFolder()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let old: URL = support.appending(path: "Moments", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        let written = ImportGeocodeCache(fileURL: old.appending(path: "import-geocoding.json"))
+        let point = GeoPoint(latitude: 0.3, longitude: 0.2)
+        await written.insert(ImportGeocodeResult(city: "Synthetic City"), for: point)
+        await written.persist()
+        try Data("{}\n".utf8).write(to: old.appending(path: "trip-corrections.jsonl"))
+
+        let folder: URL = MomentsPersistence.defaultAppDataFolder(
+            applicationSupportDirectory: support,
+            bundleIdentifier: releaseID,
+            defaults: defaults
+        )
+
+        XCTAssertEqual(folder.standardizedFileURL, old.standardizedFileURL)
+        let read = ImportGeocodeCache(fileURL: folder.appending(path: "import-geocoding.json"))
+        let cached: ImportGeocodeResult? = await read.result(for: point)
+        XCTAssertEqual(cached?.city, "Synthetic City")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appending(path: "trip-corrections.jsonl").path))
+    }
+
+    /// A release build that adopted the preview build's library keeps
+    /// reading its other files from `Moments`, where both builds wrote them.
+    func testAnAdoptedPreviewLibraryKeepsItsFilesInMoments() throws {
+        let support: URL = makeSupportFolder()
+        defer { try? FileManager.default.removeItem(at: support) }
+        let previewFolder: URL = support.appending(path: "Moments People Preview", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: previewFolder, withIntermediateDirectories: true)
+        try Data().write(to: previewFolder.appending(path: "Moments.store"))
+
+        let folder: URL = MomentsPersistence.defaultAppDataFolder(
+            applicationSupportDirectory: support,
+            bundleIdentifier: releaseID,
+            defaults: defaults
+        )
+
+        XCTAssertEqual(folder.lastPathComponent, "Moments")
+    }
+
+    /// A sharing test build pointed at its own library never touches the
+    /// release build's files, and nothing is created or moved to find out.
+    func testASideBySideBuildUsesItsOwnFolder() throws {
+        let support: URL = makeSupportFolder()
+        defer { try? FileManager.default.removeItem(at: support) }
+        defaults.set("Moments Sharing Test", forKey: AppIdentityMigration.storeFolderKey)
+
+        let folder: URL = MomentsPersistence.defaultAppDataFolder(
+            applicationSupportDirectory: support,
+            bundleIdentifier: releaseID + ".sharingtest",
+            defaults: defaults
+        )
+
+        XCTAssertEqual(folder.lastPathComponent, "Moments Sharing Test")
+        XCTAssertNotEqual(folder.lastPathComponent, "Moments")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: support.path), "Working out the folder must not create it")
+    }
+
+    func testThisBuildsFilesFollowTheRule() {
+        let storeFolder: URL = MomentsPersistence.defaultStoreFolder()
+        let expected: String = AppIdentityMigration.dataFolderName(forStoreFolder: storeFolder.lastPathComponent)
+
+        XCTAssertEqual(MomentsPersistence.appDataFolder.lastPathComponent, expected)
+        XCTAssertEqual(TripCorrectionLog.defaultFileURL().deletingLastPathComponent().standardizedFileURL, MomentsPersistence.appDataFolder.standardizedFileURL)
+        XCTAssertEqual(ImportGeocodeCache.defaultFileURL.deletingLastPathComponent().standardizedFileURL, MomentsPersistence.appDataFolder.standardizedFileURL)
+        XCTAssertEqual(FootprintsGeocodeCache.defaultFileURL().deletingLastPathComponent().standardizedFileURL, MomentsPersistence.appDataFolder.standardizedFileURL)
     }
 }

@@ -86,11 +86,7 @@ struct FolderImporter {
     ) {
         self.configuration = configuration
         self.geocoder = geocoder
-        self.geocodeCache = geocodeCache ?? ImportGeocodeCache(
-            fileURL: URL.applicationSupportDirectory
-                .appending(path: "Moments", directoryHint: .isDirectory)
-                .appending(path: "import-geocoding.json")
-        )
+        self.geocodeCache = geocodeCache ?? ImportGeocodeCache(fileURL: ImportGeocodeCache.defaultFileURL)
         self.geocodeDelay = geocodeDelay
         self.timeZoneDelay = timeZoneDelay
         self.resumeStore = resumeStore

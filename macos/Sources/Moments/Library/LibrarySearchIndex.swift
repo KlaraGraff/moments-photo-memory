@@ -235,8 +235,10 @@ enum LibrarySearchIndex {
                 }
                 index.update(removed)
             }
+            // The store's id list, not the models: reading `id` from 50,000
+            // models took about 0.1 s of the main thread after each import batch.
             var added: [String] = []
-            for item in store.items where fields[item.id] == nil && !pendingSet.contains(item.id) { added.append(item.id) }
+            for id in store.itemIDs where fields[id] == nil && !pendingSet.contains(id) { added.append(id) }
             if !added.isEmpty {
                 // Ahead of a full read, so new photos are found soonest.
                 for id in added { pendingSet.insert(id) }

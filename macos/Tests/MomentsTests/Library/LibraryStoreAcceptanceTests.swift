@@ -51,6 +51,7 @@ final class LibraryStoreAcceptanceTests: XCTestCase {
         }
         defer { withExtendedLifetime(container) {} }
         XCTAssertEqual(store.items.map(\.id), ["z", "s", "a", "b", "c", "d", "e"])
+        XCTAssertEqual(store.itemIDs, ["z", "s", "a", "b", "c", "d", "e"])
         XCTAssertEqual(store.regularItems.map(\.id), ["z", "a", "b", "c", "d", "e"])
         XCTAssertEqual(store.regularIDs, ["z", "a", "b", "c", "d", "e"])
         XCTAssertEqual(store.screenshotItems.map(\.id), ["s"])
@@ -65,6 +66,7 @@ final class LibraryStoreAcceptanceTests: XCTestCase {
         store.refreshNow()
         XCTAssertEqual(store.deletedItems.map(\.id), ["d", "c", "e"])
         XCTAssertEqual(store.items.map(\.id), ["z", "s", "a", "b"])
+        XCTAssertEqual(store.itemIDs, ["z", "s", "a", "b"], "the id list follows the trash too")
         XCTAssertEqual(Set(store.itemsByID.keys), ["z", "s", "a", "b"])
     }
 

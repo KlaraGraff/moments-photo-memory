@@ -1567,8 +1567,13 @@ struct TripsScreen: View {
         // Around a trip: photos in no trip. Around another chapter: photos not in it.
         let isTrip = tripByID[trip.id] != nil
         let inside = Set(trip.orderedItems.map(\.id))
-        for item in items where isTrip ? (item.trip == nil && item.tripID == nil) : !inside.contains(item.id) {
+        // The date test comes first: it rules out nearly every photo of a big
+        // library, and the trip test reads a relationship, which cost about
+        // 0.14 s on the main thread when it ran for all 50,000 photos.
+        for item in items {
             guard let date = item.effectiveCaptureDate, date.isOnOrAfter(from), date < to, date < first || date > last else { continue }
+            let belongs: Bool = isTrip ? (item.trip == nil && item.tripID == nil) : !inside.contains(item.id)
+            guard belongs else { continue }
             byDay[calendar.startOfDay(for: date), default: []].append(item)
         }
         return byDay.keys.sorted().map { day in

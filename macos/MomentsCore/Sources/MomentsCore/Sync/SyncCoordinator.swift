@@ -289,7 +289,17 @@ public final class SyncCoordinator {
         if base.type == .mediaItem {
             return accounts.role(of: base.fields["ownerAccountID"]?.stringValue) != .me
         }
+        if isOwnNoteAboutMore(base) { return false }
         return photoOwner(of: base).map { $0 != .me } ?? false
+    }
+
+    /// This person's note about a place, a day or a trip. One made from a
+    /// note on a photo points at that note, but it is about more than the
+    /// photo (a place note holds all their words about the place): it is
+    /// theirs, whoever's photo it came from, and leaves the zone as their
+    /// own records do, staying here.
+    private func isOwnNoteAboutMore(_ base: SyncRecord) -> Bool {
+        (base.type == .placeNote || base.type == .collectionMemory) && accounts.canEdit(base)
     }
 
     /// On the owner's Mac: something of this person's whose chain up to its
@@ -328,7 +338,7 @@ public final class SyncCoordinator {
     /// on it. Like the photo, it stays in the zone, with the photo on the
     /// other Mac.
     private func wentWithOthersPhoto(_ base: SyncRecord, isHere: (SyncRecordKey) -> Bool) -> Bool {
-        guard base.type != .mediaItem, photoOwner(of: base).map({ $0 != .me }) ?? false,
+        guard base.type != .mediaItem, !isOwnNoteAboutMore(base), photoOwner(of: base).map({ $0 != .me }) ?? false,
               let photo = photoKey(of: base), photo != base.key else { return false }
         return !isHere(photo)
     }
@@ -581,10 +591,9 @@ public final class SyncCoordinator {
             // closed counts too. Nothing leaves while one of his trips is
             // only missing here (reconcile puts it back first), or while
             // the zone is not all here yet (``zoneIsComplete``).
-            if !zoneIsComplete { waitedForWholeZone = true }
             let aTripIsMissingHere = state.allBaseKeys().contains { $0.type == .trip && local.record(for: $0) == nil }
             var leaving: [SyncRecordKey] = []
-            for key in state.allBaseKeys() where zoneIsComplete && !keys.contains(key) && pending.pending(key)?.operation != .delete {
+            for key in state.allBaseKeys() where !keys.contains(key) && pending.pending(key)?.operation != .delete {
                 guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
                 if hangsOffOwnPhoto(base) {
                     if onlyItsTripIsMissingHere(base) { continue }
@@ -593,7 +602,12 @@ public final class SyncCoordinator {
                 }
                 leaving.append(key)
             }
-            for key in leaving { pending.enqueueDelete(key) }
+            if zoneIsComplete {
+                for key in leaving { pending.enqueueDelete(key) }
+            } else if !leaving.isEmpty {
+                // Looked at again once the fetch is done.
+                waitedForWholeZone = true
+            }
         }
         for key in deferred where keys.contains(key) {
             if let record = local.record(for: key), accounts.canEdit(record) {

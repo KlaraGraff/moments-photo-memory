@@ -1362,4 +1362,73 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         XCTAssertNil(owner.text(of: "his-on-hers"))
         XCTAssertNil(partner.text(of: "his-on-hers"))
     }
+
+    // MARK: Sixth review
+
+    func testHisPlaceAndTripNotesMadeFromANoteOnHerPhotoStayHis() throws {
+        try share(partnerRecords: [SyncFixtures.trip("her-trip"), SyncFixtures.media("her-1", trip: "her-trip")])
+        herPhotoJoins("her-1")
+        owner.edit(SyncRecord(type: .photoNote, id: "his-note", fields: [
+            "mediaID": .reference("her-1"), "authorAccountID": .string(SyncAccountMap.localAlias),
+            "text": .string("a note under her photo"), "createdAt": .date(SyncFixtures.t0), "updatedAt": .date(SyncFixtures.t0)
+        ]))
+        var placeText: SyncRecord = placeNote("his-pn", place: "Old Town", text: "years of his words about this place")
+        placeText["sourceNoteID"] = .reference("his-note")
+        owner.edit(placeText)
+        owner.edit(SyncRecord(type: .collectionMemory, id: "his-trip-line", fields: [
+            "scopeRaw": .string("trip"), "scopeKey": .string("t1"), "text": .string("his line about his trip"),
+            "authorAccountID": .string(SyncAccountMap.localAlias), "createdAt": .date(SyncFixtures.t0),
+            "sourceNoteID": .reference("his-note"), "updatedAt": .date(SyncFixtures.t0)
+        ]))
+        ownerReconciles()
+        owner.driver.send()
+        partner.driver.fetch()
+
+        sharedTrips = []
+        ownerReconciles()
+        owner.driver.send()
+        XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.placeNote, "his-pn")), "his place note stays on his Mac")
+        XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.collectionMemory, "his-trip-line")))
+
+        partnerCatchesUp()
+        ownerReconciles()
+        owner.driver.send()
+        try owner.coordinator.flush()
+        let relaunched = SyncCoordinator(
+            accounts: owner.coordinator.accounts,
+            state: try SyncStateStore(folder: owner.folder),
+            database: .privateDatabase,
+            local: owner.local
+        )
+        let records: [SyncRecord] = Array(owner.local.records.values)
+        relaunched.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(sharedTrips), records: records))
+        relaunched.reconcile(localRecords: records)
+        InMemorySyncDriver(coordinator: relaunched, server: server).send()
+
+        XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.placeNote, "his-pn")), "and after a relaunch")
+        XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.collectionMemory, "his-trip-line")))
+    }
+
+    func testHerMacWaitsForTheWholeZoneOnlyWhenSomethingWouldLeave() throws {
+        try share(partnerRecords: [SyncFixtures.trip("her-trip"), SyncFixtures.media("her-1", trip: "her-trip")])
+        herPhotoJoins("her-1")
+
+        // A scope update during a fetch, with nothing to take out.
+        partner.coordinator.zoneIsComplete = false
+        partnerReconciles()
+        XCTAssertFalse(partner.coordinator.waitedForWholeZone, "no tidy-up is asked for when nothing would leave")
+
+        // Her photo back in her own trip: it waits for the fetch to end.
+        var back: SyncRecord = media(partner, "her-1")!
+        back["tripID"] = .reference("her-trip")
+        partner.local.write(back)
+        partnerReconciles()
+        XCTAssertTrue(partner.coordinator.waitedForWholeZone)
+        XCTAssertNil(partner.coordinator.pending.pending(SyncRecordKey(.mediaItem, "her-1")).flatMap { (change: SyncPendingChange) -> SyncPendingChange? in change.operation == .delete ? change : nil })
+        partner.coordinator.zoneIsComplete = true
+        partner.coordinator.waitedForWholeZone = false
+        partnerReconciles()
+        partner.driver.send()
+        XCTAssertFalse(zoneHas(.mediaItem, "her-1"))
+    }
 }

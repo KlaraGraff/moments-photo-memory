@@ -4,7 +4,8 @@ import os
 import SwiftData
 
 /// A local, detailed log of every hand correction to trips and chapters: one
-/// JSON line per change, kept at `Application Support/Moments/trip-corrections.jsonl`.
+/// JSON line per change, kept in this build's data folder
+/// (`Application Support/Moments/trip-corrections.jsonl` for the release build).
 ///
 /// The log is for the two people who use the app, on their Mac only. Nothing
 /// here opens a connection: there is no upload and no telemetry.
@@ -25,8 +26,7 @@ actor TripCorrectionLog {
     /// The folder is made when the first entry is written, so asking for the
     /// path never touches the disk.
     nonisolated static func defaultFileURL() -> URL {
-        URL.applicationSupportDirectory
-            .appending(path: "Moments", directoryHint: .isDirectory)
+        MomentsPersistence.appDataFolder
             .appending(path: "trip-corrections.jsonl")
     }
 

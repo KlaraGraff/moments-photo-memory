@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import QuartzCore
 
 /// Each photo's `LibraryPhotoFacts`, kept across regroups so a regroup reads
 /// from SwiftData only the photos that changed since the last one.
@@ -79,6 +80,10 @@ final class LibraryPhotoFactsCache {
 
     /// Drops the facts that may no longer be true, so `read` reads them again.
     private func forgetStale(store: LibraryStore, memories: [Memory], overrides: [PlaceOverride], favoritesMatter: Bool) {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("photo facts: forget stale", since: probeStarted) }
+        #endif
         let id = ObjectIdentifier(store)
         let zone: String = TimeZone.current.identifier
         if storeID != id || timeZoneID != zone {
@@ -137,6 +142,10 @@ final class LibraryPhotoFactsCache {
         var result: [LibraryPhotoFacts] = []
         result.reserveCapacity(ids.count)
         var readInSlice = 0
+        #if DEBUG
+        var sliceStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("photo facts: read slice", since: sliceStarted) }
+        #endif
         for photoID in ids {
             if store.isRemovedPendingRebuild(photoID) { continue }
             if let known = byID[photoID] {
@@ -151,7 +160,13 @@ final class LibraryPhotoFactsCache {
             readInSlice += 1
             if readInSlice >= Self.sliceSize {
                 readInSlice = 0
+                #if DEBUG
+                PageProbe.job("photo facts: read slice", since: sliceStarted)
+                #endif
                 await Task.yield()
+                #if DEBUG
+                sliceStarted = CACurrentMediaTime()
+                #endif
                 if Task.isCancelled { return nil }
             }
         }

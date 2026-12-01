@@ -35,6 +35,12 @@ final class MomentsPageProbeUITests: XCTestCase {
             "-MomentsUITesting", "-MomentsUITestPageProbe", folder, "-MomentsUITestStressLibrary", String(count),
             "-MomentsUITestPageProbeSkip", skipped.sorted().joined(separator: ",")
         ]
+        // A run that collects Core Data's SQL log beside the report, to list
+        // the queries the main thread runs (scripts/run_page_probe_local.sh
+        // --sql). The log slows every query, so its stall numbers are not used.
+        if environment["MOMENTS_PAGE_SQL_DEBUG"] == "1" {
+            app.launchArguments += ["-com.apple.CoreData.SQLDebug", "1"]
+        }
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
 

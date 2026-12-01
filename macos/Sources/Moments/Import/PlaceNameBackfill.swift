@@ -345,6 +345,9 @@ final class PlaceNameBackfillScheduler {
     private var task: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var retryDelay: Duration = PlaceNameBackfillScheduler.firstRetryDelay
+
+    /// True while a backfill run is under way (not while a retry waits).
+    var isRunning: Bool { task != nil }
     private var generation = 0
     private var activeImports = 0
     private var container: ModelContainer?

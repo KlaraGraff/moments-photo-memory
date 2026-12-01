@@ -37,6 +37,36 @@ AFTER = textwrap.dedent("""\
     """)
 
 
+
+def run_report(after_content, after_settled, after_longest, after_stalls, after_busy, apply_longest, with_prepare=True):
+    """One synthetic probe report in the current format (made-up numbers)."""
+    prepare = 'tally (after import (faces, bursts, place names)): search: prepare x12, 900 ms, longest 166 ms\n' if with_prepare else ''
+    return (
+        'page probe: 18 cores, 50000 synthetic photos\n'
+        'main thread id: 259 (0x103)\n'
+        f'page report (after import (faces, bursts, place names)): selection-to-shell not observed, first-content {after_content:.2f} s, '
+        f'first-thumbnail 4.71 s, fully-settled {after_settled:.2f} s, cancellation-observed no, longest stall {after_longest} ms, '
+        f'stalls>100ms {after_stalls}, main busy {after_busy:.2f} s, memory 725 MB (-91), worst stretch with screen commit {after_longest + 6} ms\n'
+        f'tally (after import (faces, bursts, place names)): store: apply x34, 2210 ms, longest {apply_longest} ms\n'
+        + prepare +
+        'tally (after import (faces, bursts, place names)): photos with moved layout x1321, 0 ms\n'
+        'long stalls (the 2 longest over 100 ms; named main-thread jobs inside each, a job inside another counted in both):\n'
+        f'  #1 {after_longest} ms (with screen commit {after_longest + 6} ms), 41.20 s into the phase: store: apply 222 ms, search: prepare 166 ms\n'
+        '  #2 300 ms (with screen commit 305 ms), 12.00 s into the phase: no named job\n'
+        'main thread samples: 1886 (every 4.0 ms; measured 4.6 ms; only stretches of 100 ms or more kept)\n'
+        'page report (Chapters): selection-to-shell 0.15 s, first-content 0.20 s, first-thumbnail not observed, fully-settled 0.35 s, '
+        'cancellation-observed no, longest stall 355 ms, stalls>100ms 1, main busy 0.41 s, memory 736 MB (+11), worst stretch with screen commit 371 ms\n'
+        'tally (Chapters): chapters: input key x3, 140 ms, longest 131 ms\n'
+        'long stalls (the 1 longest over 100 ms; named main-thread jobs inside each, a job inside another counted in both):\n'
+        '  #1 355 ms (with screen commit 371 ms), 0.02 s into the phase: chapters: input key 131 ms\n'
+    )
+
+
+RUN_ONE = run_report(2.23, 97.64, 554, 51, 25.99, 222)
+RUN_TWO = run_report(2.10, 90.00, 466, 41, 21.90, 180, with_prepare=False)
+RUN_THREE = run_report(2.40, 99.00, 500, 46, 24.00, 240, with_prepare=False)
+
+
 class SummaryTests(unittest.TestCase):
     def test_parses_phases_with_parentheses_timeouts_and_missing_values(self):
         rows, notes = summary.parse(BEFORE)
@@ -65,6 +95,48 @@ class SummaryTests(unittest.TestCase):
 
     def test_empty_input_says_so(self):
         self.assertEqual(summary.summary('nothing here'), 'no page report lines found')
+
+    def test_a_report_line_with_the_commit_length_still_parses(self):
+        rows, _ = summary.parse(RUN_ONE)
+        self.assertEqual(rows[0]['longest'], 554)
+        self.assertEqual(rows[0]['memory'], 725)
+
+    def test_tallies_and_long_stalls_are_read_per_phase(self):
+        tallies, stalls = summary.parse_details(RUN_ONE)
+        after = tallies['after import (faces, bursts, place names)']
+        self.assertEqual(after['store: apply'], (34, 2210, 222))
+        # A plain count has no longest.
+        self.assertEqual(after['photos with moved layout'], (1321, 0, None))
+        self.assertEqual(stalls['after import (faces, bursts, place names)'][0],
+                         (554, 560, 'store: apply 222 ms, search: prepare 166 ms'))
+        self.assertEqual(stalls['Chapters'], [(355, 371, 'chapters: input key 131 ms')])
+
+    def test_runs_give_the_median_and_the_range(self):
+        text = summary.runs([RUN_ONE, RUN_TWO, RUN_THREE], markdown=True)
+        self.assertIn('| after import (faces, bursts, place names) | 3 | 2.23 s (2.10–2.40) | 97.64 s (90.00–99.00) | 500 ms (466–554) | 46 (41–51) | 24.00 s (21.90–25.99) |', text)
+        self.assertIn('| store: apply | 222 ms (180–240) |', text)
+        # A job only some runs had: the median of those.
+        self.assertIn('| search: prepare | 166 ms |', text)
+
+    def test_runs_before_and_after_compare_the_medians(self):
+        text = summary.compare_runs([RUN_ONE, RUN_TWO], [RUN_THREE], markdown=True)
+        self.assertIn('| Chapters | 2 → 1 | 0.20 s (0.20–0.20) → 0.20 s | 355 ms (355–355) → 355 ms | 1 → 1 |', text)
+        self.assertIn('| store: apply | 201 ms (180–222) → 240 ms |', text)
+
+    def test_command_line_runs_and_before_after(self):
+        with tempfile.TemporaryDirectory() as folder:
+            names = []
+            for index, text in enumerate([RUN_ONE, RUN_TWO, RUN_THREE]):
+                path = Path(folder) / f'run-{index}.txt'
+                path.write_text(text)
+                names.append(str(path))
+            out = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'page_probe_summary.py'), '--runs', *names],
+                                 capture_output=True, text=True, check=True).stdout
+            self.assertIn('jobs in "after import (faces, bursts, place names)"', out)
+            out = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'page_probe_summary.py'),
+                                  '--before', names[0], names[1], '--after', names[2]],
+                                 capture_output=True, text=True, check=True).stdout
+            self.assertIn('2 → 1', out)
 
 
 def heartbeat(beat, phases_done=0, main_silent=0.0, phase='People'):

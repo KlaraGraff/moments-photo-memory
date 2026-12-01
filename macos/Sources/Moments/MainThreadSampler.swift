@@ -32,6 +32,19 @@ enum MainThreadSampler {
     private static let stuckFrames = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: stuckMaxDepth)
     private nonisolated(unsafe) static var stuckDepth: Int32 = 0
     private nonisolated(unsafe) static var stuckWanted = false
+    /// With a threshold (seconds), only the samples of main-thread stretches
+    /// at least that long are kept: a long phase (an import) can then be
+    /// sampled densely and the buffer still holds every stall in it. The
+    /// probe's run-loop observer reports each stretch (`stretchBegan`,
+    /// `stretchEnded`); samples taken while the main thread slept or worked
+    /// only briefly are dropped. 0 keeps every sample.
+    private nonisolated(unsafe) static var keepThreshold: Double = 0
+    /// Samples up to here belong to stretches that were kept.
+    private nonisolated(unsafe) static var keptCount = 0
+    /// Samples the full buffer refused: in the current stretch, and in the
+    /// stretches that were kept.
+    private nonisolated(unsafe) static var refusedInStretch = 0
+    private nonisolated(unsafe) static var refusedKept = 0
 
     /// Call on the main thread before `stuckStacks` may be used.
     static func prepareForStuckStacks() {
@@ -53,12 +66,20 @@ enum MainThreadSampler {
     /// Call on the main thread. Every `interval` microseconds, or less often
     /// when the buffer could not hold `covering` seconds at that rate: the
     /// profile then spans the whole phase instead of only its start.
-    static func start(interval: UInt32 = 2_000, covering seconds: Double = 0) {
+    ///
+    /// With `threshold` above 0 the interval is kept as given and only the
+    /// stretches of at least `threshold` seconds keep their samples (see
+    /// `keepThreshold`).
+    static func start(interval: UInt32 = 2_000, covering seconds: Double = 0, keepingOnlyStretchesOf threshold: Double = 0) {
         mainThread = pthread_self()
         count = 0
+        keptCount = 0
+        refusedInStretch = 0
+        refusedKept = 0
+        keepThreshold = threshold
         startedAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         fullAt = 0
-        let needed = seconds * 1_000_000 / Double(maxSamples)
+        let needed: Double = threshold > 0 ? 0 : seconds * 1_000_000 / Double(maxSamples)
         self.interval = max(interval, UInt32(min(needed.rounded(.up), 1_000_000)))
         // Allocate the buffers here: the signal handler must not malloc.
         _ = frames
@@ -75,6 +96,29 @@ enum MainThreadSampler {
                 usleep(run.interval)
             }
         }
+    }
+
+    /// The main run loop woke up. Call on the main thread (the probe's
+    /// run-loop observer). With a threshold, what was sampled since the last
+    /// kept stretch (the main thread asleep, or a short stretch) is dropped.
+    static func stretchBegan() {
+        guard keepThreshold > 0 else { return }
+        if count > keptCount { count = keptCount }
+        refusedInStretch = 0
+    }
+
+    /// The main run loop is about to sleep after `length` seconds of work
+    /// (including the screen commit). Call on the main thread, after the
+    /// commit. A stretch shorter than the threshold loses its samples.
+    static func stretchEnded(length: Double) {
+        guard keepThreshold > 0 else { return }
+        if length >= keepThreshold {
+            keptCount = count
+            refusedKept += refusedInStretch
+        } else if count > keptCount {
+            count = keptCount
+        }
+        refusedInStretch = 0
     }
 
     /// One sampler thread's run. The thread reads its stop flag behind a
@@ -116,6 +160,7 @@ enum MainThreadSampler {
         guard recording else { return }
         guard count < maxSamples else {
             if fullAt == 0 { fullAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+            refusedInStretch += 1
             return
         }
         let depth = backtrace(frames + count * maxDepth, Int32(maxDepth))
@@ -124,26 +169,42 @@ enum MainThreadSampler {
         count += 1
     }
 
+    /// What one stall's samples showed.
+    private struct StallTally {
+        var count = 0
+        var inclusive: [String: Int] = [:]
+        /// The top of each stack.
+        var selfCounts: [String: Int] = [:]
+        /// The call out of the app's own code each sample was in (the frame
+        /// just above the innermost Moments frame): what system work an app
+        /// function waited on.
+        var callsOut: [String: Int] = [:]
+        /// Samples with each area (SwiftUI, SQLite, Moments, ...) anywhere
+        /// on the stack.
+        var areas: [String: Int] = [:]
+        /// The area of the top of each stack.
+        var topAreas: [String: Int] = [:]
+        /// The same two, for the samples without any Moments frame: the work
+        /// no app function is named in (a page being built, drawn, committed).
+        var withoutMoments = 0
+        var areasWithoutMoments: [String: Int] = [:]
+        var topAreasWithoutMoments: [String: Int] = [:]
+    }
+
     /// Stops sampling and returns the report. Call on the main thread.
-    /// With `stall` (start and end in `CACurrentMediaTime` seconds), the
-    /// report also lists the app's own frames seen inside that stretch alone,
-    /// so the longest freeze of a phase shows its own cause apart from the
-    /// phase's other work.
-    static func stopAndReport(top: Int = 45, ownTop: Int = 60, selfTop: Int = 30, stall: (start: Double, end: Double)? = nil) -> String {
+    /// With `stalls` (start and end in `CACurrentMediaTime` seconds, the
+    /// worst first), the report also lists what ran inside each of those
+    /// stretches alone, so a freeze shows its own cause apart from the
+    /// phase's other work: the worst in full, the others briefly.
+    static func stopAndReport(top: Int = 45, ownTop: Int = 60, selfTop: Int = 30, stalls: [(start: Double, end: Double)] = []) -> String {
         recording = false
         current?.stop()
         current = nil
-        var stallCount = 0
-        var stallInclusive: [String: Int] = [:]
-        // Inside the stall: the top of each stack, and the call out of the
-        // app's own code it was in (the frame just above the innermost
-        // Moments frame), which says what system work an app function waited
-        // on.
-        var stallSelf: [String: Int] = [:]
-        var stallCallsOut: [String: Int] = [:]
+        var stallTallies: [StallTally] = Array(repeating: StallTally(), count: stalls.count)
         var inclusive: [String: Int] = [:]
         var selfCounts: [String: Int] = [:]
         var names: [UInt: String] = [:]
+        var images: [UInt: String] = [:]
         func name(_ address: UnsafeMutableRawPointer) -> String {
             let key = UInt(bitPattern: address)
             if let known = names[key] { return known }
@@ -157,7 +218,29 @@ enum MainThreadSampler {
             names[key] = result
             return result
         }
+        func area(_ address: UnsafeMutableRawPointer) -> String {
+            let key = UInt(bitPattern: address)
+            if let known = images[key] { return known }
+            var info = Dl_info()
+            var result = "?"
+            if dladdr(address, &info) != 0, let image = info.dli_fname {
+                result = Self.areaName(ofImage: URL(fileURLWithPath: String(cString: image)).lastPathComponent)
+            }
+            images[key] = result
+            return result
+        }
+        var spacingSum: Double = 0
+        var spacingCount = 0
         for sample in 0..<count {
+            if sample > 0 {
+                // Spacing inside one stretch; a gap (dropped samples, a
+                // stretch that was not kept) says nothing about the rate.
+                let gap: Double = Double(times[sample] &- times[sample - 1]) / 1e6
+                if gap > 0, gap < 50 {
+                    spacingSum += gap
+                    spacingCount += 1
+                }
+            }
             let depth = Int(depths[sample])
             // The interrupted code starts below the signal handler's frames.
             var skip = 0
@@ -169,40 +252,58 @@ enum MainThreadSampler {
             }
             guard depth > skip else { continue }
             let at: Double = Double(times[sample]) / 1e9
-            let inStall: Bool = stall.map { (window: (start: Double, end: Double)) -> Bool in at >= window.start && at <= window.end } ?? false
-            if inStall {
-                stallCount += 1
-                if let address = frames[sample * maxDepth + skip] { stallSelf[name(address), default: 0] += 1 }
-                for index in skip..<depth {
-                    guard let address = frames[sample * maxDepth + index] else { continue }
-                    let symbol = name(address)
-                    guard symbol.contains("Moments."), !symbol.contains("$main") else { continue }
-                    if index > skip, let callee = frames[sample * maxDepth + index - 1] {
-                        stallCallsOut[String(name(callee).prefix(110)) + "  <-  " + String(symbol.prefix(110)), default: 0] += 1
-                    }
-                    break
-                }
-            }
+            let stallIndex: Int? = stalls.firstIndex { (window: (start: Double, end: Double)) -> Bool in at >= window.start && at <= window.end }
             var seen = Set<String>()
+            var areasSeen = Set<String>()
+            var hasMoments = false
+            var callOut: String?
             for index in skip..<depth {
                 guard let address = frames[sample * maxDepth + index] else { continue }
                 let symbol = name(address)
                 if index == skip { selfCounts[symbol, default: 0] += 1 }
                 if seen.insert(symbol).inserted {
                     inclusive[symbol, default: 0] += 1
-                    if inStall { stallInclusive[symbol, default: 0] += 1 }
+                }
+                areasSeen.insert(area(address))
+                if !hasMoments, symbol.contains("Moments."), !symbol.contains("$main") {
+                    hasMoments = true
+                    if index > skip, let callee = frames[sample * maxDepth + index - 1] {
+                        callOut = String(name(callee).prefix(110)) + "  <-  " + String(symbol.prefix(110))
+                    }
                 }
             }
+            guard let stallIndex else { continue }
+            var tally: StallTally = stallTallies[stallIndex]
+            tally.count += 1
+            let topAddress: UnsafeMutableRawPointer? = frames[sample * maxDepth + skip]
+            let topArea: String = topAddress.map { (address: UnsafeMutableRawPointer) -> String in area(address) } ?? "?"
+            if let topAddress { tally.selfCounts[name(topAddress), default: 0] += 1 }
+            tally.topAreas[topArea, default: 0] += 1
+            for symbol in seen { tally.inclusive[symbol, default: 0] += 1 }
+            for found in areasSeen { tally.areas[found, default: 0] += 1 }
+            if let callOut { tally.callsOut[callOut, default: 0] += 1 }
+            if !hasMoments {
+                tally.withoutMoments += 1
+                tally.topAreasWithoutMoments[topArea, default: 0] += 1
+                for found in areasSeen { tally.areasWithoutMoments[found, default: 0] += 1 }
+            }
+            stallTallies[stallIndex] = tally
         }
         var text = "main thread samples: \(count) (every \(Double(interval) / 1_000) ms"
         // The spacing the samples actually had, which shows a second thread
         // or a slow signal at once.
-        if count > 1 {
-            let spanned: Double = Double(times[count - 1] - times[0]) / 1e6
-            text += String(format: "; measured %.1f ms", spanned / Double(count - 1))
+        if spacingCount > 0 {
+            text += String(format: "; measured %.1f ms", spacingSum / Double(spacingCount))
+        }
+        if keepThreshold > 0 {
+            text += String(format: "; only stretches of %.0f ms or more kept", keepThreshold * 1000)
         }
         text += ")"
-        if fullAt > startedAt {
+        if keepThreshold > 0 {
+            if refusedKept > 0 {
+                text += ", buffer full: \(refusedKept) samples of long stretches did not fit, later stalls are missing from this profile"
+            }
+        } else if fullAt > startedAt {
             text += String(format: ", buffer full after %.1f s: the rest of the phase is not in this profile", Double(fullAt - startedAt) / 1e9)
         }
         text += "\n"
@@ -215,29 +316,55 @@ enum MainThreadSampler {
         for (symbol, hits) in inclusive.filter({ $0.key.contains("Moments.") && !$0.key.contains("$main") }).sorted(by: { $0.value > $1.value }).prefix(ownTop) {
             text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(count, 1)), String(symbol.prefix(240)))
         }
-        if let stall {
-            text += String(format: "inside the worst stall (%.0f ms, %d samples), Moments code only:\n", (stall.end - stall.start) * 1000, stallCount)
-            let own = stallInclusive.filter { (entry: (key: String, value: Int)) -> Bool in entry.key.contains("Moments.") && !entry.key.contains("$main") }
-            let ranked = own.sorted { (left: (key: String, value: Int), right: (key: String, value: Int)) -> Bool in left.value > right.value }
-            for (symbol, hits) in ranked.prefix(ownTop) {
-                text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(stallCount, 1)), String(symbol.prefix(240)))
+        let byHits = { (left: (key: String, value: Int), right: (key: String, value: Int)) -> Bool in
+            left.value != right.value ? left.value > right.value : left.key < right.key
+        }
+        for (index, stall) in stalls.enumerated() {
+            let tally: StallTally = stallTallies[index]
+            let milliseconds: Double = (stall.end - stall.start) * 1000
+            let own = tally.inclusive.filter { (entry: (key: String, value: Int)) -> Bool in entry.key.contains("Moments.") && !entry.key.contains("$main") }
+            let ranked = own.sorted(by: byHits)
+            if index == 0 {
+                text += String(format: "inside the worst stall (%.0f ms, %d samples), Moments code only:\n", milliseconds, tally.count)
+                for (symbol, hits) in ranked.prefix(ownTop) {
+                    text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(tally.count, 1)), String(symbol.prefix(240)))
+                }
+            } else {
+                text += String(format: "inside long stall #%d (%.0f ms, %d samples), Moments code only:\n", index + 1, milliseconds, tally.count)
+                for (symbol, hits) in ranked.prefix(8) {
+                    text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(tally.count, 1)), String(symbol.prefix(240)))
+                }
             }
             // A stall that began before sampling did, or after the buffer
-            // filled, has no samples; one with only a few (a phase sampled
-            // every 50 ms) says little.
-            if stallCount == 0 {
+            // filled, has no samples; one with only a few says little.
+            if tally.count == 0 {
                 text += "  (no samples: it began before sampling started or after the sample buffer filled)\n"
-            } else if stallCount < 5 {
+                continue
+            } else if tally.count < 5 {
                 text += "  (too few samples to rely on)\n"
             }
-            let byHits = { (left: (key: String, value: Int), right: (key: String, value: Int)) -> Bool in left.value > right.value }
-            text += "inside the worst stall, calls out of Moments code (callee  <-  innermost Moments frame):\n"
-            for (symbol, hits) in stallCallsOut.sorted(by: byHits).prefix(20) {
-                text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(stallCount, 1)), symbol)
+            text += "  areas on the stack: " + areaLine(tally.areas, of: tally.count) + "\n"
+            text += "  top of stack by area: " + areaLine(tally.topAreas, of: tally.count) + "\n"
+            text += String(format: "  samples without Moments code: %.0f%%", Double(tally.withoutMoments) * 100 / Double(tally.count))
+            if tally.withoutMoments > 0 {
+                text += "; there, on the stack: " + areaLine(tally.areasWithoutMoments, of: tally.withoutMoments)
+                text += "; top of stack: " + areaLine(tally.topAreasWithoutMoments, of: tally.withoutMoments)
             }
-            text += "inside the worst stall, top of stack:\n"
-            for (symbol, hits) in stallSelf.sorted(by: byHits).prefix(selfTop) {
-                text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(stallCount, 1)), String(symbol.prefix(200)))
+            text += "\n"
+            if index == 0 {
+                text += "inside the worst stall, calls out of Moments code (callee  <-  innermost Moments frame):\n"
+                for (symbol, hits) in tally.callsOut.sorted(by: byHits).prefix(20) {
+                    text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(tally.count), symbol)
+                }
+                text += "inside the worst stall, top of stack:\n"
+                for (symbol, hits) in tally.selfCounts.sorted(by: byHits).prefix(selfTop) {
+                    text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(tally.count), String(symbol.prefix(200)))
+                }
+            } else {
+                text += "  calls out of Moments code:\n"
+                for (symbol, hits) in tally.callsOut.sorted(by: byHits).prefix(5) {
+                    text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(tally.count), symbol)
+                }
             }
         }
         text += "self (top of stack):\n"
@@ -245,6 +372,48 @@ enum MainThreadSampler {
             text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(count, 1)), String(symbol.prefix(200)))
         }
         return text
+    }
+
+    /// "SwiftUI 62%, SQLite 20%, ..." for the areas seen in `total` samples.
+    private static func areaLine(_ counts: [String: Int], of total: Int) -> String {
+        let ranked: [(key: String, value: Int)] = counts.sorted { (left: (key: String, value: Int), right: (key: String, value: Int)) -> Bool in
+            left.value != right.value ? left.value > right.value : left.key < right.key
+        }
+        let parts: [String] = ranked.prefix(10).map { (entry: (key: String, value: Int)) -> String in
+            String(format: "%@ %.0f%%", entry.key, Double(entry.value) * 100 / Double(max(total, 1)))
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// The kind of work a library does, from its file name, so a stall's
+    /// system frames read as "SwiftUI", "SQLite", "Core Animation" rather
+    /// than as a list of symbols.
+    static func areaName(ofImage image: String) -> String {
+        if image.hasPrefix("Moments") { return "Moments" }
+        switch image {
+        case "SwiftUI", "SwiftUICore", "AttributeGraph":
+            return "SwiftUI"
+        case "AppKit", "UIFoundation":
+            return "AppKit"
+        case "QuartzCore", "CoreAnimation":
+            return "Core Animation"
+        case "CoreData", "SwiftData":
+            return "SwiftData/Core Data"
+        case "libsqlite3.dylib":
+            return "SQLite"
+        case "Foundation", "CoreFoundation":
+            return "Foundation"
+        case "libswiftCore.dylib":
+            return "Swift runtime"
+        case "libobjc.A.dylib":
+            return "ObjC runtime"
+        case "libsystem_malloc.dylib":
+            return "malloc"
+        case "libsystem_kernel.dylib", "libsystem_pthread.dylib", "libsystem_platform.dylib", "libdispatch.dylib", "libsystem_c.dylib":
+            return "system"
+        default:
+            return image
+        }
     }
 
     /// The main thread's stack, `samples` times, from another thread: for a

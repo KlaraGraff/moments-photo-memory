@@ -29,17 +29,25 @@ enum PageProbe {
     private static weak var people: PeopleScanController?
     private static weak var stacks: PhotoStackAnalyzer?
     private static var observer: CFRunLoopObserver?
+    private static var commitObserver: CFRunLoopObserver?
     private static var wokeAt: CFTimeInterval = 0
+    /// The same wake-up, for the last before-sleep observer (`commitObserver`).
+    private static var commitWokeAt: CFTimeInterval = 0
+    /// The stretch just appended still waits for its length with the commit.
+    private static var stretchAwaitsCommit = false
     /// Busy stretches of the main run loop: when they ended and how long they took.
-    private static var stretches: [(end: CFTimeInterval, length: CFTimeInterval)] = []
+    private static var stretches: [Stretch] = []
     private static var report = ""
     private static var importPhase: Phase?
     private static var activePhaseStart: CFTimeInterval?
     private static var activePhaseToken: UInt64?
     private static var activePhaseName: String?
     private static var activeMetrics = Metrics()
-    /// Events counted during the current phase, with their total time.
-    private static var tallies: [String: (count: Int, seconds: Double)] = [:]
+    /// Events counted during the current phase, with their total and longest time.
+    private static var tallies: [String: Tally] = [:]
+    /// The named main-thread jobs of the current phase (`job`), so each long
+    /// stall can say which of them ran inside it.
+    private static var jobSpans: [JobSpan] = []
     private static var nextPhaseToken: UInt64 = 0
     private static var started = false
     /// Phases left out (`-MomentsUITestPageProbeSkip "Map,People"`): a page
@@ -47,6 +55,33 @@ enum PageProbe {
     private static var skipped: Set<String> = []
     /// Read by the heartbeat thread.
     nonisolated private static let status = PageProbeStatus()
+
+    /// One busy stretch of the main run loop, from waking up to going back
+    /// to sleep.
+    private struct Stretch {
+        /// When the run loop's first before-sleep observer ran (this probe's).
+        let end: CFTimeInterval
+        /// From waking up to `end`: what the acceptance line is measured on.
+        let length: CFTimeInterval
+        /// From waking up to the last before-sleep observer, which runs after
+        /// Core Animation has committed the frame: the stretch as the screen
+        /// sees it.
+        var withCommit: CFTimeInterval
+
+        var start: CFTimeInterval { end - length }
+    }
+
+    private struct Tally {
+        var count = 0
+        var seconds: Double = 0
+        var longest: Double = 0
+    }
+
+    private struct JobSpan {
+        let name: String
+        let start: CFTimeInterval
+        let end: CFTimeInterval
+    }
 
     private struct Phase {
         let name: String
@@ -88,14 +123,37 @@ enum PageProbe {
             MainActor.assumeIsolated {
                 if activity == .afterWaiting {
                     PageProbe.wokeAt = now
+                    PageProbe.commitWokeAt = now
+                    MainThreadSampler.stretchBegan()
                 } else if PageProbe.wokeAt > 0 {
-                    PageProbe.stretches.append((now, now - PageProbe.wokeAt))
+                    let length: CFTimeInterval = now - PageProbe.wokeAt
+                    PageProbe.stretches.append(Stretch(end: now, length: length, withCommit: length))
+                    PageProbe.stretchAwaitsCommit = true
                     PageProbe.wokeAt = 0
                 }
             }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
         self.observer = observer
+        // Last of the before-sleep observers, after Core Animation commits the
+        // frame (its observer has order 2,000,000), so the same stretch is
+        // also known including the commit. The acceptance line keeps the
+        // first measure; the report gives both.
+        let commitObserver = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { _, _ in
+            let now = CACurrentMediaTime()
+            MainActor.assumeIsolated {
+                guard PageProbe.commitWokeAt > 0 else { return }
+                let length: CFTimeInterval = now - PageProbe.commitWokeAt
+                PageProbe.commitWokeAt = 0
+                if PageProbe.stretchAwaitsCommit, let last = PageProbe.stretches.indices.last {
+                    PageProbe.stretches[last].withCommit = length
+                }
+                PageProbe.stretchAwaitsCommit = false
+                MainThreadSampler.stretchEnded(length: length)
+            }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), commitObserver, .commonModes)
+        self.commitObserver = commitObserver
     }
 
     /// The window is up; without a stress import the pages are measured now.
@@ -107,6 +165,11 @@ enum PageProbe {
         self.people = people
         self.stacks = stacks
         report = "page probe: \(ProcessInfo.processInfo.processorCount) cores, \(StressLibrary.requestedCount.map { "\($0) synthetic photos" } ?? "no stress library")\n"
+        // Lets a log taken beside the probe (Core Data's SQL log) be cut down
+        // to the queries the main thread ran.
+        var threadID: UInt64 = 0
+        pthread_threadid_np(nil, &threadID)
+        report += "main thread id: \(threadID) (0x\(String(threadID, radix: 16)))\n"
         if !skipped.isEmpty { report += "skipped: \(skipped.sorted().joined(separator: ", "))\n" }
         status.begin("waiting for the window")
         Task { await run() }
@@ -119,8 +182,9 @@ enum PageProbe {
         let phase = Phase(name: "first import", start: CACurrentMediaTime(), footprint: footprint(), token: nextPhaseToken)
         importPhase = phase
         begin(phase)
-        // Import takes minutes: a coarser sample covers it.
-        MainThreadSampler.start(interval: 10_000)
+        // Import takes minutes: sampled densely, keeping only the stretches
+        // of 100 ms or more, so the buffer holds every stall of it.
+        MainThreadSampler.start(interval: 4_000, keepingOnlyStretchesOf: 0.1)
     }
 
     /// Called by a destination after its shell has appeared. The phase token
@@ -143,11 +207,28 @@ enum PageProbe {
     }
 
     /// Counts an event in the current phase, with the time it took; printed when the phase ends, largest total
-    /// first. Ignored when no phase is active.
+    /// first, with the longest single one. Ignored when no phase is active.
     static func tally(_ key: String, seconds: Double = 0) {
         guard activePhaseName != nil, activePhaseStart != nil else { return }
-        let old: (count: Int, seconds: Double) = tallies[key] ?? (count: 0, seconds: 0)
-        tallies[key] = (count: old.count + 1, seconds: old.seconds + seconds)
+        var entry: Tally = tallies[key] ?? Tally()
+        entry.count += 1
+        entry.seconds += seconds
+        entry.longest = max(entry.longest, seconds)
+        tallies[key] = entry
+    }
+
+    /// A named job that ran on the main thread from `start` (a
+    /// `CACurrentMediaTime()` the caller took) until now: counted like a
+    /// tally, and remembered with its time span, so each long stall lists the
+    /// jobs that ran inside it. Ignored when no phase is active.
+    static func job(_ key: String, since start: CFTimeInterval) {
+        guard activePhaseName != nil, activePhaseStart != nil else { return }
+        let end: CFTimeInterval = CACurrentMediaTime()
+        tally(key, seconds: end - start)
+        // Sub-millisecond jobs cannot explain a stall; a cap keeps a phase
+        // with a runaway job from growing without bound.
+        guard end - start >= 0.0005, jobSpans.count < 200_000 else { return }
+        jobSpans.append(JobSpan(name: key, start: start, end: end))
     }
 
     /// Called by a page task from its cancellation path. Projection saves do
@@ -169,7 +250,7 @@ enum PageProbe {
         // background work it starts (faces, bursts, place names).
         if StressLibrary.requestedCount != nil {
             while StressLibrary.stage != .finished { try? await Task.sleep(for: .milliseconds(200)) }
-            await measure("after import (faces, bursts, place names)", timeout: 600, quiet: 3, waitsForContent: false, sampleInterval: 10_000) {} until: {
+            await measure("after import (faces, bursts, place names)", timeout: 600, quiet: 3, waitsForContent: false, sampleInterval: 4_000, keepingOnlyStretchesOf: 0.1) {} until: {
                 people?.isScanning != true && stacks?.isRunning != true
             } describe: {
                 "faces scanning \(people?.isScanning == true ? "yes" : "no"), bursts \(stacks?.isRunning == true ? "yes" : "no")"
@@ -240,8 +321,11 @@ enum PageProbe {
         await measure("Library search typing cleared", waitsForContent: ran("Library search typing")) { setSearch("") }
         // A memory written on the newest photo without one (not a screen
         // image) and saved the way the memory editor saves one, with the
-        // Library on screen.
-        if let photo = newestPhotoWithoutMemoryID() {
+        // Library on screen. The photo is found before the phase starts, and
+        // the background place naming is let finish first: neither is part of
+        // what writing a memory costs.
+        if ran("write a memory"), let photo = newestPhotoWithoutMemory() {
+            await waitForPlaceNames()
             await measure("write a memory", waitsForContent: false) { writeMemory(on: photo) }
         }
         write()
@@ -266,6 +350,9 @@ enum PageProbe {
         // the page reports its first content (or the timeout passes).
         waitsForContent: Bool = true,
         sampleInterval: UInt32 = 2_000,
+        // A long phase keeps only the samples of stretches at least this
+        // long (seconds), so it can be sampled densely; 0 keeps them all.
+        keepingOnlyStretchesOf threshold: Double = 0,
         _ action: () -> Void,
         until done: () -> Bool = { true },
         describe: () -> String = { "" }
@@ -277,7 +364,7 @@ enum PageProbe {
         nextPhaseToken &+= 1
         let phase = Phase(name: name, start: CACurrentMediaTime(), footprint: footprint(), token: nextPhaseToken)
         begin(phase)
-        MainThreadSampler.start(interval: sampleInterval, covering: timeout)
+        MainThreadSampler.start(interval: sampleInterval, covering: timeout, keepingOnlyStretchesOf: threshold)
         action()
         var timedOut = false
         while true {
@@ -307,37 +394,57 @@ enum PageProbe {
         let metrics = activeMetrics
         let mine = stretches.filter { $0.end >= phase.start }
         let longest = mine.map(\.length).max() ?? 0
+        let longestWithCommit: CFTimeInterval = mine.map(\.withCommit).max() ?? 0
         let busy = mine.reduce(0) { $0 + $1.length }
         let memory = footprint()
         report += String(
-            format: "page report (%@): selection-to-shell %@, first-content %@, first-thumbnail %@, fully-settled %.2f s%@, cancellation-observed %@, longest stall %.0f ms, stalls>100ms %d, main busy %.2f s, memory %.0f MB (%+.0f)\n",
+            format: "page report (%@): selection-to-shell %@, first-content %@, first-thumbnail %@, fully-settled %.2f s%@, cancellation-observed %@, longest stall %.0f ms, stalls>100ms %d, main busy %.2f s, memory %.0f MB (%+.0f), worst stretch with screen commit %.0f ms\n",
             phase.name, format(metrics.selectionToShell), format(metrics.firstContent), format(metrics.firstThumbnail),
             max(0, settled - phase.start), timedOut ? " (timed out)" : "",
             metrics.cancellationObserved ? "yes" : "no", longest * 1000,
             mine.filter { $0.length > 0.1 }.count, busy,
-            Double(memory) / 1_048_576, (Double(memory) - Double(phase.footprint)) / 1_048_576
+            Double(memory) / 1_048_576, (Double(memory) - Double(phase.footprint)) / 1_048_576,
+            longestWithCommit * 1000
         )
-        let tallyRows: [(key: String, count: Int, seconds: Double)] = tallies.map {
-            (key: String, value: (count: Int, seconds: Double)) -> (key: String, count: Int, seconds: Double) in
-            (key: key, count: value.count, seconds: value.seconds)
-        }
-        let tallyOrdered: [(key: String, count: Int, seconds: Double)] = tallyRows.sorted {
-            (left: (key: String, count: Int, seconds: Double), right: (key: String, count: Int, seconds: Double)) -> Bool in
-            if left.seconds != right.seconds { return left.seconds > right.seconds }
-            if left.count != right.count { return left.count > right.count }
+        let tallyOrdered: [(key: String, value: Tally)] = tallies.sorted {
+            (left: (key: String, value: Tally), right: (key: String, value: Tally)) -> Bool in
+            if left.value.seconds != right.value.seconds { return left.value.seconds > right.value.seconds }
+            if left.value.count != right.value.count { return left.value.count > right.value.count }
             return left.key < right.key
         }
         for row in tallyOrdered {
-            let milliseconds: Int = Int((row.seconds * 1000).rounded())
-            report += "tally (\(phase.name)): \(row.key) x\(row.count), \(milliseconds) ms\n"
+            let milliseconds: Int = Int((row.value.seconds * 1000).rounded())
+            var line: String = "tally (\(phase.name)): \(row.key) x\(row.value.count), \(milliseconds) ms"
+            if row.value.seconds > 0 {
+                let longestMilliseconds: Int = Int((row.value.longest * 1000).rounded())
+                line += ", longest \(longestMilliseconds) ms"
+            }
+            report += line + "\n"
         }
         tallies = [:]
-        let worst = mine.max { (left: (end: CFTimeInterval, length: CFTimeInterval), right: (end: CFTimeInterval, length: CFTimeInterval)) -> Bool in left.length < right.length }
-        // Only a stall worth explaining gets its own list.
-        let stall: (start: Double, end: Double)? = worst.flatMap { (stretch: (end: CFTimeInterval, length: CFTimeInterval)) -> (start: Double, end: Double)? in
-            stretch.length >= 0.1 ? (start: stretch.end - stretch.length, end: stretch.end) : nil
+        // The five longest stalls over 100 ms, longest first, each with the
+        // named jobs that ran inside it: one long stall is often several
+        // unrelated jobs run back to back, and removing one leaves the
+        // others. Only a stall worth explaining gets a list.
+        let overLimit: [Stretch] = mine.filter { (stretch: Stretch) -> Bool in stretch.length >= 0.1 }
+        let worstFirst: [Stretch] = overLimit.sorted { (left: Stretch, right: Stretch) -> Bool in left.length > right.length }
+        let worst: [Stretch] = Array(worstFirst.prefix(5))
+        if !worst.isEmpty {
+            report += "long stalls (the \(worst.count) longest over 100 ms; named main-thread jobs inside each, a job inside another counted in both):\n"
+            for (index, stretch) in worst.enumerated() {
+                let inside: String = jobsInside(start: stretch.start, end: stretch.start + stretch.withCommit)
+                report += String(
+                    format: "  #%d %.0f ms (with screen commit %.0f ms), %.2f s into the phase: %@\n",
+                    index + 1, stretch.length * 1000, stretch.withCommit * 1000, stretch.start - phase.start,
+                    inside.isEmpty ? "no named job" : inside
+                )
+            }
         }
-        report += MainThreadSampler.stopAndReport(top: 25, ownTop: 30, selfTop: 12, stall: stall)
+        jobSpans = []
+        let windows: [(start: Double, end: Double)] = worst.map { (stretch: Stretch) -> (start: Double, end: Double) in
+            (start: stretch.start, end: stretch.start + stretch.withCommit)
+        }
+        report += MainThreadSampler.stopAndReport(top: 25, ownTop: 30, selfTop: 12, stalls: windows)
         status.finished(phase.name, timedOut: timedOut)
         activePhaseStart = nil
         activePhaseToken = nil
@@ -353,6 +460,38 @@ enum PageProbe {
         activePhaseName = phase.name
         activeMetrics = Metrics()
         tallies = [:]
+        jobSpans = []
+    }
+
+    /// "store: apply 222 ms, search: prepare 166 ms": how long each named job
+    /// ran between `start` and `end`, most first.
+    private static func jobsInside(start: CFTimeInterval, end: CFTimeInterval) -> String {
+        var overlap: [String: Double] = [:]
+        for span in jobSpans where span.end > start && span.start < end {
+            overlap[span.name, default: 0] += min(span.end, end) - max(span.start, start)
+        }
+        let ranked: [(key: String, value: Double)] = overlap.sorted { (left: (key: String, value: Double), right: (key: String, value: Double)) -> Bool in
+            left.value != right.value ? left.value > right.value : left.key < right.key
+        }
+        let parts: [String] = ranked.prefix(8).map { (entry: (key: String, value: Double)) -> String in
+            String(format: "%@ %.0f ms", entry.key, entry.value * 1000)
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Waits (at most two minutes) for the background place naming to stop,
+    /// so a phase after it measures its own work only.
+    private static func waitForPlaceNames(limit: TimeInterval = 120) async {
+        let started: CFTimeInterval = CACurrentMediaTime()
+        status.set(detail: "waiting for place names")
+        while PlaceNameBackfillScheduler.shared.isRunning, CACurrentMediaTime() - started < limit {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        let waited: CFTimeInterval = CACurrentMediaTime() - started
+        if waited >= 0.5 {
+            let still: String = PlaceNameBackfillScheduler.shared.isRunning ? ", still naming" : ""
+            report += String(format: "note: waited %.1f s for place names%@\n", waited, still)
+        }
     }
 
     private static func mark(_ keyPath: WritableKeyPath<Metrics, CFTimeInterval?>, token: UInt64?) {
@@ -386,7 +525,7 @@ enum PageProbe {
     /// The newest photo a memory can be written on: not deleted, not a
     /// video or a screen image, and without a memory yet, so the phase
     /// measures a first memory every run.
-    private static func newestPhotoWithoutMemoryID() -> String? {
+    private static func newestPhotoWithoutMemory() -> MediaItem? {
         guard let context = container?.mainContext else { return nil }
         let video = MediaKind.video.rawValue
         var descriptor = FetchDescriptor<MediaItem>(
@@ -395,7 +534,7 @@ enum PageProbe {
         )
         descriptor.fetchLimit = 200
         let items: [MediaItem] = (try? context.fetch(descriptor)) ?? []
-        return items.first { (item: MediaItem) -> Bool in item.memories.isEmpty }?.id
+        return items.first { (item: MediaItem) -> Bool in item.memories.isEmpty }
     }
 
     /// Posted by "back from person photos"; the window answers it as a click
@@ -451,13 +590,10 @@ enum PageProbe {
         return best
     }
 
-    /// Writes a new memory on `photoID` and saves, as the Library's memory
+    /// Writes a new memory on `item` and saves, as the Library's memory
     /// editor does for a photo without one. Synthetic text only.
-    private static func writeMemory(on photoID: String) {
+    private static func writeMemory(on item: MediaItem) {
         guard let context = container?.mainContext else { return }
-        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })
-        descriptor.fetchLimit = 1
-        guard let item = try? context.fetch(descriptor).first else { return }
         context.insert(Memory(
             text: "Synthetic probe memory",
             author: .me,

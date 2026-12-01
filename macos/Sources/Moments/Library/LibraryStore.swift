@@ -1336,6 +1336,15 @@ final class LibraryStore {
         var result: [PersistentIdentifier: Model] = [:]
         guard !ids.isEmpty else { return result }
         result.reserveCapacity(ids.count)
+        // A predicate on `persistentModelID` is only checked on the macOS the
+        // test Macs run (15 and later; macOS 14 runners are gone). On 14 the
+        // rows are asked for one by one, as before.
+        guard #available(macOS 15, *) else {
+            for id in ids {
+                if let model = context.model(for: id) as? Model { result[id] = model }
+            }
+            return result
+        }
         for chunk in ids.chunked(every: fetchChunkSize) {
             // Nothing back for a chunk of rows just saved means the fetch did
             // not work, not that every row went away again: ask one by one.

@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: the runner image, e.g. macos-14 to check the oldest macOS the app supports (default macos-latest)'
+        description: 'Optional: the runner image, e.g. macos-15 (default macos-latest; GitHub no longer offers macos-14)'
         required: false
         default: ''
       backup_timing_count:

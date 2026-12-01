@@ -115,8 +115,9 @@ final class LibraryStore {
     private(set) var regularItems: [MediaItem] = []
     private(set) var screenshotItems: [MediaItem] = []
     private(set) var itemsByID: [String: MediaItem] = [:]
-    /// The string ids of `regularItems` and `screenshotItems`, in the same
-    /// order, so a page can walk the photos without reading a model.
+    /// The string ids of `items`, `regularItems` and `screenshotItems`, in
+    /// the same order, so a page can walk the photos without reading a model.
+    @ObservationIgnored private(set) var itemIDs: [String] = []
     @ObservationIgnored private(set) var regularIDs: [String] = []
     @ObservationIgnored private(set) var screenshotIDs: [String] = []
     /// Photos in Recently Deleted, most recently deleted first.
@@ -1562,10 +1563,12 @@ final class LibraryStore {
         var liveItems: [MediaItem] = []
         var regular: [MediaItem] = []
         var screenshots: [MediaItem] = []
+        var nextItemIDs: [String] = []
         var nextRegularIDs: [String] = []
         var nextScreenshotIDs: [String] = []
         var byID: [String: MediaItem] = [:]
         liveItems.reserveCapacity(liveOrder.count)
+        nextItemIDs.reserveCapacity(liveOrder.count)
         regular.reserveCapacity(liveOrder.count)
         nextRegularIDs.reserveCapacity(liveOrder.count)
         byID.reserveCapacity(liveOrder.count)
@@ -1573,6 +1576,7 @@ final class LibraryStore {
             let keys: PhotoKeys = liveKeys[index]
             let item: MediaItem = liveModels[index]
             liveItems.append(item)
+            nextItemIDs.append(keys.id)
             if keys.isScreenshot {
                 screenshots.append(item)
                 nextScreenshotIDs.append(keys.id)
@@ -1591,6 +1595,7 @@ final class LibraryStore {
         if !regularItems.elementsEqual(regular, by: { $0 === $1 }) { regularItems = regular }
         if !screenshotItems.elementsEqual(screenshots, by: { $0 === $1 }) { screenshotItems = screenshots }
         if !deletedItems.elementsEqual(goneItems, by: { $0 === $1 }) { deletedItems = goneItems }
+        itemIDs = nextItemIDs
         regularIDs = nextRegularIDs
         screenshotIDs = nextScreenshotIDs
         if byID.count != itemsByID.count || byID.contains(where: { itemsByID[$0.key] !== $0.value }) {

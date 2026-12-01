@@ -2,6 +2,7 @@ import Foundation
 import MomentsCore
 import Observation
 import SwiftData
+import QuartzCore
 
 /// What one save changed, read from the `ModelContext.didSave` notification.
 /// Small and `Sendable`, so it can leave the saving thread before the main
@@ -597,6 +598,10 @@ final class LibraryStore {
     /// Fetches everything again and refills every map, hash and sum from
     /// scratch. Called at start and when a save could not say what changed.
     func refreshNow() {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: full fetch", since: probeStarted) }
+        #endif
         pendingTask?.cancel()
         pendingTask = nil
         pendingImmediately = false
@@ -913,6 +918,10 @@ final class LibraryStore {
     /// batch) what it touched is kept in `sliceTouched` and the public lists,
     /// `refreshCount` and `revision` wait for the last slice.
     private func apply(_ changes: SavedChanges, finish: Bool = true) {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job(finish ? "store: apply" : "store: apply slice", since: probeStarted) }
+        #endif
         guard let context else { return }
         var touched = Touched()
         // What earlier slices of this batch touched joins this slice's; the
@@ -1371,6 +1380,10 @@ final class LibraryStore {
         let linkedID: String? = item.flatMap { itemKeys[$0.persistentModelID]?.id }
         guard let id = mediaID ?? linkedID else { return nil }
         if let fresh = photosByID[id] { return fresh }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: find one photo by string id", since: probeStarted) }
+        #endif
         let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id })
         let found: [MediaItem] = (try? context.fetch(descriptor)) ?? []
         return found.first
@@ -1413,6 +1426,10 @@ final class LibraryStore {
         }
         for (id, model) in newPhotos { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: refetch known photos by string id", since: probeStarted) }
+        #endif
         result.reserveCapacity(result.count + wantedPIDs.count)
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {
             let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.id) })
@@ -1441,6 +1458,10 @@ final class LibraryStore {
     ) -> [PersistentIdentifier: Model] {
         var result: [PersistentIdentifier: Model] = [:]
         guard !ids.isEmpty else { return result }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: fetch new rows", since: probeStarted) }
+        #endif
         result.reserveCapacity(ids.count)
         // A predicate on `persistentModelID` is only checked on the macOS the
         // test Macs run (15 and later; macOS 14 runners are gone). On 14 the
@@ -1493,6 +1514,10 @@ final class LibraryStore {
         }
         for (id, model) in newFaces { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: refetch known faces by string id", since: probeStarted) }
+        #endif
         result.reserveCapacity(result.count + wantedPIDs.count)
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {
             let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.id) })
@@ -1540,6 +1565,10 @@ final class LibraryStore {
     }
 
     private func rebuildPhotos() {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: rebuild photo lists", since: probeStarted) }
+        #endif
         removedSinceRebuild = []
         // The keys are read once into plain arrays and only positions are
         // sorted. A comparator over (keys, item) pairs copied a string, two
@@ -1645,6 +1674,10 @@ final class LibraryStore {
     /// array first; read from a comparator they would be looked up again on
     /// every comparison.
     private func rebuildFaces() {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: rebuild faces", since: probeStarted) }
+        #endif
         var keyed: [(id: String, pid: PersistentIdentifier, face: FaceObservation)] = []
         keyed.reserveCapacity(faceByPID.count)
         for (pid, face) in faceByPID {
@@ -1667,6 +1700,10 @@ final class LibraryStore {
     /// path: no place was inserted or deleted, so the list itself cannot have
     /// changed, and only the changed places are fetched by id and hashed again.
     private func refetchPlaces(rehash touched: Touched? = nil) {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: refetch places", since: probeStarted) }
+        #endif
         guard let context else { return }
         if let touched, canRefreshOnlyChangedPlaces(touched) {
             refreshOnlyChangedPlaces(touched, in: context)

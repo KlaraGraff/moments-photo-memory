@@ -3,6 +3,7 @@ import MomentsCore
 import Foundation
 import SwiftUI
 import SwiftData
+import QuartzCore
 
 private enum LibraryScrollTarget {
     static func section(_ id: String) -> String { "section:\(id)" }
@@ -223,6 +224,8 @@ struct LibraryView: View {
     private func groupingKey(includingPhotos: Bool) -> Int {
         #if DEBUG
         ScrollProbe.count("library.groupingKey")
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("library: grouping key", since: probeStarted) }
         #endif
         var hasher = Hasher()
         combineFilters(into: &hasher)
@@ -326,6 +329,10 @@ struct LibraryView: View {
     /// update as the sections, and hashing every section id here repeated that
     /// work on every body evaluation.
     private var memoriesKey: Int {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("library: memories key", since: probeStarted) }
+        #endif
         var hasher = Hasher()
         hasher.combine(collectionMemories.count)
         for memory in collectionMemories {

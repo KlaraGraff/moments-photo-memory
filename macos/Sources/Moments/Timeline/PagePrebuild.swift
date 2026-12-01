@@ -101,6 +101,9 @@ final class PagePrebuilder {
         // Taken before anything is read: a change during the read must not
         // end up under this key.
         let revisionBefore: Int = store.photoPlaceRevision
+        #if DEBUG
+        let keyStarted: CFTimeInterval = CACurrentMediaTime()
+        #endif
         let rows: ChaptersRows = Self.chaptersRows(context: context)
         let key: Int = TripsScreen.buildKey(
             store: store,
@@ -110,6 +113,9 @@ final class PagePrebuilder {
             groupItems: rows.groupItems,
             calendar: Calendar.autoupdatingCurrent
         )
+        #if DEBUG
+        PageProbe.job("prebuild: rows and key", since: keyStarted)
+        #endif
         // The rows the key was taken from must still be the library's rows.
         guard store.photoPlaceRevision == revisionBefore, !Task.isCancelled else { return false }
         if TripsScreen.cachedBuild(key: key) != nil {
@@ -201,6 +207,10 @@ final class PagePrebuilder {
 
     /// The Chapters key recomputed from freshly fetched rows.
     private static func chaptersKey(context: ModelContext, store: LibraryStore) -> Int {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("prebuild: rows and key again", since: probeStarted) }
+        #endif
         let rows: ChaptersRows = chaptersRows(context: context)
         return TripsScreen.buildKey(
             store: store,

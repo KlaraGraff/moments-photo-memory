@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import MomentsCore
+import QuartzCore
 
 /// What one Chapters build works from: everything the main actor reads, as
 /// plain values, so the build can run off the main thread and an app-level
@@ -145,6 +146,10 @@ struct TripsScreen: View {
         chapterGroups: [UserGroup],
         groupItems: [UserGroupItem]
     ) -> Int {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("chapters: input key", since: probeStarted) }
+        #endif
         var hasher = Hasher()
         // All photos and places the page groups by, as one revision. Faces
         // are left out because the page does not read them, so a save that
@@ -1556,6 +1561,10 @@ struct TripsScreen: View {
 
     /// Photos in no trip from the three days before and after the trip, by day.
     private func daysAround(_ trip: TimelineTrip) -> [TripNearbyDay] {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("chapter: days around", since: probeStarted) }
+        #endif
         guard !trip.isUnsorted, let start = trip.startDate ?? trip.orderedItems.compactMap(\.date).min() else { return [] }
         let end = trip.endDate ?? start
         let calendar = Calendar.autoupdatingCurrent

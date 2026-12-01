@@ -225,6 +225,10 @@ enum LibrarySearchIndex {
         /// ones first. Cheap: no photo's fields are read.
         func syncMembership() {
             guard let store else { return }
+            #if DEBUG
+            let probeStarted: CFTimeInterval = CACurrentMediaTime()
+            defer { PageProbe.job("search: membership", since: probeStarted) }
+            #endif
             var removed: [String: [String]?] = [:]
             for id in index.ids where store.itemsByID[id] == nil { removed[id] = .some(nil) }
             for id in fields.keys where store.itemsByID[id] == nil { removed[id] = .some(nil) }
@@ -251,6 +255,9 @@ enum LibrarySearchIndex {
         func readPending(budget: CFTimeInterval) {
             guard !pending.isEmpty, let store else { return }
             let started: CFTimeInterval = CACurrentMediaTime()
+            #if DEBUG
+            defer { PageProbe.job("search: read photos", since: started) }
+            #endif
             var changes: [String: [String]?] = [:]
             var taken = 0
             for id in pending {
@@ -343,6 +350,10 @@ enum LibrarySearchIndex {
         context: ModelContext,
         calendar: Calendar
     ) -> State {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("search: prepare", since: probeStarted) }
+        #endif
         let state: State
         if let current = Self.state, current.belongs(to: store, calendar: calendar) {
             state = current

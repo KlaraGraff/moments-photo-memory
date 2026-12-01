@@ -111,6 +111,16 @@ final class TwoPersonSyncTests: XCTestCase {
         Set(device.local.records.keys.filter { $0.type == .trip }.map(\.id))
     }
 
+    /// Her Mac hears of his changes and does what the app does a moment
+    /// later: recompute her scope, reconcile and send.
+    private func partnerCatchesUp() {
+        partner.driver.fetch()
+        partner.coordinator.updateSharedKeys(sharedKeys(of: partner, trips: tripIDs(of: partner)))
+        let records: [SyncRecord] = Array(partner.local.records.values)
+        partner.coordinator.reconcile(localRecords: records)
+        partner.driver.send()
+    }
+
     func testPartnerReceivesOnlyTheSharedTrip() {
         XCTAssertEqual(server.recordCount, 8)
         let received: [String] = partner.local.records.keys.sorted().map(\.description)
@@ -219,13 +229,15 @@ final class TwoPersonSyncTests: XCTestCase {
         XCTAssertTrue(owner.coordinator.pending.isEmpty, "recomputing an unchanged scope sends nothing")
 
         owner.coordinator.updateSharedKeys(sharedKeys(of: owner, trips: []))
+        XCTAssertFalse(owner.coordinator.pending.nextBatch().contains { $0.key.id == "her-mem" }, "only her Mac takes her words out")
         owner.driver.send()
-        partner.driver.fetch()
+        partnerCatchesUp()
+        owner.driver.fetch()
 
         XCTAssertEqual(server.recordCount, 0)
-        XCTAssertTrue(partner.local.records.isEmpty)
+        XCTAssertEqual(Array(partner.local.records.keys), [SyncRecordKey(.memory, "her-mem")], "of the trip, only her own words stay on her Mac")
         XCTAssertEqual(owner.text(of: "mem1"), "his words")
-        XCTAssertEqual(owner.text(of: "her-mem"), "her words", "her words stay on his Mac")
+        XCTAssertNil(owner.text(of: "her-mem"), "her words leave his Mac with the share")
         XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.trip, "t1")))
     }
 
@@ -282,13 +294,17 @@ final class TwoPersonSyncTests: XCTestCase {
 
     func testARelaunchAfterUnsharingRemovesHerNameForAWholePlaceToo() throws {
         try relaunchAfterHerPlaceName(sharing: [], wholePlace: true)
+        partnerCatchesUp()
         XCTAssertEqual(server.recordCount, 0)
+        XCTAssertNotNil(partner.local.record(for: SyncRecordKey(.placeOverride, "p-spot:" + SyncAccountMap.localAlias)), "her name for the place stays on her Mac")
     }
 
     func testARelaunchAfterUnsharingRemovesHerRecordsAndTheirPlacesToo() throws {
         try relaunchAfterHerPlaceName(sharing: [])
+        partnerCatchesUp()
         XCTAssertEqual(server.recordCount, 0, "a place the partner sees no photo of is never left shared")
         XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.place, "p-spot")))
+        XCTAssertNotNil(partner.local.record(for: SyncRecordKey(.placeOverride, "m1:" + SyncAccountMap.localAlias)))
     }
 
     func testARelaunchWithTheSameScopeSendsNothing() throws {

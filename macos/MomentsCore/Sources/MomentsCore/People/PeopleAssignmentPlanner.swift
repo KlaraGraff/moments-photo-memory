@@ -74,6 +74,19 @@ public struct PeoplePlannerQuestion: Equatable, Sendable {
     }
 }
 
+/// A "yes, same person" answer between two unnamed cards, kept as the faces
+/// each card held when it was answered. Card ids are made fresh on every
+/// grouping run, so the faces are what lets a later run find both cards again.
+public struct PeopleSameCardAnswer: Equatable, Sendable {
+    public let first: Set<String>
+    public let second: Set<String>
+
+    public init(first: Set<String>, second: Set<String>) {
+        self.first = first
+        self.second = second
+    }
+}
+
 /// The per-face assignments and the remaining questions.
 public struct PeoplePlannerResult: Equatable, Sendable {
     /// One per input face, same order.
@@ -119,6 +132,7 @@ public enum PeopleAssignmentPlanner {
     public static func plan(
         _ faces: [PeoplePlannerFace],
         declinedPairs: Set<String> = [],
+        sameCards: [PeopleSameCardAnswer] = [],
         parameters: PeopleGroupingParameters = .init(),
         personAttach: Double = 0.55,
         shouldStop: () -> Bool = { false }
@@ -196,6 +210,20 @@ public enum PeopleAssignmentPlanner {
                 }
             }
         }
+        if shouldStop() { return nil }
+
+        // Rule 3b: a "yes, same person" between two unnamed cards holds on
+        // every later run. Each side's faces are found where they landed now
+        // (the card or person holding most of them), and the two are joined:
+        // two cards become one; a card whose other side now sits on one named
+        // person joins that person. Confirmed faces and rejected people are
+        // never touched, and two named people are never merged here.
+        let sideMerge: [String: PeoplePlannerSide] = mergeSameCards(
+            sameCards,
+            faces: faces,
+            outputPerson: &outputPerson,
+            outputCluster: &outputCluster
+        )
         if shouldStop() { return nil }
 
         // Rule 4: one person (or one unnamed card) appears at most once per
@@ -345,8 +373,8 @@ public enum PeopleAssignmentPlanner {
             guard pair.first >= 0, pair.first < cards.count,
                   pair.second >= 0, pair.second < cards.count
             else { continue }
-            guard let first = side(of: cards[pair.first]),
-                  let second = side(of: cards[pair.second])
+            guard let first = side(of: cards[pair.first]).map({ (side: PeoplePlannerSide) -> PeoplePlannerSide in merged(side, sideMerge) }),
+                  let second = side(of: cards[pair.second]).map({ (side: PeoplePlannerSide) -> PeoplePlannerSide in merged(side, sideMerge) })
             else { continue }
             if first == second { continue }
             let isPersonPair: Bool
@@ -381,6 +409,129 @@ public enum PeopleAssignmentPlanner {
             )
         }
         return PeoplePlannerResult(assignments: assignments, questions: questions)
+    }
+
+    // MARK: - Same-card answers
+
+    /// Where most of a side's faces sit now: "person:<id>" or "cluster:<id>"
+    /// (unnamed cards only; loose faces are no home). Ties: the smaller key.
+    private static func home(
+        of faceIDs: Set<String>,
+        indexByID: [String: Int],
+        outputPerson: [String?],
+        outputCluster: [String?]
+    ) -> PeoplePlannerSide? {
+        var counts: [PeoplePlannerSide: Int] = [:]
+        for faceID in faceIDs {
+            guard let index = indexByID[faceID] else { continue }
+            if let person = outputPerson[index] {
+                counts[.person(person), default: 0] += 1
+            } else if let cluster = outputCluster[index], cluster.hasPrefix("cluster-") {
+                counts[.cluster(cluster), default: 0] += 1
+            }
+        }
+        var best: PeoplePlannerSide? = nil
+        var bestCount = 0
+        var bestKey = ""
+        for (side, count) in counts {
+            let key: String = sideKey(side)
+            if count > bestCount || (count == bestCount && key < bestKey) {
+                best = side
+                bestCount = count
+                bestKey = key
+            }
+        }
+        return best
+    }
+
+    /// Joins the two sides of every answer (union-find over the homes) and
+    /// moves the unconfirmed faces of each joined card. Returns, for every
+    /// card id that moved, the side it became, so questions about it follow.
+    private static func mergeSameCards(
+        _ answers: [PeopleSameCardAnswer],
+        faces: [PeoplePlannerFace],
+        outputPerson: inout [String?],
+        outputCluster: inout [String?]
+    ) -> [String: PeoplePlannerSide] {
+        guard !answers.isEmpty else { return [:] }
+        var indexByID: [String: Int] = [:]
+        for index in faces.indices {
+            indexByID[faces[index].id] = index
+        }
+        var parent: [String: String] = [:]
+        func root(_ key: String) -> String {
+            var current = key
+            while let next = parent[current], next != current {
+                current = next
+            }
+            return current
+        }
+        var sidesByKey: [String: PeoplePlannerSide] = [:]
+        for answer in answers {
+            guard let first = home(of: answer.first, indexByID: indexByID, outputPerson: outputPerson, outputCluster: outputCluster),
+                  let second = home(of: answer.second, indexByID: indexByID, outputPerson: outputPerson, outputCluster: outputCluster),
+                  first != second
+            else { continue }
+            let firstKey: String = sideKey(first)
+            let secondKey: String = sideKey(second)
+            sidesByKey[firstKey] = first
+            sidesByKey[secondKey] = second
+            let firstRoot: String = root(firstKey)
+            let secondRoot: String = root(secondKey)
+            guard firstRoot != secondRoot else { continue }
+            // The smaller key is the root, so the result never depends on the
+            // order of the answers.
+            if firstRoot < secondRoot {
+                parent[secondRoot] = firstRoot
+            } else {
+                parent[firstRoot] = secondRoot
+            }
+        }
+        var members: [String: [String]] = [:]
+        for key in sidesByKey.keys {
+            members[root(key), default: []].append(key)
+        }
+        var target: [String: PeoplePlannerSide] = [:]
+        for keys in members.values {
+            let sorted: [String] = keys.sorted()
+            var people: [String] = []
+            var clusters: [String] = []
+            for key in sorted {
+                switch sidesByKey[key] {
+                case .person(let id)?: people.append(id)
+                case .cluster(let id)?: clusters.append(id)
+                case nil: break
+                }
+            }
+            guard !clusters.isEmpty else { continue }
+            // One named person: the cards join that person. None, or several
+            // (merging named people stays a manual action): the cards become
+            // one card, named after the smallest card id.
+            let joined: PeoplePlannerSide = people.count == 1 ? .person(people[0]) : .cluster(clusters[0])
+            for cluster in clusters where joined != .cluster(cluster) {
+                target[cluster] = joined
+            }
+        }
+        guard !target.isEmpty else { return [:] }
+        for index in faces.indices where !faces[index].isUserConfirmed && outputPerson[index] == nil {
+            guard let cluster = outputCluster[index], let side = target[cluster] else { continue }
+            switch side {
+            case .person(let person):
+                // A face that rejected this person keeps its card.
+                guard !faces[index].rejectedPersonIDs.contains(person) else { continue }
+                outputPerson[index] = person
+                outputCluster[index] = nil
+            case .cluster(let joinedCluster):
+                outputCluster[index] = joinedCluster
+            }
+        }
+        return target
+    }
+
+    /// The side a question card stands for after same-card answers joined it.
+    private static func merged(_ side: PeoplePlannerSide, _ merge: [String: PeoplePlannerSide]) -> PeoplePlannerSide {
+        guard case .cluster(let id) = side, let joined = merge[id] else { return side }
+        return joined
     }
 
     // MARK: - Helpers

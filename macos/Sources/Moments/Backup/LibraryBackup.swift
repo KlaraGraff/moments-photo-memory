@@ -55,6 +55,7 @@ enum LibraryDecisionKeys {
             PeopleStoreActions.keyFacesKey,
             PeopleStoreActions.questionsKey,
             PeopleStoreActions.declinedPairsKey,
+            PeopleStoreActions.sameCardsKey,
             PeopleScanStore.groupingVersionKey,
             TripCorrectionLog.editorKey
         ]

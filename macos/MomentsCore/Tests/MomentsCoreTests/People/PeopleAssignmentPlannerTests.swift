@@ -448,6 +448,84 @@ final class PeopleAssignmentPlannerTests: XCTestCase {
         XCTAssertEqual(assignmentsByID(mixedPlan)["m3"]?.clusterID, "cluster-m3")
     }
 
+    // MARK: - g2) a "yes" between two unnamed cards holds
+
+    /// Two faces per card, 2 degrees apart; cards far apart from each other.
+    private func twoFaceCard(_ prefix: String, at degrees: Double) -> [PeoplePlannerFace] {
+        return [
+            makeFace(id: "\(prefix)1", embedding: angled(degrees), photoID: "photo-\(prefix)1"),
+            makeFace(id: "\(prefix)2", embedding: angled(degrees + 2), photoID: "photo-\(prefix)2"),
+        ]
+    }
+
+    func testAYesBetweenTwoCardsKeepsThemTogetherOnTheNextRun() {
+        let faces: [PeoplePlannerFace] = twoFaceCard("a", at: 0) + twoFaceCard("b", at: 70)
+        let parameters = tightParameters()
+        XCTAssertEqual(groupingPlan(faces, parameters: parameters)?.groups.count, 2, "The test needs two cards")
+
+        let apart = assignmentsByID(PeopleAssignmentPlanner.plan(faces, parameters: parameters))
+        XCTAssertEqual(apart["a1"]?.clusterID, "cluster-a1")
+        XCTAssertEqual(apart["b1"]?.clusterID, "cluster-b1", "Without the answer the grouping keeps them apart")
+
+        let answer = PeopleSameCardAnswer(first: ["a1", "a2"], second: ["b1", "b2"])
+        let result = PeopleAssignmentPlanner.plan(faces, sameCards: [answer], parameters: parameters)
+        let together = assignmentsByID(result)
+        for id in ["a1", "a2", "b1", "b2"] {
+            XCTAssertNil(together[id]?.personID, id)
+            XCTAssertEqual(together[id]?.clusterID, "cluster-a1", id)
+        }
+        XCTAssertEqual(result?.questions.count, 0, "Joined cards are not asked about again")
+    }
+
+    func testAnswersChainAndDoNotDependOnOrder() {
+        let faces: [PeoplePlannerFace] = twoFaceCard("a", at: 0) + twoFaceCard("b", at: 70) + twoFaceCard("c", at: 140)
+        let parameters = tightParameters()
+        XCTAssertEqual(groupingPlan(faces, parameters: parameters)?.groups.count, 3, "The test needs three cards")
+        let ab = PeopleSameCardAnswer(first: ["a1", "a2"], second: ["b1", "b2"])
+        let cb = PeopleSameCardAnswer(first: ["c1", "c2"], second: ["b1", "b2"])
+
+        let forward = assignmentsByID(PeopleAssignmentPlanner.plan(faces, sameCards: [ab, cb], parameters: parameters))
+        let backward = assignmentsByID(PeopleAssignmentPlanner.plan(faces, sameCards: [cb, ab], parameters: parameters))
+        for id in ["a1", "a2", "b1", "b2", "c1", "c2"] {
+            XCTAssertEqual(forward[id]?.clusterID, "cluster-a1", id)
+            XCTAssertEqual(backward[id], forward[id], id)
+        }
+    }
+
+    func testACardJoinsThePersonItsOtherSideBecame() {
+        // Card a holds a face named p1, so its other face goes to p1. The "yes"
+        // was given while card a was still unnamed: card b follows it to p1,
+        // except a face that said "not p1".
+        let faces: [PeoplePlannerFace] = [
+            makeFace(id: "a1", embedding: angled(0), photoID: "photo-a1", personID: "p1", isUserConfirmed: true),
+            makeFace(id: "a2", embedding: angled(2), photoID: "photo-a2"),
+            makeFace(id: "b1", embedding: angled(70), photoID: "photo-b1"),
+            makeFace(id: "b2", embedding: angled(71), photoID: "photo-b2"),
+            makeFace(id: "b3", embedding: angled(72), photoID: "photo-b3", rejectedPersonIDs: ["p1"]),
+        ]
+        let parameters = tightParameters()
+        XCTAssertEqual(groupingPlan(faces, parameters: parameters)?.groups.count, 2, "The test needs two cards")
+        let answer = PeopleSameCardAnswer(first: ["a2"], second: ["b1", "b2", "b3"])
+
+        let result = assignmentsByID(PeopleAssignmentPlanner.plan(faces, sameCards: [answer], parameters: parameters))
+
+        XCTAssertEqual(result["a2"]?.personID, "p1")
+        XCTAssertEqual(result["b1"]?.personID, "p1")
+        XCTAssertEqual(result["b2"]?.personID, "p1")
+        XCTAssertNil(result["b3"]?.personID, "A face that rejected p1 never joins p1")
+        XCTAssertEqual(result["a1"]?.personID, "p1", "Confirmed faces never move")
+    }
+
+    func testAnAnswerWhoseFacesAreGoneChangesNothing() {
+        let faces: [PeoplePlannerFace] = twoFaceCard("a", at: 0) + twoFaceCard("b", at: 70)
+        let parameters = tightParameters()
+        let stale = PeopleSameCardAnswer(first: ["gone-1"], second: ["b1"])
+        XCTAssertEqual(
+            PeopleAssignmentPlanner.plan(faces, sameCards: [stale], parameters: parameters),
+            PeopleAssignmentPlanner.plan(faces, parameters: parameters)
+        )
+    }
+
     // MARK: - h) stop returns nil
 
     func testStopReturnsNil() {

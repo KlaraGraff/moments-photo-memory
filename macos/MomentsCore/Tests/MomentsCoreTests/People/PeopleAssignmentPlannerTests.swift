@@ -463,9 +463,11 @@ final class PeopleAssignmentPlannerTests: XCTestCase {
         let parameters = tightParameters()
         XCTAssertEqual(groupingPlan(faces, parameters: parameters)?.groups.count, 2, "The test needs two cards")
 
-        let apart = assignmentsByID(PeopleAssignmentPlanner.plan(faces, parameters: parameters))
+        let apartResult = PeopleAssignmentPlanner.plan(faces, parameters: parameters)
+        let apart = assignmentsByID(apartResult)
         XCTAssertEqual(apart["a1"]?.clusterID, "cluster-a1")
         XCTAssertEqual(apart["b1"]?.clusterID, "cluster-b1", "Without the answer the grouping keeps them apart")
+        XCTAssertEqual(apartResult?.questions.count, 1, "Without the answer the two cards are asked about")
 
         let answer = PeopleSameCardAnswer(first: ["a1", "a2"], second: ["b1", "b2"])
         let result = PeopleAssignmentPlanner.plan(faces, sameCards: [answer], parameters: parameters)
@@ -514,6 +516,37 @@ final class PeopleAssignmentPlannerTests: XCTestCase {
         XCTAssertEqual(result["b2"]?.personID, "p1")
         XCTAssertNil(result["b3"]?.personID, "A face that rejected p1 never joins p1")
         XCTAssertEqual(result["a1"]?.personID, "p1", "Confirmed faces never move")
+    }
+
+    func testAStrayFaceDoesNotPullAnotherCardIn() {
+        // The answer was about a card of four faces; three are gone and the one
+        // left sits in card c. One of four is no majority, so c joins nothing.
+        let faces: [PeoplePlannerFace] = twoFaceCard("b", at: 70) + [
+            makeFace(id: "c1", embedding: angled(0), photoID: "photo-c1"),
+            makeFace(id: "c2", embedding: angled(2), photoID: "photo-c2"),
+            makeFace(id: "stray", embedding: angled(1), photoID: "photo-stray"),
+        ]
+        let parameters = tightParameters()
+        let answer = PeopleSameCardAnswer(first: ["stray", "gone-1", "gone-2", "gone-3"], second: ["b1", "b2"])
+        XCTAssertEqual(
+            PeopleAssignmentPlanner.plan(faces, sameCards: [answer], parameters: parameters),
+            PeopleAssignmentPlanner.plan(faces, parameters: parameters)
+        )
+    }
+
+    func testANoGivenBeforeAJoinStillHolds() {
+        // "No" to b and c, then "yes" to a and b: c must not come back as a
+        // question about the joined card.
+        let faces: [PeoplePlannerFace] = twoFaceCard("a", at: 0) + twoFaceCard("b", at: 70) + twoFaceCard("c", at: 140)
+        let parameters = tightParameters()
+        let declined: String = PeopleAssignmentPlanner.pairKey(.cluster("cluster-b1"), .cluster("cluster-c1"))
+        let answer = PeopleSameCardAnswer(first: ["a1", "a2"], second: ["b1", "b2"])
+        let result = PeopleAssignmentPlanner.plan(faces, declinedPairs: [declined], sameCards: [answer], parameters: parameters)
+        let keys: [String] = (result?.questions ?? []).map { (question: PeoplePlannerQuestion) -> String in
+            PeopleAssignmentPlanner.pairKey(question.first, question.second)
+        }
+        XCTAssertFalse(keys.contains(PeopleAssignmentPlanner.pairKey(.cluster("cluster-a1"), .cluster("cluster-c1"))), "\(keys)")
+        XCTAssertFalse(keys.contains(declined), "\(keys)")
     }
 
     func testAnAnswerWhoseFacesAreGoneChangesNothing() {

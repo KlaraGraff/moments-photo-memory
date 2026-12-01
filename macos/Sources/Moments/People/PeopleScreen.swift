@@ -555,10 +555,18 @@ enum PeopleStoreActions {
         }
     }
 
-    /// Keeps a "yes" between two unnamed cards: the faces each card holds now.
+    /// The most faces kept per card for one answer. The planner finds a card
+    /// again by where most of these faces landed, so a sample works as well as
+    /// every face, and a library of large cards keeps the list small.
+    static let sameCardSampleSize = 50
+
+    /// Keeps a "yes" between two unnamed cards: the faces each card holds now
+    /// (up to ``sameCardSampleSize`` each).
     static func rememberSameCards(first: [String], second: [String], defaults: any DecisionStore = LibraryDecisions.shared) {
         guard !first.isEmpty, !second.isEmpty else { return }
-        let entry: String = first.sorted().joined(separator: ",") + "|" + second.sorted().joined(separator: ",")
+        let firstSample: [String] = Array(first.sorted().prefix(sameCardSampleSize))
+        let secondSample: [String] = Array(second.sorted().prefix(sameCardSampleSize))
+        let entry: String = firstSample.joined(separator: ",") + "|" + secondSample.joined(separator: ",")
         var stored: [String] = defaults.stringArray(forKey: sameCardsKey) ?? []
         guard !stored.contains(entry) else { return }
         stored.append(entry)

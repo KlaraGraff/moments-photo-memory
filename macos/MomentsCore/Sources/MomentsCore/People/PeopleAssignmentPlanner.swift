@@ -373,9 +373,13 @@ public enum PeopleAssignmentPlanner {
             guard pair.first >= 0, pair.first < cards.count,
                   pair.second >= 0, pair.second < cards.count
             else { continue }
-            guard let first = side(of: cards[pair.first]).map({ (side: PeoplePlannerSide) -> PeoplePlannerSide in merged(side, sideMerge) }),
-                  let second = side(of: cards[pair.second]).map({ (side: PeoplePlannerSide) -> PeoplePlannerSide in merged(side, sideMerge) })
+            guard let cardFirst = side(of: cards[pair.first]),
+                  let cardSecond = side(of: cards[pair.second])
             else { continue }
+            // A "no" given before two cards were joined still holds.
+            if declinedPairs.contains(pairKey(cardFirst, cardSecond)) { continue }
+            let first: PeoplePlannerSide = merged(cardFirst, sideMerge)
+            let second: PeoplePlannerSide = merged(cardSecond, sideMerge)
             if first == second { continue }
             let isPersonPair: Bool
             if case .person = first, case .person = second {
@@ -415,6 +419,9 @@ public enum PeopleAssignmentPlanner {
 
     /// Where most of a side's faces sit now: "person:<id>" or "cluster:<id>"
     /// (unnamed cards only; loose faces are no home). Ties: the smaller key.
+    /// Only a place holding more than half of the faces the answer kept for
+    /// the side counts (faces since deleted count against it), so a stray
+    /// face in an unrelated card never chooses it.
     private static func home(
         of faceIDs: Set<String>,
         indexByID: [String: Int],
@@ -441,6 +448,7 @@ public enum PeopleAssignmentPlanner {
                 bestKey = key
             }
         }
+        guard bestCount * 2 > faceIDs.count else { return nil }
         return best
     }
 
@@ -525,7 +533,13 @@ public enum PeopleAssignmentPlanner {
                 outputCluster[index] = joinedCluster
             }
         }
-        return target
+        // A card that kept faces (each rejected the person it was to join)
+        // is still its own card, so its questions stay its own.
+        var kept: Set<String> = []
+        for index in faces.indices where outputPerson[index] == nil {
+            if let cluster = outputCluster[index], target[cluster] != nil { kept.insert(cluster) }
+        }
+        return target.filter { (entry: (key: String, value: PeoplePlannerSide)) -> Bool in !kept.contains(entry.key) }
     }
 
     /// The side a question card stands for after same-card answers joined it.

@@ -45,14 +45,11 @@ enum LibrarySearchIndex {
         // Photos not read yet: the old search, so none is missing meanwhile.
         let unread: [String] = state.pending.filter { !state.index.contains($0) }
         if !unread.isEmpty {
-            var nameByPerson: [String: String] = [:]
-            for person in people where !person.hidden {
-                if let name = person.name, !name.isEmpty { nameByPerson[person.id] = name }
-            }
+            let wordsByPerson: [String: [String]] = PeopleRelationStore.searchWords(people: people, relations: PeopleRelationStore.relations())
             for id in unread {
                 guard let item = store.itemsByID[id] else { continue }
                 var extras: [String] = LibraryFilterEngine.dateWords(of: item, calendar: calendar)
-                extras += (personIndex[id] ?? []).compactMap { nameByPerson[$0] }
+                extras += (personIndex[id] ?? []).flatMap { (personID: String) -> [String] in wordsByPerson[personID] ?? [] }
                 if LibraryFilterEngine.matchesSearch(item, query, extras: extras) { found.insert(id) }
             }
             #if DEBUG
@@ -422,27 +419,21 @@ enum LibrarySearchIndex {
             if !changes.isEmpty { touched.formUnion(state.photos(reachedBy: changes)) }
         }
 
-        // People's names; hidden people are not searched.
+        // People's names and relations ("闺蜜" finds the best friend);
+        // hidden people are not searched.
+        let relations: PersonRelations = PeopleRelationStore.relations()
         var namesHasher = Hasher()
         namesHasher.combine(store.photoFaceRevision)
         namesHasher.combine(personIndex.count)
-        for person in people {
-            namesHasher.combine(person.id)
-            namesHasher.combine(person.name)
-            namesHasher.combine(person.hidden)
-        }
+        namesHasher.combine(PeopleRelationStore.searchKey(people: people, relations: relations))
         let namesKey: Int = namesHasher.finalize()
         if state.namesKey != namesKey {
             state.namesKey = namesKey
-            var nameByPerson: [String: String] = [:]
-            for person in people where !person.hidden {
-                let name: String = person.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !name.isEmpty { nameByPerson[person.id] = name }
-            }
+            let wordsByPerson: [String: [String]] = PeopleRelationStore.searchWords(people: people, relations: relations)
             var names: [String: [String]] = [:]
-            if !nameByPerson.isEmpty {
+            if !wordsByPerson.isEmpty {
                 for (mediaID, personIDs) in personIndex {
-                    let found: [String] = personIDs.compactMap { nameByPerson[$0] }.sorted()
+                    let found: [String] = personIDs.flatMap { (personID: String) -> [String] in wordsByPerson[personID] ?? [] }.sorted()
                     if !found.isEmpty { names[mediaID] = found }
                 }
             }

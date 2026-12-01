@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftData
 import SwiftUI
 
@@ -448,17 +449,27 @@ struct PhotoInfoPanel: View {
 
     private func faceMenu(_ face: FaceObservation) -> some View {
         let current = name(of: face)
+        let choices: (likely: [Person], others: [Person]) = menuPeople(for: face)
         return Menu {
             // On a named face this reads "This isn't Anna, it's…": picking
             // someone moves the face to them and Anna is not suggested again.
+            // The people the face looks most like come first.
             Section(current.map { String(localized: "This isn’t \($0), it’s…") } ?? String(localized: "Who is this?")) {
-                ForEach(namedPeople.filter { $0.id != face.personID }, id: \.id) { person in
+                ForEach(choices.likely.isEmpty ? choices.others : choices.likely, id: \.id) { person in
                     Button(person.name ?? "") { assign(face, to: person) }
                 }
-                Button(String(localized: "New name…")) {
-                    faceNameText = ""
-                    namingFaceID = face.id
+            }
+            if !choices.likely.isEmpty, !choices.others.isEmpty {
+                Section(String(localized: "Other people")) {
+                    ForEach(choices.others, id: \.id) { person in
+                        Button(person.name ?? "") { assign(face, to: person) }
+                    }
                 }
+            }
+            Divider()
+            Button(String(localized: "New name…")) {
+                faceNameText = ""
+                namingFaceID = face.id
             }
             if let personID = face.personID {
                 Divider()
@@ -475,6 +486,34 @@ struct PhotoInfoPanel: View {
         }
         .inlineMenuStyle()
         .accessibilityIdentifier("viewer.face.\(face.id)")
+    }
+
+    /// The people a face can be moved to: the three it looks most like, then
+    /// everyone else in the order of the row of faces ("me", the
+    /// sweetheart, then most photos first).
+    private func menuPeople(for face: FaceObservation) -> (likely: [Person], others: [Person]) {
+        let candidates: [Person] = namedPeople.filter { (person: Person) -> Bool in person.id != face.personID }
+        let ids: Set<String> = Set(candidates.map { (person: Person) -> String in person.id })
+        let likelyIDs: [String] = store.likelyPeople(for: face, among: ids)
+        let byID: [String: Person] = Dictionary(
+            candidates.map { (person: Person) -> (String, Person) in (person.id, person) },
+            uniquingKeysWith: { (first: Person, _: Person) -> Person in first }
+        )
+        let likely: [Person] = likelyIDs.compactMap { (id: String) -> Person? in byID[id] }
+        let relations: PersonRelations = store.relations
+        let counts: [String: Int] = store.personFaceIndex().photoCounts
+        let others: [Person] = candidates
+            .filter { (person: Person) -> Bool in !likelyIDs.contains(person.id) }
+            .sorted { (left: Person, right: Person) -> Bool in
+                let leftRank: Int = relations.rank(of: left.id)
+                let rightRank: Int = relations.rank(of: right.id)
+                if leftRank != rightRank { return leftRank < rightRank }
+                let leftCount: Int = counts[left.id] ?? 0
+                let rightCount: Int = counts[right.id] ?? 0
+                if leftCount != rightCount { return leftCount > rightCount }
+                return (left.name ?? "").localizedStandardCompare(right.name ?? "") == .orderedAscending
+            }
+        return (likely, others)
     }
 
     private func assign(_ face: FaceObservation, to person: Person) {
@@ -499,7 +538,10 @@ struct PhotoInfoPanel: View {
         guard !value.isEmpty else { return }
         // A name someone already has joins them, as on the People screen.
         let observations = (try? modelContext.fetch(FetchDescriptor<FaceObservation>())) ?? []
-        record(FaceCorrection.reassign(face, toName: value, people: people, observations: observations, context: modelContext), name: value)
+        let snapshot: FaceCorrection.Snapshot? = FaceCorrection.reassign(face, toName: value, people: people, observations: observations, context: modelContext)
+        record(snapshot, name: value)
+        // A new person named "我" or "妈妈" is that.
+        if let created = snapshot?.createdPersonID { store.noteNamed(personID: created, name: value) }
     }
 
     private func save() {

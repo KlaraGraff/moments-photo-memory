@@ -1087,6 +1087,9 @@ final class LibraryStore {
         // surfaces read keeps the index.
         let oldPhotoID: String? = faceFacts[id]?.mediaID
         if oldPhotoID != facts.mediaID {
+            // A face's photo is set when it is made and never changes; the
+            // lookup stays right even if one did, though an open info column
+            // would only show it with the next change to the faces list.
             if let oldPhotoID { forgetFace(id, inPhoto: oldPhotoID) }
             facePIDsByPhoto[facts.mediaID, default: []].insert(id)
         }

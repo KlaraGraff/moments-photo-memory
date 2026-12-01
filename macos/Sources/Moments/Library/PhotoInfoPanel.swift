@@ -348,7 +348,6 @@ struct PhotoInfoPanel: View {
         Set(people.filter(\.hidden).map(\.id))
     }
 
-    /// Faces in this photo, left to right, leaving out people the person hid.
     /// This photo's faces, left to right. From the store's faces by photo:
     /// a query here searched every face of the library each time a photo
     /// was opened (about 80 ms of the freeze at 50,000 photos).
@@ -356,6 +355,7 @@ struct PhotoInfoPanel: View {
         store.faces(inPhoto: item.id)
     }
 
+    /// Faces in this photo, left to right, leaving out people the person hid.
     private var visibleFaces: [FaceObservation] {
         faces.filter { face in face.personID.map { !hiddenPersonIDs.contains($0) } ?? true }
     }

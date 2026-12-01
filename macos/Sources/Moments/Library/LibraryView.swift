@@ -1246,9 +1246,13 @@ struct LibraryView: View {
 
 private struct FirstLaunchImportView: View {
     let importAction: () -> Void
+    @Environment(SharingController.self) private var sharing: SharingController?
 
     var body: some View {
         VStack(spacing: 18) {
+            if let sharing {
+                JoiningShareRow(sharing: sharing)
+            }
             Image(systemName: "photo.on.rectangle.angled")
                 .font(.system(size: 42, weight: .light))
                 .foregroundStyle(LibraryPalette.accent)
@@ -1277,6 +1281,46 @@ private struct FirstLaunchImportView: View {
         .padding(40)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("library.firstLaunch")
+    }
+}
+
+/// After the partner opens an invitation link on a new library: joining
+/// (and, once joined, until the first photos arrive), or why it failed.
+private struct JoiningShareRow: View {
+    let sharing: SharingController
+
+    private var isWaiting: Bool {
+        sharing.joining == .inProgress || sharing.phase == .shared(isOwner: false)
+    }
+
+    var body: some View {
+        if case .failed(let reason) = sharing.joining {
+            VStack(spacing: 6) {
+                Label(String(localized: "Couldn't join the shared trips"), systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(LibraryPalette.ink)
+                if let reason {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(LibraryPalette.muted)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 400)
+                }
+                Button(String(localized: "Try Again")) {
+                    Task { await sharing.retryJoining() }
+                }
+                .accessibilityIdentifier("library.joinShare.retry")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("library.joinShare.failed")
+        } else if isWaiting {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(String(localized: "Joining the shared trips. The photos appear here in a moment."))
+                    .foregroundStyle(LibraryPalette.ink)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("library.joinShare.waiting")
+        }
     }
 }
 

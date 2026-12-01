@@ -22,6 +22,8 @@ struct PhotoViewer: View {
     /// The open photo's original is on a disk that isn't connected: the
     /// thumbnail stays, with a note, until the disk is plugged in.
     @State private var diskNotConnected = false
+    /// The original was deleted or moved away: only the thumbnail is left.
+    @State private var originalMissing = false
     /// Bumped when a disk comes back, to load the original again.
     @State private var diskReloads = 0
     @State private var player: AVPlayer?
@@ -327,6 +329,8 @@ struct PhotoViewer: View {
                 StackChangeUndoBar()
                 if diskNotConnected, pageOffset == 0 {
                     diskNote
+                } else if originalMissing, pageOffset == 0 {
+                    missingNote
                 }
                 if player == nil, image != nil {
                     zoomBar
@@ -684,7 +688,7 @@ struct PhotoViewer: View {
                 .accessibilityLabel(title)
                 .accessibilityIdentifier("viewer.image")
                 .accessibilityValue(String(format: "%.0f%%", zoom.scale * 100))
-        } else if !diskNotConnected {
+        } else if !diskNotConnected && !originalMissing {
             ProgressView().controlSize(.small)
         }
     }
@@ -699,6 +703,18 @@ struct PhotoViewer: View {
             .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.12)))
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("viewer.diskNotConnected")
+    }
+
+    /// Says why the photo shows only small: its original is gone.
+    private var missingNote: some View {
+        Label(String(localized: "Original not found"), systemImage: "exclamationmark.triangle")
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Paper.raised, in: Capsule())
+            .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.12)))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("viewer.originalMissing")
     }
 
     private static func fittedSize(_ size: CGSize, in bounds: CGSize) -> CGSize {
@@ -775,6 +791,7 @@ struct PhotoViewer: View {
     private func load(_ id: String, probeToken: UInt64?) async {
         stopVideo()
         diskNotConnected = false
+        originalMissing = false
         var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         guard let found = try? modelContext.fetch(descriptor).first else {
@@ -813,6 +830,7 @@ struct PhotoViewer: View {
                 image = full
             } else if !Task.isCancelled, found.kind != .video {
                 diskNotConnected = OriginalMediaBookmark.isOnDisconnectedDisk(found.originalBookmarkData)
+                originalMissing = !diskNotConnected && OriginalAvailability.isGone(found)
             }
         }
         if !Task.isCancelled, found.kind == .video { startVideo(found) }
@@ -861,13 +879,18 @@ struct PhotoViewer: View {
 
     private func startVideo(_ item: MediaItem) {
         if let bookmark = item.originalBookmarkData,
-           let resolved = try? OriginalMediaBookmark.resolve(bookmark) {
+           let resolved = try? OriginalMediaBookmark.resolve(bookmark),
+           FileManager.default.fileExists(atPath: resolved.url.path) {
             if resolved.url.startAccessingSecurityScopedResource() { scopedURL = resolved.url }
             player = AVPlayer(url: resolved.url)
             return
         }
         if OriginalMediaBookmark.isOnDisconnectedDisk(item.originalBookmarkData) {
             diskNotConnected = true
+            return
+        }
+        if OriginalAvailability.isGone(item) {
+            originalMissing = true
             return
         }
         // Videos from the Photos library play through PhotoKit.
@@ -937,6 +960,37 @@ final class PhotoViewerImageCache {
     nonisolated static func isFullSize(width: Int, height: Int, photoPixels: Int) -> Bool {
         let wanted = photoPixels > 0 ? min(2_000, photoPixels) : 2_000
         return Double(max(width, height)) >= Double(wanted) * 0.9
+    }
+}
+
+/// Whether a photo's original is gone for good: the file was deleted or
+/// moved, or Photos no longer has the photo. A disk that isn't connected, a
+/// photo still in iCloud or no Photos access is not "gone". Photos that came
+/// from the other person's Mac only ever have a preview, so they never are.
+enum OriginalAvailability {
+    @MainActor
+    static func isGone(_ item: MediaItem) -> Bool {
+        isGone(
+            bookmark: item.originalBookmarkData,
+            photosLocalIdentifier: item.photosLocalIdentifier,
+            photosAssetExists: { identifier in
+                guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else { return nil }
+                return PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count > 0
+            }
+        )
+    }
+
+    /// `photosAssetExists` answers nil when it can't tell.
+    static func isGone(bookmark: Data?, photosLocalIdentifier: String?, photosAssetExists: (String) -> Bool?) -> Bool {
+        if let bookmark {
+            if OriginalMediaBookmark.isOnDisconnectedDisk(bookmark) { return false }
+            guard let resolved = try? OriginalMediaBookmark.resolve(bookmark) else { return true }
+            return !FileManager.default.fileExists(atPath: resolved.url.path)
+        }
+        if let photosLocalIdentifier, let exists = photosAssetExists(photosLocalIdentifier) {
+            return !exists
+        }
+        return false
     }
 }
 

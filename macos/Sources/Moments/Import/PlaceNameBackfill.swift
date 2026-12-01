@@ -55,6 +55,16 @@ struct PlaceNameBackfill: Sendable {
         var failures = 0
         let runStart: ContinuousClock.Instant = clock()
         var lastSave: ContinuousClock.Instant = runStart
+        // Answers already known, by coordinate: a city within 3 km of one
+        // reuses it instead of asking the geocoder, as the import does for
+        // centres within 3 km. Cities of many trips and imports sit in the same
+        // town, and each lookup costs over a second of the rate limit. Only
+        // answers that name a city are shared: one place near open water says
+        // nothing about the coast beside it.
+        var nearby = NearbyLookupAnswers<ImportGeocodeResult>(radiusMeters: Self.sharedAnswerRadiusMeters)
+        for entry in await geocodeCache.entries() where entry.result.city != nil {
+            nearby.insert(entry.result, at: entry.point)
+        }
         // Names arrive in batches: a save happens once every `saveInterval`, and
         // before the trip pass reads the store through its own context. A quit
         // therefore loses the names of the current batch (about `saveInterval`
@@ -70,6 +80,10 @@ struct PlaceNameBackfill: Sendable {
                 guard let latitude = city.latitude, let longitude = city.longitude else { continue }
                 let coordinate = GeoPoint(latitude: latitude, longitude: longitude)
                 var result = await geocodeCache.result(for: coordinate)
+                if result == nil, let shared = nearby.value(near: coordinate) {
+                    result = shared
+                    await geocodeCache.insert(shared, for: coordinate)
+                }
                 if result == nil {
                     await pace()
                     // A cancelled wait must end the run, not send a lookup that
@@ -92,11 +106,12 @@ struct PlaceNameBackfill: Sendable {
                     }
                     failures = 0
                     await geocodeCache.insert(result, for: coordinate)
+                    if result.city != nil { nearby.insert(result, at: coordinate) }
                 }
                 guard let result else { continue }
                 apply(result, to: city)
                 clearRetryFlags(under: city)
-                repairZones(under: city, named: result)
+                repairZones(under: city, named: result, at: coordinate)
                 named += 1
                 // Trips seen so far get their place names as they arrive, but
                 // only once every city they touch is named (see
@@ -123,6 +138,10 @@ struct PlaceNameBackfill: Sendable {
         try save(context)
         return named
     }
+
+    /// How close an unnamed city must be to a known answer to share it; the
+    /// import's own rule for centres in one town.
+    static let sharedAnswerRadiusMeters: Double = 3_000
 
     /// Writes the applied names, and only when there is something to write: an
     /// unchanged context tallies as a save in the page probes.
@@ -233,24 +252,61 @@ struct PlaceNameBackfill: Sendable {
     /// the city has a name (and usually its zone), they get the real one: the
     /// zone identifier, the day key in that zone and, for a folder photo whose
     /// EXIF wall-clock time was read in the wrong zone, the capture date
-    /// resolved again from that wall-clock value.
-    private func repairZones(under city: Place, named result: ImportGeocodeResult) {
-        guard let identifier = result.timeZoneIdentifier,
-              let zone = TimeZone(identifier: identifier) else { return }
+    /// resolved again from that wall-clock value. A city the lookup answered
+    /// without a zone is open sea: its photos get the nautical zone of its
+    /// longitude instead of this Mac's zone, and stay marked as a guess. A
+    /// trip whose photos moved in time gets its start and end again.
+    private func repairZones(under city: Place, named result: ImportGeocodeResult, at coordinate: GeoPoint) {
+        let identifier: String
+        let isGuess: Bool
+        if let found = result.timeZoneIdentifier {
+            identifier = found
+            isGuess = false
+        } else {
+            identifier = NauticalTimeZone.identifier(longitude: coordinate.longitude)
+            isGuess = true
+        }
+        guard let zone = TimeZone(identifier: identifier) else { return }
+        var tripsBefore: [String: (trip: Trip, photos: (first: Date, last: Date)?)] = [:]
         for item in items(under: city) where item.timeConfidence == .zoneUnknown {
             // A date the person corrected themselves is never touched.
             guard item.userCorrectedCaptureDateUTC == nil else { continue }
-            item.timeZoneIdentifier = identifier
             if let wallClock = item.captureDateHintUTC {
                 let resolved = ImportOrganizer.resolveWallClockDate(wallClock, in: zone)
+                if resolved != item.captureDate, let trip = item.trip, tripsBefore[trip.id] == nil {
+                    tripsBefore[trip.id] = (trip, Self.photoDates(of: trip))
+                }
                 item.captureDate = resolved
                 item.originalCaptureDateUTC = resolved
             }
+            item.timeZoneIdentifier = identifier
             if let date = item.captureDate {
                 item.localDayKey = Self.localDayKey(for: date, in: zone)
             }
-            item.timeConfidenceRaw = ImportTimeConfidence.exact.rawValue
+            if !isGuess {
+                item.timeConfidenceRaw = ImportTimeConfidence.exact.rawValue
+            }
         }
+        for (trip, before) in tripsBefore.values {
+            let bounds = TripDateRefresh.bounds(
+                start: trip.startDate,
+                end: trip.endDate,
+                oldPhotos: before,
+                newPhotos: Self.photoDates(of: trip)
+            )
+            guard bounds.start != trip.startDate || bounds.end != trip.endDate else { continue }
+            trip.startDate = bounds.start
+            trip.endDate = bounds.end
+            trip.updatedAt = .now
+        }
+    }
+
+    /// The earliest and latest capture date among the trip's photos outside
+    /// Recently Deleted, the dates a trip's start and end come from.
+    private static func photoDates(of trip: Trip) -> (first: Date, last: Date)? {
+        let dates = trip.items.filter { $0.deletedAt == nil }.compactMap(\.effectiveCaptureDate)
+        guard let first = dates.min(), let last = dates.max() else { return nil }
+        return (first, last)
     }
 
     /// The `yyyy-MM-dd` day a moment falls on in `zone`, through the same
@@ -295,11 +351,7 @@ final class PlaceNameBackfillScheduler {
     var makeBackfill: () -> PlaceNameBackfill = {
         PlaceNameBackfill(
             geocoder: CoreLocationImportGeocoder(),
-            geocodeCache: ImportGeocodeCache(
-                fileURL: URL.applicationSupportDirectory
-                    .appending(path: "Moments", directoryHint: .isDirectory)
-                    .appending(path: "import-geocoding.json")
-            )
+            geocodeCache: ImportGeocodeCache(fileURL: ImportGeocodeCache.defaultFileURL)
         )
     }
 

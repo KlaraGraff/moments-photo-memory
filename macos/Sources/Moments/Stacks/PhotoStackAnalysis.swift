@@ -93,8 +93,7 @@ final class PhotoStackAnalysisStore {
             return nil
         }
         #endif
-        return URL.applicationSupportDirectory
-            .appending(path: "Moments", directoryHint: .isDirectory)
+        return MomentsPersistence.appDataFolder
             .appending(path: "Analysis", directoryHint: .isDirectory)
             .appending(path: "photo-stacks-v1.plist")
     }

@@ -78,7 +78,7 @@ enum StressLibrary {
 
     /// Faces as a scan leaves them (most waiting to be grouped, some named),
     /// day and photo notes, and a few chapters.
-    nonisolated private static func addUseTraces(container: ModelContainer) throws -> String {
+    nonisolated static func addUseTraces(container: ModelContainer) throws -> String {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         var random = SplitMix(seed: 7)

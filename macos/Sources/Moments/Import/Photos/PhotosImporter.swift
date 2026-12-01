@@ -73,11 +73,7 @@ public struct PhotosImporter {
         self.source = source
         self.configuration = configuration
         self.geocoder = geocoder ?? CoreLocationImportGeocoder()
-        self.geocodeCache = geocodeCache ?? ImportGeocodeCache(
-            fileURL: URL.applicationSupportDirectory
-                .appending(path: "Moments", directoryHint: .isDirectory)
-                .appending(path: "import-geocoding.json")
-        )
+        self.geocodeCache = geocodeCache ?? ImportGeocodeCache(fileURL: ImportGeocodeCache.defaultFileURL)
         self.mapper = mapper
     }
 
@@ -284,12 +280,14 @@ public struct PhotosImporter {
                     tripModels[trip.id] = existing
                 } else if reuseExistingClusters,
                           let existing = (existingTripsByID.values
+                            // A trip from the other person's Mac is theirs:
+                            // new photos here never join it on their own.
                             .filter {
                                 canReuseExistingTrip(
                                     $0,
                                     trip: trip,
                                     newMedia: newMedia
-                                )
+                                ) && !TripRegrouping.isReceived($0)
                             }
                             .min { lhs, rhs in
                                 tripTimeDistance(lhs, trip: trip) == tripTimeDistance(rhs, trip: trip)

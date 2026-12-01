@@ -1021,13 +1021,16 @@ struct TripsScreen: View {
         let remembered = TripRegrouping.rememberedTripIDs(context: modelContext)
         let covered = Set(TripCoverChoice.decode(coverStore).keys)
         let locked = TripAssignmentLocks.lockedIDs()
+        // From the saved settings too, so a shared trip is safe before
+        // iCloud answers at launch.
+        let shared = SharingController.sharingOnThisMac(context: modelContext)
         var remove: [Trip] = []
         var ask: [String] = []
         let byID = tripByID
         for id in candidates {
             guard let trip = byID[id] else { continue }
-            let touched = TripRegrouping.isTouched(trip, remembered: remembered, covered: covered, locked: locked)
-                || trip.confirmedAt != nil || sharing?.isShared(tripID: id) == true
+            let touched = TripRegrouping.isTouched(trip, remembered: remembered, covered: covered, locked: locked, sharing: shared)
+                || trip.confirmedAt != nil
             if touched {
                 ask.append(id)
             } else if selection.openTripID != id && notice == nil {
@@ -1460,6 +1463,8 @@ private struct TripShelfView: View {
         var hasher = Hasher()
         hasher.combine(store.photoFaceRevision)
         hasher.combine(store.refreshCount)
+        // A newly picked key face shows on every chapter at once.
+        hasher.combine(store.keyFaceRevision)
         for trip in trips {
             hasher.combine(trip.id)
             hasher.combine(trip.itemCount)
@@ -1529,13 +1534,15 @@ private struct TripShelfView: View {
                 for trip in trips where !trip.isUnsorted {
                     sets[trip.id] = Set(trip.orderedItems.map { (item: TimelineItemSnapshot) -> String in item.id })
                 }
-                companions = PeopleStrip.companions(
+                // Grouped off the main thread from the store's people index.
+                let found: [String: [PeopleStripEntry]] = await PeopleStrip.companions(
                     in: sets,
-                    faces: store.faces,
+                    store: store,
                     people: people,
-                    itemsByID: store.itemsByID,
                     limit: Self.companionLimit
                 )
+                guard !Task.isCancelled else { return }
+                companions = found
             }
             // The page's name lives in the window's title bar, not in the page.
             .navigationTitle(String(localized: "Chapters"))

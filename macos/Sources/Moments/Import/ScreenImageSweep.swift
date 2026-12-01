@@ -260,8 +260,7 @@ final class ScreenImageChecks: @unchecked Sendable {
     }
 
     nonisolated static var defaultFileURL: URL {
-        URL.applicationSupportDirectory
-            .appending(path: "Moments", directoryHint: .isDirectory)
+        MomentsPersistence.appDataFolder
             .appending(path: "Analysis", directoryHint: .isDirectory)
             .appending(path: "screen-images-v1.json")
     }

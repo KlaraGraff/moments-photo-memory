@@ -94,8 +94,7 @@ final class FootprintsGeocodeCache {
     }
 
     static func defaultFileURL() -> URL {
-        URL.applicationSupportDirectory
-            .appending(path: "Moments", directoryHint: .isDirectory)
+        MomentsPersistence.appDataFolder
             .appending(path: "footprints-geocoding.json")
     }
 

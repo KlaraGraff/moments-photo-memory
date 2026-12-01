@@ -16,6 +16,11 @@ on:
       - '**.md'
       - 'docs/**'
   workflow_dispatch:
+    inputs:
+      backup_timing_count:
+        description: 'Optional: also time the before-update backup on a synthetic library of this many photos (UpgradeBackupTimingTests; the result is in the test log)'
+        required: false
+        default: ''
 
 # A new push to a pull request cancels that pull request's older run, so
 # superseded runs never hold one of the few hosted Macs; on main only the
@@ -87,6 +92,9 @@ jobs:
         run: xcodegen generate --spec macos/project.yml
       - name: Build and test native app
         id: build
+        env:
+          # xcodebuild hands TEST_RUNNER_* to the tests without the prefix.
+          TEST_RUNNER_MOMENTS_BACKUP_TIMING_COUNT: ${{ github.event.inputs.backup_timing_count }}
         run: xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test
       - name: Check the app does not call Date >= or <=
         run: bash scripts/check_date_symbols.sh macos/.derivedData/Build/Products/Debug/Moments.app

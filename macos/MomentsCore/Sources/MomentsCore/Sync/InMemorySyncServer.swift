@@ -177,6 +177,7 @@ public final class InMemorySyncDriver {
             }
         }
         token = result.token
+        coordinator.zoneIsComplete = true
         return merges
     }
 

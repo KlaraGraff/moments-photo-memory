@@ -90,6 +90,48 @@ public final class SyncStateStore {
         root.appendingPathComponent("account-" + SyncDigest.hex(accountID), isDirectory: true)
     }
 
+    /// What the saved sync settings under `root` say about sharing on this
+    /// Mac, for every account that has sync state there. Read only: nothing
+    /// is created, and a missing or unreadable folder counts as no sharing.
+    /// Lets code that runs before iCloud answers (regrouping trips at launch)
+    /// leave shared trips alone.
+    public struct SharingOnThisMac: Equatable, Sendable {
+        /// Trips this Mac shares as the owner.
+        public var ownerTripIDs: Set<String> = []
+        /// The owner shares the whole library.
+        public var ownerSharesEverything = false
+        /// This Mac has joined the other person's share, so trips arrive
+        /// here, sometimes before their photos.
+        public var receivesShares = false
+
+        public init(ownerTripIDs: Set<String> = [], ownerSharesEverything: Bool = false, receivesShares: Bool = false) {
+            self.ownerTripIDs = ownerTripIDs
+            self.ownerSharesEverything = ownerSharesEverything
+            self.receivesShares = receivesShares
+        }
+    }
+
+    public static func sharingOnThisMac(root: URL, fileManager: FileManager = .default) -> SharingOnThisMac {
+        var found = SharingOnThisMac()
+        guard let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return found }
+        for folder in folders where folder.lastPathComponent.hasPrefix("account-") {
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent("settings.json")),
+                  let settings = try? decoder.decode(Settings.self, from: data) else { continue }
+            switch settings.role {
+            case .owner?:
+                switch settings.scope {
+                case .wholeLibrary: found.ownerSharesEverything = true
+                case .selectedTrips(let ids): found.ownerTripIDs.formUnion(ids)
+                }
+            case .participant?:
+                found.receivesShares = true
+            case nil:
+                break
+            }
+        }
+        return found
+    }
+
     // MARK: Engine state
 
     public func engineState(for scope: SyncDatabaseScope) -> Data? {

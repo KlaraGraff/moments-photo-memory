@@ -35,6 +35,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// False while this database is downloaded for the first time, so
     /// joining a share does not announce everything already in it.
     private var announcesArrivals = false
+    /// Called once a fetch has brought the whole zone and something may be
+    /// left to tidy: after the first fetch since start, and after a fetch
+    /// that brought deletions (the partner's Mac then takes her own things
+    /// out of the zone).
+    private var onFetchSettled: (@Sendable () -> Void)?
+    private var fetchedSinceStart = false
+    private var fetchBroughtDeletions = false
+    /// The zone could not be fetched in full during the current fetch.
+    private var zoneFetchFailed = false
+    /// Counts fetched batches, so a reconcile that waited can tell its
+    /// snapshot is out of date.
+    private var fetchedBatches = 0
+    /// Counts reconciles: one that waited for previews while a newer one
+    /// started (a trip unshared meanwhile) leaves the queue to the newer.
+    private var reconciles = 0
     /// The engine's own context, so the app can tell its saves (fetched
     /// changes) from the person's edits.
     nonisolated let contextID: ObjectIdentifier
@@ -85,6 +100,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onArrivals = handler
     }
 
+    func setFetchSettledHandler(_ handler: @escaping @Sendable () -> Void) {
+        onFetchSettled = handler
+    }
+
     /// Creates the engine from its saved state. The owner also makes sure the
     /// shared zone exists.
     func start() {
@@ -95,6 +114,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
+        // Until the first fetch is done, the zone here may be partial.
+        coordinator.zoneIsComplete = false
+        fetchedSinceStart = false
         if scope == .privateDatabase {
             engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
         }
@@ -105,15 +127,35 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// shared photos that have none yet, queues the differences and asks the
     /// engine to send. Called a moment after local saves settle.
     func reconcile(sharingScope: SharingScope?) async {
+        reconciles += 1
+        let this = reconciles
         do {
             var records = try allRecords()
             var keys = sharedKeys(sharingScope: sharingScope, records: records)
-            if await producePreviews(for: keys) > 0 {
+            let batches = fetchedBatches
+            let made = await producePreviews(for: keys)
+            guard this == reconciles else { return }
+            // Take the snapshot again after new previews, or when a fetch
+            // landed while the previews were made.
+            var retake = made > 0 || batches != fetchedBatches
+            if retake { records = try allRecords() }
+            // A move of the other person's photo this Mac may not make is
+            // undone on the snapshot the scope uses, so the scope never sees
+            // it. Checked after the previews, as reconcile always did: a
+            // trip merged away meanwhile is gone by then, and its photos
+            // follow it.
+            if coordinator.putBackMoves(in: records) {
+                try store.save()
                 records = try allRecords()
-                keys = sharedKeys(sharingScope: sharingScope, records: records)
+                retake = true
             }
+            if retake { keys = sharedKeys(sharingScope: sharingScope, records: records) }
             coordinator.updateSharedKeys(keys)
             coordinator.reconcile(localRecords: records)
+            // Reconcile puts back what this Mac may not change: the other
+            // person's photo moved or deleted here, the owner's trip deleted
+            // on the partner's Mac.
+            try store.save()
             try coordinator.flush()
         } catch {
             report(error: error)
@@ -224,7 +266,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             for deletion in changes.deletions where deletion.recordID.zoneID == zoneID {
                 guard let type = SyncRecordType(rawValue: deletion.recordType) else { continue }
                 coordinator.fetchedDeletion(type: type, recordName: deletion.recordID.recordName)
+                fetchBroughtDeletions = true
             }
+            fetchedBatches += 1
             saveLocal()
             mirrorPendingIntoEngine()
             if !arrivals.isEmpty { onArrivals?(arrivals) }
@@ -291,7 +335,22 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 shareEnded()
             }
 
+        case .willFetchChanges:
+            coordinator.zoneIsComplete = false
+            zoneFetchFailed = false
+
+        case .didFetchRecordZoneChanges(let event):
+            if event.zoneID == zoneID, event.error != nil { zoneFetchFailed = true }
+
         case .didFetchChanges:
+            // A fetch that failed partway leaves the zone partial here.
+            coordinator.zoneIsComplete = !zoneFetchFailed
+            if !zoneFetchFailed, !fetchedSinceStart || fetchBroughtDeletions || coordinator.waitedForWholeZone {
+                fetchedSinceStart = true
+                fetchBroughtDeletions = false
+                coordinator.waitedForWholeZone = false
+                onFetchSettled?()
+            }
             // The first download is done; from now on new words are news.
             announcesArrivals = true
             status.lastSync = .now
@@ -350,7 +409,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         })
         var additions: [CKSyncEngine.PendingRecordZoneChange] = []
-        for item in coordinator.outgoingBatch(limit: 500) {
+        let outgoing = coordinator.outgoingBatch(limit: 500)
+        // Listing the queue can put back a change this Mac may not make
+        // (the other person's photo moved here); keep that on disk.
+        if context.hasChanges { saveLocal() }
+        for item in outgoing {
             switch item {
             case .save(_, let name, _, _) where !known.contains(name):
                 additions.append(.saveRecord(CKRecord.ID(recordName: name, zoneID: zoneID)))

@@ -56,6 +56,8 @@ final class SharingController {
     private var engineContextID: ObjectIdentifier?
     private var saveObserver: NSObjectProtocol?
     private var pendingReconcile: Task<Void, Never>?
+    /// The sync under way, if any.
+    private var runningSync: Task<Void, Never>?
 
     /// The container identifier from Info.plist, if this build has a real one.
     static var configuredContainerIdentifier: String? {
@@ -89,6 +91,26 @@ final class SharingController {
 
     static func stateRoot(storeFolder: URL) -> URL {
         storeFolder.appending(path: "Sync", directoryHint: .isDirectory)
+    }
+
+    /// The trips this Mac shares, and whether it receives shared trips, from
+    /// the saved sync settings and this session, so it is known at launch
+    /// before iCloud answers. Regrouping and the chapter judge leave shared
+    /// trips alone. Test processes never read the real library folder.
+    static func sharingOnThisMac(context: ModelContext) -> TripRegrouping.Sharing {
+        var sharing = TripRegrouping.Sharing(
+            tripIDs: current?.sharedTripIDs ?? [],
+            receivesShares: current?.phase == .shared(isOwner: false)
+        )
+        guard !AppIdentityMigration.isTestProcess, let root = stateRoot else { return sharing }
+        let saved = SyncStateStore.sharingOnThisMac(root: root)
+        sharing.tripIDs.formUnion(saved.ownerTripIDs)
+        sharing.receivesShares = sharing.receivesShares || saved.receivesShares
+        if saved.ownerSharesEverything {
+            let all: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+            sharing.tripIDs.formUnion(all.map(\.id))
+        }
+        return sharing
     }
 
     func configure(container: ModelContainer) {
@@ -407,10 +429,16 @@ final class SharingController {
         let arrivals: @Sendable ([SyncArrival]) -> Void = { arrivals in
             Task { @MainActor in PartnerNotifier.post(arrivals) }
         }
+        // A reconcile after the zone has settled, so what left the share
+        // is tidied without waiting for the next edit.
+        let settled: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.scheduleSync(after: 2) }
+        }
         Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
             await engine.setArrivalsHandler(arrivals)
+            await engine.setFetchSettledHandler(settled)
             await engine.start()
         }
         observeSaves()
@@ -437,8 +465,19 @@ final class SharingController {
         pendingReconcile = Task {
             if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
             guard !Task.isCancelled else { return }
+            // The queue is brought up to date at once, even while an
+            // earlier pass is sending (a trip unshared mid-send stops going
+            // out). The sync itself waits for the one under way instead of
+            // cancelling its fetch or send halfway.
             await engine.reconcile(sharingScope: scope)
-            await engine.syncNow()
+            guard !Task.isCancelled else { return }
+            let previous = runningSync
+            let pass = Task {
+                await previous?.value
+                await engine.syncNow()
+            }
+            runningSync = pass
+            await pass.value
         }
     }
 }

@@ -95,6 +95,36 @@ final class TripRegroupingTests: XCTestCase {
         XCTAssertEqual(Set(try context.fetch(FetchDescriptor<Trip>()).map(\.id)), ["old", "renamed", "lock-trip"])
     }
 
+    /// The partner's trips arrive untouched by hand on this Mac. A regroup
+    /// here must not split them or move their photos, or the change would
+    /// sync back and rearrange the partner's own trips.
+    func testThePartnersPhotosAndTheirTripsStay() throws {
+        let context = try makeContext()
+        seedOldImport(in: context)
+        let theirs = Trip(id: "their-trip", name: "Trip February 2026", suggestionStatusRaw: "suggestion")
+        context.insert(theirs)
+        // Their days at home and away, in one trip they never edited.
+        for day in 90..<100 {
+            let item = photo("their-\(day)", day: day, latitude: 10.0, longitude: 20.0, trip: theirs, in: context)
+            item.ownerAccountID = "partner-account"
+        }
+        // One of their photos sits in a trip made from this Mac's photos.
+        let old = try XCTUnwrap(try context.fetch(FetchDescriptor<Trip>()).first { $0.id == "old" })
+        let mixed = photo("their-away", day: 31, hour: 20, latitude: 15.0, longitude: 25.0, trip: old, in: context)
+        mixed.ownerAccountID = "partner-account"
+        try context.save()
+
+        _ = try TripRegrouping.regroup(context: context, locked: [], calendar: utc)
+
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+        let trips = try context.fetch(FetchDescriptor<Trip>())
+        XCTAssertTrue(items.filter { $0.id.hasPrefix("their-") && $0.id != "their-away" }.allSatisfy { $0.tripID == "their-trip" })
+        XCTAssertEqual(items.first { $0.id == "their-away" }?.tripID, "old")
+        XCTAssertTrue(trips.contains { $0.id == "their-trip" })
+        // A trip that holds a partner's photo is kept whole, home days included.
+        XCTAssertTrue(items.filter { $0.id.hasPrefix("home") }.allSatisfy { $0.tripID == "old" })
+    }
+
     func testPhotosTakenOutOfTripsAndEditedTripsStay() throws {
         let context = try makeContext()
         seedOldImport(in: context)

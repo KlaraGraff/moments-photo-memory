@@ -12,9 +12,11 @@ import SwiftData
 /// grouped again. A trip that was renamed, confirmed, edited, merged, split,
 /// given a cover or a trip memory keeps its photos; photos placed by hand
 /// (`TripAssignmentLocks`) never move; and a photo in no trip was taken out
-/// by hand (imports used to put every photo in one), so it stays out. An
-/// old trip that keeps most of its photos keeps its id, and empty old trips
-/// go away. It runs on the main context before importing can start, so it
+/// by hand (imports used to put every photo in one), so it stays out. The
+/// partner's photos are theirs to group: they never move, and a trip that
+/// holds one is kept whole, so a regroup on one Mac never sends a change to
+/// the other person's trips. An old trip that keeps most of its photos keeps
+/// its id, and empty old trips go away. It runs on the main context before importing can start, so it
 /// never races an import or an edit.
 enum TripRegrouping {
     static let versionKey = "moments.trip.groupingVersion"
@@ -48,6 +50,12 @@ enum TripRegrouping {
             || trip.items.contains { locked.contains($0.id) }
     }
 
+    /// A photo this Mac's person added; the partner's photos arrive through
+    /// sharing with their own account.
+    static func isMine(_ item: MediaItem) -> Bool {
+        (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID
+    }
+
     /// The trips with a memory written about them.
     @MainActor
     static func rememberedTripIDs(context: ModelContext) -> Set<String> {
@@ -69,12 +77,14 @@ enum TripRegrouping {
         let remembered = Set(try context.fetch(FetchDescriptor<CollectionMemory>(
             predicate: #Predicate { $0.scopeRaw == tripScope }
         )).map(\.scopeKey))
-        let kept = Set(trips.filter { isTouched($0, remembered: remembered, covered: covered, locked: locked) }.map(\.id))
+        let kept = Set(trips.filter { trip in
+            isTouched(trip, remembered: remembered, covered: covered, locked: locked) || trip.items.contains { !isMine($0) }
+        }.map(\.id))
 
         let tripIDs = Set(trips.map(\.id))
         let undated = ImportCaptureDateSource.fileDateFallback.rawValue
         let free = items.filter { item in
-            guard !locked.contains(item.id), item.effectiveCaptureDate != nil,
+            guard isMine(item), !locked.contains(item.id), item.effectiveCaptureDate != nil,
                   item.captureDateSourceRaw != undated else { return false }
             guard let tripID = item.trip?.id ?? item.tripID else { return false }
             return !kept.contains(tripID) && tripIDs.contains(tripID)
@@ -187,6 +197,7 @@ enum TripRegrouping {
             let status: String? = trip.suggestionStatusRaw
             let untouchedStatus: Bool = status == nil || status == "" || status == "suggestion"
             let hasLockedPhoto: Bool = trip.items.contains { (item: MediaItem) -> Bool in locked.contains(item.id) }
+            let hasPartnerPhoto: Bool = trip.items.contains { (item: MediaItem) -> Bool in !isMine(item) }
             let onlyDeletedPhotos: Bool = trip.items.allSatisfy { (item: MediaItem) -> Bool in item.deletedAt != nil }
             guard untouchedStatus,
                   trip.updatedBy == nil,
@@ -195,6 +206,7 @@ enum TripRegrouping {
                   !remembered.contains(trip.id),
                   !covered.contains(trip.id),
                   !hasLockedPhoto,
+                  !hasPartnerPhoto,
                   onlyDeletedPhotos else { continue }
             for item in trip.items {
                 item.trip = nil

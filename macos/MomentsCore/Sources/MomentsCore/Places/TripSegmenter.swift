@@ -22,6 +22,10 @@ public struct TripSegmenter: Sendable {
         /// list of its visits' photos, in date order. Those photos also stay
         /// inside `trips`. Empty while frequent places are off.
         public var frequentPlaces: [[Int]] = []
+        /// The same groups as `frequentPlaces`, as photo ids in date order.
+        public var frequentPlaceIDs: [[String]] = []
+        /// The everyday place the library was read against, when there is one.
+        public var home: GeoPoint?
         /// The long stays away that were daily life there and ended with
         /// coming back, in date order. Their photos are in no trip; the trips
         /// within their days are the outings made from them.
@@ -394,7 +398,11 @@ public struct TripSegmenter: Sendable {
                 (left.first ?? Int.max) < (right.first ?? Int.max)
             }
             result.frequentPlaces = groups
+            result.frequentPlaceIDs = groups.map { (group: [Int]) -> [String] in
+                group.map { (index: Int) -> String in ordered[index].id }
+            }
         }
+        result.home = home
         let locatedFixes: [(date: Date, coordinate: GeoPoint)] = located.map { (fix: (date: Date, coordinate: GeoPoint, away: Bool)) -> (date: Date, coordinate: GeoPoint) in
             (date: fix.date, coordinate: fix.coordinate)
         }

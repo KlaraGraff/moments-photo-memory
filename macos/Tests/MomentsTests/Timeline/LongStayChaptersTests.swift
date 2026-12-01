@@ -95,6 +95,65 @@ final class LongStayChaptersTests: XCTestCase {
         XCTAssertTrue(chapters.isEmpty)
     }
 
+    func testAFrequentPlaceGathersItsVisitsAndLeavesOutOwnChapters() {
+        let town = GeoPoint(latitude: 49.0, longitude: 8.4)
+        var items: [TimelineItemSnapshot] = []
+        var trips: [TimelineSourceTrip] = []
+        var group: [String] = []
+        for (index, day) in [10, 80, 150, 220].enumerated() {
+            let ids: [String] = ["visit-\(index)-a", "visit-\(index)-b"]
+            items.append(snapshot(ids[0], day: day, at: town, tripID: "visit-\(index)"))
+            items.append(snapshot(ids[1], day: day + 1, at: town, tripID: "visit-\(index)"))
+            trips.append(TimelineSourceTrip(id: "visit-\(index)", name: "Visit \(index)", itemIDs: ids, startDate: date(day: day), endDate: date(day: day + 1)))
+            group += ids
+        }
+        items.append(snapshot("elsewhere-a", day: 300, at: outingPlace, tripID: "elsewhere"))
+        trips.append(TimelineSourceTrip(id: "elsewhere", name: "Elsewhere", itemIDs: ["elsewhere-a"]))
+        let document: TimelineDocument = TimelineBuilder(calendar: calendar).build(items: items, trips: trips)
+
+        let places: [FrequentPlaceChapter] = LongStayFinder.frequentChapters(
+            groups: [group],
+            names: ["Town"],
+            home: homePlace,
+            document: document,
+            leftOut: ["visit-1"],
+            calendar: calendar
+        )
+
+        XCTAssertEqual(places.count, 1)
+        XCTAssertTrue(places.allSatisfy { (place: FrequentPlaceChapter) -> Bool in FrequentPlaceChapter.isFrequentPlace(place.id) })
+        XCTAssertEqual(places.first?.visits.map(\.id), ["visit-3", "visit-2", "visit-0"])
+        XCTAssertEqual(places.first?.trip.itemCount, 6)
+        XCTAssertEqual(places.first?.dayCount, 6)
+        XCTAssertEqual(places.first?.latestDate, date(day: 220))
+        XCTAssertNotNil(places.first?.distanceKilometres)
+
+        // One visit left is no frequent place.
+        let fewer: [FrequentPlaceChapter] = LongStayFinder.frequentChapters(
+            groups: [group],
+            names: ["Town"],
+            home: nil,
+            document: document,
+            leftOut: ["visit-0", "visit-1", "visit-2"],
+            calendar: calendar
+        )
+        XCTAssertTrue(fewer.isEmpty)
+    }
+
+    func testAFrequentPlaceKeepsItsNameNearby() {
+        let town = GeoPoint(latitude: 49.0, longitude: 8.4)
+        var book = FrequentPlaceBook()
+        book.setLabel("  Grandma's  ", near: town, radiusMeters: 25_000)
+        let moved = GeoPoint(latitude: 49.05, longitude: 8.42)
+
+        XCTAssertEqual(book.label(near: moved, radiusMeters: 25_000), "Grandma's")
+        XCTAssertNil(book.label(near: homePlace, radiusMeters: 25_000))
+        XCTAssertEqual(FrequentPlaceBook.decode(book.encoded()), book)
+
+        book.setLabel("", near: moved, radiusMeters: 25_000)
+        XCTAssertNil(book.label(near: town, radiusMeters: 25_000))
+    }
+
     // MARK: Helpers
 
     private var calendar: Calendar {

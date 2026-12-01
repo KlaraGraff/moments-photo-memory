@@ -249,6 +249,39 @@ final class TripSegmenterStayTests: XCTestCase {
         }
     }
 
+    /// The frequent places' photos come out as ids too, the same groups as
+    /// `frequentPlaces`, and the result tells the home it read them against.
+    func testFrequentPlacesComeWithTheirPhotoIDsAndTheHome() {
+        let town = GeoPoint(latitude: 52.12, longitude: 11.63)
+        let visitStarts: [Int] = [20, 75, 130, 190, 250, 310]
+        var stops: [PhotoStop] = []
+        for day in stride(from: 0, to: 365, by: 2) {
+            let visiting: Bool = visitStarts.contains { (start: Int) -> Bool in (start..<(start + 3)).contains(day) }
+            guard !visiting else { continue }
+            stops.append(stop("home-\(day)", day: day, hour: 12, at: home))
+        }
+        for start in visitStarts {
+            for day in start..<(start + 3) {
+                for index in 0..<5 {
+                    stops.append(stop("town-\(day)-\(index)", day: day, hour: 9 + Double(index), at: town))
+                }
+            }
+        }
+        let result: TripSegmenter.Result = TripSegmenter().segment(stops)
+        let ordered: [PhotoStop] = stops.sorted { (left: PhotoStop, right: PhotoStop) -> Bool in
+            left.date == right.date ? left.id < right.id : left.date < right.date
+        }
+        let fromIndices: [[String]] = result.frequentPlaces.map { (group: [Int]) -> [String] in
+            group.map { (index: Int) -> String in ordered[index].id }
+        }
+
+        XCTAssertEqual(result.frequentPlaces.count, 1)
+        XCTAssertEqual(result.frequentPlaceIDs, fromIndices)
+        XCTAssertTrue(result.frequentPlaceIDs.first?.allSatisfy { (id: String) -> Bool in id.hasPrefix("town-") } ?? false)
+        let distance: Double = result.home.map { (point: GeoPoint) -> Double in point.distance(to: home) } ?? .infinity
+        XCTAssertLessThan(distance, 5_000)
+    }
+
     private func stop(_ id: String, day: Int, hour: Double, at place: GeoPoint) -> PhotoStop {
         let seconds: Double = Double(day) * 86_400 + hour * 3_600
         return PhotoStop(id: id, date: origin.addingTimeInterval(seconds), coordinate: place)

@@ -506,7 +506,11 @@ struct TripsScreen: View {
             declined: declined
         ), !Task.isCancelled else { return }
         if found.received != receivedTripIDs { receivedTripIDs = found.received }
-        if found.offers != joinOffers { joinOffers = found.offers }
+        // A "No thanks" given while this ran holds: that trip's offer waits
+        // for the next look.
+        let latest = SharedTripJoining.declined()
+        let offers = found.offers.filter { latest[$0.key] == declined[$0.key] }
+        if offers != joinOffers { joinOffers = offers }
     }
 
     /// Starts a build when none runs. At most one build runs on this page:

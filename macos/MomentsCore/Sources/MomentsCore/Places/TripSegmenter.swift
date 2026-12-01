@@ -22,6 +22,34 @@ public struct TripSegmenter: Sendable {
         /// list of its visits' photos, in date order. Those photos also stay
         /// inside `trips`. Empty while frequent places are off.
         public var frequentPlaces: [[Int]] = []
+        /// The long stays away that were daily life there and ended with
+        /// coming back, in date order. Their photos are in no trip; the trips
+        /// within their days are the outings made from them.
+        public var stays: [Stay] = []
+    }
+
+    /// A stay of `minimumLongStayDays` or more near one place away from home
+    /// that was daily life there and ended with coming back: an exchange
+    /// term, a work posting. A move, a place the person named and a stay
+    /// that runs to the end of the library are no such stay.
+    public struct Stay: Equatable, Sendable {
+        /// The centre of the stay's own photo days.
+        public let centre: GeoPoint
+        /// Every photo of the stay's days that is in no trip, in date order.
+        public let photoIDs: [String]
+        public let firstDate: Date
+        public let lastDate: Date
+        /// Photographed on most days with many photos a day, so it may as
+        /// well have been one long trip: worth asking the person.
+        public let looksLikeTravel: Bool
+
+        public init(centre: GeoPoint, photoIDs: [String], firstDate: Date, lastDate: Date, looksLikeTravel: Bool) {
+            self.centre = centre
+            self.photoIDs = photoIDs
+            self.firstDate = firstDate
+            self.lastDate = lastDate
+            self.looksLikeTravel = looksLikeTravel
+        }
     }
 
     public var awayRadiusMeters: Double = 50_000
@@ -107,6 +135,10 @@ public struct TripSegmenter: Sendable {
     /// A stay at one place of this many days or more is daily life there
     /// whatever its photos: a new work site, not one long trip.
     public var livedThereDays: Int = 30
+    /// The person said a stay of `livedThereDays` or more photographed like a
+    /// trip (most days, many photos a day) was one long trip: such stays are
+    /// then judged by their photos alone, like shorter ones.
+    public var denseLongStaysAreTrips = false
     /// A stay that touches the start or the end of the library is a move when
     /// it spans more days than this; a shorter stay may simply end with the year.
     public var maximumEdgeStayDays: Int = 200
@@ -363,7 +395,60 @@ public struct TripSegmenter: Sendable {
             }
             result.frequentPlaces = groups
         }
+        let locatedFixes: [(date: Date, coordinate: GeoPoint)] = located.map { (fix: (date: Date, coordinate: GeoPoint, away: Bool)) -> (date: Date, coordinate: GeoPoint) in
+            (date: fix.date, coordinate: fix.coordinate)
+        }
+        result.stays = Self.stays(
+            segmenter: self,
+            ordered: ordered,
+            located: locatedFixes,
+            longStays: longStays,
+            usual: initialUsual,
+            home: home,
+            tripIDs: Set(trips.flatMap { (trip: [String]) -> [String] in trip })
+        )
         return result
+    }
+
+    /// The long stays that were daily life away and ended with a day back at
+    /// a home: the places the person named, the everyday place, and the
+    /// usual places just before the stay, as long as they are away from it.
+    private static func stays(
+        segmenter: TripSegmenter,
+        ordered: [PhotoStop],
+        located: [(date: Date, coordinate: GeoPoint)],
+        longStays: [LongStay],
+        usual: UsualPlaceFinder,
+        home: GeoPoint?,
+        tripIDs: Set<String>
+    ) -> [Stay] {
+        let locatedDates: [Date] = located.map { (fix: (date: Date, coordinate: GeoPoint)) -> Date in fix.date }
+        var found: [Stay] = []
+        for stay in longStays where stay.dailyLife && !segmenter.isNearKnownPlace(stay.centre) {
+            let dayBefore = Date(timeIntervalSince1970: (Double(stay.days.lowerBound) - 0.5) * 86_400)
+            var homes: [GeoPoint] = segmenter.knownPlaces + usual.places(at: dayBefore)
+            if let home { homes.append(home) }
+            homes = homes.filter { (place: GeoPoint) -> Bool in place.distance(to: stay.centre) > segmenter.awayRadiusMeters }
+            guard !homes.isEmpty else { continue }
+            let dayAfter = Date(timeIntervalSince1970: Double(stay.days.upperBound + 1) * 86_400)
+            let next: Int = lowerBound(dayAfter, in: locatedDates)
+            let cameBack: Bool = located[next...].contains { (fix: (date: Date, coordinate: GeoPoint)) -> Bool in
+                homes.contains { (place: GeoPoint) -> Bool in fix.coordinate.distance(to: place) <= segmenter.awayRadiusMeters }
+            }
+            guard cameBack else { continue }
+            let photos: [PhotoStop] = ordered.filter { (stop: PhotoStop) -> Bool in
+                stay.days.contains(dayNumber(of: stop.date)) && !tripIDs.contains(stop.id)
+            }
+            guard let first = photos.first, let last = photos.last else { continue }
+            found.append(Stay(
+                centre: stay.centre,
+                photoIDs: photos.map(\.id),
+                firstDate: first.date,
+                lastDate: last.date,
+                looksLikeTravel: stay.dense
+            ))
+        }
+        return found.sorted { (left: Stay, right: Stay) -> Bool in left.firstDate < right.firstDate }
     }
 
     /// A frequent place exists before the trips are read: a place away from
@@ -715,6 +800,8 @@ public struct TripSegmenter: Sendable {
         let days: ClosedRange<Int>
         /// True when the stay is daily life there, false when it is one long trip.
         let dailyLife: Bool
+        /// Photographed like a trip: most days, many photos a day.
+        let dense: Bool
     }
 
     /// Finds stays away from home that last `minimumLongStayDays` days or more
@@ -813,15 +900,17 @@ public struct TripSegmenter: Sendable {
                     guard !counts.isEmpty else { continue }
                     let photoDayShare = Double(part.count) / Double(span.count)
                     let medianPhotos = counts[counts.count / 2]
+                    let dense: Bool = photoDayShare >= segmenter.longStayPhotoDayShare
+                        && Double(medianPhotos) > segmenter.longStayMedianPhotosPerDay
                     // A month or more at one place is living there, however
                     // many photos it holds: a new work site photographed
-                    // every day is no trip.
-                    let dailyLife = photoDayShare < segmenter.longStayPhotoDayShare
-                        || Double(medianPhotos) <= segmenter.longStayMedianPhotosPerDay
-                        || span.count >= segmenter.livedThereDays
+                    // every day is no trip. Unless the person said such a
+                    // stay was one long trip.
+                    let dailyLife = !dense
+                        || (span.count >= segmenter.livedThereDays && !segmenter.denseLongStaysAreTrips)
                         // A stay at a place the person named is never a trip.
                         || segmenter.isNearKnownPlace(centre)
-                    stays.append(LongStay(centre: centre, days: span, dailyLife: dailyLife))
+                    stays.append(LongStay(centre: centre, days: span, dailyLife: dailyLife, dense: dense))
                 }
             }
         }

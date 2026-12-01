@@ -46,7 +46,7 @@ targets:
         # Version shown in Moments › About Moments. Bump MARKETING_VERSION by
         # the rules in AGENTS.md (Releases); scripts/release_mac.sh sets the
         # build number from the commit count, so it only ever goes up.
-        MARKETING_VERSION: "0.9.0"
+        MARKETING_VERSION: "0.10.0"
         CURRENT_PROJECT_VERSION: "1"
         # Extra keys merged into the generated Info.plist (CloudKit container,
         # share invitations). Identity and container live in Signing.xcconfig.
@@ -61,7 +61,7 @@ targets:
         # unless the person picked a fixed accent colour in System Settings.
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.photography
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Moments needs access to your photo library to import photos without copying originals."
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Moments reads your photos to bring them in. Your originals stay in Photos."
     postBuildScripts:
       - name: Copy synthetic demo seed
         basedOnDependencyAnalysis: false

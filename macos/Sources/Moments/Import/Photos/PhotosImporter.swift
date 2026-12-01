@@ -89,7 +89,7 @@ public struct PhotosImporter {
     public func preview(selection: PhotosImportSelection) async throws -> PhotosImportPreview {
         let status = await requestAccess()
         guard status.canRead else { throw PhotosImportError.permissionDenied(status) }
-        let assets = try await source.fetchAssets(selection: selection)
+        let assets = try await source.fetchAssets(selection: selection).filter { !$0.isSkippedOnImport }
         return PhotosImportPreview(selection: selection, count: assets.count)
     }
 
@@ -100,7 +100,10 @@ public struct PhotosImporter {
     ) async throws -> ImportSummary {
         let status = await requestAccess()
         guard status.canRead else { throw PhotosImportError.permissionDenied(status) }
-        let assets = try await source.fetchAssets(selection: selection)
+        // Screenshots are left out before anything else, so they are neither
+        // imported, refreshed, brought back from Recently Deleted nor counted
+        // as already present. Ones imported before stay as they are.
+        let assets = try await source.fetchAssets(selection: selection).filter { !$0.isSkippedOnImport }
         guard !assets.isEmpty else { throw PhotosImportError.noAssets }
         progress(ImportProgress(phase: .scanning, completed: assets.count, total: assets.count, message: String(localized: "Found Apple Photos assets")))
 
@@ -349,7 +352,9 @@ public struct PhotosImporter {
                 existing.kind = organized.metadata.kind
                 existing.width = organized.metadata.width
                 existing.height = organized.metadata.height
-                existing.isScreenshot = mapped.isScreenshot
+                // Once hidden, a photo stays hidden: `ScreenImageSweep` hides
+                // screen images that Photos never marked as screenshots.
+                if mapped.isScreenshot { existing.isScreenshot = true }
                 existing.duration = organized.metadata.duration
                 // A `.zoneUnknown` zone is only the device-zone placeholder for
                 // a city still waiting for its name. It must never replace a

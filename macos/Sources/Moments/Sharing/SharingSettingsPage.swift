@@ -231,7 +231,7 @@ private struct SharingLibrarySections: View {
                 ForEach(receivedTrips) { trip in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(trip.effectiveName)
-                        Text(String(localized: "\(trip.items.count) photos · previews")).font(.caption).foregroundStyle(Paper.muted)
+                        Text(String(localized: "\(trip.shownItemCount) photos · previews")).font(.caption).foregroundStyle(Paper.muted)
                     }
                 }
             } header: {
@@ -394,7 +394,7 @@ private struct SharingLibrarySections: View {
     }
 
     private func tripDateLine(_ trip: Trip) -> String {
-        let photos = String(localized: "\(trip.items.count) photos")
+        let photos = String(localized: "\(trip.shownItemCount) photos")
         guard let start = trip.startDate else { return photos }
         let range = trip.endDate.map { (start..<max(start, $0)).formatted(.interval.month(.abbreviated).day()) }
             ?? start.formatted(.dateTime.month(.abbreviated).day())
@@ -405,7 +405,7 @@ private struct SharingLibrarySections: View {
         let memories = trip.items.flatMap(\.memories)
         let mine = memories.filter { $0.author == .me }.count
         let theirs = memories.count - mine
-        return String(localized: "\(trip.items.count) photos · you \(mine) memories, your partner \(theirs)")
+        return String(localized: "\(trip.shownItemCount) photos · you \(mine) memories, your partner \(theirs)")
     }
 }
 

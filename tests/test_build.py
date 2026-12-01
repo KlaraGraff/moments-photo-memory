@@ -51,6 +51,9 @@ class SourceAndBuildTests(unittest.TestCase):
         self.assertIn('embedded-media',checker.inspect('src/page.html',b'data:image/jpeg;base64,'+b'A'*90))
         self.assertIn('absolute-user-path',checker.inspect('src/page.html',b'/'+b'Users/'+b'sample-user/Pictures/example'))
         self.assertIn('credential',checker.inspect('src/sample.js',b'gh'+b'p_'+b'A'*25))
+        self.assertNotIn('outside-source-allowlist',checker.inspect('.github/actions/setup-tool/action.yml',b'name: x'))
+        self.assertIn('outside-source-allowlist',checker.inspect('.github/actions/setup-tool/data.json',b'{}'))
+        self.assertIn('outside-source-allowlist',checker.inspect('.github/actions/action.yml',b'name: x'))
 
     def test_publishable_tree(self):
         count,failures=module('check_privacy').scan()

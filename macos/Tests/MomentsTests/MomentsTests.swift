@@ -490,10 +490,72 @@ final class MomentsTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: probeURL.path + "-wal"))
     }
 
+    /// A current store copied without its -wal and -shm files (or closed last by
+    /// another SQLite client) is still marked WAL. It must open, not be refused
+    /// as a legacy store.
+    func testCurrentStoreWithoutItsWALFilesOpens() throws {
+        let storeURL = temporaryStoreURL("current-alone")
+        defer { removeStore(at: storeURL) }
+        do {
+            let container = try MomentsPersistence.makeContainer(url: storeURL)
+            let context = container.mainContext
+            let item = MediaItem(id: "current-alone", source: .file)
+            context.insert(item)
+            context.insert(Memory(text: "Kept when the store travels alone", mediaItem: item))
+            try context.save()
+        }
+        Self.checkpoint(storeURL)
+        let copyURL = temporaryStoreURL("current-alone-copy")
+        defer { removeStore(at: copyURL) }
+        try FileManager.default.createDirectory(at: copyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: storeURL, to: copyURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyURL.path + "-wal"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copyURL.path + "-shm"))
+        let reopened: ModelContainer
+        do {
+            reopened = try MomentsPersistence.makeContainer(url: copyURL)
+        } catch {
+            XCTFail("The copied store was refused: \(error)")
+            return
+        }
+        XCTAssertEqual(try reopened.mainContext.fetch(FetchDescriptor<Memory>()).first?.text, "Kept when the store travels alone")
+    }
+
+    /// The second, immutable look at a WAL store without its companions may only
+    /// let a current store open: a demo-only v1 store copied the same way is
+    /// refused and left untouched, never deleted.
+    func testDemoOnlyV1StoreCopiedAloneIsRefusedNotDeleted() throws {
+        let storeURL = temporaryStoreURL("legacy-demo-alone")
+        defer { removeStore(at: storeURL) }
+        do {
+            let legacy = try MomentsPersistence.makeV1Container(url: storeURL)
+            let context = legacy.mainContext
+            context.insert(SchemaV1.MediaItem(id: "legacy-demo-alone", source: .demo))
+            try context.save()
+        }
+        Self.checkpoint(storeURL)
+        let probeURL = temporaryStoreURL("legacy-demo-alone-copy")
+        defer { removeStore(at: probeURL) }
+        try FileManager.default.createDirectory(at: probeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: storeURL, to: probeURL)
+        let before = try Data(contentsOf: probeURL)
+        let beforeDate = try FileManager.default.attributesOfItem(atPath: probeURL.path)[.modificationDate] as? Date
+        XCTAssertThrowsError(try MomentsPersistence.makeContainer(url: probeURL)) { error in
+            XCTAssertEqual(error as? MomentsStoreError, MomentsStoreError.protectedLegacyStore)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: probeURL.path))
+        XCTAssertEqual(try Data(contentsOf: probeURL), before)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: probeURL.path)[.modificationDate] as? Date, beforeDate)
+    }
+
     private static func checkpoint(_ url: URL) {
         var database: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { return }
-        sqlite3_exec(database, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil)
+        guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
+            XCTFail("Could not open \(url.lastPathComponent) to checkpoint it")
+            return
+        }
+        sqlite3_busy_timeout(database, 2_000)
+        XCTAssertEqual(sqlite3_exec(database, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil), SQLITE_OK)
         sqlite3_close(database)
     }
 

@@ -17,6 +17,7 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/design
        'vendor/leaflet/manifest.json','docs/sharing-design.md',
        'macos/Config/Signing.xcconfig','macos/Config/Local.xcconfig.example',
        'macos/Config/Moments.entitlements','macos/Config/Moments-Info.plist',
+       'macos/Config/CloudKitSchema.ckdb',
        'macos/Sources/Moments/Assets.xcassets/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/AccentColor.colorset/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/AppIcon.appiconset/Contents.json'}
@@ -49,6 +50,8 @@ def allowed(name):
     if path.parts and path.parts[0] == 'macos' and path.suffix in {'.swift', '.yml', '.xcstrings'}:
         return True
     if path.parts[:2] == ('.github', 'workflows') and path.suffix in {'.yml', '.yaml'}:
+        return True
+    if len(path.parts) == 4 and path.parts[:2] == ('.github', 'actions') and path.name in {'action.yml', 'action.yaml'}:
         return True
     return (len(path.parts)==2 and path.parts[0] in {'src','scripts','tests'}
        and path.suffix in {'.html','.css','.js','.mjs','.py'})

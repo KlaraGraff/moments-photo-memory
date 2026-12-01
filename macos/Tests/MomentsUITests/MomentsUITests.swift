@@ -93,6 +93,174 @@ final class MomentsUITests: XCTestCase {
         capture(app, named: "library-03-memory-saved")
     }
 
+    /// A memory shows at most two lines under its photo, and a grid row is as
+    /// tall as its longest memory. While typing, the field floats as a card
+    /// over the photos below, so they hold still; the row takes its new
+    /// height once, when typing ends. The viewer shows the whole memory.
+    func testALongMemoryFloatsWhileTypingAndShowsTwoLinesInTheRow() throws {
+        let app = launch(language: "en")
+        let photos = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
+        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: launchTimeout))
+        Thread.sleep(forTimeInterval: 1)
+        let window = app.windows.firstMatch.frame
+        let (frames, fields) = try photoAndMemoryFrames(in: app)
+        let lineHeight = try XCTUnwrap(fields.values.map(\.height).filter { $0 > 4 }.min(), "No memory lines on screen")
+        // A photo with another one right below it in the same column and a
+        // second one beside it, in a row whose memories are one line each.
+        func row(of frame: CGRect) -> [String] { frames.filter { abs($0.value.minY - frame.minY) < 2 }.map(\.key) }
+        let visible = frames.filter { $0.value.minY > window.minY + 60 && $0.value.maxY < window.maxY - 260 }
+        let pair = visible.sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }.lazy.compactMap { top -> (String, String, String)? in
+            let mates = row(of: top.value)
+            guard mates.allSatisfy({ (fields[$0]?.height ?? 0) < lineHeight * 1.5 }),
+                  let below = frames.filter({ abs($0.value.minX - top.value.minX) < 2 && $0.value.minY > top.value.maxY }).min(by: { $0.value.minY < $1.value.minY }),
+                  let mate = mates.first(where: { $0 != top.key }) else { return nil }
+            return (top.key, below.key, mate)
+        }.first
+        let (writtenID, belowID, mateID) = try XCTUnwrap(pair, "No one-line row with a photo below it on screen")
+        let below = element(in: app, identifier: "library.photo.\(belowID)")
+        let belowTop = below.frame.minY
+        capture(app, named: "memory-rows-01-before-evidence")
+
+        let long = "Lunch by the harbour, then rain all afternoon, so we stayed in the café and played cards until the last ferry home"
+        let memory = element(in: app, identifier: "library.memory.\(writtenID)")
+        XCTAssertTrue(memory.waitForExistence(timeout: launchTimeout))
+        memory.click()
+        memory.typeText(long)
+        Thread.sleep(forTimeInterval: 2.5)
+        capture(app, named: "memory-rows-02-typing-floats-evidence")
+        print("MEMORY-ROWS typing: field \(memory.frame) below \(below.frame) line \(lineHeight)")
+        XCTAssertEqual(below.frame.minY, belowTop, accuracy: 0.5, "The photo below moved while typing")
+        XCTAssertGreaterThan(memory.frame.height, lineHeight * 2.5, "The card did not grow with the words")
+        XCTAssertTrue(memory.frame.intersects(below.frame), "The card does not float over the photo below")
+        // Drawn on top of it: where the card covers the photo below, the
+        // window shows the card's paper, not the photo.
+        let covered = memory.frame.intersection(below.frame)
+        // Sample a grid of points well inside that area: words in the card
+        // cover a few of them, the photo (if it were on top) all of them.
+        if covered.height > 24, covered.width > 24 {
+            let inner = covered.insetBy(dx: 10, dy: 10)
+            var points: [CGPoint] = []
+            for row in 0..<4 {
+                for column in 0..<4 {
+                    let x: CGFloat = inner.minX + inner.width * CGFloat(column) / 3
+                    let y: CGFloat = inner.minY + inner.height * CGFloat(row) / 3
+                    points.append(CGPoint(x: x, y: y))
+                }
+            }
+            let colors = try windowColors(of: app, at: points)
+            let paper = colors.filter { color in color.allSatisfy { $0 > 0.9 } }.count
+            print("MEMORY-ROWS card over the photo below: \(paper) of \(colors.count) points show paper \(colors)")
+            XCTAssertGreaterThanOrEqual(paper, colors.count * 2 / 3, "The photo below is drawn over the card")
+        }
+        XCTAssertTrue(window.contains(memory.frame), "The card spills outside the window")
+
+        memory.typeKey(.return, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 4)
+        capture(app, named: "memory-rows-03-two-lines-evidence")
+        print("MEMORY-ROWS after Return: field \(memory.frame) below \(below.frame)")
+        let grew = below.frame.minY - belowTop
+        XCTAssertGreaterThan(grew, 4, "The row did not make room for a second line")
+        XCTAssertLessThan(grew, lineHeight * 1.6, "The row grew by more than one line: \(grew) pt")
+        XCTAssertLessThan(memory.frame.height, lineHeight * 2.6, "The memory shows more than two lines in the grid")
+        XCTAssertTrue((memory.value as? String ?? "").hasSuffix(long), "The field does not hold the whole memory")
+
+        // A second long memory in the same row: the row is already two lines tall.
+        let settled = below.frame.minY
+        let mate = element(in: app, identifier: "library.memory.\(mateID)")
+        XCTAssertTrue(mate.waitForExistence(timeout: launchTimeout))
+        mate.click()
+        mate.typeText(long)
+        mate.typeKey(.return, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 4)
+        capture(app, named: "memory-rows-03b-second-in-the-row-evidence")
+        print("MEMORY-ROWS second: field \(memory.frame) mate \(mate.frame) below \(below.frame) history \(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.memory.history")).count)")
+        XCTAssertEqual(below.frame.minY, settled, accuracy: 0.5, "A second two-line memory in the row moved the photos again")
+
+        // The viewer shows it all.
+        element(in: app, identifier: "library.photo.\(writtenID)").doubleClick()
+        let viewer = element(in: app, identifier: "viewer")
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout))
+        let inViewer = viewer.descendants(matching: .any).matching(identifier: "library.memory.\(writtenID)").firstMatch
+        XCTAssertTrue(inViewer.waitForExistence(timeout: launchTimeout))
+        XCTAssertTrue((inViewer.value as? String ?? "").hasSuffix(long), "The viewer does not hold the whole memory")
+        XCTAssertGreaterThan(inViewer.frame.height, lineHeight * 2.5, "The viewer does not show the whole memory")
+        capture(app, named: "memory-rows-04-viewer-shows-all-evidence")
+    }
+
+    /// In the small window, the card for a memory near the bottom edge grows
+    /// upward and stays inside the window; Escape ends typing.
+    func testTheMemoryCardStaysInsideTheSmallWindow() throws {
+        let app = launch(language: "en", smallWindow: true)
+        let fields = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@) AND NOT (identifier BEGINSWITH %@)",
+            "library.memory.", "library.memory.other.", "library.memory.history"))
+        XCTAssertTrue(fields.firstMatch.waitForExistence(timeout: launchTimeout))
+        Thread.sleep(forTimeInterval: 1)
+        let window = app.windows.firstMatch.frame
+        var lowest: (id: String, frame: CGRect)?
+        func walk(_ node: XCUIElementSnapshot) {
+            let identifier = node.identifier
+            if identifier.hasPrefix("library.memory."), !identifier.hasPrefix("library.memory.other."), !identifier.hasPrefix("library.memory.history"),
+               node.frame.width > 20, node.frame.minY > window.minY + 60, node.frame.maxY < window.maxY - 4,
+               node.frame.maxY > (lowest?.frame.maxY ?? 0) {
+                lowest = (String(identifier.dropFirst("library.memory.".count)), node.frame)
+            }
+            node.children.forEach(walk)
+        }
+        walk(try app.windows.firstMatch.snapshot())
+        let target = try XCTUnwrap(lowest, "No memory line on screen")
+        let memory = element(in: app, identifier: "library.memory.\(target.id)")
+        memory.click()
+        memory.typeText("A long synthetic memory near the bottom of the window, long enough to need several lines in the card while it is typed")
+        Thread.sleep(forTimeInterval: 1)
+        capture(app, named: "memory-rows-05-small-window-card-evidence")
+        XCTAssertGreaterThan(memory.frame.height, target.frame.height * 2.5, "The card did not grow")
+        XCTAssertLessThanOrEqual(memory.frame.maxY, window.maxY + 0.5, "The card passes the bottom of the window")
+        XCTAssertGreaterThanOrEqual(memory.frame.minY, window.minY, "The card passes the top of the window")
+        app.typeKey(.escape, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertLessThan(memory.frame.height, target.frame.height * 2.6, "After Escape the memory still takes more than two lines")
+        XCTAssertTrue((memory.value as? String ?? "").contains("A long synthetic memory"), "Escape lost the words")
+    }
+
+    /// The window's color (red, green, blue from 0 to 1) at a point in
+    /// screen coordinates, read from a screenshot of the window.
+    private func windowColors(of app: XCUIApplication, at points: [CGPoint]) throws -> [[Double]] {
+        let window = app.windows.firstMatch
+        let frame = window.frame
+        let image = try XCTUnwrap(window.screenshot().image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let scale = Double(image.width) / frame.width
+        return try points.map { point in
+            let x = Int((point.x - frame.minX) * scale)
+            let y = Int((point.y - frame.minY) * scale)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let context = try XCTUnwrap(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
+            return pixel.prefix(3).map { Double($0) / 255 }
+        }
+    }
+
+    /// Photo id to the frames of its photo and of your memory field, from one
+    /// snapshot of the window.
+    private func photoAndMemoryFrames(in app: XCUIApplication) throws -> (photos: [String: CGRect], memories: [String: CGRect]) {
+        var photos: [String: CGRect] = [:]
+        var memories: [String: CGRect] = [:]
+        func walk(_ node: XCUIElementSnapshot) {
+            let identifier = node.identifier
+            if identifier.hasPrefix("library.photo."), node.frame.width > 20 {
+                photos[String(identifier.dropFirst("library.photo.".count))] = node.frame
+            } else if identifier.hasPrefix("library.memory."), !identifier.hasPrefix("library.memory.other."),
+                      !identifier.hasPrefix("library.memory.history"), node.frame.width > 20 {
+                memories[String(identifier.dropFirst("library.memory.".count))] = node.frame
+            }
+            node.children.forEach(walk)
+        }
+        walk(try app.windows.firstMatch.snapshot())
+        return (photos, memories)
+    }
+
     func testClickSelectsSecondClickDeselectsDoubleClickOpensTheViewer() {
         let app = launch(language: "en")
         let photos = app.descendants(matching: .any)
@@ -261,6 +429,53 @@ final class MomentsUITests: XCTestCase {
         expectation(for: gone, evaluatedWith: sheet)
         waitForExpectations(timeout: launchTimeout)
         XCTAssertTrue(viewer.exists, "Closing the postcard sheet closed the viewer too")
+    }
+
+    /// A chapter's More menu opens the memory book sheet inside the small
+    /// window, with both formats, and Cancel closes it on the chapter.
+    func testChapterExportsAMemoryBookFromItsMoreMenuInTheSmallWindow() {
+        let app = launch(language: "en", smallWindow: true, extraArguments: [
+            "-moments.people.myName", "Synthetic Robin",
+            "-moments.people.partnerName", "Synthetic Kai",
+        ])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "Trip cover card was not exposed")
+        card.click()
+        let tripMemory = element(in: app, identifier: "trips.memory.trip")
+        XCTAssertTrue(tripMemory.waitForExistence(timeout: launchTimeout), "Opening a trip did not show it")
+
+        let more = element(in: app, identifier: "trips.more")
+        XCTAssertTrue(more.waitForExistence(timeout: launchTimeout), "The chapter has no More menu")
+        more.click()
+        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.exportBook", "Export Memory Book…")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "More has no Export Memory Book")
+        item.click()
+
+        let sheet = element(in: app, identifier: "memoryBook.sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "The memory book sheet did not open")
+        let export = element(in: app, identifier: "memoryBook.export")
+        XCTAssertTrue(export.waitForExistence(timeout: launchTimeout))
+        // Enabled once the chapter is read, since both names are filled in.
+        expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: export)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.names").exists, "The sheet does not show whose names go in the book")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(sheet.frame), "The memory book sheet spills outside the small window")
+        capture(app, named: "memorybook-01-pdf-small-window-evidence")
+
+        element(in: app, identifier: "memoryBook.format.markdown").click()
+        let spec = element(in: app, identifier: "memoryBook.spec")
+        XCTAssertTrue(spec.waitForExistence(timeout: launchTimeout))
+        let markdownSpec = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "A text file", "A text file")
+        expectation(for: markdownSpec, evaluatedWith: spec)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(sheet.frame), "The Markdown choice makes the sheet spill outside the small window")
+        capture(app, named: "memorybook-02-markdown-small-window-evidence")
+
+        element(in: app, identifier: "memoryBook.cancel").click()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: sheet)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertTrue(tripMemory.exists, "Closing the memory book sheet left the chapter")
     }
 
     /// Two clicks closer together than the double-click interval are a double click.
@@ -514,12 +729,32 @@ final class MomentsUITests: XCTestCase {
         let name = app.textFields["library.scope.name"]
         XCTAssertTrue(name.waitForExistence(timeout: launchTimeout), "The unnamed group has no name field")
         XCTAssertEqual(libraryPhotoCount(app), 5, "The unnamed group is in five synthetic photos")
+        // Its face is picked before it has a name, and keeps it after.
+        let groupFace = element(in: app, identifier: "library.scope.face")
+        XCTAssertTrue(groupFace.waitForExistence(timeout: launchTimeout), "An unnamed group's face is not a control")
+        let groupCover: String = (groupFace.value as? String) ?? ""
+        groupFace.click()
+        let groupPick = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@ AND NOT (identifier ENDSWITH %@)", "library.scope.face.pick.", "." + groupCover))
+            .firstMatch
+        XCTAssertTrue(groupPick.waitForExistence(timeout: launchTimeout), "Clicking the group's face did not offer its other faces")
+        let groupPickedID: String = String(groupPick.identifier.dropFirst("library.scope.face.pick.".count))
+        groupPick.click()
+        XCTAssertTrue(groupPick.waitForNonExistence(timeout: launchTimeout), "Picking a face did not close the picker")
+        let groupChanged = NSPredicate(format: "value == %@", groupPickedID)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: groupChanged, evaluatedWith: groupFace)], timeout: launchTimeout), .completed, "The picked face does not stand for the group")
+        XCTAssertTrue(name.waitForExistence(timeout: launchTimeout))
         name.click()
         name.typeText("Robin\r")
         capture(app, named: "\(prefix)-03-named-evidence")
         element(in: app, identifier: "window.back").click()
         XCTAssertTrue(element(in: app, identifier: "library.person.Robin").waitForExistence(timeout: launchTimeout), "The named group did not join the row of faces")
         XCTAssertTrue(unnamed.waitForNonExistence(timeout: launchTimeout), "The group still asks for a name")
+        element(in: app, identifier: "library.person.Robin").click()
+        let keptFace = NSPredicate(format: "value == %@", groupPickedID)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: keptFace, evaluatedWith: element(in: app, identifier: "library.scope.face"))], timeout: launchTimeout), .completed, "Naming the group lost the face picked for it")
+        element(in: app, identifier: "window.back").click()
+        XCTAssertTrue(heading.waitForNonExistence(timeout: launchTimeout))
 
         // A name someone else has: the app asks before joining the two, and
         // then shows both people's photos as one person's.
@@ -1030,6 +1265,123 @@ final class MomentsUITests: XCTestCase {
         element(in: app, identifier: "trips.person.Alex").click()
         XCTAssertTrue(element(in: app, identifier: "library.scope").waitForExistence(timeout: launchTimeout), "A face on the chapter did not show that person's photos")
         XCTAssertEqual(libraryPhotoCount(app), 2)
+    }
+
+    /// "What were these days?": a photo in the question opens large among all
+    /// of the chapter's photos; Esc comes back to the same question with what
+    /// was typed still there, and Space opens the first photo.
+    func testAPhotoInTheChapterQuestionOpensLargeAndComesBack() {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestChapterQuestion"])
+        element(in: app, identifier: "sidebar.trips").click()
+        let look = element(in: app, identifier: "chapters.judge.banner.look")
+        XCTAssertTrue(look.waitForExistence(timeout: launchTimeout), "No chapter question was offered")
+        look.click()
+        let sheet = element(in: app, identifier: "chapters.ask")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "The question did not open")
+
+        // Something typed under "Other…" must survive a look at a photo.
+        element(in: app, identifier: "chapters.ask.choice.other").click()
+        let typed = element(in: app, identifier: "chapters.ask.typed")
+        guard typed.waitForExistence(timeout: launchTimeout) else {
+            // Artifacts often fail to download: put what the sheet shows in the log.
+            print("ASK-SHEET-BEGIN\n\(sheet.debugDescription)\nASK-SHEET-END")
+            XCTFail("\"Other…\" did not show the field for a kind")
+            return
+        }
+        typed.click()
+        typed.typeText("Synthetic visit")
+
+        let photo = element(in: app, identifier: "chapters.ask.photo.0")
+        XCTAssertTrue(photo.waitForExistence(timeout: launchTimeout), "The question shows no photo to open")
+        capture(app, named: "ask-01-question-evidence")
+        photo.click()
+        let viewer = element(in: app, identifier: "viewer")
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout), "Clicking a photo in the question did not open it large")
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: launchTimeout), "The question stayed over the large photo")
+        let counter = element(in: app, identifier: "viewer.counter")
+        XCTAssertTrue(counter.waitForExistence(timeout: launchTimeout))
+        XCTAssertEqual(counter.value as? String, "1", "The first photo of the question did not open first")
+        capture(app, named: "ask-02-large-photo-evidence")
+        // The arrows page through the chapter's photos, not only the four shown.
+        app.typeKey(.rightArrow, modifierFlags: [])
+        expectation(for: NSPredicate(format: "value == %@", "2"), evaluatedWith: counter)
+        waitForExpectations(timeout: launchTimeout)
+
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: launchTimeout), "Esc did not close the large photo")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "Closing the photo did not bring the question back")
+        XCTAssertEqual(element(in: app, identifier: "chapters.ask.typed").value as? String, "Synthetic visit", "What was typed was lost")
+        capture(app, named: "ask-03-back-to-question-evidence")
+
+        // Space opens the first photo while nothing is being typed.
+        element(in: app, identifier: "chapters.ask.photo.1").click()
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout))
+        element(in: app, identifier: "chapters.ask.back").click()
+        XCTAssertTrue(element(in: app, identifier: "chapters.ask.choice.other").waitForExistence(timeout: launchTimeout))
+        app.typeKey(" ", modifierFlags: [])
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout), "Space did not open the photo large")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "The question did not come back after Space")
+    }
+
+    /// "Who is this?" on a chapter is where the name is typed: the group
+    /// gets the name everywhere, the chapter stays open, and nothing lands
+    /// in the trip's memory line. A memory you write still says "— Me", and
+    /// emptying it then pressing Return deletes it.
+    func testChapterNamesAnUnnamedFaceWhereItAsks() {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestPeople"])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        card.click()
+        let tripMemory = element(in: app, identifier: "trips.memory.trip")
+        XCTAssertTrue(tripMemory.waitForExistence(timeout: launchTimeout), "Opening a trip did not show it")
+
+        let nameField = element(in: app, identifier: "trips.person.name.demo-cluster-1")
+        XCTAssertTrue(nameField.waitForExistence(timeout: launchTimeout), "The unnamed group on the chapter has no name field")
+        capture(app, named: "chapter-name-01-asks-evidence")
+        nameField.click()
+        nameField.typeText("Synthetic Jo\r")
+
+        let named = element(in: app, identifier: "trips.person.Synthetic Jo")
+        XCTAssertTrue(named.waitForExistence(timeout: launchTimeout), "Typing a name on the chapter did not name the group")
+        XCTAssertFalse(nameField.exists, "The group still asks who it is after being named")
+        XCTAssertTrue(tripMemory.exists, "Naming someone left the chapter")
+        let asMemory = app.staticTexts
+            .matching(NSPredicate(format: "identifier == %@ AND (value CONTAINS %@ OR label CONTAINS %@)", "trips.memory.trip.memory", "Synthetic Jo", "Synthetic Jo"))
+            .firstMatch
+        XCTAssertFalse(asMemory.exists, "The name was saved as a trip memory")
+        capture(app, named: "chapter-name-02-named-evidence")
+
+        // A memory you write still says it is yours.
+        tripMemory.click()
+        tripMemory.typeText("Synthetic lone memory\r")
+        let written = app.staticTexts
+            .matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Synthetic lone memory", "Synthetic lone memory"))
+            .firstMatch
+        XCTAssertTrue(written.waitForExistence(timeout: launchTimeout), "Return did not save the trip memory")
+        let byline = app.staticTexts
+            .matching(NSPredicate(format: "value == %@ OR label == %@", "— Me", "— Me"))
+            .firstMatch
+        XCTAssertTrue(byline.exists, "Your memory no longer says who wrote it")
+        capture(app, named: "chapter-name-03-own-memory-evidence")
+
+        // Emptying a memory and pressing Return deletes it.
+        element(in: app, identifier: "trips.memory.trip.memory").click()
+        let edit = element(in: app, identifier: "trips.memory.trip.edit")
+        XCTAssertTrue(edit.waitForExistence(timeout: launchTimeout), "Clicking your memory did not open it for editing")
+        edit.typeKey("a", modifierFlags: .command)
+        edit.typeKey(.delete, modifierFlags: [])
+        edit.typeText("\r")
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: written)
+        waitForExpectations(timeout: launchTimeout)
+        capture(app, named: "chapter-name-04-emptied-memory-evidence")
+
+        // The same person, with the same name, in the Library's row of faces.
+        element(in: app, identifier: "sidebar.library").click()
+        XCTAssertTrue(element(in: app, identifier: "library.person.Synthetic Jo").waitForExistence(timeout: launchTimeout), "The name given on the chapter is not in the Library")
     }
 
     func testTripsOpenATripWriteItsMemoryAndOpenAPhoto() {

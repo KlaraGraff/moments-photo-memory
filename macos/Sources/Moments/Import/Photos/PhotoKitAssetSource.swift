@@ -96,10 +96,11 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         let assets: [PHAsset]
         switch selection {
         case .all:
-            assets = Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil))
+            // A big iCloud sync can name thousands of new assets.
+            assets = Self.chunks(identifiers).flatMap { Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: $0, options: nil)) }
         case .identifiers(let selected):
             let selectedIDs = wanted.intersection(Set(selected))
-            assets = Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: Array(selectedIDs), options: nil))
+            assets = Self.chunks(Array(selectedIDs)).flatMap { Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: $0, options: nil)) }
         case .dateRange(let start, let end):
             let options = PHFetchOptions()
             options.predicate = NSPredicate(
@@ -128,7 +129,8 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         lock.lock()
         for asset in assets { assetCache[asset.localIdentifier] = asset }
         lock.unlock()
-        let found = Set(assets.map(\.localIdentifier))
+        // Screenshots are never imported (`PhotosAssetDescriptor.isSkippedOnImport`).
+        let found = Set(assets.filter { !$0.mediaSubtypes.contains(.photoScreenshot) }.map(\.localIdentifier))
         return identifiers.filter(found.contains)
     }
 
@@ -241,6 +243,72 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
                 continuation.resume(returning: ImageResult(image: usable, isInCloud: isInCloud, error: error))
             }
         }
+    }
+
+    public func currentChangeToken() -> Data? {
+        guard authorizationStatus.canRead else { return nil }
+        return Self.archive(PHPhotoLibrary.shared().currentChangeToken)
+    }
+
+    /// Photos' persistent change history: what changed while Moments was
+    /// closed. Runs off the main thread; a long history can take a moment.
+    public func history(since token: Data) async throws -> PhotosHistory {
+        guard authorizationStatus.canRead,
+              let saved = try? NSKeyedUnarchiver.unarchivedObject(ofClass: PHPersistentChangeToken.self, from: token) else {
+            throw PhotosHistoryError.unavailable
+        }
+        let changes: PHPersistentChangeFetchResult
+        do {
+            changes = try PHPhotoLibrary.shared().fetchPersistentChanges(since: saved)
+        } catch {
+            // Expired or unavailable history: the caller compares instead.
+            throw PhotosHistoryError.unavailable
+        }
+        var batches: [PhotosChangeBatch] = []
+        var lastToken: PHPersistentChangeToken?
+        for change in changes {
+            try Task.checkCancellation()
+            guard let details = try? change.changeDetails(for: PHObjectType.asset) else {
+                throw PhotosHistoryError.unavailable
+            }
+            batches.append(PhotosChangeBatch(
+                inserted: details.insertedLocalIdentifiers.sorted(),
+                updated: details.updatedLocalIdentifiers.sorted(),
+                deleted: details.deletedLocalIdentifiers.sorted()
+            ))
+            lastToken = change.changeToken
+        }
+        return PhotosHistory(batches: batches, token: lastToken.flatMap(Self.archive))
+    }
+
+    public func presentLocalIdentifiers(_ identifiers: [String]) async throws -> Set<String> {
+        var present = Set<String>()
+        for chunk in Self.chunks(identifiers) {
+            try Task.checkCancellation()
+            let result = PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: nil)
+            result.enumerateObjects { asset, _, _ in present.insert(asset.localIdentifier) }
+        }
+        return present
+    }
+
+    public func localIdentifiers(forCloudIdentifiers identifiers: [String]) async -> [String: String] {
+        var result: [String: String] = [:]
+        for chunk in Self.chunks(identifiers) {
+            let mappings = PHPhotoLibrary.shared().localIdentifierMappings(for: chunk.map { PHCloudIdentifier(stringValue: $0) })
+            for (cloud, mapping) in mappings {
+                if case .success(let local) = mapping { result[cloud.stringValue] = local }
+            }
+        }
+        return result
+    }
+
+    private static func archive(_ token: PHPersistentChangeToken) -> Data? {
+        try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
+    }
+
+    /// PhotoKit lookups in slices, so 50,000 identifiers are not one query.
+    private static func chunks(_ identifiers: [String], size: Int = 2_000) -> [[String]] {
+        stride(from: 0, to: identifiers.count, by: size).map { Array(identifiers[$0..<min($0 + size, identifiers.count)]) }
     }
 
     public func photoLibraryDidChange(_ changeInstance: PHChange) {

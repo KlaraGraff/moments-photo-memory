@@ -488,19 +488,25 @@ struct TripsScreen: View {
     /// Which trips came from the other Mac, and which of this person's
     /// photos belong in them. Nothing to do on a Mac that receives no
     /// shares; read from the saved settings too, so it is right at launch.
+    /// The library is read and the rules run off the main actor; a burst of
+    /// changes (an import saving step by step) is worked out once, at its end.
     private func findJoinOffers() async {
         let sharingHere = SharingController.sharingOnThisMac(context: modelContext)
-        let received = sharingHere.receivesShares
-            ? SharedTripJoining.receivedTripIDs(items: items, trips: trips, sharedOut: sharingHere.tripIDs)
-            : []
-        if received != receivedTripIDs { receivedTripIDs = received }
-        guard !received.isEmpty else {
+        guard sharingHere.receivesShares else {
+            if !receivedTripIDs.isEmpty { receivedTripIDs = [] }
             if !joinOffers.isEmpty { joinOffers = [:] }
             return
         }
-        let offers = await SharedTripJoining.offers(items: items, trips: trips, received: received)
+        try? await Task.sleep(for: .milliseconds(400))
         guard !Task.isCancelled else { return }
-        joinOffers = offers
+        let declined = SharedTripJoining.declined()
+        guard let found = await SharedTripJoining.find(
+            in: modelContext.container,
+            sharedOut: sharingHere.tripIDs,
+            declined: declined
+        ), !Task.isCancelled else { return }
+        if found.received != receivedTripIDs { receivedTripIDs = found.received }
+        if found.offers != joinOffers { joinOffers = found.offers }
     }
 
     /// Starts a build when none runs. At most one build runs on this page:
@@ -802,6 +808,8 @@ struct TripsScreen: View {
                 }
             },
             split: { day, trip in
+                // The other person's trip is theirs to split.
+                guard !isReceivedNow(trip) else { return }
                 let session = TripEdits.Session(context: modelContext)
                 guard let part = TripEdits.split(trip, at: day, session: session) else { return }
                 post(TripNotice(message: String(localized: "Split off “\(part.effectiveName)”"), undo: session.undo))
@@ -1068,7 +1076,8 @@ struct TripsScreen: View {
             kind: kind,
             verdict: stored.verdict,
             action: judgeBook.action(for: tripID),
-            showsCheck: judgeBook.showsCheck(tripID, now: .now),
+            // Nor is she asked to check its kind.
+            showsCheck: daily.isEmpty ? false : judgeBook.showsCheck(tripID, now: .now),
             choices: Array(others.prefix(4)) + daily
         )
     }
@@ -2325,11 +2334,12 @@ private struct TripDetailView: View {
         #endif
     }
 
-    /// On the other person's trip a day can only lose this person's own
-    /// photos; a split never leaves the other person's photos behind.
+    /// A day can only lose this person's own photos, so a day holding only
+    /// the other person's has no menu; a split never leaves the other
+    /// person's photos behind.
     private func dayActions(for day: TimelineDay, sharedDays: (own: Set<String>, othersLast: String?)?) -> TripDayActions? {
         guard let target, day.date != nil, let key = day.memoryKey else { return nil }
-        if isReceived, !(sharedDays?.own.contains(key) ?? false) { return nil }
+        if let sharedDays, sharedDays.othersLast != nil || isReceived, !sharedDays.own.contains(key) { return nil }
         let cutsOthers = sharedDays?.othersLast.map { key <= $0 } ?? false
         return TripDayActions(
             remove: { actions.removeDay(key, target) },

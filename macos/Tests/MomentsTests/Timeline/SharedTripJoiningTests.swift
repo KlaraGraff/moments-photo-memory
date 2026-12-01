@@ -70,11 +70,15 @@ final class SharedTripJoiningTests: XCTestCase {
         try context.fetch(FetchDescriptor<Trip>())
     }
 
-    /// The offers on her Mac, from the live photos as the Trips page has them.
+    /// The offers on her Mac, worked out as the Trips page does: from what
+    /// is saved, in a context of their own.
     private func offers(_ context: ModelContext) async throws -> [String: JoinSuggestion] {
-        let live: [MediaItem] = try items(context).filter { $0.deletedAt == nil && !$0.isScreenshot }
-        let all: [Trip] = try trips(context)
-        return await SharedTripJoining.offers(items: live, trips: all, received: ["t1"], defaults: defaults)
+        try context.save()
+        let container = try XCTUnwrap(self.container)
+        let declined = SharedTripJoining.declined(defaults: defaults)
+        let found = await SharedTripJoining.find(in: container, sharedOut: [], declined: declined)
+        XCTAssertEqual(found?.received, ["t1"])
+        return found?.offers ?? [:]
     }
 
     /// His trip t1 (10th–12th, two photos) and her own trip with three
@@ -94,6 +98,14 @@ final class SharedTripJoiningTests: XCTestCase {
     }
 
     // MARK: Received trips and offers
+
+    func testNothingIsReceivedOrOfferedWhenThisMacSharesTheTrip() async throws {
+        let context = try makeContext()
+        _ = try seed(context)
+        let container = try XCTUnwrap(self.container)
+        let found = await SharedTripJoining.find(in: container, sharedOut: ["t1"], declined: [:])
+        XCTAssertEqual(found, SharedTripJoining.Found())
+    }
 
     func testATripHoldingHisPhotosIsReceivedUnlessThisMacSharesIt() throws {
         let context = try makeContext()

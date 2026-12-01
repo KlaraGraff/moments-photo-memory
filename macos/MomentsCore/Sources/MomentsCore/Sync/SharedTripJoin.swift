@@ -255,13 +255,15 @@ public struct SharedTripJoinPlanner: Sendable {
         let points = places(of: own)
 
         // Each photo goes to at most one shared trip: the one with a photo
-        // closest in time. What each trip makes of it is kept for below.
+        // closest in time. What each trip makes of it is kept for below. A
+        // trip without places says nothing about where he was: it takes no
+        // photo, and leaves hers to a trip of his that has them.
         var verdicts: [String: (trip: Int, verdict: Verdict)] = [:]
         var seen: [String: [Int: Verdict]] = [:]
         for photo in own {
             if Task.isCancelled { return [] }
             var best: (trip: Int, verdict: Verdict, gap: TimeInterval)?
-            for (index, trip) in trips.enumerated() where trip.covers(photo) {
+            for (index, trip) in trips.enumerated() where !trip.located.isEmpty && trip.covers(photo) {
                 let verdict = place(points[photo.id], at: photo.captureDate, in: trip)
                 seen[photo.id, default: [:]][index] = verdict
                 guard verdict != .far else { continue }
@@ -356,13 +358,32 @@ public struct SharedTripJoinPlanner: Sendable {
         return points
     }
 
-    /// A trip without places says nothing about where he was: nothing of
-    /// hers is near it.
+    /// Near when within `nearbyMeters` of the trip's photos taken within
+    /// `neighbourWindow` of it, or of all of them when none are that close
+    /// in time. A trip without places says nothing: nothing of hers is near
+    /// it.
     private func place(_ point: GeoPoint?, at date: Date, in trip: TripFacts) -> Verdict {
         guard !trip.located.isEmpty, let point else { return .unknown }
-        let close = trip.located.filter { abs($0.captureDate.timeIntervalSince(date)) <= neighbourWindow }
-        let compared = close.isEmpty ? trip.located : close
-        let nearest = compared.compactMap { $0.location?.distance(to: point) }.min() ?? .infinity
+        // The trip's located photos are sorted by time: the first one taken
+        // after the window opens.
+        let opens = date.addingTimeInterval(-neighbourWindow)
+        var low = 0
+        var high = trip.located.count
+        while low < high {
+            let middle = (low + high) / 2
+            if trip.located[middle].captureDate < opens { low = middle + 1 } else { high = middle }
+        }
+        var nearest = Double.infinity
+        var index = low
+        while index < trip.located.count {
+            let other = trip.located[index]
+            if other.captureDate.timeIntervalSince(date) > neighbourWindow { break }
+            if let location = other.location { nearest = min(nearest, location.distance(to: point)) }
+            index += 1
+        }
+        if index == low {
+            nearest = trip.located.compactMap { $0.location?.distance(to: point) }.min() ?? .infinity
+        }
         return nearest <= nearbyMeters ? .near : .far
     }
 
@@ -411,7 +432,7 @@ public struct SharedTripJoinPlanner: Sendable {
         init(_ trip: SharedTripPhotos) {
             id = trip.tripID
             photos = trip.photos
-            located = trip.photos.filter { $0.location != nil }
+            located = trip.photos.filter { $0.location != nil }.sorted { $0.captureDate < $1.captureDate }
             let days = trip.photos.compactMap(\.dayKey).sorted()
             firstDay = days.first
             lastDay = days.last

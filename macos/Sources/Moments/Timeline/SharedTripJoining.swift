@@ -48,7 +48,6 @@ enum SharedTripJoining {
 
     /// The trips holding the other person's photos that this Mac does not
     /// share out, found from the photos in one pass.
-    @MainActor
     static func receivedTripIDs(items: [MediaItem], trips: [Trip], sharedOut: Set<String>) -> Set<String> {
         var holding = Set<String>()
         for item in items where isOthers(item) {
@@ -69,13 +68,12 @@ enum SharedTripJoining {
     /// decides by day, so this only has to be wide enough for any time zone.
     static let candidateMargin: TimeInterval = 2 * 86_400
 
-    /// What the planner needs, gathered on the main actor: each received
-    /// trip with the other person's photos in it, and this person's own
-    /// photos around those days, with every photo of each of her trips they
-    /// are in. `items` are the live photos without screenshots. Her photos
-    /// already in a received trip are in neither: they say nothing about
-    /// where he was, and are not offered again.
-    @MainActor
+    /// What the planner needs: each received trip with the other person's
+    /// photos in it, and this person's own photos around those days, with
+    /// every photo of each of her trips they are in. `items` are the live
+    /// photos without screenshots. Her photos already in a received trip are
+    /// in neither: they say nothing about where he was, and are not offered
+    /// again.
     static func inputs(items: [MediaItem], trips: [Trip], received: Set<String>) -> (shared: [SharedTripPhotos], mine: [JoinPhoto]) {
         let tripByID = Dictionary(trips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var shared: [SharedTripPhotos] = []
@@ -142,24 +140,38 @@ enum SharedTripJoining {
         return date < spans[low - 1].end
     }
 
-    /// Her photos that belong in each received trip, by trip id. The rules
-    /// run off the main actor, and stop when the caller's task is cancelled.
-    @MainActor
-    static func offers(items: [MediaItem], trips: [Trip], received: Set<String>, defaults: any DecisionStore = TripAssignmentLocks.store) async -> [String: JoinSuggestion] {
-        guard !received.isEmpty else { return [:] }
-        let inputs = inputs(items: items, trips: trips, received: received)
-        guard !inputs.mine.isEmpty else { return [:] }
-        let declined = declined(defaults: defaults)
+    /// The received trips, and her photos that belong in each, by trip id.
+    struct Found: Equatable, Sendable {
+        var received: Set<String> = []
+        var offers: [String: JoinSuggestion] = [:]
+    }
+
+    /// Works out `Found` entirely off the main actor, in a context of its
+    /// own: the library is read from what is saved, so the page never
+    /// stalls on it, however many photos there are. Nil when the caller's
+    /// task is cancelled meanwhile.
+    static func find(in container: ModelContainer, sharedOut: Set<String>, declined: [String: Set<String>]) async -> Found? {
         let planner = Self.planner
-        let work = Task.detached(priority: .utility) {
-            planner.suggestions(shared: inputs.shared, mine: inputs.mine, declined: declined)
+        let work = Task.detached(priority: .utility) { () -> Found? in
+            let context = ModelContext(container)
+            let live = #Predicate<MediaItem> { $0.deletedAt == nil && $0.isScreenshot == false }
+            guard let items = try? context.fetch(FetchDescriptor<MediaItem>(predicate: live)),
+                  let trips = try? context.fetch(FetchDescriptor<Trip>()),
+                  !Task.isCancelled else { return nil }
+            let received = receivedTripIDs(items: items, trips: trips, sharedOut: sharedOut)
+            guard !received.isEmpty else { return Found() }
+            let gathered = inputs(items: items, trips: trips, received: received)
+            guard !Task.isCancelled else { return nil }
+            let suggestions = planner.suggestions(shared: gathered.shared, mine: gathered.mine, declined: declined)
+            guard !Task.isCancelled else { return nil }
+            let offers = Dictionary(suggestions.map { ($0.tripID, $0) }, uniquingKeysWith: { first, _ in first })
+            return Found(received: received, offers: offers)
         }
-        let suggestions = await withTaskCancellationHandler {
+        return await withTaskCancellationHandler {
             await work.value
         } onCancel: {
             work.cancel()
         }
-        return Dictionary(suggestions.map { ($0.tripID, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: Turned down

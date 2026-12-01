@@ -158,6 +158,46 @@ final class SharedTripJoinPlannerTests: XCTestCase {
         XCTAssertEqual(suggestion([JoinFixtures.histrip(at: nil)], mine), [])
     }
 
+    func testATripWithoutPlacesDoesNotTakeHerPhotosFromOneWithPlaces() {
+        // His second trip on the same days has no places and a photo closer
+        // in time to her photo without a place: that photo still goes with
+        // the rest of her trip to the trip that has places.
+        let placeless = SharedTripPhotos(tripID: "t2", photos: [JoinFixtures.photo("t2-a", day: 1, hour: 18, at: nil, trip: "t2")])
+        let mine: [JoinPhoto] = [
+            JoinFixtures.photo("a", day: 1, hour: 12, at: JoinFixtures.awayNearby, trip: "her-trip"),
+            JoinFixtures.photo("b", day: 1, hour: 18, at: nil, trip: "her-trip")
+        ]
+        let found: [JoinSuggestion] = suggestion([JoinFixtures.histrip(), placeless], mine)
+        XCTAssertEqual(found.map(\.tripID), ["t1"])
+        XCTAssertEqual(found.first?.photoIDs, ["a", "b"])
+        XCTAssertEqual(found.first?.emptiedTripIDs, ["her-trip"])
+    }
+
+    func testWithNoPlaceOfHisWithinHalfADayAllOfThemCount() {
+        // His only placed photo is two days earlier: it still says where he was.
+        let his = SharedTripPhotos(tripID: "t1", photos: [
+            JoinFixtures.photo("t1-a", day: 0, hour: 10, at: JoinFixtures.away, trip: "t1"),
+            JoinFixtures.photo("t1-b", day: 2, hour: 16, at: nil, trip: "t1")
+        ])
+        let mine: [JoinPhoto] = [
+            JoinFixtures.photo("near", day: 2, hour: 12, at: JoinFixtures.awayNearby),
+            JoinFixtures.photo("home", day: 2, hour: 13, at: JoinFixtures.home)
+        ]
+        let found: [JoinSuggestion] = suggestion([his], mine)
+        XCTAssertEqual(found.first?.photoIDs, ["near"])
+    }
+
+    func testOnlyHisPhotosWithinHalfADayCountWhenThereAreAny() {
+        // At home that morning, away by the evening: her photo at home at
+        // 21:00 is compared with his evening photo, not his morning one.
+        let his = SharedTripPhotos(tripID: "t1", photos: [
+            JoinFixtures.photo("t1-a", day: 0, hour: 8, at: JoinFixtures.home, trip: "t1"),
+            JoinFixtures.photo("t1-b", day: 1, hour: 20, at: JoinFixtures.away, trip: "t1")
+        ])
+        let mine: [JoinPhoto] = [JoinFixtures.photo("late", day: 1, hour: 21, at: JoinFixtures.home)]
+        XCTAssertEqual(suggestion([his], mine), [])
+    }
+
     func testAPhotoBorrowsThePlaceOfHerNearestPhotoEitherSide() {
         // Many photos of hers at home in the morning, one more at home at
         // 10:00 and one away at 12:42: the nearest in time lends its place,

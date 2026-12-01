@@ -908,7 +908,9 @@ final class LibraryStoreTests: XCTestCase {
     }
 
     // 13
-    func testKnownBatchOfFourThousandStillAppliesInOneGo() async throws {
+    // Bigger than `maximumBatchSize`, so it is applied in slices; still one
+    // refresh and one revision for the whole batch.
+    func testKnownBatchOfFourThousandAppliesAsOneBatch() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container
         let context = container.mainContext
@@ -927,7 +929,7 @@ final class LibraryStoreTests: XCTestCase {
 
         let arrived = await waitUntil(timeout: 30) { store.items.count == 4_000 }
         XCTAssertTrue(arrived, "the store never applied the batch; items count is \(store.items.count)")
-        XCTAssertEqual(store.refreshCount, refreshes + 1, "a batch below the limit still applies in one go")
+        XCTAssertEqual(store.refreshCount, refreshes + 1, "the slices of one batch count as one refresh")
         XCTAssertEqual(store.fullFetchCount, fullFetches)
         XCTAssertEqual(store.revision, revision + 1)
     }
@@ -971,6 +973,133 @@ final class LibraryStoreTests: XCTestCase {
         // Every photo is new, so the batch regroups every page exactly once.
         XCTAssertEqual(store.revision, revision + 1, "new photos must move the revision")
         XCTAssertEqual(store.fullFetchCount, fullFetches, "a known big batch must not fetch the whole library")
+    }
+
+    // MARK: - Rows the store knows are read again by row, not by string id
+
+    // `MediaItem.id`, `FaceObservation.id` and `Place.id` have no index, so a
+    // query by string id reads the whole table: at 50,000 photos that was the
+    // longest part of the freeze after an import. Rows the store already
+    // lists are fetched by persistent id instead, with the values just saved.
+    func testKnownRowsAnotherContextChangedAreReadByRowWithTheirNewValues() async throws {
+        guard #available(macOS 15, *) else { throw XCTSkip("Rows are fetched by persistent id on macOS 15 and later") }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        let place = Place(id: "place-1", name: "Synthetic Place")
+        context.insert(place)
+        for index in 0..<300 {
+            let photoID: String = "photo-\(index)"
+            let item = MediaItem(id: photoID, captureDate: base.addingTimeInterval(Double(index) * 60), latitude: 0.1, longitude: 0.1)
+            context.insert(item)
+            context.insert(FaceObservation(
+                id: "face-\(index)",
+                mediaID: photoID,
+                rect: Self.faceRect,
+                embedding: Data(),
+                cropData: Data([1]),
+                quality: 0.5,
+                clusterID: "pending-a"
+            ))
+        }
+        try context.save()
+        let store = makeStore(context: context)
+        let stringFetchesBefore: Int = LibraryStore.stringIDFetches
+        let placeRevision: Int = store.placeRevision
+
+        // Another context moves every photo, renames every face's cluster
+        // and renames the place: all rows the store already holds.
+        let other = ModelContext(container)
+        let photos: [MediaItem] = try other.fetch(FetchDescriptor<MediaItem>())
+        for photo in photos { photo.latitude = 0.2 }
+        let faces: [FaceObservation] = try other.fetch(FetchDescriptor<FaceObservation>())
+        for face in faces { face.clusterID = "pending-b" }
+        let places: [Place] = try other.fetch(FetchDescriptor<Place>())
+        for found in places { found.name = "Synthetic Place Renamed" }
+        try other.save()
+
+        let applied: Bool = await waitUntil(timeout: 10) { () -> Bool in
+            store.items.allSatisfy { (item: MediaItem) -> Bool in item.latitude == 0.2 }
+                && store.faces.allSatisfy { (face: FaceObservation) -> Bool in face.clusterID == "pending-b" }
+                && store.placeRevision != placeRevision
+        }
+        XCTAssertTrue(applied, "the store did not show the values the other context saved")
+        XCTAssertEqual(store.items.count, 300)
+        XCTAssertEqual(store.faces.count, 300)
+        XCTAssertEqual(store.places.first?.name, "Synthetic Place Renamed")
+        XCTAssertEqual(LibraryStore.stringIDFetches - stringFetchesBefore, 0, "known rows must not be looked up by string id")
+        // And the result is the one a fresh fetch gives.
+        let fresh = LibraryStore()
+        fresh.start(context: context)
+        XCTAssertEqual(store.measures, fresh.measures)
+    }
+
+    // A favorite saved in a later slice than its photo (a big import with
+    // many favorites) finds the photo by the persistent id the store
+    // recorded: no query by string id per favorite.
+    func testFavoritesInABigBatchFindTheirPhotosWithoutAStringQuery() async throws {
+        guard #available(macOS 15, *) else { throw XCTSkip("Rows are fetched by persistent id on macOS 15 and later") }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        let store = makeStore(context: context)
+        let stringFetchesBefore: Int = LibraryStore.stringIDFetches
+        let favoriteRevision: Int = store.favoriteRevision
+
+        // One save: 1,200 photos, 600 of them favorites. More than
+        // `maximumBatchSize`, so it is applied in slices.
+        let other = ModelContext(container)
+        for index in 0..<1_200 {
+            let item = MediaItem(id: "fav-\(index)", captureDate: base.addingTimeInterval(Double(index)))
+            other.insert(item)
+            if index % 2 == 0 { item.setFavorite(true, context: other) }
+        }
+        try other.save()
+
+        let arrived: Bool = await waitUntil(timeout: 30) { () -> Bool in
+            store.items.count == 1_200 && store.favoriteRevision > favoriteRevision
+        }
+        XCTAssertTrue(arrived, "the store never applied the batch; items count is \(store.items.count)")
+        XCTAssertEqual(LibraryStore.stringIDFetches - stringFetchesBefore, 0, "a favorite must find its photo without a query by string id")
+        let fresh = LibraryStore()
+        fresh.start(context: context)
+        XCTAssertEqual(store.measures, fresh.measures)
+    }
+
+    // A face scan's save of a few thousand rows is applied in slices too, so
+    // it never holds the main thread for one long stretch; still one refresh.
+    func testAFewThousandFaceUpdatesApplyInSlicesAsOneBatch() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        for index in 0..<2_000 {
+            context.insert(FaceObservation(
+                id: "face-\(index)",
+                mediaID: "photo-\(index % 500)",
+                rect: Self.faceRect,
+                embedding: Data(),
+                cropData: Data([1]),
+                quality: 0.5,
+                clusterID: "pending-a"
+            ))
+        }
+        try context.save()
+        let store = makeStore(context: context)
+        let refreshes: Int = store.refreshCount
+
+        let other = ModelContext(container)
+        let faces: [FaceObservation] = try other.fetch(FetchDescriptor<FaceObservation>())
+        for face in faces { face.clusterID = "person-1" }
+        try other.save()
+
+        let applied: Bool = await waitUntil(timeout: 15) { () -> Bool in
+            store.faces.allSatisfy { (face: FaceObservation) -> Bool in face.clusterID == "person-1" }
+        }
+        XCTAssertTrue(applied, "the face updates never arrived")
+        XCTAssertEqual(store.refreshCount, refreshes + 1, "the slices of one batch count as one refresh")
+        let fresh = LibraryStore()
+        fresh.start(context: context)
+        XCTAssertEqual(store.measures, fresh.measures)
     }
 
     // MARK: - A place-only save moves only the place revision

@@ -159,7 +159,8 @@ enum TripRegrouping {
                 trip.endDate = dates.max()
             }
         }
-        // A trip nothing is left in goes, whatever its status says.
+        // A trip nothing is left in goes, unless a person touched it
+        // (`removeTripsWithoutPhotos` keeps those, even when empty).
         let remaining = trips.filter { !replaced.contains($0.id) && !reused.contains($0.id) }
         outcome.removed += removeTripsWithoutPhotos(remaining, remembered: remembered, covered: covered, locked: locked, context: context)
         try context.save()

@@ -126,19 +126,22 @@ final class TripSegmenterWeekShareTests: XCTestCase {
         }
     }
 
-    /// The same commute for half a year with a week off every sixth or
-    /// seventh week (a holiday): still daily life, no trip per work week.
-    func testACommuteWithAWeekOffNowAndThenIsNoTrip() {
-        for everyWeeks in [6, 7] {
-            let firstWeek: Int = 40
-            let weeks: Int = 26
+    /// The same commute, Monday to Friday, for half a year with a two-week
+    /// holiday every seven or eight weeks: still daily life, no trip per
+    /// stretch of work weeks. (A single week off never leaves a whole week
+    /// of the finder's, which runs Thursday to Wednesday, without photos.)
+    func testACommuteWithATwoWeekHolidayNowAndThenIsNoTrip() {
+        // 1 January 1970 was a Thursday, so this day of the test is a Monday.
+        let firstDay: Int = 285
+        XCTAssertEqual(Int((origin.timeIntervalSince1970 + Double(firstDay) * 86_400 + 9 * 3_600) / 86_400) % 7, 4)
+        for everyWeeks in [7, 8] {
             var homeStops: [PhotoStop] = []
             var workStops: [PhotoStop] = []
             for day in 0..<(2 * 365) {
-                let week: Int = day / 7
-                let inWork: Bool = week >= firstWeek && week < firstWeek + weeks
-                let weekOff: Bool = inWork && (week - firstWeek) % everyWeeks == everyWeeks - 1
-                if inWork, !weekOff, day % 7 < 5 {
+                let offset: Int = day - firstDay
+                let inWork: Bool = offset >= 0 && offset < 26 * 7
+                let holiday: Bool = inWork && (offset / 7) % everyWeeks >= everyWeeks - 2
+                if inWork, !holiday, offset % 7 < 5 {
                     workStops.append(stop("work-\(day)-a", day: day, hour: 9, at: nearTown))
                     workStops.append(stop("work-\(day)-b", day: day, hour: 17, at: nearTown))
                 } else if inWork || day % 3 == 0 {
@@ -146,7 +149,7 @@ final class TripSegmenterWeekShareTests: XCTestCase {
                 }
             }
             let result: TripSegmenter.Result = TripSegmenter().segment(homeStops + workStops)
-            let label: String = "a week off every \(everyWeeks) weeks"
+            let label: String = "a two-week holiday every \(everyWeeks) weeks"
 
             XCTAssertTrue(result.trips.isEmpty, "\(label): \(result.trips.count) trips")
             XCTAssertTrue(result.frequentPlaces.isEmpty, label)

@@ -1181,9 +1181,9 @@ private final class UsualPlaceFinder {
     /// week after week, like a work site someone commutes to for the week:
     /// never a frequent place. Visits now and then leave weeks between them.
     private static let regularRunWeeks = 8
-    /// The same over a longer stretch with a week off now and then (a
-    /// holiday): photo days in `regularSpanVisitedWeeks` of any
-    /// `regularSpanWeeks` weeks in a row.
+    /// The same over a longer stretch with a week now and then without a
+    /// photo there (a two-week holiday, a quiet week): photo days in
+    /// `regularSpanVisitedWeeks` of any `regularSpanWeeks` weeks in a row.
     private static let regularSpanWeeks = 20
     private static let regularSpanVisitedWeeks = 16
 

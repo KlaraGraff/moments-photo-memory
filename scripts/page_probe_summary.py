@@ -46,10 +46,10 @@ TALLY = re.compile(
 )
 STALL = re.compile(
     r'#(?P<rank>\d+) (?P<length>\d+) ms \(with screen commit (?P<commit>\d+) ms\), '
-    r'(?P<at>[\d.]+) s into the phase: (?P<jobs>.*)$'
+    r'(?P<at>-?[\d.]+) s into the phase: (?P<jobs>.*)$'
 )
 # The phases whose named jobs a multi-run summary lists.
-JOB_PHASES = ('first import', 'after import (faces, bursts, place names)')
+JOB_PHASES = ('first import', 'after import (faces, bursts, place names)', 'open a large library')
 
 
 def seconds(value):

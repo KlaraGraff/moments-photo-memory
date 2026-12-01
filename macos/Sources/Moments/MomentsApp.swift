@@ -120,7 +120,10 @@ struct MomentsApp: App {
             if isUITesting { LibraryFilterKeys.clearAll() }
             let container: ModelContainer
             if isUITesting || testStoreURL != nil {
-                container = try MomentsPersistence.makeContainer(inMemory: isUITesting, url: testStoreURL)
+                // With both flags (the page probe), the test behaviours of
+                // -MomentsUITesting on the on-disk store, so a second launch
+                // opens the library the first one imported.
+                container = try MomentsPersistence.makeContainer(inMemory: isUITesting && testStoreURL == nil, url: testStoreURL)
                 // A throwaway on-disk test store lists its own backups; an
                 // in-memory one has none. Neither runs the daily schedule.
                 if let testStoreURL, let testStoreDirectory {

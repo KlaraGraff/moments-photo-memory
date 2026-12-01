@@ -166,8 +166,12 @@ final class ThumbnailCache {
         let key = Self.key(source.id, width, height)
         #if DEBUG
         ScrollProbe.count("thumbnail.request")
+        PageProbe.tally("thumbnail request")
         #endif
         if let cached = cache.object(forKey: key) { return cached }
+        #if DEBUG
+        PageProbe.tally("thumbnail request not in memory")
+        #endif
         // Asking PhotoKit before access was granted could raise the system prompt.
         let photoKit = source.photosLocalIdentifier != nil && photos?.authorizationStatus.canRead == true ? photos : nil
         let diskURL = directory?.appending(path: "\(Self.fileName(for: source.id))-\(width)x\(height).jpg")

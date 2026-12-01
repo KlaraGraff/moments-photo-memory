@@ -15,6 +15,12 @@ import SwiftData
 /// main-thread time, the app's memory, and where the main thread spent it.
 /// The report goes to `page-report.txt`; `page-report-done` marks the end.
 ///
+/// With `-MomentsUITestPageProbeLaunch` the probe measures only the launch:
+/// the UI test quits the app after the main run and opens the same on-disk
+/// test store again, and this phase times it from the moment the process
+/// started to the Library's first content and a quiet main thread. That run
+/// writes `launch-report.txt` and `launch-report-done` instead.
+///
 /// A heartbeat thread rewrites `page-heartbeat.txt` every few seconds (the
 /// phase, how long it has run, how many phases finished, and how long the
 /// main thread has left a ping unanswered), so the CI watchdog can tell a slow
@@ -55,6 +61,23 @@ enum PageProbe {
     private static var skipped: Set<String> = []
     /// Read by the heartbeat thread.
     nonisolated private static let status = PageProbeStatus()
+    /// Launch mode (`-MomentsUITestPageProbeLaunch`): the phase begun when
+    /// the app started, measured from the process's start.
+    private static var launchPhase: Phase?
+    private static var reportName = "page-report"
+    /// "viewer paging": set when the last page was turned.
+    private static var pagingFinished = false
+    /// "Library scroll": the display link driving it and its frame times.
+    private static var scrollLink: CADisplayLink?
+    private static var scrollTarget: ScrollTarget?
+    private static weak var scrollView: NSScrollView?
+    private static var scrollIntervals: [CFTimeInterval] = []
+    private static var scrollLastFrame: CFTimeInterval = 0
+    private static var scrollStarted: CFTimeInterval = 0
+    private static var scrollFinished = false
+    /// Points per frame (a quick, steady flick) and the longest it runs.
+    private static let scrollSpeed: CGFloat = 40
+    private static let scrollSeconds: CFTimeInterval = 15
 
     /// One busy stretch of the main run loop, from waking up to going back
     /// to sleep.
@@ -154,6 +177,40 @@ enum PageProbe {
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), commitObserver, .commonModes)
         self.commitObserver = commitObserver
+        if arguments.contains("-MomentsUITestPageProbeLaunch") {
+            beginLaunch()
+        }
+    }
+
+    /// Launch mode: one phase from the process's start (taken from the
+    /// kernel, so the time before `main` counts too). The first stretch runs
+    /// from that start to the run loop's first sleep: everything the app does
+    /// before it can first answer an event.
+    private static func beginLaunch() {
+        reportName = "launch-report"
+        let start: CFTimeInterval = processStartMediaTime()
+        nextPhaseToken &+= 1
+        let phase = Phase(name: "open a large library", start: start, footprint: 0, token: nextPhaseToken)
+        launchPhase = phase
+        begin(phase)
+        wokeAt = start
+        commitWokeAt = start
+        MainThreadSampler.start(interval: 4_000, covering: 120, keepingOnlyStretchesOf: 0.1)
+        MainThreadSampler.stretchBegan()
+    }
+
+    /// When this process started, on the `CACurrentMediaTime` clock.
+    nonisolated private static func processStartMediaTime() -> CFTimeInterval {
+        let now: CFTimeInterval = CACurrentMediaTime()
+        var info = kinfo_proc()
+        var size: Int = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return now }
+        let started: timeval = info.kp_proc.p_un.__p_starttime
+        let startedAt: Double = Double(started.tv_sec) + Double(started.tv_usec) / 1_000_000
+        let age: Double = Date().timeIntervalSince1970 - startedAt
+        guard age > 0, age < 600 else { return now }
+        return now - age
     }
 
     /// The window is up; without a stress import the pages are measured now.
@@ -171,8 +228,22 @@ enum PageProbe {
         pthread_threadid_np(nil, &threadID)
         report += "main thread id: \(threadID) (0x\(String(threadID, radix: 16)))\n"
         if !skipped.isEmpty { report += "skipped: \(skipped.sorted().joined(separator: ", "))\n" }
+        if let launchPhase {
+            Task { await runLaunch(launchPhase) }
+            return
+        }
         status.begin("waiting for the window")
         Task { await run() }
+    }
+
+    /// Launch mode: the Library on screen with its first content and a quiet
+    /// main thread, as a person opening the app waits for it.
+    private static func runLaunch(_ phase: Phase) async {
+        let ending = await settle(phase, timeout: 180, quiet: 3, waitsForContent: true, until: { true }, describe: { "" })
+        finish(phase, settled: ending.settled, timedOut: ending.timedOut)
+        write()
+        status.begin("done")
+        if let folder { FileManager.default.createFile(atPath: folder.appending(path: "\(reportName)-done").path, contents: nil) }
     }
 
     static func importStarted() {
@@ -328,9 +399,54 @@ enum PageProbe {
             await waitForPlaceNames()
             await measure("write a memory", waitsForContent: false) { writeMemory(on: photo) }
         }
+        // Paging through 20 photos in the large viewer, a turn every quarter
+        // second, the way the right arrow turns them. The viewer is opened on
+        // the newest photos before the phase and closed after it.
+        if ran("viewer paging") {
+            let photos: [String] = newestPhotoIDs(limit: 21)
+            if photos.count > 1 {
+                selection?.openViewer(photos[0], in: photos)
+                try? await Task.sleep(for: .seconds(2))
+                pagingFinished = false
+                await measure("viewer paging", waitsForContent: false) {
+                    Task { @MainActor in
+                        for _ in 1..<photos.count {
+                            NotificationCenter.default.post(name: PageProbe.pageViewer, object: nil)
+                            try? await Task.sleep(for: .milliseconds(250))
+                        }
+                        PageProbe.pagingFinished = true
+                    }
+                } until: {
+                    pagingFinished
+                } describe: {
+                    "turning pages"
+                }
+                selection?.viewerRequest = nil
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+        // Scrolling the whole Library down from the top at a steady speed,
+        // driven by the display link, for at most `scrollSeconds`.
+        if ran("Library scroll") {
+            selection?.libraryScope = nil
+            selection?.requestedDestination = .library
+            try? await Task.sleep(for: .seconds(1))
+            scrollFinished = false
+            scrollStarted = 0
+            await measure("Library scroll", timeout: scrollSeconds + 30, waitsForContent: false) {
+                startScroll()
+            } until: {
+                if !scrollFinished, scrollStarted > 0, CACurrentMediaTime() - scrollStarted > scrollSeconds + 5 {
+                    endScroll(reason: "the display link stopped calling")
+                }
+                return scrollFinished
+            } describe: {
+                "scrolling"
+            }
+        }
         write()
         status.begin("done")
-        if let folder { FileManager.default.createFile(atPath: folder.appending(path: "page-report-done").path, contents: nil) }
+        if let folder { FileManager.default.createFile(atPath: folder.appending(path: "\(reportName)-done").path, contents: nil) }
     }
 
     /// Runs `action`, then waits until the main thread has been quiet for
@@ -366,6 +482,21 @@ enum PageProbe {
         begin(phase)
         MainThreadSampler.start(interval: sampleInterval, covering: timeout, keepingOnlyStretchesOf: threshold)
         action()
+        let ending = await settle(phase, timeout: timeout, quiet: quiet, waitsForContent: waitsForContent, until: done, describe: describe)
+        finish(phase, settled: ending.settled, timedOut: ending.timedOut)
+    }
+
+    /// Waits until the main thread has been quiet for `quiet` seconds (and
+    /// `done` holds, and the page has reported its first content when
+    /// `waitsForContent`) or `timeout` passes since the phase began.
+    private static func settle(
+        _ phase: Phase,
+        timeout: TimeInterval,
+        quiet: TimeInterval,
+        waitsForContent: Bool,
+        until done: () -> Bool,
+        describe: () -> String
+    ) async -> (settled: CFTimeInterval, timedOut: Bool) {
         var timedOut = false
         while true {
             try? await Task.sleep(for: .milliseconds(100))
@@ -387,7 +518,7 @@ enum PageProbe {
             if recent.allSatisfy({ $0.length < 0.05 }) && busy < quiet * 0.2 { break }
         }
         let settled = stretches.last(where: { $0.length >= 0.05 })?.end ?? phase.start
-        finish(phase, settled: settled, timedOut: timedOut)
+        return (settled: settled, timedOut: timedOut)
     }
 
     private static func finish(_ phase: Phase, settled: CFTimeInterval, timedOut: Bool) {
@@ -509,7 +640,7 @@ enum PageProbe {
 
     private static func write() {
         guard let folder else { return }
-        try? report.write(to: folder.appending(path: "page-report.txt"), atomically: true, encoding: .utf8)
+        try? report.write(to: folder.appending(path: "\(reportName).txt"), atomically: true, encoding: .utf8)
     }
 
     private static func newestPhotoID() -> String? {
@@ -541,6 +672,103 @@ enum PageProbe {
     /// Posted by "back from person photos"; the window answers it as a click
     /// on its back button.
     static let pressBack = Notification.Name("MomentsPageProbePressBack")
+
+    /// Posted by "viewer paging"; the open viewer turns to the next photo,
+    /// as the right arrow does.
+    static let pageViewer = Notification.Name("MomentsPageProbePageViewer")
+
+    /// The newest photos (not videos), newest first.
+    private static func newestPhotoIDs(limit: Int) -> [String] {
+        guard let context = container?.mainContext else { return [] }
+        let video = MediaKind.video.rawValue
+        var descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate { $0.deletedAt == nil && $0.kindRaw != video },
+            sortBy: [SortDescriptor(\.captureDate, order: .reverse)]
+        )
+        descriptor.fetchLimit = limit
+        let items: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+        return items.map { (item: MediaItem) -> String in item.id }
+    }
+
+    /// The tallest scroll view of the window: the Library's grid.
+    private static func largestScrollView(in view: NSView) -> NSScrollView? {
+        var best: NSScrollView? = view as? NSScrollView
+        for subview in view.subviews {
+            guard let found = largestScrollView(in: subview) else { continue }
+            let foundHeight: CGFloat = found.documentView?.frame.height ?? 0
+            let bestHeight: CGFloat = best?.documentView?.frame.height ?? -1
+            if foundHeight > bestHeight { best = found }
+        }
+        return best
+    }
+
+    private static func startScroll() {
+        let window: NSWindow? = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { (window: NSWindow) -> Bool in window.isVisible }
+        guard let content = window?.contentView, let scroll = largestScrollView(in: content) else {
+            endScroll(reason: "no scroll view on screen")
+            return
+        }
+        scrollView = scroll
+        let clip: NSClipView = scroll.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: 0))
+        scroll.reflectScrolledClipView(clip)
+        scrollIntervals = []
+        scrollLastFrame = 0
+        scrollStarted = CACurrentMediaTime()
+        let target = ScrollTarget()
+        let link: CADisplayLink = content.displayLink(target: target, selector: #selector(ScrollTarget.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        scrollTarget = target
+        scrollLink = link
+    }
+
+    fileprivate static func scrollTick() {
+        let now: CFTimeInterval = CACurrentMediaTime()
+        if scrollLastFrame > 0 { scrollIntervals.append(now - scrollLastFrame) }
+        scrollLastFrame = now
+        guard let scroll = scrollView else {
+            endScroll(reason: "the scroll view went away")
+            return
+        }
+        let clip: NSClipView = scroll.contentView
+        let height: CGFloat = scroll.documentView?.frame.height ?? 0
+        let maxY: CGFloat = max(0, height - clip.bounds.height)
+        let y: CGFloat = min(clip.bounds.origin.y + scrollSpeed, maxY)
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        scroll.reflectScrolledClipView(clip)
+        // Lazy grids grow while scrolling, so the end is checked each frame.
+        if y >= maxY - 1 {
+            endScroll(reason: "reached the end")
+        } else if now - scrollStarted > scrollSeconds {
+            endScroll(reason: "time limit")
+        }
+    }
+
+    /// Stops the scroll and notes its frames: the longest, how many took
+    /// over 50 ms, and how far it got.
+    private static func endScroll(reason: String) {
+        guard !scrollFinished else { return }
+        scrollLink?.invalidate()
+        scrollLink = nil
+        scrollTarget = nil
+        let total: CFTimeInterval = scrollIntervals.reduce(0, +)
+        let longest: CFTimeInterval = scrollIntervals.max() ?? 0
+        let slow: Int = scrollIntervals.filter { (interval: CFTimeInterval) -> Bool in interval > 0.05 }.count
+        let offset: CGFloat = scrollView?.contentView.bounds.origin.y ?? 0
+        let height: CGFloat = scrollView?.documentView?.frame.height ?? 0
+        note(String(
+            format: "scroll: %d frames over %.1f s (%@), longest frame %.0f ms, frames over 50 ms %d, scrolled %.0f of %.0f pt",
+            scrollIntervals.count, total, reason, longest * 1000, slow, offset, height
+        ))
+        scrollView = nil
+        scrollFinished = true
+    }
+
+    private final class ScrollTarget: NSObject {
+        @objc func tick(_ link: CADisplayLink) {
+            MainActor.assumeIsolated { PageProbe.scrollTick() }
+        }
+    }
 
     /// The phases after "Library again" act on the Library already on
     /// screen (a person's photos, the searches, a memory). Without it they

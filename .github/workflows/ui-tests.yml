@@ -57,7 +57,7 @@ on:
         required: false
         default: ''
       measure_ref:
-        description: 'Page probe, optional: measure this branch or commit instead, with the probe files of the branch you run from laid over it (a branch name or a full commit SHA; it must already have the probe hooks, and be at or after PR #255: the probe waits on PlaceNameBackfillScheduler.isRunning)'
+        description: 'Page probe, optional: measure this branch or commit instead, with the probe files of the branch you run from laid over it (a branch name or a full commit SHA; it must already have the probe hooks, and be at or after PR #255: the probe waits on PlaceNameBackfillScheduler.isRunning; before the probe store moved to disk, also skip "open a large library")'
         required: false
         default: ''
       optimise:

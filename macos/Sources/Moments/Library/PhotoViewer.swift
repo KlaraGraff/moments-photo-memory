@@ -167,6 +167,10 @@ struct PhotoViewer: View {
         // has the keyboard; then the keys are the field's own.
         .onKeyPress(.leftArrow) { !isTyping && page(-1) ? .handled : .ignored }
         .onKeyPress(.rightArrow) { !isTyping && page(1) ? .handled : .ignored }
+        #if DEBUG
+        // The page probe turns pages the way the right arrow does.
+        .onReceive(NotificationCenter.default.publisher(for: PageProbe.pageViewer)) { _ in _ = page(1) }
+        #endif
         .onKeyPress(.space) {
             guard !isTyping else { return .ignored }
             close()

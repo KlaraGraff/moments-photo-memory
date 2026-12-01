@@ -126,6 +126,33 @@ final class TripSegmenterWeekShareTests: XCTestCase {
         }
     }
 
+    /// The same commute for half a year with a week off every sixth or
+    /// seventh week (a holiday): still daily life, no trip per work week.
+    func testACommuteWithAWeekOffNowAndThenIsNoTrip() {
+        for everyWeeks in [6, 7] {
+            let firstWeek: Int = 40
+            let weeks: Int = 26
+            var homeStops: [PhotoStop] = []
+            var workStops: [PhotoStop] = []
+            for day in 0..<(2 * 365) {
+                let week: Int = day / 7
+                let inWork: Bool = week >= firstWeek && week < firstWeek + weeks
+                let weekOff: Bool = inWork && (week - firstWeek) % everyWeeks == everyWeeks - 1
+                if inWork, !weekOff, day % 7 < 5 {
+                    workStops.append(stop("work-\(day)-a", day: day, hour: 9, at: nearTown))
+                    workStops.append(stop("work-\(day)-b", day: day, hour: 17, at: nearTown))
+                } else if inWork || day % 3 == 0 {
+                    homeStops.append(stop("home-\(day)", day: day, hour: 12, at: home))
+                }
+            }
+            let result: TripSegmenter.Result = TripSegmenter().segment(homeStops + workStops)
+            let label: String = "a week off every \(everyWeeks) weeks"
+
+            XCTAssertTrue(result.trips.isEmpty, "\(label): \(result.trips.count) trips")
+            XCTAssertTrue(result.frequentPlaces.isEmpty, label)
+        }
+    }
+
     /// A second home 250 km away, one week in every four for a year, photos
     /// every day at both: both are daily life.
     func testASecondHomeOneWeekInFourStaysDailyLife() {

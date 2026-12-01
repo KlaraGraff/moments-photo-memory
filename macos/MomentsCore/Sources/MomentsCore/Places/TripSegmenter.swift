@@ -1181,14 +1181,22 @@ private final class UsualPlaceFinder {
     /// week after week, like a work site someone commutes to for the week:
     /// never a frequent place. Visits now and then leave weeks between them.
     private static let regularRunWeeks = 8
+    /// The same over a longer stretch with a week off now and then (a
+    /// holiday): photo days in `regularSpanVisitedWeeks` of any
+    /// `regularSpanWeeks` weeks in a row.
+    private static let regularSpanWeeks = 20
+    private static let regularSpanVisitedWeeks = 16
 
-    /// True when the sorted, distinct weeks hold `regularRunWeeks` weeks in a row.
+    /// True when the sorted, distinct weeks hold `regularRunWeeks` weeks in a
+    /// row, or `regularSpanVisitedWeeks` weeks within `regularSpanWeeks`.
     private static func isRegular(_ weeks: [Int]) -> Bool {
         var run = 0
         var previous: Int?
-        for week in weeks {
+        for (index, week) in weeks.enumerated() {
             run = previous.map { (last: Int) -> Bool in week == last + 1 } == true ? run + 1 : 1
             if run >= regularRunWeeks { return true }
+            let spanStart: Int = index - regularSpanVisitedWeeks + 1
+            if spanStart >= 0, week - weeks[spanStart] < regularSpanWeeks { return true }
             previous = week
         }
         return false

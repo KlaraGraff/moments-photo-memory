@@ -70,6 +70,53 @@ final class MomentsDeletionUITests: XCTestCase {
         XCTAssertTrue(element(app, "library.photo.\(id)").waitForExistence(timeout: timeout), "The recovered photo is not back in the Library")
     }
 
+    /// A photo Moments hid on its own as a screenshot waits in Recently
+    /// Deleted, under its own heading, even with nothing deleted; "Not a
+    /// Screenshot" puts it back in the Library and the heading goes.
+    func testAHiddenScreenshotComesBackWithNotAScreenshot() {
+        let app = launch(language: "zh-Hans", extra: ["-MomentsUITestHiddenScreenImage"])
+        let id = "demo-screen-image-1"
+        _ = firstPhoto(app)
+        XCTAssertFalse(element(app, "library.photo.\(id)").exists, "The hidden order page shows in the Library")
+
+        let trash = element(app, "sidebar.recently-deleted")
+        XCTAssertTrue(trash.waitForExistence(timeout: timeout), "No Recently Deleted in the sidebar while a screenshot is hidden")
+        trash.click()
+        let section = element(app, "recently-deleted.screen-images")
+        XCTAssertTrue(section.waitForExistence(timeout: timeout), "No hidden-screenshots heading")
+        XCTAssertTrue(element(app, "recently-deleted.screen-image.\(id)").exists, "The hidden order page is not listed")
+        XCTAssertFalse(element(app, "recently-deleted.recover").exists, "Recover shows with nothing deleted")
+        capture(app, "screen-images-01-listed-evidence")
+
+        element(app, "recently-deleted.not-screenshot.\(id)").click()
+        XCTAssertTrue(section.waitForNonExistence(timeout: timeout), "The heading stays after the last one came back")
+        capture(app, "screen-images-02-brought-back-evidence")
+        element(app, "sidebar.library").click()
+        XCTAssertTrue(element(app, "library.photo.\(id)").waitForExistence(timeout: timeout), "The order page is not back in the Library")
+    }
+
+    /// With deleted photos too, both show, in a small window, in English.
+    func testDeletedPhotosAndHiddenScreenshotsInASmallWindow() {
+        let app = launch(language: "en", extra: ["-MomentsUITestHiddenScreenImage", "-MomentsUITestSmallWindow"])
+        let photo = firstPhoto(app)
+        let deletedID = String(photo.identifier.dropFirst("library.photo.".count))
+        photo.click()
+        app.typeKey(.delete, modifierFlags: .command)
+        XCTAssertTrue(photo.waitForNonExistence(timeout: timeout), "⌘⌫ did not delete")
+
+        let trash = element(app, "sidebar.recently-deleted")
+        XCTAssertTrue(trash.waitForExistence(timeout: timeout))
+        trash.click()
+        XCTAssertTrue(element(app, "recently-deleted.photo.\(deletedID)").waitForExistence(timeout: timeout), "The deleted photo is not listed")
+        XCTAssertTrue(element(app, "recently-deleted.screen-image.demo-screen-image-1").waitForExistence(timeout: timeout), "The hidden order page is not listed")
+        capture(app, "screen-images-03-small-window-evidence")
+
+        // Recover All brings back the deleted photo only.
+        element(app, "recently-deleted.recover").click()
+        XCTAssertTrue(element(app, "recently-deleted.photo.\(deletedID)").waitForNonExistence(timeout: timeout))
+        XCTAssertTrue(element(app, "recently-deleted.screen-image.demo-screen-image-1").exists, "Recover All showed the hidden screenshot too")
+    }
+
     func testViewerTrashMovesOnAndDeleteAllInASmallWindow() {
         let app = launch(language: "en", extra: ["-MomentsUITestSmallWindow"])
         let photo = firstPhoto(app)

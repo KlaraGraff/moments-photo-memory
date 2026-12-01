@@ -10,7 +10,9 @@ import Vision
 /// MomentsCore) decides which photos are looked at and what counts.
 ///
 /// A hidden photo is marked `isScreenshot`, so every page that leaves
-/// screenshots out leaves it out too. Nothing is deleted, and nothing leaves
+/// screenshots out leaves it out too, and noted in `ScreenImageRecordStore`,
+/// so Recently Deleted can list it with "Not a Screenshot". A photo brought
+/// back that way is never hidden again. Nothing is deleted, and nothing leaves
 /// the Mac: the classifier runs on a thumbnail already on disk, never one
 /// downloaded from iCloud.
 enum ScreenImageSweep {
@@ -66,11 +68,13 @@ enum ScreenImageSweep {
 
     /// Photos the person placed or named by hand outside the photo's own
     /// record: put in or taken out of a trip, chosen as a trip cover, added
-    /// to or taken out of a chapter or group, or a face named. `among` limits
-    /// the group and face reads to those photos.
+    /// to or taken out of a chapter or group, a face named, or brought back
+    /// with "Not a Screenshot". `among` limits the group and face reads to
+    /// those photos.
     nonisolated static func handPlacedIDs(context: ModelContext, decisions: any DecisionStore, among ids: [String]?) -> Set<String> {
         var result = TripAssignmentLocks.lockedIDs(defaults: decisions)
         result.formUnion(TripCoverChoice.decode(decisions.string(forKey: TripCoverChoice.defaultsKey) ?? "").values)
+        result.formUnion(ScreenImageRecordStore.record(defaults: decisions).kept)
         let members: [UserGroupItem]
         let faces: [FaceObservation]
         if let ids {
@@ -118,6 +122,12 @@ enum ScreenImageSweep {
         load: @Sendable (PhotoStackAnalyzer.PendingPhoto) async -> CGImage? = { await PhotoStackAnalyzer.loadImage($0) },
         classify: @Sendable (CGImage) -> Observations = { observations(for: $0) }
     ) async -> Outcome {
+        // Photos hidden before the record existed are listed only in the
+        // checks file; noting them again is harmless.
+        let hiddenEarlier = checks.hiddenIDs
+        if !hiddenEarlier.isEmpty {
+            ScreenImageRecordStore.change(defaults: decisions) { $0.noteHidden(hiddenEarlier) }
+        }
         let pending = pending(container: container, checks: checks, decisions: decisions)
         var outcome = Outcome()
         var batch: [String: Bool] = [:]
@@ -173,6 +183,9 @@ enum ScreenImageSweep {
             if context.hasChanges {
                 guard (try? context.save()) != nil else { return nil }
             }
+            if !hidden.isEmpty {
+                ScreenImageRecordStore.change(defaults: decisions) { $0.noteHidden(hidden) }
+            }
         }
         checks.record(checked: Array(batch.keys), hidden: hidden)
         return hidden
@@ -196,9 +209,10 @@ enum ScreenImageSweep {
 }
 
 /// Which photos have been looked at, and which of them were hidden, in a
-/// small file next to the other caches. The hidden list is what a future
-/// "show them again" would read. Checks made under older rules are dropped,
-/// so those photos are looked at again.
+/// small file next to the other caches. Recently Deleted reads the hidden
+/// photos from `ScreenImageRecordStore`, which takes this file's list over on
+/// the next pass. Checks made under older rules are dropped, so those photos
+/// are looked at again.
 final class ScreenImageChecks: @unchecked Sendable {
     private struct Stored: Codable {
         var rules: String

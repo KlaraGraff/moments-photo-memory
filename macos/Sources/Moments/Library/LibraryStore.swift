@@ -521,10 +521,15 @@ final class LibraryStore {
     /// While saves keep coming (an import), apply at least this often.
     static let maximumDelay: TimeInterval = 1
     /// A batch larger than this is applied with a full fetch instead, unless
-    /// its identifiers are known: then it is applied in slices.
-    static let maximumBatchSize = 5_000
-    /// How many inserted and updated rows one slice applies.
-    static let sliceSize = 1_000
+    /// its identifiers are known: then it is applied in slices. A batch at
+    /// this size is still one apply on the main thread. At 5,000, applying
+    /// one such batch was most of the worst stall after an import at 50k
+    /// photos on a real Mac, so it is kept near what a few slices cost.
+    static let maximumBatchSize = 1_000
+    /// How many inserted and updated rows one slice applies. Each slice reads
+    /// and hashes its rows on the main thread; the run loop draws a frame
+    /// between slices, so this bounds one stall during an import.
+    static let sliceSize = 250
 
     /// Call once with the main context, from the app's init.
     func start(context: ModelContext) {

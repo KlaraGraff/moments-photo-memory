@@ -180,7 +180,7 @@ struct KnownPlacesSettingsSection: View {
     private var stayLength: some View {
         Section {
             Stepper(value: $days, in: KnownPlaceBook.livedThereDaysRange) {
-                LabeledContent(String(localized: "A stay this long is daily life")) {
+                LabeledContent(String(localized: "A stay this long is no trip")) {
                     Text(String(localized: "\(days) days"))
                         .monospacedDigit()
                         .foregroundStyle(Paper.ink)
@@ -188,7 +188,7 @@ struct KnownPlacesSettingsSection: View {
             }
             .accessibilityIdentifier("settings.places.days")
         } footer: {
-            Text(String(localized: "Living somewhere for this many days or more, like a new work site, is daily life, not a trip."))
+            Text(String(localized: "After this many days in one place: a stay you came back from is a long stay, one you stayed on at (like a new work site) is daily life."))
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
         }

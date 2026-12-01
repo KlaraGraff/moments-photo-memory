@@ -131,22 +131,25 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let this = reconciles
         do {
             var records = try allRecords()
+            var keys = sharedKeys(sharingScope: sharingScope, records: records)
+            let batches = fetchedBatches
+            let made = await producePreviews(for: keys)
+            guard this == reconciles else { return }
+            // Take the snapshot again after new previews, or when a fetch
+            // landed while the previews were made.
+            var retake = made > 0 || batches != fetchedBatches
+            if retake { records = try allRecords() }
             // A move of the other person's photo this Mac may not make is
-            // undone first, so the scope never sees it.
+            // undone on the snapshot the scope uses, so the scope never sees
+            // it. Checked after the previews, as reconcile always did: a
+            // trip merged away meanwhile is gone by then, and its photos
+            // follow it.
             if coordinator.putBackMoves(in: records) {
                 try store.save()
                 records = try allRecords()
+                retake = true
             }
-            var keys = sharedKeys(sharingScope: sharingScope, records: records)
-            let batches = fetchedBatches
-            // Take the snapshot again after new previews, or when a fetch
-            // landed while the previews were made.
-            let made = await producePreviews(for: keys)
-            guard this == reconciles else { return }
-            if made > 0 || batches != fetchedBatches {
-                records = try allRecords()
-                keys = sharedKeys(sharingScope: sharingScope, records: records)
-            }
+            if retake { keys = sharedKeys(sharingScope: sharingScope, records: records) }
             coordinator.updateSharedKeys(keys)
             coordinator.reconcile(localRecords: records)
             // Reconcile puts back what this Mac may not change: the other

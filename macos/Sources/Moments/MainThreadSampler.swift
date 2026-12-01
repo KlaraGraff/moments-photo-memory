@@ -157,7 +157,7 @@ enum MainThreadSampler {
             text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(count, 1)), String(symbol.prefix(240)))
         }
         if let stall {
-            text += String(format: "during the longest stall (%.0f ms, %d samples), Moments code only:\n", (stall.end - stall.start) * 1000, stallCount)
+            text += String(format: "inside the worst stall (%.0f ms, %d samples), Moments code only:\n", (stall.end - stall.start) * 1000, stallCount)
             let own = stallInclusive.filter { (entry: (key: String, value: Int)) -> Bool in entry.key.contains("Moments.") && !entry.key.contains("$main") }
             let ranked = own.sorted { (left: (key: String, value: Int), right: (key: String, value: Int)) -> Bool in left.value > right.value }
             for (symbol, hits) in ranked.prefix(ownTop) {

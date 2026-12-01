@@ -547,8 +547,7 @@ struct PhotoInfoPanel: View {
     }
 
     private func assign(_ face: FaceObservation, to person: Person) {
-        let observations = (try? modelContext.fetch(FetchDescriptor<FaceObservation>())) ?? []
-        record(FaceCorrection.reassign(face, to: person, observations: observations), name: person.name ?? "")
+        record(FaceCorrection.reassign(face, to: person), name: person.name ?? "")
     }
 
     private func record(_ snapshot: FaceCorrection.Snapshot?, name: String) {
@@ -567,8 +566,7 @@ struct PhotoInfoPanel: View {
         if field == .faceName { field = nil }
         guard !value.isEmpty else { return }
         // A name someone already has joins them, as on the People screen.
-        let observations = (try? modelContext.fetch(FetchDescriptor<FaceObservation>())) ?? []
-        let snapshot: FaceCorrection.Snapshot? = FaceCorrection.reassign(face, toName: value, people: people, observations: observations, context: modelContext)
+        let snapshot: FaceCorrection.Snapshot? = FaceCorrection.reassign(face, toName: value, people: people, context: modelContext)
         record(snapshot, name: value)
         // A new person named "我" or "妈妈" is that.
         if let created = snapshot?.createdPersonID { store.noteNamed(personID: created, name: value) }

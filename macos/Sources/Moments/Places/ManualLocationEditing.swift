@@ -84,15 +84,7 @@ enum ManualLocationEditing {
     /// Photos by id, a few hundred ids to a fetch, so a large selection
     /// stays under the store's limit on values in one query.
     static func items(withIDs ids: [String], context: ModelContext) -> [MediaItem] {
-        var found: [MediaItem] = []
-        var start = 0
-        while start < ids.count {
-            let chunk = Array(ids[start..<min(start + 400, ids.count)])
-            let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })
-            found += (try? context.fetch(descriptor)) ?? []
-            start += 400
-        }
-        return found
+        ChunkedFetch.items(withIDs: ids, context: context)
     }
 
     private struct OverrideState {

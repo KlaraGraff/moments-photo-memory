@@ -1160,16 +1160,19 @@ struct FaceCropView: View {
                 #endif
                 return
             }
-            let decodeTask = Task.detached(priority: .utility) { () -> Data? in
+            // Decoded once, off the main thread, straight into an image that
+            // draws without decoding again.
+            let decodeTask = Task.detached(priority: .utility) { () -> CGImage? in
                 guard !Task.isCancelled else { return nil }
-                return NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
+                return ImageDecoding.image(from: data)
             }
-            let decodedData = await withTaskCancellationHandler(operation: {
+            let decodedImage = await withTaskCancellationHandler(operation: {
                 await decodeTask.value
             }, onCancel: {
                 decodeTask.cancel()
             })
-            guard let decoded = decodedData.flatMap(NSImage.init(data:)) else { return }
+            guard !Task.isCancelled, let decodedImage else { return }
+            let decoded = NSImage(cgImage: decodedImage, size: NSSize(width: decodedImage.width, height: decodedImage.height))
             Self.cache.setObject(decoded, forKey: key)
             image = decoded
             #if DEBUG

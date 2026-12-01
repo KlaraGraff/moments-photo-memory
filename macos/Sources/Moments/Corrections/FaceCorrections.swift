@@ -31,7 +31,7 @@ enum FaceCorrection {
 
     /// Moves `face` to `target`. Returns nil when it already is theirs.
     @discardableResult
-    static func reassign(_ face: FaceObservation, to target: Person, observations: [FaceObservation], now: Date = .now) -> Snapshot? {
+    static func reassign(_ face: FaceObservation, to target: Person, now: Date = .now) -> Snapshot? {
         guard face.personID != target.id || !face.confirmed || face.assignmentSource != "user" else { return nil }
         var snapshot = Snapshot(face)
         var rejected = face.rejectedPersonIDSet
@@ -49,7 +49,8 @@ enum FaceCorrection {
         }
         // The old person's last face: hide them, as removing it does.
         if let old = snapshot.personID, old != target.id,
-           !observations.contains(where: { $0 !== face && $0.personID == old }),
+           let context = face.modelContext,
+           !hasOtherFaces(personID: old, than: face.id, context: context),
            let oldPerson = try? face.modelContext?.fetch(FetchDescriptor<Person>(predicate: #Predicate { $0.id == old })).first {
             oldPerson.hidden = true
             oldPerson.updatedAt = now
@@ -61,15 +62,15 @@ enum FaceCorrection {
     /// Moves `face` to the person called `name`, joining someone who already
     /// has that name or creating them.
     @discardableResult
-    static func reassign(_ face: FaceObservation, toName name: String, people: [Person], observations: [FaceObservation], context: ModelContext, now: Date = .now) -> Snapshot? {
+    static func reassign(_ face: FaceObservation, toName name: String, people: [Person], context: ModelContext, now: Date = .now) -> Snapshot? {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }
         if let existing = PeopleStoreActions.mergeCandidate(forName: value, people: people) {
-            return reassign(face, to: existing, observations: observations, now: now)
+            return reassign(face, to: existing, now: now)
         }
         let person = Person(name: value, createdAt: now, updatedAt: now)
         context.insert(person)
-        var snapshot = reassign(face, to: person, observations: observations, now: now)
+        var snapshot = reassign(face, to: person, now: now)
         snapshot?.createdPersonID = person.id
         return snapshot
     }
@@ -92,9 +93,16 @@ enum FaceCorrection {
             person.updatedAt = now
         }
         if let created = snapshot.createdPersonID, let person = people.first(where: { $0.id == created }) {
-            let others = ((try? context.fetch(FetchDescriptor<FaceObservation>())) ?? []).filter { $0.personID == created }
-            if others.allSatisfy({ $0 === face }) { context.delete(person) }
+            if !hasOtherFaces(personID: created, than: face.id, context: context) { context.delete(person) }
         }
+    }
+
+    /// Whether anyone's face other than `faceID` is still this person's,
+    /// unsaved changes included. Asks the store for a count of that one
+    /// person's faces rather than reading every face in the library.
+    static func hasOtherFaces(personID: String, than faceID: String, context: ModelContext) -> Bool {
+        let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID == personID && $0.id != faceID })
+        return ((try? context.fetchCount(descriptor)) ?? 0) > 0
     }
 
     static func message(movedTo name: String) -> String {

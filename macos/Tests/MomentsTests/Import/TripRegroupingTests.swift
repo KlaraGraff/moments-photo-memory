@@ -95,9 +95,6 @@ final class TripRegroupingTests: XCTestCase {
         XCTAssertEqual(Set(try context.fetch(FetchDescriptor<Trip>()).map(\.id)), ["old", "renamed", "lock-trip"])
     }
 
-    /// The partner's trips arrive untouched by hand on this Mac. A regroup
-    /// here must not split them or move their photos, or the change would
-    /// sync back and rearrange the partner's own trips.
     func testPhotosTakenOutOfTripsAndEditedTripsStay() throws {
         let context = try makeContext()
         seedOldImport(in: context)

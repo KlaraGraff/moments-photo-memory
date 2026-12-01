@@ -495,14 +495,16 @@ enum TripEdits {
     @MainActor
     static func removeDay(_ key: String, from trip: Trip, session: Session) {
         let calendar = session.calendar
-        let leaving = trip.items.filter { dayKey($0) == key }
+        // The other person's photos of that day stay: only they move them.
+        let leaving = trip.items.filter { dayKey($0) == key && !SharedTripJoining.isOthers($0) }
         guard !leaving.isEmpty else { return }
         let oldStart = firstDay(of: trip)
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
         let before = [log.trip(trip)]
         session.record(trip)
         for item in leaving { session.move(item, to: nil, lock: true) }
-        let remaining = trip.items.filter { $0.tripID == trip.id && dayKey($0) != key }.compactMap { dayKey($0) }
+        let gone = Set(leaving.map(\.id))
+        let remaining = trip.items.filter { $0.tripID == trip.id && !gone.contains($0.id) }.compactMap { dayKey($0) }
         if let first = remaining.min(), let last = remaining.max() {
             if let start = trip.startDate, dayKey(start, calendar: calendar) == key || dayKey(start, calendar: calendar) > first,
                let day = dayStart(first, calendar: calendar) {
@@ -526,7 +528,8 @@ enum TripEdits {
     static func split(_ trip: Trip, at key: String, session: Session) -> Trip? {
         let calendar = session.calendar
         guard let cut = dayStart(key, calendar: calendar) else { return nil }
-        let later = trip.items.filter { (dayKey($0) ?? "") >= key }
+        // The other person's photos stay in the first part: only they move them.
+        let later = trip.items.filter { (dayKey($0) ?? "") >= key && !SharedTripJoining.isOthers($0) }
         let earlier = trip.items.filter { dayKey($0).map { $0 < key } ?? false }
         guard !later.isEmpty, !earlier.isEmpty else { return nil }
         let oldStart = firstDay(of: trip)
@@ -596,6 +599,34 @@ enum TripEdits {
         )
     }
 
+    /// These photos leave the trip and become a trip of their own, named
+    /// after their places, the way a split names its second part.
+    @MainActor
+    @discardableResult
+    static func takeOut(_ items: [MediaItem], from trip: Trip, session: Session) -> Trip? {
+        let calendar = session.calendar
+        let keys = items.compactMap { dayKey($0) }.sorted()
+        guard let first = keys.first, let last = keys.last,
+              let start = dayStart(first, calendar: calendar), let end = dayStart(last, calendar: calendar) else { return nil }
+        let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
+        let before = [log.trip(trip)]
+        session.record(trip)
+        let own = Trip(name: "", startDate: start, endDate: endOfDay(end, calendar: calendar), updatedAt: session.now, updatedBy: MomentsAccount.localID)
+        session.context.insert(own)
+        session.created(own)
+        for item in items { session.move(item, to: own, lock: true) }
+        own.name = defaultName(items: items, start: start, calendar: calendar)
+            ?? TripNaming.name(cities: [], countries: [], start: start, index: 1, calendar: calendar)
+        session.save()
+        session.noteCorrection(
+            .split,
+            before: before,
+            after: [log.trip(trip), log.trip(own)],
+            movedPhotoIDs: items.map(\.id).sorted()
+        )
+        return own
+    }
+
     // MARK: Helpers
 
     /// A photo pointing at a trip that no longer exists counts as in no trip,
@@ -604,7 +635,9 @@ enum TripEdits {
         let known = Set(trips.map(\.id))
         return items.map { item in
             let tripID = (item.trip?.id ?? item.tripID).flatMap { known.contains($0) ? $0 : nil }
-            return Member(id: item.id, dayKey: dayKey(item), tripID: tripID, isLocked: locked.contains(item.id))
+            // The other person's photos move only on their Mac.
+            let isLocked = locked.contains(item.id) || SharedTripJoining.isOthers(item)
+            return Member(id: item.id, dayKey: dayKey(item), tripID: tripID, isLocked: isLocked)
         }
     }
 

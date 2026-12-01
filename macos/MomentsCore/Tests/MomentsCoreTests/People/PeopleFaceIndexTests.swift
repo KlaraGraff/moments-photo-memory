@@ -125,6 +125,31 @@ final class PeopleFaceIndexTests: XCTestCase {
         XCTAssertEqual(capped["trip"]?.last?.coverFaceID, "a1")
     }
 
+    func testChapterFacesKeepAnUnnamedGroupsBestFaceAndCountOnlyShownPhotos() {
+        var all: [FaceFacts] = []
+        for (offset, photo) in photos(5).enumerated() { all.append(face("g\(offset)", photo, cluster: "g", quality: Double(offset))) }
+        all.append(face("a1", "p1", person: "anna", quality: 0.3))
+        all.append(face("a2", "p4", person: "anna", quality: 0.9))
+        all.append(face("a-shot", "shot", person: "anna", quality: 1))
+        let index = PeopleFaceIndex(faces: all, shownPhotoIDs: Set(photos(5)))
+        let sets: [String: Set<String>] = ["one": ["p1", "p2", "shot"], "two": ["p4", "p5", "shot"]]
+        let found: [String: [PeopleFaceEntry]] = index.companions(
+            in: sets, names: ["anna": "Anna"], keyFaces: ["cluster.g": "g0"], limit: 5, minimumGroupFaces: 3, minimumUnnamedPhotos: 5
+        )
+        // The row shows the picked face; chapters keep the group's best face.
+        XCTAssertEqual(row(index, names: [:], keyFaces: ["cluster.g": "g0"]).first?.coverFaceID, "g0")
+        let one: [PeopleFaceEntry] = found["one"] ?? []
+        let two: [PeopleFaceEntry] = found["two"] ?? []
+        XCTAssertEqual(one.map { (entry: PeopleFaceEntry) -> String in entry.id }, ["person.anna", "cluster.g"])
+        XCTAssertEqual(one.last?.coverFaceID, "g4")
+        // A person in several chapters shows the same face in each; the
+        // screenshot is in neither count nor cover.
+        XCTAssertEqual(one.first?.coverFaceID, "a2")
+        XCTAssertEqual(two.first?.coverFaceID, "a2")
+        XCTAssertEqual(one.first?.mediaIDs, ["p1"])
+        XCTAssertEqual(two.first?.mediaIDs, ["p4"])
+    }
+
     func testFacesOfAGroupAndItsPhotos() {
         let all: [FaceFacts] = [face("g1", "p1", cluster: "g"), face("g2", "p1", cluster: "g"), face("x", "p2", person: "anna")]
         let index = PeopleFaceIndex(faces: all, shownPhotoIDs: ["p1", "p2"])

@@ -1075,19 +1075,24 @@ final class LibraryStore {
         faceSum &+= hash
         let existed = faceByPID[id] != nil
         faceByPID[id] = model
-        if let oldID = faceIDs[id], oldID != facts.id { faceByFaceID[oldID] = nil }
+        if let oldID = faceIDs[id], oldID != facts.id, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         faceIDs[id] = facts.id
-        faceFacts[id] = facts
         faceByFaceID[facts.id] = model
-        faceFactsGeneration &+= 1
+        // A save that touched the face without changing what the people
+        // surfaces read keeps the index.
+        if faceFacts[id] != facts {
+            faceFacts[id] = facts
+            faceFactsGeneration &+= 1
+        }
         if !existed { touched.faces = true }
     }
 
     private func removeFace(_ id: PersistentIdentifier, touched: inout Touched) {
         if let old = faceHash.removeValue(forKey: id) { faceSum &-= old }
-        if let oldID = faceIDs.removeValue(forKey: id) { faceByFaceID[oldID] = nil }
+        let model: FaceObservation? = faceByPID.removeValue(forKey: id)
+        if let oldID = faceIDs.removeValue(forKey: id), let model, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         if faceFacts.removeValue(forKey: id) != nil { faceFactsGeneration &+= 1 }
-        if faceByPID.removeValue(forKey: id) != nil { touched.faces = true }
+        if model != nil { touched.faces = true }
     }
 
     // MARK: - People index
@@ -1100,8 +1105,11 @@ final class LibraryStore {
     }
 
     /// The people index for the faces and photos as they are now, if it has
-    /// been built; else `nil` (call `peopleIndex()`).
+    /// been built; else `nil` (call `peopleIndex()`). Also `nil` while saves
+    /// wait to be applied (a merge or a name saved this turn): the models
+    /// already say more than any index.
     var currentPeopleIndex: PeopleFaceIndex? {
+        guard pendingChanges == nil, sliceTask == nil else { return nil }
         guard let cached = peopleIndexCache, cached.key == peopleIndexKey else { return nil }
         return cached.index
     }

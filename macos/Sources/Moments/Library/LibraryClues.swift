@@ -649,6 +649,8 @@ struct LibraryScopeHeading: View {
             }
         }
         .task(id: store.photoFaceRevision) {
+            // A place's photos have no face to show.
+            guard isPerson else { return }
             let index: PeopleFaceIndex = await store.peopleIndex()
             guard !Task.isCancelled else { return }
             loadedIndex = index
@@ -699,16 +701,24 @@ struct LibraryScopeHeading: View {
     private var cover: FaceObservation? {
         // Read so a new key face redraws the heading.
         _ = store.keyFaceRevision
-        guard let index = store.currentPeopleIndex ?? loadedIndex else { return nil }
-        let faceID: String?
-        if let personID = scope.personID {
-            faceID = index.coverFaceID(personID: personID, keyFaceID: PeopleStoreActions.keyFaceID(for: personID))
-        } else if let clusterID = scope.clusterID {
-            faceID = index.coverFaceID(clusterID: clusterID, keyFaceID: PeopleStoreActions.keyFaceID(for: PeopleStoreActions.groupKey(clusterID)))
-        } else {
-            faceID = nil
+        if let index = store.currentPeopleIndex ?? loadedIndex {
+            let faceID: String?
+            if let personID = scope.personID {
+                faceID = index.coverFaceID(personID: personID, keyFaceID: PeopleStoreActions.keyFaceID(for: personID))
+            } else if let clusterID = scope.clusterID {
+                faceID = index.coverFaceID(clusterID: clusterID, keyFaceID: PeopleStoreActions.keyFaceID(for: PeopleStoreActions.groupKey(clusterID)))
+            } else {
+                faceID = nil
+            }
+            if let face = faceID.flatMap({ (id: String) -> FaceObservation? in store.face(id: id) }) { return face }
         }
-        return faceID.flatMap { (id: String) -> FaceObservation? in store.face(id: id) }
+        // Not in an index yet (no index built, or a name or merge saved this
+        // moment): worked out from the faces themselves, as it always was.
+        let group: [FaceObservation] = faces
+        if let owner = keyOwner {
+            return PeopleFacePicker.cover(group, keyFaceID: PeopleStoreActions.keyFaceID(for: owner))
+        }
+        return PeopleFacePicker.cover(group)
     }
 
     /// Typing a name: an unnamed group becomes that person; a person takes

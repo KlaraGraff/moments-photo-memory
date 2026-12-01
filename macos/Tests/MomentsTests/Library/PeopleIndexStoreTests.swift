@@ -88,6 +88,9 @@ final class PeopleIndexStoreTests: XCTestCase {
         let moved: FaceObservation = try XCTUnwrap(faces.first { (face: FaceObservation) -> Bool in face.id == "a4" })
         moved.personID = ben.id
         try context.save()
+        // Saved but not applied yet: no index answers for the faces now, so
+        // a click on Ben right after a merge reads the faces themselves.
+        XCTAssertNil(store.currentPeopleIndex)
         store.refreshNow()
         XCTAssertNil(store.currentPeopleIndex)
         let after: [PeopleStripEntry] = await PeopleStrip.row(store: store, people: people)

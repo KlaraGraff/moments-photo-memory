@@ -1463,6 +1463,8 @@ private struct TripShelfView: View {
         var hasher = Hasher()
         hasher.combine(store.photoFaceRevision)
         hasher.combine(store.refreshCount)
+        // A newly picked key face shows on every chapter at once.
+        hasher.combine(store.keyFaceRevision)
         for trip in trips {
             hasher.combine(trip.id)
             hasher.combine(trip.itemCount)

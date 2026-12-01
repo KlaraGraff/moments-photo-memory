@@ -2364,7 +2364,7 @@ private struct TripDetailView: View {
                         }
                     }
                     HStack(spacing: 8) {
-                        Text(TripText.summary(trip))
+                        Text(TripText.summary(trip, spanDays: stay != nil))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(Paper.muted)
                             #if DEBUG
@@ -3051,9 +3051,12 @@ enum TripText {
     }
 
     /// "4 days · 6 places · 38 photos"; parts that are zero are left out.
-    static func summary(_ trip: TimelineTrip) -> String {
+    /// `spanDays` counts every day from the start to the end, as a long
+    /// stay's card does, instead of only the days with photos.
+    static func summary(_ trip: TimelineTrip, spanDays: Bool = false) -> String {
         var parts: [String] = []
-        if trip.datedDayCount > 0 { parts.append(String(localized: "\(trip.datedDayCount) days")) }
+        let days: Int = spanDays ? dayCount(trip) : trip.datedDayCount
+        if days > 0 { parts.append(String(localized: "\(days) days")) }
         if trip.placeCount > 0 { parts.append(String(localized: "\(trip.placeCount) places")) }
         parts.append(String(localized: "\(trip.itemCount) photos"))
         return parts.joined(separator: " · ")

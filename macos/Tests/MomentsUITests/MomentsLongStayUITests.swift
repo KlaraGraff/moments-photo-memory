@@ -20,6 +20,9 @@ final class MomentsLongStayUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+        // The hosted Mac's screen is about 1,024 pt wide: zoomed, the cards
+        // have room for their side views (the weeks, the visits).
+        zoomWindow(app)
 
         let trips = element(app, "sidebar.trips")
         XCTAssertTrue(trips.waitForExistence(timeout: timeout), "Missing sidebar.trips")
@@ -58,6 +61,22 @@ final class MomentsLongStayUITests: XCTestCase {
             capture(app, "longstay-03-stay-opened-evidence")
             element(app, "window.back").click()
         }
+    }
+
+    /// Window > Zoom, in Chinese or English. Left as it is when the menu
+    /// isn't found: the cards then show without their side views.
+    private func zoomWindow(_ app: XCUIApplication) {
+        let bar: XCUIElementQuery = app.menuBars.menuBarItems
+        let menus: [XCUIElement] = ["窗口", "Window"].map { (title: String) -> XCUIElement in bar[title] }
+        guard let menu = menus.first(where: { (item: XCUIElement) -> Bool in item.exists }) else { return }
+        menu.click()
+        let items: [XCUIElement] = ["缩放", "Zoom"].map { (title: String) -> XCUIElement in menu.menuItems[title] }
+        guard let zoom = items.first(where: { (item: XCUIElement) -> Bool in item.exists }) else {
+            app.typeKey(.escape, modifierFlags: [])
+            return
+        }
+        zoom.click()
+        Thread.sleep(forTimeInterval: 1.5)
     }
 
     private func card(_ app: XCUIApplication, prefix: String) -> XCUIElement {

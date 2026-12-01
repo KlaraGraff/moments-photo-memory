@@ -1001,6 +1001,24 @@ final class LibraryStore {
         let faces = refreshedFaceModels(for: updatedIDs, in: context)
         let favorites = favoriteModels(for: updatedIDs, in: context)
         let overrides = placeOverrideModels(for: updatedIDs, in: context)
+        // A large batch is applied in slices, and a favorite or override can
+        // land in another slice than its photo. Its photo is then fetched
+        // here with the rest, a few hundred ids per query, instead of by one
+        // fetch each (a scan of every photo, as `id` has no index).
+        var missingPhotoIDs = Set<String>()
+        for favorite in favorites.values {
+            if let mediaID = favorite.mediaID, photosByID[mediaID] == nil { missingPhotoIDs.insert(mediaID) }
+        }
+        for override in overrides.values {
+            if let mediaID = override.mediaID, photosByID[mediaID] == nil { missingPhotoIDs.insert(mediaID) }
+        }
+        if !missingPhotoIDs.isEmpty {
+            for chunk in Array(missingPhotoIDs).chunked(every: Self.fetchChunkSize) {
+                let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.id) })
+                let found: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+                for model in found where photosByID[model.id] == nil { photosByID[model.id] = model }
+            }
+        }
 
         var seen = Set<PersistentIdentifier>()
         seen.reserveCapacity(updatedIDs.count)

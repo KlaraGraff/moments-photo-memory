@@ -973,6 +973,44 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(store.fullFetchCount, fullFetches, "a known big batch must not fetch the whole library")
     }
 
+    // 15
+    // Favoriting 600 photos in one save inserts 600 Favorite rows and updates
+    // the 600 photos: more than `maximumBatchSize`, so it is sliced, and the
+    // inserted favorites come in slices before the photos they point at.
+    // Each favorite must still find its photo (fetched for the slice, not one
+    // by one), and the batch must still count as one favorite change.
+    func testFavoritesSlicedApartFromTheirPhotosStillApply() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        let store = makeStore(context: context)
+        let other = ModelContext(container)
+        for index in 0..<600 {
+            let date: Date = base.addingTimeInterval(Double(index))
+            other.insert(MediaItem(id: "liked-\(index)", captureDate: date))
+        }
+        try other.save()
+        let loaded: Bool = await waitUntil(timeout: 30) { () -> Bool in store.items.count == 600 }
+        XCTAssertTrue(loaded, "the photos never arrived; items count is \(store.items.count)")
+
+        let fullFetches: Int = store.fullFetchCount
+        let refreshes: Int = store.refreshCount
+        let favoriteRevision: Int = store.favoriteRevision
+        let photos: [MediaItem] = try other.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(photos.count, 600)
+        for photo in photos { photo.setFavorite(true, context: other) }
+        try other.save()
+
+        let applied: Bool = await waitUntil(timeout: 30) { () -> Bool in
+            store.refreshCount > refreshes && store.favoriteRevision > favoriteRevision
+        }
+        XCTAssertTrue(applied, "the store never applied the sliced batch")
+        XCTAssertEqual(store.favoriteRevision, favoriteRevision + 1, "one save of favorites is one favorite change")
+        XCTAssertEqual(store.fullFetchCount, fullFetches, "a known big batch must not fetch the whole library")
+        let favorited: Int = store.items.filter { (item: MediaItem) -> Bool in item.isFavorite }.count
+        XCTAssertEqual(favorited, 600, "every photo shows its favorite")
+    }
+
     // MARK: - A place-only save moves only the place revision
 
     // A rename of a place nobody's photos changed moves `placeRevision` alone.

@@ -157,20 +157,23 @@ public enum PersonRelation: Hashable, Sendable {
     }
 
     /// Words that find this person's photos in a search, besides their
-    /// name: the relation in every language and its common words. A best
-    /// friend is found as a friend too, family as "家人".
+    /// name: the relation's Chinese words. A best friend is found as a
+    /// friend too, family as "家人". Search finds a word inside longer text,
+    /// so the English and German words are left out: "in" would find every
+    /// "Freund/in", "her" every "mother". The app adds the label in the
+    /// Mac's own language.
     public var searchWords: [String] {
         var words: [String] = []
         switch self {
         case .kind(let kind):
-            words = Self.labels(of: kind) + Self.synonyms(of: kind)
-            if kind == .bestFriend { words += Self.labels(of: .friend) }
-            if Kind.family.contains(kind) { words += Self.familyWords }
+            words = Self.chineseWords(of: kind)
+            if kind == .bestFriend { words += Self.chineseWords(of: .friend) }
+            if Kind.family.contains(kind) { words.append(Self.familyWord) }
         case .custom(let text):
             words = [text]
             switch role {
-            case .me: words += Self.labels(of: .me)
-            case .partner: words += Self.labels(of: .partner)
+            case .me: words += Self.chineseWords(of: .me)
+            case .partner: words += Self.chineseWords(of: .partner)
             case .other: break
             }
         }
@@ -178,7 +181,15 @@ public enum PersonRelation: Hashable, Sendable {
         return words.filter { (word: String) -> Bool in seen.insert(SearchFolding.fold(word)).inserted }
     }
 
-    static let familyWords = ["家人", "family", "Familie"]
+    /// The choice's Chinese label and the Chinese ones of its common words.
+    static func chineseWords(of kind: Kind) -> [String] {
+        let all: [String] = labels(of: kind) + synonyms(of: kind)
+        return all.filter { (word: String) -> Bool in
+            word.unicodeScalars.contains { (scalar: Unicode.Scalar) -> Bool in scalar.properties.isIdeographic }
+        }
+    }
+
+    static let familyWord = "家人"
 }
 
 /// Everyone's relations on this Mac, by person ID. At most one person is
@@ -284,22 +295,32 @@ public enum AuthorNameMirror {
         /// What the setting held before a marked person's name replaced it;
         /// nil while nobody is marked. An empty string for "nothing".
         public var saved: String?
+        /// The marked person's name as last written into the setting; nil
+        /// while nobody is marked.
+        public var mirrored: String?
 
-        public init(value: String?, saved: String?) {
+        public init(value: String?, saved: String?, mirrored: String? = nil) {
             self.value = value
             self.saved = saved
+            self.mirrored = mirrored
         }
     }
 
     /// The state after the marked person's name is `taggedName` (nil or
-    /// blank when nobody is marked or they have no name).
+    /// blank when nobody is marked or they have no name). The last change
+    /// wins: a name typed elsewhere (a memory book's name fields) stays
+    /// until the marked person changes, and stays when they are unmarked.
     public static func next(_ state: State, taggedName: String?) -> State {
         let name = taggedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !name.isEmpty {
-            return State(value: name, saved: state.saved ?? (state.value ?? ""))
+            // Nothing new about the person: whatever the setting says stands.
+            if state.mirrored == name { return state }
+            return State(value: name, saved: state.saved ?? (state.value ?? ""), mirrored: name)
         }
         guard let saved = state.saved else { return state }
-        return State(value: saved.isEmpty ? nil : saved, saved: nil)
+        // Changed by hand since: that stays; otherwise what was there before.
+        let untouched: Bool = state.mirrored == nil || state.value == state.mirrored
+        return State(value: untouched ? (saved.isEmpty ? nil : saved) : state.value, saved: nil, mirrored: nil)
     }
 }
 

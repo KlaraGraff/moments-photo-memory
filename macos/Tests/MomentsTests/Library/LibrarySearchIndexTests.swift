@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
@@ -159,6 +160,28 @@ final class LibrarySearchIndexTests: XCTestCase {
         let personIndex: [String: Set<String>] = ["day2-a": ["person-alex", "person-hidden"]]
         XCTAssertEqual(found("alex", in: fixture, people: [alex, hidden], personIndex: personIndex), ["day2-a"])
         XCTAssertEqual(found("hidden", in: fixture, people: [alex, hidden], personIndex: personIndex), [], "Hidden people are not searched")
+    }
+
+    func testAPersonsRelationFindsTheirPhotos() throws {
+        defer { LibraryDecisions.shared.removeObject(forKey: PeopleRelationStore.key) }
+        let fixture = try makeFixture()
+        let lee = Person(id: "person-lee", name: "Lee Synthetic")
+        let kai = Person(id: "person-kai", name: "Kai Synthetic")
+        let people: [Person] = [lee, kai]
+        let personIndex: [String: Set<String>] = ["day1-a": ["person-lee"], "day2-a": ["person-kai"]]
+        PeopleRelationStore.set(.kind(.bestFriend), for: "person-lee")
+        PeopleRelationStore.set(PersonRelation(typed: "老婆"), for: "person-kai")
+
+        XCTAssertEqual(found("闺蜜", in: fixture, people: people, personIndex: personIndex), ["day1-a"])
+        XCTAssertEqual(found("朋友", in: fixture, people: people, personIndex: personIndex), ["day1-a"], "A best friend is a friend too")
+        XCTAssertEqual(found("老婆", in: fixture, people: people, personIndex: personIndex), ["day2-a"])
+        XCTAssertEqual(found("恋人", in: fixture, people: people, personIndex: personIndex), ["day2-a"], "Typed words for the sweetheart find her as the sweetheart")
+        XCTAssertEqual(found("恋人 2024-05", in: fixture, people: people, personIndex: personIndex), ["day2-a"], "With other words too")
+
+        // Taken off: no longer found by it, at once.
+        PeopleRelationStore.set(nil, for: "person-lee")
+        XCTAssertEqual(found("闺蜜", in: fixture, people: people, personIndex: personIndex), [])
+        XCTAssertEqual(found("lee", in: fixture, people: people, personIndex: personIndex), ["day1-a"], "The name still finds them")
     }
 
     /// The index matches what the old per-photo search found for every

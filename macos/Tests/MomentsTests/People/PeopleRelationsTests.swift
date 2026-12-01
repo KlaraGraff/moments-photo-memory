@@ -170,11 +170,29 @@ final class PeopleRelationsTests: XCTestCase {
         XCTAssertEqual(AuthorNames.label(isOwn: true, defaults: defaults), String(localized: "Me"))
         XCTAssertNil(defaults.object(forKey: AuthorNamesFollowPeople.savedMyNameKey))
         XCTAssertNil(defaults.object(forKey: AuthorNamesFollowPeople.savedPartnerNameKey))
+        XCTAssertNil(defaults.object(forKey: AuthorNamesFollowPeople.mirroredMyNameKey))
+        XCTAssertNil(defaults.object(forKey: AuthorNamesFollowPeople.mirroredPartnerNameKey))
 
         // A hidden person is nobody's name.
         let hidden = Person(id: "hidden", name: "Zed", hidden: true)
         AuthorNamesFollowPeople.apply(people: [hidden], relations: PersonRelations().setting(.kind(.me), for: "hidden"), defaults: defaults)
         XCTAssertEqual(AuthorNames.label(isOwn: true, defaults: defaults), String(localized: "Me"))
+    }
+
+    func testANameTypedInAMemoryBookStaysUntilThePersonChanges() {
+        let sweetheart = Person(id: "sweetheart", name: "Kai")
+        let relations = PersonRelations().setting(.kind(.partner), for: "sweetheart")
+        AuthorNamesFollowPeople.apply(people: [sweetheart], relations: relations, defaults: defaults)
+        XCTAssertEqual(AuthorNames.label(isOwn: false, defaults: defaults), "Kai")
+
+        // The memory book's name field writes the same setting.
+        defaults.set("Kai the Brave", forKey: AuthorNames.partnerNameKey)
+        AuthorNamesFollowPeople.apply(people: [sweetheart], relations: relations, defaults: defaults)
+        XCTAssertEqual(AuthorNames.label(isOwn: false, defaults: defaults), "Kai the Brave", "Nothing new about the person: the typed name stands")
+
+        sweetheart.name = "宝宝"
+        AuthorNamesFollowPeople.apply(people: [sweetheart], relations: relations, defaults: defaults)
+        XCTAssertEqual(AuthorNames.label(isOwn: false, defaults: defaults), "宝宝", "Renamed in the photos: the newer change")
     }
 
     // MARK: Search
@@ -205,6 +223,25 @@ final class PeopleRelationsTests: XCTestCase {
     }
 
     // MARK: Who is this?
+
+    func testWhoIsThisListsTheLikelyPeopleThenTheRowsOrder() {
+        let me = Person(id: "me", name: "Robin")
+        let sweetheart = Person(id: "sweetheart", name: "Kai")
+        let mum = Person(id: "mum", name: "Mum")
+        let lee = Person(id: "lee", name: "Lee")
+        let ana = Person(id: "ana", name: "Ana")
+        let relations = PersonRelations().setting(.kind(.me), for: "me").setting(.kind(.partner), for: "sweetheart")
+        let counts: [String: Int] = ["me": 3, "sweetheart": 2, "mum": 40, "lee": 9, "ana": 9]
+
+        let row: [String] = FaceMenuChoices.rowOrder(people: [lee, mum, ana, sweetheart, me], relations: relations, photoCounts: counts)
+        XCTAssertEqual(row, ["me", "sweetheart", "mum", "ana", "lee"], "Me, the sweetheart, then most photos, then name")
+
+        // Somebody named since the order was worked out goes last.
+        let newcomer = Person(id: "new", name: "Zoe")
+        let choices = FaceMenuChoices.split(candidates: [ana, lee, mum, me, newcomer], likelyIDs: ["lee", "gone", "mum"], rowOrder: row)
+        XCTAssertEqual(choices.likely.map(\.id), ["lee", "mum"], "Closest first; anyone not offered is left out")
+        XCTAssertEqual(choices.others.map(\.id), ["me", "ana", "new"])
+    }
 
     func testWhoIsThisPutsTheClosestPeopleFirst() throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)

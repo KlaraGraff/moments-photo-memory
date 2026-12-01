@@ -29,6 +29,9 @@ struct PhotoInfoPanel: View {
     @State private var namingFaceID: String?
     @State private var faceNameText = ""
     @State private var isHoveringDate = false
+    /// The order of each face's "Who is this?", kept up to date by a task so
+    /// drawing the column never reads every face in the library.
+    @State private var faceMenuOrder = FaceMenuOrder()
     @FocusState private var field: Field?
 
     private enum Field: Hashable {
@@ -425,6 +428,45 @@ struct PhotoInfoPanel: View {
                 }
             }
         }
+        .task(id: faceMenuOrderKey) { await refreshFaceMenuOrder() }
+    }
+
+    /// Moves when the faces here, anyone's faces, or the relations change.
+    private var faceMenuOrderKey: Int {
+        var hasher = Hasher()
+        hasher.combine(store.photoFaceRevision)
+        hasher.combine(store.relationRevision)
+        hasher.combine(people.count)
+        for face in visibleFaces {
+            hasher.combine(face.id)
+            hasher.combine(face.personID)
+            hasher.combine(face.rejectedPersonIDs)
+        }
+        return hasher.finalize()
+    }
+
+    /// Works out the order of each face's menu. While faces keep moving (an
+    /// import or a scan) it waits for a pause, so a run of saves reads the
+    /// library's faces once; until then the menus keep the last order.
+    private func refreshFaceMenuOrder() async {
+        let shown: [FaceObservation] = visibleFaces
+        guard !shown.isEmpty else { return }
+        if let revision = faceMenuOrder.revision, revision != store.photoFaceRevision {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+        }
+        let named: [Person] = namedPeople
+        let ids: Set<String> = Set(named.map { (person: Person) -> String in person.id })
+        var likely: [String: [String]] = [:]
+        for face in shown {
+            likely[face.id] = store.likelyPeople(for: face, among: ids)
+        }
+        let counts: [String: Int] = store.personFaceIndex().photoCounts
+        faceMenuOrder = FaceMenuOrder(
+            revision: store.photoFaceRevision,
+            likely: likely,
+            rowOrder: FaceMenuChoices.rowOrder(people: named, relations: store.relations, photoCounts: counts)
+        )
     }
 
     /// An ignored face reads "Ignored"; its one choice brings the whole group
@@ -490,30 +532,10 @@ struct PhotoInfoPanel: View {
 
     /// The people a face can be moved to: the three it looks most like, then
     /// everyone else in the order of the row of faces ("me", the
-    /// sweetheart, then most photos first).
+    /// sweetheart, then most photos first). Read from `faceMenuOrder`.
     private func menuPeople(for face: FaceObservation) -> (likely: [Person], others: [Person]) {
         let candidates: [Person] = namedPeople.filter { (person: Person) -> Bool in person.id != face.personID }
-        let ids: Set<String> = Set(candidates.map { (person: Person) -> String in person.id })
-        let likelyIDs: [String] = store.likelyPeople(for: face, among: ids)
-        let byID: [String: Person] = Dictionary(
-            candidates.map { (person: Person) -> (String, Person) in (person.id, person) },
-            uniquingKeysWith: { (first: Person, _: Person) -> Person in first }
-        )
-        let likely: [Person] = likelyIDs.compactMap { (id: String) -> Person? in byID[id] }
-        let relations: PersonRelations = store.relations
-        let counts: [String: Int] = store.personFaceIndex().photoCounts
-        let others: [Person] = candidates
-            .filter { (person: Person) -> Bool in !likelyIDs.contains(person.id) }
-            .sorted { (left: Person, right: Person) -> Bool in
-                let leftRank: Int = relations.rank(of: left.id)
-                let rightRank: Int = relations.rank(of: right.id)
-                if leftRank != rightRank { return leftRank < rightRank }
-                let leftCount: Int = counts[left.id] ?? 0
-                let rightCount: Int = counts[right.id] ?? 0
-                if leftCount != rightCount { return leftCount > rightCount }
-                return (left.name ?? "").localizedStandardCompare(right.name ?? "") == .orderedAscending
-            }
-        return (likely, others)
+        return FaceMenuChoices.split(candidates: candidates, likelyIDs: faceMenuOrder.likely[face.id] ?? [], rowOrder: faceMenuOrder.rowOrder)
     }
 
     private func assign(_ face: FaceObservation, to person: Person) {

@@ -850,18 +850,15 @@ struct LibraryScopeHeading: View {
     }
 
     /// A person takes the relation at once. A group with no name keeps it
-    /// until it is named; "Me" names it "Me" right away when nothing is
-    /// typed, and anything else waits in the name field.
+    /// until it is named: the name is never filled in for them, so the
+    /// cursor waits in the name field unless a name is typed already.
     private func pickRelation(_ relation: PersonRelation?) {
         if let personID = scope.personID {
             store.setRelation(relation, for: personID)
             return
         }
         pendingRelation = relation
-        guard let relation else { return }
-        if nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, relation == .kind(.me) {
-            nameText = PeopleRelationStore.label(relation)
-        }
+        guard relation != nil else { return }
         if nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             isNaming = true
         } else {

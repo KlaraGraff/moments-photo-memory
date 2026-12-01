@@ -116,6 +116,13 @@ enum PeopleRelationStore {
                 found += relation.searchWords
                 // The label in the Mac's language, in case it is none of the above.
                 found.append(label(relation))
+                if case .custom = relation {
+                    switch relation.role {
+                    case .me: found.append(label(.me))
+                    case .partner: found.append(label(.partner))
+                    case .other: break
+                    }
+                }
             }
             words[person.id] = found
         }
@@ -139,13 +146,16 @@ enum PeopleRelationStore {
 }
 
 /// The name shown next to what each of you writes (`AuthorNames`) follows
-/// the person marked "me" or the sweetheart in the photos: while someone is
-/// marked, the author name is theirs and changes with it; a name typed
-/// before (the old Settings field, or a memory book's) is kept aside and
-/// comes back when nobody is marked.
+/// the person marked "me" or the sweetheart in the photos: when someone is
+/// marked or renamed, the author name becomes theirs; a name typed before
+/// (the old Settings field) is kept aside and comes back when nobody is
+/// marked. The last change wins, so a name typed in a memory book's name
+/// fields afterwards stays until the person changes.
 enum AuthorNamesFollowPeople {
     static let savedMyNameKey = "moments.people.myName.beforeMarked"
     static let savedPartnerNameKey = "moments.people.partnerName.beforeMarked"
+    static let mirroredMyNameKey = "moments.people.myName.mirrored"
+    static let mirroredPartnerNameKey = "moments.people.partnerName.mirrored"
 
     static func apply(people: [Person], relations: PersonRelations, defaults: UserDefaults = .standard) {
         let shown = { (role: PersonRelation.Role) -> String? in
@@ -155,20 +165,26 @@ enum AuthorNamesFollowPeople {
             else { return nil }
             return person.name
         }
-        mirror(valueKey: AuthorNames.myNameKey, savedKey: savedMyNameKey, taggedName: shown(.me), defaults: defaults)
-        mirror(valueKey: AuthorNames.partnerNameKey, savedKey: savedPartnerNameKey, taggedName: shown(.partner), defaults: defaults)
+        mirror(valueKey: AuthorNames.myNameKey, savedKey: savedMyNameKey, mirroredKey: mirroredMyNameKey, taggedName: shown(.me), defaults: defaults)
+        mirror(valueKey: AuthorNames.partnerNameKey, savedKey: savedPartnerNameKey, mirroredKey: mirroredPartnerNameKey, taggedName: shown(.partner), defaults: defaults)
     }
 
-    private static func mirror(valueKey: String, savedKey: String, taggedName: String?, defaults: UserDefaults) {
-        let before = AuthorNameMirror.State(value: defaults.string(forKey: valueKey), saved: defaults.string(forKey: savedKey))
+    private static func mirror(valueKey: String, savedKey: String, mirroredKey: String, taggedName: String?, defaults: UserDefaults) {
+        let before = AuthorNameMirror.State(
+            value: defaults.string(forKey: valueKey),
+            saved: defaults.string(forKey: savedKey),
+            mirrored: defaults.string(forKey: mirroredKey)
+        )
         let after: AuthorNameMirror.State = AuthorNameMirror.next(before, taggedName: taggedName)
         guard after != before else { return }
-        if after.saved != before.saved {
-            if let saved = after.saved { defaults.set(saved, forKey: savedKey) } else { defaults.removeObject(forKey: savedKey) }
-        }
-        if after.value != before.value {
-            if let value = after.value { defaults.set(value, forKey: valueKey) } else { defaults.removeObject(forKey: valueKey) }
-        }
+        write(after.saved, changedFrom: before.saved, key: savedKey, defaults: defaults)
+        write(after.mirrored, changedFrom: before.mirrored, key: mirroredKey, defaults: defaults)
+        write(after.value, changedFrom: before.value, key: valueKey, defaults: defaults)
+    }
+
+    private static func write(_ value: String?, changedFrom old: String?, key: String, defaults: UserDefaults) {
+        guard value != old else { return }
+        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
     }
 }
 
@@ -179,6 +195,10 @@ enum AuthorNamesFollowPeople {
 struct PeopleIdentityDriver: View {
     let store: LibraryStore
     @Query private var people: [Person]
+    /// The relations as last seen, so a change made without the store (a
+    /// merge of two people) still redraws what shows them.
+    @State private var seen: [String: String]?
+    @State private var seenRevision = 0
 
     private var key: Int {
         var hasher = Hasher()
@@ -196,8 +216,15 @@ struct PeopleIdentityDriver: View {
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
             .task(id: key) {
-                if PeopleRelationStore.reconcile(people: people) { store.relationsChanged() }
-                AuthorNamesFollowPeople.apply(people: people, relations: PeopleRelationStore.relations())
+                let reconciled: Bool = PeopleRelationStore.reconcile(people: people)
+                let relations: PersonRelations = PeopleRelationStore.relations()
+                let stored: [String: String] = relations.stored
+                // Changes the store made were announced by the store.
+                let movedElsewhere: Bool = seen != nil && seen != stored && seenRevision == store.relationRevision
+                seen = stored
+                if reconciled || movedElsewhere { store.relationsChanged() }
+                seenRevision = store.relationRevision
+                AuthorNamesFollowPeople.apply(people: people, relations: relations)
             }
     }
 }
@@ -297,4 +324,58 @@ struct PersonRelationMenu: View {
             set: { (isOn: Bool) in onPick(isOn ? value : nil) }
         ))
     }
+}
+
+/// The order of "Who is this?" on a face: the people it looks most like
+/// first, then everyone else in the order of the row of faces ("me", the
+/// sweetheart, then most photos first).
+enum FaceMenuChoices {
+    /// Named people's IDs in the row's order.
+    static func rowOrder(people: [Person], relations: PersonRelations, photoCounts: [String: Int]) -> [String] {
+        people
+            .sorted { (left: Person, right: Person) -> Bool in
+                let leftRank: Int = relations.rank(of: left.id)
+                let rightRank: Int = relations.rank(of: right.id)
+                if leftRank != rightRank { return leftRank < rightRank }
+                let leftCount: Int = photoCounts[left.id] ?? 0
+                let rightCount: Int = photoCounts[right.id] ?? 0
+                if leftCount != rightCount { return leftCount > rightCount }
+                let order: ComparisonResult = (left.name ?? "").localizedStandardCompare(right.name ?? "")
+                if order != .orderedSame { return order == .orderedAscending }
+                return left.id < right.id
+            }
+            .map { (person: Person) -> String in person.id }
+    }
+
+    /// `candidates` split into the likely ones, in `likelyIDs` order, and
+    /// the rest in `rowOrder`; anyone `rowOrder` does not know yet goes last,
+    /// by name.
+    static func split(candidates: [Person], likelyIDs: [String], rowOrder: [String]) -> (likely: [Person], others: [Person]) {
+        var byID: [String: Person] = [:]
+        for person in candidates where byID[person.id] == nil { byID[person.id] = person }
+        let likely: [Person] = likelyIDs.compactMap { (id: String) -> Person? in byID[id] }
+        let likelySet: Set<String> = Set(likely.map { (person: Person) -> String in person.id })
+        var position: [String: Int] = [:]
+        for (offset, id) in rowOrder.enumerated() where position[id] == nil { position[id] = offset }
+        let others: [Person] = candidates
+            .filter { (person: Person) -> Bool in !likelySet.contains(person.id) }
+            .sorted { (left: Person, right: Person) -> Bool in
+                let leftPosition: Int = position[left.id] ?? Int.max
+                let rightPosition: Int = position[right.id] ?? Int.max
+                if leftPosition != rightPosition { return leftPosition < rightPosition }
+                return (left.name ?? "").localizedStandardCompare(right.name ?? "") == .orderedAscending
+            }
+        return (likely, others)
+    }
+}
+
+/// "Who is this?" for the faces of the photo on show, worked out in a task
+/// rather than while drawing (see `PhotoInfoPanel`).
+struct FaceMenuOrder: Equatable {
+    /// `LibraryStore.photoFaceRevision` it was worked out at; nil before.
+    var revision: Int?
+    /// Face ID → the people it looks most like, closest first.
+    var likely: [String: [String]] = [:]
+    /// Named people's IDs in the row's order.
+    var rowOrder: [String] = []
 }

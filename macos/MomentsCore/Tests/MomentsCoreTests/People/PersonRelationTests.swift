@@ -52,10 +52,9 @@ final class PersonRelationTests: XCTestCase {
         XCTAssertNil(PersonRelation.inferred(fromName: "宝宝"), "宝宝 may be a baby, so it says nothing")
     }
 
-    func testSearchWordsCoverEveryLanguageAndTheWiderGroup() {
+    func testSearchWordsAreTheChineseOnesAndTheWiderGroup() {
         let bestFriend = PersonRelation.kind(.bestFriend).searchWords
         XCTAssertTrue(bestFriend.contains("闺蜜"))
-        XCTAssertTrue(bestFriend.contains("Best friend"))
         XCTAssertTrue(bestFriend.contains("朋友"), "A best friend is found as a friend too")
         XCTAssertTrue(PersonRelation.kind(.mother).searchWords.contains("家人"))
         XCTAssertFalse(PersonRelation.kind(.friend).searchWords.contains("家人"))
@@ -63,6 +62,12 @@ final class PersonRelationTests: XCTestCase {
         XCTAssertEqual(PersonRelation.custom("室友").searchWords, ["室友"])
         let words = PersonRelation.kind(.partner).searchWords
         XCTAssertEqual(words.count, Set(words.map(SearchFolding.fold)).count, "No word twice")
+        // Search finds a word inside longer text: no English or German
+        // words, which short queries ("in", "her", "ich") would hit.
+        let everyWord: [String] = PersonRelation.Kind.allCases.flatMap { (kind: PersonRelation.Kind) -> [String] in PersonRelation.kind(kind).searchWords }
+        for query in ["in", "her", "ich", "end", "mum"] {
+            XCTAssertFalse(everyWord.contains { (word: String) -> Bool in SearchFolding.fold(word).contains(query) }, query)
+        }
     }
 
     // MARK: - Everyone's relations
@@ -155,17 +160,29 @@ final class PersonRelationTests: XCTestCase {
         XCTAssertEqual(AuthorNameMirror.next(State(value: "宝宝", saved: nil), taggedName: nil), State(value: "宝宝", saved: nil))
         // Marked: the person's name, and the typed one put aside.
         var state = AuthorNameMirror.next(State(value: "宝宝", saved: nil), taggedName: " 小雨 ")
-        XCTAssertEqual(state, State(value: "小雨", saved: "宝宝"))
+        XCTAssertEqual(state, State(value: "小雨", saved: "宝宝", mirrored: "小雨"))
         // Renamed: follows, still remembering what was typed before.
         state = AuthorNameMirror.next(state, taggedName: "宝贝")
-        XCTAssertEqual(state, State(value: "宝贝", saved: "宝宝"))
+        XCTAssertEqual(state, State(value: "宝贝", saved: "宝宝", mirrored: "宝贝"))
         // Unmarked: the typed name comes back.
         state = AuthorNameMirror.next(state, taggedName: nil)
         XCTAssertEqual(state, State(value: "宝宝", saved: nil))
         // Nothing was typed before: nothing comes back.
         state = AuthorNameMirror.next(State(value: nil, saved: nil), taggedName: "maple")
-        XCTAssertEqual(state, State(value: "maple", saved: ""))
+        XCTAssertEqual(state, State(value: "maple", saved: "", mirrored: "maple"))
         XCTAssertEqual(AuthorNameMirror.next(state, taggedName: "  "), State(value: nil, saved: nil))
+    }
+
+    func testANameTypedElsewhereWinsUntilThePersonChanges() {
+        typealias State = AuthorNameMirror.State
+        // A memory book's name field changed the setting while "小雨" is marked.
+        var state = State(value: "Rain", saved: "宝宝", mirrored: "小雨")
+        state = AuthorNameMirror.next(state, taggedName: "小雨")
+        XCTAssertEqual(state.value, "Rain", "Nothing new about the person: the typed name stands")
+        // Unmarked: the typed name stays too, it was the last change.
+        XCTAssertEqual(AuthorNameMirror.next(state, taggedName: nil), State(value: "Rain", saved: nil))
+        // Renamed in the photos: that is the newer change.
+        XCTAssertEqual(AuthorNameMirror.next(state, taggedName: "小雨点").value, "小雨点")
     }
 
     // MARK: - Who a face looks like

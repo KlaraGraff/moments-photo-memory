@@ -349,7 +349,8 @@ final class LibraryStore {
     }
 
     /// Each named person's face centre and photo count, worked out once
-    /// after faces move and only when "Who is this?" asks.
+    /// after faces move, when the viewer's face menus ask (from a task,
+    /// never while drawing).
     @ObservationIgnored private var personFaceIndexCache: (revision: Int, index: PersonFaceIndex)?
 
     struct PersonFaceIndex {

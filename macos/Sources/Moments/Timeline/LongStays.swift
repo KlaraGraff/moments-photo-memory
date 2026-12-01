@@ -101,8 +101,18 @@ enum LongStayFinder {
     static func find(items: [MediaItem], key: Int, book: KnownPlaceBook) async -> PlaceChapterFinds {
         if let finds = cached(key: key) { return finds }
         let received: String = SyncModelCoding.sharedSourceRaw
-        let own: [MediaItem] = items.filter { (item: MediaItem) -> Bool in item.sourceRaw != received }
-        let stops: [PhotoStop] = ImportOrganizer.libraryStops(own)
+        // Read in slices with a yield between them, so a large library never
+        // means one long pass on the main actor.
+        var stops: [PhotoStop] = []
+        var start = 0
+        while start < items.count {
+            let end: Int = min(items.count, start + PagePrebuildSliceRule.sliceSize)
+            let own: [MediaItem] = items[start..<end].filter { (item: MediaItem) -> Bool in item.sourceRaw != received }
+            stops += ImportOrganizer.libraryStops(own)
+            start = end
+            await Task.yield()
+            if Task.isCancelled { return PlaceChapterFinds() }
+        }
         var segmenter = TripSegmenter()
         book.apply(to: &segmenter)
         let finder: TripSegmenter = segmenter

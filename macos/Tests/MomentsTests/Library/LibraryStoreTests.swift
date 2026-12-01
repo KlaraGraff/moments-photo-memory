@@ -262,6 +262,38 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(store.faces.first?.personID, "person-1")
     }
 
+    func testFacesInAPhotoFollowInsertsDeletesAndOrderLeftToRight() async throws {
+        let context = try makeContext()
+        context.insert(MediaItem(id: "photo", captureDate: base))
+        context.insert(MediaItem(id: "other", captureDate: base.addingTimeInterval(60)))
+        let right: (x: Double, y: Double, w: Double, h: Double) = (x: 0.6, y: 0.1, w: 0.2, h: 0.2)
+        let left: (x: Double, y: Double, w: Double, h: Double) = (x: 0.1, y: 0.1, w: 0.2, h: 0.2)
+        context.insert(FaceObservation(id: "face-right", mediaID: "photo", rect: right, embedding: Data(), cropData: Data([1]), quality: 0.8, clusterID: "pending-r"))
+        context.insert(FaceObservation(id: "face-left", mediaID: "photo", rect: left, embedding: Data(), cropData: Data([1]), quality: 0.8, clusterID: "pending-l"))
+        context.insert(FaceObservation(id: "face-other", mediaID: "other", rect: left, embedding: Data(), cropData: Data([1]), quality: 0.8, clusterID: "pending-o"))
+        try context.save()
+        let store = makeStore(context: context)
+        let ids: (String) -> [String] = { (photoID: String) -> [String] in
+            store.faces(inPhoto: photoID).map { (face: FaceObservation) -> String in face.id }
+        }
+        XCTAssertEqual(ids("photo"), ["face-left", "face-right"])
+        XCTAssertEqual(ids("other"), ["face-other"])
+        XCTAssertEqual(ids("none"), [])
+
+        // Another context adds a face in the middle and removes one.
+        let other = ModelContext(try XCTUnwrap(container))
+        let middle: (x: Double, y: Double, w: Double, h: Double) = (x: 0.35, y: 0.1, w: 0.2, h: 0.2)
+        other.insert(FaceObservation(id: "face-middle", mediaID: "photo", rect: middle, embedding: Data(), cropData: Data([1]), quality: 0.8, clusterID: "pending-m"))
+        let all: [FaceObservation] = try other.fetch(FetchDescriptor<FaceObservation>())
+        let gone: FaceObservation = try XCTUnwrap(all.first { (face: FaceObservation) -> Bool in face.id == "face-right" })
+        other.delete(gone)
+        try other.save()
+
+        let arrived: Bool = await waitUntil(timeout: 3) { ids("photo") == ["face-left", "face-middle"] }
+        XCTAssertTrue(arrived, "the store never listed the photo's new faces")
+        XCTAssertEqual(ids("other"), ["face-other"])
+    }
+
     // 6
     func testIncrementalMatchesAFullFetch() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)

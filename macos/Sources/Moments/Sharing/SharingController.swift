@@ -45,6 +45,15 @@ final class SharingController {
     private(set) var sync = CloudSyncEngine.Status()
     private(set) var partnerJoinedAt: Date?
     private(set) var lastError: String?
+    /// The partner opened an invitation link: joining, or why it failed.
+    /// Shown on the first screen, where a new library has nothing else.
+    private(set) var joining: Joining?
+    private var lastInvitation: CKShare.Metadata?
+
+    enum Joining: Equatable {
+        case inProgress
+        case failed(String?)
+    }
 
     private var modelContainer: ModelContainer?
     private var cloud: CKContainer?
@@ -326,10 +335,15 @@ final class SharingController {
     /// the shared zone.
     func accept(_ metadata: CKShare.Metadata) async {
         guard let cloud else { return }
+        lastInvitation = metadata
+        joining = .inProgress
         do {
             _ = try await cloud.accept(metadata)
             await refresh()
-            guard let store = settingsStore, let accounts else { return }
+            guard let store = settingsStore, let accounts else {
+                joining = .failed(lastError)
+                return
+            }
             settings.role = .participant
             settings.zoneOwnerName = metadata.share.recordID.zoneID.ownerName
             settings.partnerAccountID = metadata.ownerIdentity.userRecordID?.recordName
@@ -338,9 +352,17 @@ final class SharingController {
             phase = .shared(isOwner: false)
             try startEngine(folder: store.folder)
             scheduleSync(after: 0)
+            joining = nil
         } catch {
             lastError = error.localizedDescription
+            joining = .failed(error.localizedDescription)
         }
+    }
+
+    /// Opens the same invitation again after joining failed.
+    func retryJoining() async {
+        guard let lastInvitation else { return }
+        await accept(lastInvitation)
     }
 
     /// Leaves the other person's share. What this person wrote stays on the

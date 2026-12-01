@@ -14,6 +14,14 @@ public enum PlaceRole: String, Codable, CaseIterable, Sendable {
     public static let chosen: [PlaceRole] = [.home, .homeTown, .work, .formerWork]
 }
 
+/// The person's answer about a long stay that looked like travel.
+public enum LongStayAnswer: String, Codable, Sendable {
+    /// Living there for a while: a long stay.
+    case stay
+    /// One long trip.
+    case trip
+}
+
 /// A place the photos call home, found by `TripSegmenter.homeCandidates`
 /// for the person to confirm.
 public struct HomeCandidate: Equatable, Sendable {
@@ -98,6 +106,9 @@ public struct KnownPlaceBook: Codable, Equatable, Sendable {
     public var asked: [Spot] = []
     /// A stay of this many days or more is daily life; `nil` for the default.
     public var livedThereDays: Int?
+    /// What a long stay photographed like a trip (most days, many photos a
+    /// day) was, as the person answered once: `nil` while not asked yet.
+    public var longStaysThatLookLikeTravel: LongStayAnswer?
 
     public init() {}
 
@@ -133,6 +144,7 @@ public struct KnownPlaceBook: Codable, Equatable, Sendable {
     public func apply(to segmenter: inout TripSegmenter) {
         segmenter.knownPlaces = coordinates
         segmenter.livedThereDays = effectiveLivedThereDays
+        segmenter.denseLongStaysAreTrips = longStaysThatLookLikeTravel == .trip
     }
 
     // MARK: Changing

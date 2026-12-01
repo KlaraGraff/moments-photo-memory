@@ -17,6 +17,10 @@ on:
       - 'docs/**'
   workflow_dispatch:
     inputs:
+      runner:
+        description: 'Optional: the runner image, e.g. macos-15 (default macos-latest; GitHub no longer offers macos-14)'
+        required: false
+        default: ''
       backup_timing_count:
         description: 'Optional: also time the before-update backup on a synthetic library of this many photos (UpgradeBackupTimingTests; the result is in the test log)'
         required: false
@@ -33,7 +37,7 @@ concurrency:
 jobs:
   native:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: macos-latest
+    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

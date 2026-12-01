@@ -495,12 +495,13 @@ struct LibraryFilterPublisher: View {
         // A place filter and search read place names.
         if !placeFilterID.isEmpty || !query.isEmpty { hasher.combine(store.placeRevision) }
         if !query.isEmpty {
-            // A search reads people's names too.
+            // A search reads people's names and relations too.
             for person in people {
                 hasher.combine(person.id)
                 hasher.combine(person.name)
                 hasher.combine(person.hidden)
             }
+            hasher.combine(store.relationRevision)
             // And everything written: comments, notes, day, trip and place memories.
             hasher.combine(store.writtenTextRevision)
             hasher.combine(store.groupSourcesRevision)

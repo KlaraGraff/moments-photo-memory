@@ -84,6 +84,19 @@ struct TripsScreen: View {
     @State private var isAskShowingPhoto = false
     /// Chapters that are not trips, built like trips, by "chapter.<id>".
     @State private var chapterDocs: [String: TimelineTrip] = [:]
+    /// The long stays and frequent places found in this Mac's photos, and
+    /// the same as chapters built from the shelf's document (see
+    /// `LongStayFinder`).
+    @State private var finds = PlaceChapterFinds()
+    @State private var longStays: [LongStayChapter] = []
+    @State private var frequentPlaces: [FrequentPlaceChapter] = []
+    @State private var frequentBook = FrequentPlaceStore.book()
+    /// The `buildCacheKey` the shown document was built for.
+    @State private var documentKey = 0
+    /// The last stays and frequent places built as chapters, kept across
+    /// visits like `lastBuild`, so coming back shows them with the shelf at
+    /// once instead of a moment later.
+    @MainActor private static var lastPlaceChapters: (key: Int, stays: [LongStayChapter], places: [FrequentPlaceChapter])?
     /// Moves each time `inputKey` changes.
     @State private var wantedBuild = 0
     /// The `wantedBuild` the shown result was built for.
@@ -272,9 +285,20 @@ struct TripsScreen: View {
         // A trip someone made by hand keeps its card even before photos join.
         // Imports mark their trips as suggested or confirmed; hand-made ones carry no status.
         let planned = Set(trips.filter { $0.startDate != nil && $0.suggestionStatusRaw == nil }.map(\.id))
-        let real = document.trips.filter { !$0.isUnsorted && ($0.itemCount > 0 || planned.contains($0.id)) } + Array(chapterDocs.values)
-        let dated = real.filter { $0.startDate != nil }.sorted { ($0.startDate ?? .distantPast, $0.id) > ($1.startDate ?? .distantPast, $1.id) }
-        let undated = real.filter { $0.startDate == nil }
+        // A trip made from a long stay, or a visit to a frequent place,
+        // shows on that card instead.
+        var listed = Set(longStays.flatMap { (stay: LongStayChapter) -> [String] in stay.outings.map(\.id) })
+        listed.formUnion(frequentPlaces.flatMap { (place: FrequentPlaceChapter) -> [String] in place.visits.map(\.id) })
+        let shelved = document.trips.filter { !$0.isUnsorted && !listed.contains($0.id) && ($0.itemCount > 0 || planned.contains($0.id)) }
+        let real = shelved + Array(chapterDocs.values) + longStays.map(\.trip) + frequentPlaces.map(\.trip)
+        // A frequent place sits where its newest visit would.
+        var sortDates: [String: Date] = [:]
+        for place in frequentPlaces {
+            if let latest = place.latestDate { sortDates[place.id] = latest }
+        }
+        func sortDate(_ trip: TimelineTrip) -> Date? { sortDates[trip.id] ?? trip.startDate }
+        let dated = real.filter { sortDate($0) != nil }.sorted { (sortDate($0) ?? .distantPast, $0.id) > (sortDate($1) ?? .distantPast, $1.id) }
+        let undated = real.filter { sortDate($0) == nil }
         return dated + undated
     }
 
@@ -291,7 +315,28 @@ struct TripsScreen: View {
 
     private var openTrip: TimelineTrip? {
         guard let id = selection.openTripID else { return nil }
-        return document.trips.first { $0.id == id } ?? chapterDocs[id]
+        return document.trips.first { $0.id == id } ?? chapterDocs[id] ?? longStay(id)?.trip ?? frequentPlace(id)?.trip
+    }
+
+    private func frequentPlace(_ id: String) -> FrequentPlaceChapter? {
+        guard FrequentPlaceChapter.isFrequentPlace(id) else { return nil }
+        return frequentPlaces.first { (place: FrequentPlaceChapter) -> Bool in place.id == id }
+    }
+
+    /// "Long stay" or the frequent place's name, over a chapter that is one.
+    private func kindLabel(of id: String) -> (title: String, symbol: String)? {
+        if longStay(id) != nil { return (title: String(localized: "Long stay"), symbol: "house") }
+        if let place = frequentPlace(id) {
+            let name: String = frequentBook.label(near: place.centre, radiusMeters: TripSegmenter().frequentPlaceRadiusMeters)
+                ?? String(localized: "Frequent place")
+            return (title: name, symbol: "arrow.triangle.2.circlepath")
+        }
+        return nil
+    }
+
+    private func longStay(_ id: String) -> LongStayChapter? {
+        guard LongStayChapter.isStay(id) else { return nil }
+        return longStays.first { (stay: LongStayChapter) -> Bool in stay.id == id }
     }
 
     private var tripByID: [String: Trip] {
@@ -320,10 +365,13 @@ struct TripsScreen: View {
                     trip: trip,
                     target: target(of: trip.id),
                     otherTrips: mergeCandidates(for: trip),
-                    around: daysAround(trip),
+                    around: target(of: trip.id) == nil ? [] : daysAround(trip),
                     itemByID: itemByID,
                     memories: memories,
-                    actions: actions
+                    actions: actions,
+                    stay: longStay(trip.id),
+                    kindLabel: kindLabel(of: trip.id),
+                    onOpenOuting: openChapter
                 )
                 .transition(.opacity)
             } else {
@@ -336,7 +384,17 @@ struct TripsScreen: View {
                     joinOffers: joinOffers,
                     returnTripID: returnTripID,
                     actions: actions,
+                    stays: Dictionary(longStays.map { (stay: LongStayChapter) -> (String, LongStayChapter) in (stay.id, stay) }, uniquingKeysWith: { (first: LongStayChapter, _: LongStayChapter) -> LongStayChapter in first }),
+                    asksAboutTravel: placeBook.longStaysThatLookLikeTravel == nil,
+                    frequent: Dictionary(frequentPlaces.map { (place: FrequentPlaceChapter) -> (String, FrequentPlaceChapter) in (place.id, place) }, uniquingKeysWith: { (first: FrequentPlaceChapter, _: FrequentPlaceChapter) -> FrequentPlaceChapter in first }),
+                    frequentLabel: { (place: FrequentPlaceChapter) -> String? in
+                        frequentBook.label(near: place.centre, radiusMeters: TripSegmenter().frequentPlaceRadiusMeters)
+                    },
                     onOpen: open,
+                    onOpenID: openChapter,
+                    onAnswer: answerLongStays,
+                    onOwnChapter: makeOwnChapter,
+                    onRename: renameFrequentPlace,
                     onNew: { isCreatingTrip = true }
                 )
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -426,9 +484,16 @@ struct TripsScreen: View {
             await findPlaces()
             await judgeChapters()
         }
+        .task(id: staysKey) {
+            await findStays()
+        }
+        .task(id: placeChaptersKey) {
+            await buildPlaceChapters()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
             switch note.object as? String {
             case KnownPlaceStore.key: placeBook = KnownPlaceStore.book()
+            case FrequentPlaceStore.key: frequentBook = FrequentPlaceStore.book()
             case ChapterJudgeStore.key: judgeBook = ChapterJudgeStore.book()
             default: break
             }
@@ -698,6 +763,8 @@ struct TripsScreen: View {
             document = cached.document
             chapterDocs = cached.chapterDocs
             itemByID = store.itemsByID
+            documentKey = cacheKey
+            restorePlaceChapters()
             #if DEBUG
             PageProbe.tally("chapters last build reused", seconds: 0)
             #endif
@@ -725,6 +792,7 @@ struct TripsScreen: View {
         document = built.document
         chapterDocs = built.chapterDocs
         itemByID = libraryItemByID
+        documentKey = cacheKey
         Self.storeBuild(built, key: cacheKey)
     }
 
@@ -774,6 +842,14 @@ struct TripsScreen: View {
     private func open(_ trip: TimelineTrip) {
         withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
             selection.openTripID = trip.id
+        }
+    }
+
+    /// Opens a chapter by its id, as an outing listed under a long stay.
+    private func openChapter(_ id: String) {
+        selection.viewerRequest = nil
+        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+            selection.openTripID = id
         }
     }
 
@@ -1008,6 +1084,7 @@ struct TripsScreen: View {
         undoManager?.removeAllActions(withTarget: selection)
         TripEdits.undo(notice.undo, context: modelContext)
         if let places = notice.placesBefore { KnownPlaceStore.save(places) }
+        if let frequent = notice.frequentBefore { FrequentPlaceStore.save(frequent) }
         if let judged = notice.judgeUndo { judgeBook = judged.apply() }
         self.notice = nil
     }
@@ -1018,11 +1095,13 @@ struct TripsScreen: View {
         let context = modelContext
         let undo = notice.undo
         let places = notice.placesBefore
+        let frequent = notice.frequentBefore
         let judged = notice.judgeUndo
         undoManager?.registerUndo(withTarget: selection) { _ in
             MainActor.assumeIsolated {
                 TripEdits.undo(undo, context: context)
                 if let places { KnownPlaceStore.save(places) }
+                if let frequent { FrequentPlaceStore.save(frequent) }
                 if let judged { judged.apply() }
             }
         }
@@ -1190,6 +1269,155 @@ struct TripsScreen: View {
     private func confirmKind(_ trip: Trip) {
         guard let kind = judgeBook.shownKind(for: trip.id) else { return }
         setKind(trip.id, kind)
+    }
+
+    // MARK: Long stays
+
+    /// Moves when the photos or the named places change.
+    private var staysKey: Int {
+        LongStayFinder.key(revision: store.photoPlaceRevision, book: placeBook)
+    }
+
+    /// Moves when what was found, the shelf's document or the visits made
+    /// chapters of their own change.
+    private var placeChaptersKey: Int {
+        var hasher = Hasher()
+        hasher.combine(documentKey)
+        hasher.combine(staysKey)
+        hasher.combine(finds.stays.count)
+        for stay in finds.stays {
+            hasher.combine(LongStayLayout.key(of: stay))
+            hasher.combine(stay.photoIDs.count)
+        }
+        hasher.combine(finds.frequentPlaceIDs)
+        hasher.combine(frequentBook.ownChapters)
+        return hasher.finalize()
+    }
+
+    /// Looks for long stays once the photos settle; found ones come back
+    /// at once.
+    private func findStays() async {
+        guard !items.isEmpty else {
+            finds = PlaceChapterFinds()
+            return
+        }
+        let key = staysKey
+        if let cached = LongStayFinder.cached(key: key) {
+            finds = cached
+            return
+        }
+        // An import saves in steps; look once it is done.
+        try? await Task.sleep(for: .seconds(3))
+        guard !Task.isCancelled else { return }
+        // Nil when the photos changed meanwhile: the key moved with them, so
+        // the next look is already on its way.
+        guard let found = await LongStayFinder.find(store: store, key: key, book: placeBook), !Task.isCancelled else { return }
+        finds = found
+    }
+
+    /// The stays and frequent places last built for the shelf now shown,
+    /// with what was found for them, at the same moment as the shelf.
+    private func restorePlaceChapters() {
+        guard let cached = LongStayFinder.cached(key: staysKey) else { return }
+        finds = cached
+        guard let last = Self.lastPlaceChapters, last.key == placeChaptersKey else { return }
+        longStays = last.stays
+        frequentPlaces = last.places
+    }
+
+    /// The stays and frequent places as chapters, from the document the
+    /// shelf shows.
+    private func buildPlaceChapters() async {
+        guard !finds.stays.isEmpty || !finds.frequentPlaceIDs.isEmpty, !document.trips.isEmpty else {
+            longStays = []
+            frequentPlaces = []
+            return
+        }
+        let key = placeChaptersKey
+        if let last = Self.lastPlaceChapters, last.key == key {
+            longStays = last.stays
+            frequentPlaces = last.places
+            return
+        }
+        let found = finds
+        let byID = store.itemsByID
+        func name(of ids: [String]) -> String {
+            KnownPlaceStore.cityName(of: ids.compactMap { (id: String) -> MediaItem? in byID[id] })
+        }
+        let stayNames: [String] = found.stays.map { (stay: TripSegmenter.Stay) -> String in name(of: stay.photoIDs) }
+        let placeNames: [String] = found.frequentPlaceIDs.map { (ids: [String]) -> String in name(of: ids) }
+        let receivedIDs: Set<String> = found.receivedIDs
+        let ownChapters = Set(frequentBook.ownChapters)
+        let shown = document
+        let radius: Double = TripSegmenter().awayRadiusMeters
+        let calendar = Calendar.autoupdatingCurrent
+        let built = await Task.detached(priority: .userInitiated) { () -> (stays: [LongStayChapter], places: [FrequentPlaceChapter]) in
+            let stays: [LongStayChapter] = LongStayFinder.chapters(
+                stays: found.stays,
+                names: stayNames,
+                document: shown,
+                receivedIDs: receivedIDs,
+                radiusMeters: radius,
+                calendar: calendar
+            )
+            let outings = Set(stays.flatMap { (stay: LongStayChapter) -> [String] in stay.outings.map(\.id) })
+            let places: [FrequentPlaceChapter] = LongStayFinder.frequentChapters(
+                groups: found.frequentPlaceIDs,
+                names: placeNames,
+                home: found.home,
+                document: shown,
+                leftOut: outings.union(ownChapters),
+                calendar: calendar
+            )
+            return (stays: stays, places: places)
+        }.value
+        guard !Task.isCancelled else { return }
+        longStays = built.stays
+        frequentPlaces = built.places
+        Self.lastPlaceChapters = (key: key, stays: built.stays, places: built.places)
+    }
+
+    /// A visit to a frequent place back on the shelf as a chapter of its
+    /// own, from now on. Undo puts it back in the place's card.
+    private func makeOwnChapter(_ tripID: String) {
+        let before = FrequentPlaceStore.change { (book: inout FrequentPlaceBook) in
+            if !book.ownChapters.contains(tripID) { book.ownChapters.append(tripID) }
+        }
+        frequentBook = FrequentPlaceStore.book()
+        var notice = TripNotice(message: String(localized: "A chapter of its own now"), undo: TripEdits.Undo())
+        notice.frequentBefore = before
+        post(notice)
+    }
+
+    /// The name a frequent place goes by; an empty one goes back to
+    /// "Frequent place".
+    private func renameFrequentPlace(_ place: FrequentPlaceChapter, _ name: String) {
+        FrequentPlaceStore.change { (book: inout FrequentPlaceBook) in
+            book.setLabel(name, near: place.centre, radiusMeters: TripSegmenter().frequentPlaceRadiusMeters)
+        }
+        frequentBook = FrequentPlaceStore.book()
+    }
+
+    /// The answer to "was this one trip?", for every stay photographed like
+    /// a trip, now and later. One trip: each such stay becomes a trip over
+    /// its days, with the trips made from it merged in. Undo takes it back.
+    private func answerLongStays(_ answer: LongStayAnswer) {
+        guard answer == .trip else {
+            let before = KnownPlaceStore.change(context: nil) { $0.longStaysThatLookLikeTravel = .stay }
+            placeBook = KnownPlaceStore.book()
+            post(TripNotice(message: String(localized: "Kept as a long stay"), undo: TripEdits.Undo(), placesBefore: before))
+            return
+        }
+        let session = TripEdits.Session(context: modelContext)
+        LongStayFinder.makeTrips(
+            of: longStays.filter(\.looksLikeTravel),
+            tripsByID: tripByID,
+            sharing: SharingController.sharingOnThisMac(context: modelContext),
+            session: session
+        )
+        let before = KnownPlaceStore.change(context: nil) { $0.longStaysThatLookLikeTravel = .trip }
+        placeBook = KnownPlaceStore.book()
+        post(TripNotice(message: String(localized: "Stays like this are trips now"), undo: session.undo, placesBefore: before))
     }
 
     // MARK: Places
@@ -1454,6 +1682,8 @@ struct TripNotice: Identifiable {
     var offer: Offer?
     /// The places as they were, when the change also named a place.
     var placesBefore: KnownPlaceBook?
+    /// The frequent places' names and own chapters as they were.
+    var frequentBefore: FrequentPlaceBook?
     /// What Undo changes in the chapter judge's book, when the judge or an
     /// answer to it removed the chapters.
     var judgeUndo: ChapterJudgeUndo?
@@ -1555,10 +1785,17 @@ private struct TripNoticeBar: View {
 /// Which chapters the shelf shows while a Library filter or search is on.
 enum ChapterShelfFilter {
     /// The chapters with at least one photo in `ids`; every chapter for `nil`.
-    static func chapters(_ trips: [TimelineTrip], passing ids: Set<String>?) -> [TimelineTrip] {
+    /// `alsoHolding` adds photos a card shows besides its own, by chapter id:
+    /// the trips listed on a long stay's card.
+    static func chapters(
+        _ trips: [TimelineTrip],
+        passing ids: Set<String>?,
+        alsoHolding extra: [String: [String]] = [:]
+    ) -> [TimelineTrip] {
         guard let ids else { return trips }
         return trips.filter { (trip: TimelineTrip) -> Bool in
             trip.orderedItems.contains { (item: TimelineItemSnapshot) -> Bool in ids.contains(item.id) }
+                || (extra[trip.id] ?? []).contains { (id: String) -> Bool in ids.contains(id) }
         }
     }
 }
@@ -1572,7 +1809,19 @@ private struct TripShelfView: View {
     let joinOffers: [String: JoinSuggestion]
     let returnTripID: String?
     let actions: TripActions
+    /// The long stays among `trips`, by id.
+    let stays: [String: LongStayChapter]
+    /// Whether a stay photographed like a trip still asks if it was one.
+    let asksAboutTravel: Bool
+    /// The frequent places among `trips`, by id, and the names they go by.
+    let frequent: [String: FrequentPlaceChapter]
+    let frequentLabel: (FrequentPlaceChapter) -> String?
     let onOpen: (TimelineTrip) -> Void
+    /// Opens a chapter by its id: a trip listed under a long stay.
+    let onOpenID: (String) -> Void
+    let onAnswer: (LongStayAnswer) -> Void
+    let onOwnChapter: (String) -> Void
+    let onRename: (FrequentPlaceChapter, String) -> Void
     let onNew: () -> Void
     @Environment(SelectionModel.self) private var selection
     @Environment(LibraryStore.self) private var store
@@ -1607,7 +1856,9 @@ private struct TripShelfView: View {
     /// While a Library filter or search is on, only the chapters with a
     /// photo that passes it.
     private var shownTrips: [TimelineTrip] {
-        ChapterShelfFilter.chapters(trips, passing: selection.filteredItemIDs)
+        guard let ids = selection.filteredItemIDs else { return trips }
+        let outings: [String: [String]] = stays.mapValues { (stay: LongStayChapter) -> [String] in stay.outingPhotoIDs }
+        return ChapterShelfFilter.chapters(trips, passing: ids, alsoHolding: outings)
     }
 
     var body: some View {
@@ -1631,19 +1882,46 @@ private struct TripShelfView: View {
                     // Cards sit straight in the lazy stack so only visible ones
                     // are built.
                     ForEach(shownTrips) { trip in
-                        TripCoverCard(
-                            trip: trip,
-                            target: target(trip.id),
-                            covers: covers(for: trip),
-                            photos: trip.orderedItems.compactMap { itemByID[$0.id] },
-                            memory: memories.first { $0.scope == .trip && $0.scopeKey == trip.id }?.text,
-                            companions: companions[trip.id] ?? [],
-                            joinOffer: joinOffers[trip.id],
-                            actions: actions,
-                            onOpen: { onOpen(trip) }
-                        )
-                        .id(trip.id)
-                        .transition(.opacity)
+                        if let stay = stays[trip.id] {
+                            LongStayCard(
+                                stay: stay,
+                                covers: covers(for: trip),
+                                companions: companions[trip.id] ?? [],
+                                asksAboutTravel: asksAboutTravel,
+                                onOpen: { onOpen(trip) },
+                                onOpenOuting: onOpenID,
+                                onAnswer: onAnswer
+                            )
+                            .id(trip.id)
+                            .transition(.opacity)
+                        } else if let place = frequent[trip.id] {
+                            FrequentPlaceCard(
+                                place: place,
+                                label: frequentLabel(place),
+                                covers: covers(for: trip),
+                                companions: companions[trip.id] ?? [],
+                                onOpen: { onOpen(trip) },
+                                onOpenVisit: onOpenID,
+                                onOwnChapter: onOwnChapter,
+                                onRename: { (name: String) in onRename(place, name) }
+                            )
+                            .id(trip.id)
+                            .transition(.opacity)
+                        } else {
+                            TripCoverCard(
+                                trip: trip,
+                                target: target(trip.id),
+                                covers: covers(for: trip),
+                                photos: trip.orderedItems.compactMap { itemByID[$0.id] },
+                                memory: memories.first { $0.scope == .trip && $0.scopeKey == trip.id }?.text,
+                                companions: companions[trip.id] ?? [],
+                                joinOffer: joinOffers[trip.id],
+                                actions: actions,
+                                onOpen: { onOpen(trip) }
+                            )
+                            .id(trip.id)
+                            .transition(.opacity)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -1653,6 +1931,7 @@ private struct TripShelfView: View {
             }
             .scrollIndicators(.automatic)
             .background(Paper.canvas)
+            .accessibilityIdentifier("trips.shelf")
             // The same filters and search as the Library, from a Filter button.
             .compactLibraryFilters()
             .task(id: companionsKey) {
@@ -2019,7 +2298,7 @@ private struct TripCoverPicker: View {
 /// Two photos as prints with a white border, the second laid over the first,
 /// each turned a little. Hovering the card spreads them slightly apart.
 /// Given the actions, each print is a button of its own.
-private struct TripPrints: View {
+struct TripPrints: View {
     let covers: [MediaItem]
     let lifted: Bool
     var scale: CGFloat = 1
@@ -2102,11 +2381,64 @@ private struct TripDetailView: View {
     let itemByID: [String: MediaItem]
     let memories: [CollectionMemory]
     let actions: TripActions
+    /// Set when the chapter is a long stay: its outings show between its days.
+    var stay: LongStayChapter? = nil
+    /// "Long stay" or a frequent place's name, for chapters that are one.
+    var kindLabel: (title: String, symbol: String)? = nil
+    var onOpenOuting: (String) -> Void = { (_: String) in }
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(\.modelContext) private var modelContext
     @Environment(\.locale) private var locale
     @State private var exportingBook = false
+
+    /// A day of the chapter, or a trip made from the long stay, in date order.
+    private enum Row: Identifiable {
+        case day(TimelineDay)
+        case outing(LongStayOuting)
+
+        var id: String {
+            switch self {
+            case let .day(day): return day.id
+            case let .outing(outing): return "outing." + outing.id
+            }
+        }
+    }
+
+    /// The days, with a long stay's outings placed before the first day
+    /// after they began.
+    private var rows: [Row] {
+        guard let stay, !stay.outings.isEmpty else { return trip.days.map { (day: TimelineDay) -> Row in .day(day) } }
+        var pending: [LongStayOuting] = stay.outings.sorted { (left: LongStayOuting, right: LongStayOuting) -> Bool in
+            (left.startDate ?? .distantPast) < (right.startDate ?? .distantPast)
+        }
+        var rows: [Row] = []
+        for day in trip.days {
+            if let date = day.date {
+                while let next = pending.first, let start = next.startDate, start < date {
+                    rows.append(.outing(next))
+                    pending.removeFirst()
+                }
+            }
+            rows.append(.day(day))
+        }
+        rows += pending.map { (outing: LongStayOuting) -> Row in .outing(outing) }
+        return rows
+    }
+
+    /// For a long stay, each month's days with photos and photos.
+    private var monthCounts: [String: (days: Int, photos: Int)] {
+        guard stay != nil else { return [:] }
+        var counts: [String: (days: Int, photos: Int)] = [:]
+        for day in trip.days {
+            guard let key = day.memoryKey else { continue }
+            let month = String(key.prefix(7))
+            let photos: Int = day.places.reduce(0) { (sum: Int, place: TimelinePlace) -> Int in sum + place.photoCount }
+            let current = counts[month] ?? (days: 0, photos: 0)
+            counts[month] = (days: current.days + 1, photos: current.photos + photos)
+        }
+        return counts
+    }
 
     /// Day numbers count dated days only, from the trip's first day.
     private var dayNumbers: [String: Int] {
@@ -2128,7 +2460,7 @@ private struct TripDetailView: View {
 
     /// A long chapter, like a summer, gets a heading at each new month.
     private var monthStarts: Set<String> {
-        guard trip.datedDayCount > 45 else { return [] }
+        guard trip.datedDayCount > 45 || stay != nil else { return [] }
         var starts: Set<String> = []
         var previous: String?
         for day in trip.days {
@@ -2145,6 +2477,11 @@ private struct TripDetailView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 24) {
                 VStack(alignment: .leading, spacing: 10) {
+                    if let kindLabel {
+                        Label(kindLabel.title, systemImage: kindLabel.symbol)
+                            .font(.footnote)
+                            .foregroundStyle(Paper.accent)
+                    }
                     // The trip's name is in the title bar; its dates lead the page
                     // and change when clicked.
                     if let span = TripText.dateSpan(trip, locale: locale) {
@@ -2173,7 +2510,7 @@ private struct TripDetailView: View {
                         }
                     }
                     HStack(spacing: 8) {
-                        Text(TripText.summary(trip))
+                        Text(TripText.summary(trip, spanDays: stay != nil))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(Paper.muted)
                             #if DEBUG
@@ -2202,7 +2539,7 @@ private struct TripDetailView: View {
                     }
                     // Who is in these photos; a face opens that person's photos.
                     ChapterPeopleRow(itemIDs: Set(trip.orderedItems.map(\.id)), stackSpacing: 10)
-                    if !trip.isUnsorted {
+                    if !trip.isUnsorted && kindLabel == nil {
                         TripMemoryLines(
                             scope: .trip,
                             key: trip.id,
@@ -2236,24 +2573,26 @@ private struct TripDetailView: View {
                 LazyVStack(alignment: .leading, spacing: 40) {
                     // Which days hold whose photos, read once for every day's menu.
                     let sharedDays = model.map { SharedTripJoining.days(of: $0) }
-                    ForEach(trip.days) { day in
-                        if monthStarts.contains(day.id), let date = day.date {
-                            Text(date, format: .dateTime.month(.wide).year().locale(locale))
-                                .font(.caption.weight(.semibold))
-                                .textCase(.uppercase)
-                                .foregroundStyle(Paper.muted)
-                                .padding(.bottom, -24)
+                    let counts = monthCounts
+                    ForEach(rows) { (row: Row) in
+                        switch row {
+                        case let .outing(outing):
+                            LongStayOutingLine(outing: outing) { onOpenOuting(outing.id) }
+                        case let .day(day):
+                            if monthStarts.contains(day.id), let date = day.date {
+                                monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, photos: Int)? in counts[String(key.prefix(7))] })
+                            }
+                            TripDaySection(
+                                day: day,
+                                number: dayNumbers[day.id],
+                                memories: day.memoryKey.map { key in
+                                    memories.filter { $0.scope != .trip && $0.scopeKey == key }
+                                } ?? [],
+                                itemByID: itemByID,
+                                onOpen: open,
+                                dayActions: dayActions(for: day, sharedDays: sharedDays)
+                            )
                         }
-                        TripDaySection(
-                            day: day,
-                            number: dayNumbers[day.id],
-                            memories: day.memoryKey.map { key in
-                                memories.filter { $0.scope != .trip && $0.scopeKey == key }
-                            } ?? [],
-                            itemByID: itemByID,
-                            onOpen: open,
-                            dayActions: dayActions(for: day, sharedDays: sharedDays)
-                        )
                     }
                 }
 
@@ -2336,6 +2675,20 @@ private struct TripDetailView: View {
             PageProbe.shellReady(token: PageProbe.phaseToken)
         }
         #endif
+    }
+
+    /// "October 2026", and for a long stay how much of it has photos.
+    private func monthHeading(date: Date, counts: (days: Int, photos: Int)?) -> some View {
+        HStack(spacing: 6) {
+            Text(date, format: .dateTime.month(.wide).year().locale(locale))
+                .textCase(.uppercase)
+            if let counts {
+                Text(verbatim: "· \(LongStayText.monthLine(days: counts.days, photos: counts.photos))")
+            }
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(Paper.muted)
+        .padding(.bottom, -24)
     }
 
     /// A day can only lose this person's own photos, so a day holding only
@@ -2825,7 +3178,7 @@ struct TripLink: Identifiable, Hashable {
 
 // MARK: - Text
 
-private enum TripText {
+enum TripText {
     static func name(_ trip: TimelineTrip) -> String {
         if trip.isUnsorted || trip.name == "Unsorted memories" { return String(localized: "Not in a trip") }
         return trip.name
@@ -2864,9 +3217,12 @@ private enum TripText {
     }
 
     /// "4 days · 6 places · 38 photos"; parts that are zero are left out.
-    static func summary(_ trip: TimelineTrip) -> String {
+    /// `spanDays` counts every day from the start to the end, as a long
+    /// stay's card does, instead of only the days with photos.
+    static func summary(_ trip: TimelineTrip, spanDays: Bool = false) -> String {
         var parts: [String] = []
-        if trip.datedDayCount > 0 { parts.append(String(localized: "\(trip.datedDayCount) days")) }
+        let days: Int = spanDays ? dayCount(trip) : trip.datedDayCount
+        if days > 0 { parts.append(String(localized: "\(days) days")) }
         if trip.placeCount > 0 { parts.append(String(localized: "\(trip.placeCount) places")) }
         parts.append(String(localized: "\(trip.itemCount) photos"))
         return parts.joined(separator: " · ")

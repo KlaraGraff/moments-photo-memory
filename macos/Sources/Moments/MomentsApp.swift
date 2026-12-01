@@ -154,6 +154,9 @@ struct MomentsApp: App {
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestBurst") {
                     try? DemoSeeder.addSyntheticBurst(context: container.mainContext)
                 }
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestLongStay") {
+                    try? DemoSeeder.addSyntheticLongStayYear(context: container.mainContext)
+                }
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestUnlocated") {
                     try? DemoSeeder.addSyntheticUnlocatedPhoto(context: container.mainContext)
                 }
@@ -290,6 +293,9 @@ struct MomentsApp: App {
                     // so the first visit reuses a finished build. The trigger lives in its own tiny view,
                     // so values that move on every import save re-evaluate
                     // only that view, not this whole root view.
+                    // Who is "me" and the sweetheart: the names next to
+                    // what each of you writes follow them.
+                    .background { PeopleIdentityDriver(store: libraryStore) }
                     .background {
                         PagePrebuildDriver(
                             container: modelContainer,

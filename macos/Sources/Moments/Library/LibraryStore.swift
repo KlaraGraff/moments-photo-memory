@@ -320,6 +320,98 @@ final class LibraryStore {
         keyFaceRevision &+= 1
     }
 
+    /// Moves when someone's relation ("me", the sweetheart, a friend…)
+    /// changes. A relation is a library decision, not a save, so nothing
+    /// else moves.
+    private(set) var relationRevision = 0
+
+    /// Everyone's relations, read so a change redraws the reader.
+    var relations: PersonRelations {
+        _ = relationRevision
+        return PeopleRelationStore.relations()
+    }
+
+    /// Sets (or with nil clears) one person's relation.
+    func setRelation(_ relation: PersonRelation?, for personID: String) {
+        PeopleRelationStore.set(relation, for: personID)
+        relationRevision &+= 1
+    }
+
+    /// A person just got this name; a relation word ("我", "妈妈") becomes
+    /// their relation when they have none.
+    func noteNamed(personID: String, name: String?) {
+        if PeopleRelationStore.noteNamed(personID: personID, name: name) { relationRevision &+= 1 }
+    }
+
+    /// Something other than this store changed the relations.
+    func relationsChanged() {
+        relationRevision &+= 1
+    }
+
+    /// Each named person's face centre and photo count, worked out once
+    /// after faces move, when the viewer's face menus ask (from a task,
+    /// never while drawing).
+    @ObservationIgnored private var personFaceIndexCache: (revision: Int, index: PersonFaceIndex)?
+
+    struct PersonFaceIndex {
+        /// Person ID → the unit mean of a sample of their faces.
+        var centres: [String: [Double]] = [:]
+        /// Person ID → how many photos (not screenshots) they are in, as the
+        /// row of faces counts them.
+        var photoCounts: [String: Int] = [:]
+    }
+
+    /// How many faces of each person go into their centre: the ones the
+    /// owner named first, then the machine's.
+    static let faceSampleSize = 24
+
+    func personFaceIndex() -> PersonFaceIndex {
+        if let cached = personFaceIndexCache, cached.revision == photoFaceRevision { return cached.index }
+        var photos: [String: Set<String>] = [:]
+        var confirmed: [String: [FaceObservation]] = [:]
+        var automatic: [String: [FaceObservation]] = [:]
+        let limit: Int = Self.faceSampleSize
+        for face in faces {
+            guard let personID = face.personID else { continue }
+            let mediaID: String = face.mediaID
+            guard let item = itemsByID[mediaID], !item.isScreenshot else { continue }
+            photos[personID, default: []].insert(mediaID)
+            if face.assignmentSource == "user" {
+                if confirmed[personID, default: []].count < limit { confirmed[personID, default: []].append(face) }
+            } else if automatic[personID, default: []].count < limit {
+                automatic[personID, default: []].append(face)
+            }
+        }
+        var index = PersonFaceIndex()
+        for (personID, mediaIDs) in photos {
+            index.photoCounts[personID] = mediaIDs.count
+            let sample: [FaceObservation] = Array(((confirmed[personID] ?? []) + (automatic[personID] ?? [])).prefix(limit))
+            let embeddings: [[Float]] = sample.compactMap { (face: FaceObservation) -> [Float]? in Self.embedding(of: face) }
+            let centre: [Double] = FaceSuggestions.centre(of: embeddings)
+            if !centre.isEmpty { index.centres[personID] = centre }
+        }
+        personFaceIndexCache = (photoFaceRevision, index)
+        return index
+    }
+
+    /// The people `face` most looks like, closest first, leaving out the
+    /// person it is now and anyone it was said not to be.
+    func likelyPeople(for face: FaceObservation, among personIDs: Set<String>, limit: Int = 3) -> [String] {
+        guard let embedding = Self.embedding(of: face) else { return [] }
+        let centres: [String: [Double]] = personFaceIndex().centres.filter { (entry: (key: String, value: [Double])) -> Bool in
+            personIDs.contains(entry.key)
+        }
+        var excluded: Set<String> = face.rejectedPersonIDSet
+        if let current = face.personID { excluded.insert(current) }
+        return FaceSuggestions.closest(to: embedding, centres: centres, excluding: excluded, limit: limit)
+    }
+
+    private static func embedding(of face: FaceObservation) -> [Float]? {
+        let data: Data = face.embedding
+        guard !data.isEmpty, data.count % MemoryLayout<Float>.size == 0 else { return nil }
+        return data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> [Float] in Array(buffer.bindMemory(to: Float.self)) }
+    }
+
     /// How many times the whole library was fetched again from scratch. Only
     /// `refreshNow()` bumps it, so a test can tell an applied batch from a
     /// full fetch.
@@ -1291,14 +1383,21 @@ final class LibraryStore {
         var result: [PersistentIdentifier: MediaItem] = [:]
         var wantedIDs = Set<String>()
         var wantedPIDs = Set<PersistentIdentifier>()
+        var newPIDs: [PersistentIdentifier] = []
         for id in ids where id.entityName == String(describing: MediaItem.self) {
             if let known = itemKeys[id]?.id ?? itemByPID[id]?.id {
                 wantedIDs.insert(known)
                 wantedPIDs.insert(id)
-            } else if let model = context.model(for: id) as? MediaItem {
-                result[id] = model
+            } else {
+                newPIDs.append(id)
             }
         }
+        let newPhotos: [PersistentIdentifier: MediaItem] = Self.newModels(newPIDs, in: context) { (chunk: [PersistentIdentifier]) throws -> [MediaItem] in
+            let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.persistentModelID) })
+            let found: [MediaItem] = try context.fetch(descriptor)
+            return found
+        }
+        for (id, model) in newPhotos { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
         result.reserveCapacity(result.count + wantedPIDs.count)
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {
@@ -1311,18 +1410,74 @@ final class LibraryStore {
         return result
     }
 
+    /// Rows the store does not list yet (an import's or a face scan's), by
+    /// persistent id: fetched a chunk at a time, so their values arrive with
+    /// one query per chunk. One `model(for:)` each handed back faults whose
+    /// values were then read row by row, and every such read waited for the
+    /// store while the background work was saving: seconds of the freeze
+    /// after a big import. `fetch` runs one chunk; each caller writes its
+    /// own concrete predicate. If a fetch fails or finds none of its rows,
+    /// its ids are asked for one by one, as before; an id a fetch that found
+    /// the others did not return is a row a later save removed, and is left
+    /// out (then applied as removed).
+    private static func newModels<Model: PersistentModel>(
+        _ ids: [PersistentIdentifier],
+        in context: ModelContext,
+        fetch: ([PersistentIdentifier]) throws -> [Model]
+    ) -> [PersistentIdentifier: Model] {
+        var result: [PersistentIdentifier: Model] = [:]
+        guard !ids.isEmpty else { return result }
+        result.reserveCapacity(ids.count)
+        // A predicate on `persistentModelID` is only checked on the macOS the
+        // test Macs run (15 and later; macOS 14 runners are gone). On 14 the
+        // rows are asked for one by one, as before.
+        guard #available(macOS 15, *) else {
+            for id in ids {
+                if let model = context.model(for: id) as? Model { result[id] = model }
+            }
+            return result
+        }
+        for chunk in ids.chunked(every: fetchChunkSize) {
+            // Nothing back for a chunk of rows just saved means the fetch did
+            // not work, not that every row went away again: ask one by one.
+            if let found = try? fetch(chunk), !found.isEmpty {
+                for model in found { result[model.persistentModelID] = model }
+                #if DEBUG
+                newModelsFetched += found.count
+                #endif
+            } else {
+                for id in chunk {
+                    if let model = context.model(for: id) as? Model { result[id] = model }
+                }
+            }
+        }
+        return result
+    }
+
+    #if DEBUG
+    /// New rows `newModels` found with a chunked fetch, for tests.
+    static var newModelsFetched = 0
+    #endif
+
     private func refreshedFaceModels(for ids: [PersistentIdentifier], in context: ModelContext) -> [PersistentIdentifier: FaceObservation] {
         var result: [PersistentIdentifier: FaceObservation] = [:]
         var wantedIDs = Set<String>()
         var wantedPIDs = Set<PersistentIdentifier>()
+        var newPIDs: [PersistentIdentifier] = []
         for id in ids where id.entityName == String(describing: FaceObservation.self) {
             if let known = faceIDs[id] {
                 wantedIDs.insert(known)
                 wantedPIDs.insert(id)
-            } else if let model = context.model(for: id) as? FaceObservation {
-                result[id] = model
+            } else {
+                newPIDs.append(id)
             }
         }
+        let newFaces: [PersistentIdentifier: FaceObservation] = Self.newModels(newPIDs, in: context) { (chunk: [PersistentIdentifier]) throws -> [FaceObservation] in
+            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            let found: [FaceObservation] = try context.fetch(descriptor)
+            return found
+        }
+        for (id, model) in newFaces { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
         result.reserveCapacity(result.count + wantedPIDs.count)
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {

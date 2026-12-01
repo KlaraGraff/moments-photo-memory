@@ -231,14 +231,15 @@ struct LibraryView: View {
         if includingPhotos { hasher.combine(store.photoFaceRevision) }
         // A place filter and a search read place names.
         if !query.isEmpty || !placeFilterID.isEmpty { hasher.combine(store.placeRevision) }
-        // A search also reads people's names; a save of those alone
-        // regroups only then.
+        // A search also reads people's names and relations; a change of
+        // those alone regroups only then.
         if !query.isEmpty {
             for person in people {
                 hasher.combine(person.id)
                 hasher.combine(person.name)
                 hasher.combine(person.hidden)
             }
+            hasher.combine(store.relationRevision)
             // And what was written anywhere: comments, notes, day, trip and
             // place memories, which change without touching a photo.
             hasher.combine(store.writtenTextRevision)

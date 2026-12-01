@@ -57,6 +57,8 @@ enum LibraryDecisionKeys {
             PeopleStoreActions.declinedPairsKey,
             PeopleStoreActions.sameCardsKey,
             PeopleScanStore.groupingVersionKey,
+            PeopleRelationStore.key,
+            PeopleRelationStore.inferredKey,
             TripCorrectionLog.editorKey
         ]
     }

@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import Observation
 import SwiftData
 
@@ -381,6 +382,20 @@ final class LibraryStore {
     @ObservationIgnored private var faceSum = 0
     /// Face string ids, so the list sorts by `id` without reading a model.
     @ObservationIgnored private var faceIDs: [PersistentIdentifier: String] = [:]
+    /// What the people surfaces need from each face, read once when the face
+    /// is fetched or saved, so `peopleIndex()` never reads a model.
+    @ObservationIgnored private var faceFacts: [PersistentIdentifier: FaceFacts] = [:]
+    /// Faces by string id, for the few faces that stand for someone.
+    @ObservationIgnored private var faceByFaceID: [String: FaceObservation] = [:]
+    /// Moves whenever any face's facts may have changed.
+    @ObservationIgnored private var faceFactsGeneration = 0
+    /// The people index for one state of the faces and the shown photos.
+    private struct PeopleIndexKey: Equatable {
+        let faces: Int
+        let photos: Int
+    }
+    @ObservationIgnored private var peopleIndexCache: (key: PeopleIndexKey, index: PeopleFaceIndex)?
+    @ObservationIgnored private var peopleIndexBuild: (key: PeopleIndexKey, task: Task<PeopleFaceIndex, Never>)?
 
     @ObservationIgnored private var placeSum = 0
     /// Per-place hash, like `itemHash`: a place that changes fixes the total
@@ -539,12 +554,18 @@ final class LibraryStore {
         faceByPID = [:]
         faceHash = [:]
         faceIDs = [:]
+        faceFacts = [:]
+        faceByFaceID = [:]
         faceSum = 0
+        faceFactsGeneration &+= 1
         for face in allFaces {
             let id = face.persistentModelID
-            let hash = Self.hash(of: face)
+            let facts = Self.facts(of: face)
+            let hash = Self.hash(of: facts)
             faceByPID[id] = face
-            faceIDs[id] = face.id
+            faceIDs[id] = facts.id
+            faceFacts[id] = facts
+            faceByFaceID[facts.id] = face
             faceHash[id] = hash
             faceSum &+= hash
         }
@@ -1048,19 +1069,79 @@ final class LibraryStore {
 
     private func upsertFace(_ id: PersistentIdentifier, model: FaceObservation, touched: inout Touched) {
         if let old = faceHash[id] { faceSum &-= old }
-        let hash = Self.hash(of: model)
+        let facts = Self.facts(of: model)
+        let hash = Self.hash(of: facts)
         faceHash[id] = hash
         faceSum &+= hash
         let existed = faceByPID[id] != nil
         faceByPID[id] = model
-        faceIDs[id] = model.id
+        if let oldID = faceIDs[id], oldID != facts.id, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
+        faceIDs[id] = facts.id
+        faceByFaceID[facts.id] = model
+        // A save that touched the face without changing what the people
+        // surfaces read keeps the index.
+        if faceFacts[id] != facts {
+            faceFacts[id] = facts
+            faceFactsGeneration &+= 1
+        }
         if !existed { touched.faces = true }
     }
 
     private func removeFace(_ id: PersistentIdentifier, touched: inout Touched) {
         if let old = faceHash.removeValue(forKey: id) { faceSum &-= old }
-        faceIDs[id] = nil
-        if faceByPID.removeValue(forKey: id) != nil { touched.faces = true }
+        let model: FaceObservation? = faceByPID.removeValue(forKey: id)
+        if let oldID = faceIDs.removeValue(forKey: id), let model, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
+        if faceFacts.removeValue(forKey: id) != nil { faceFactsGeneration &+= 1 }
+        if model != nil { touched.faces = true }
+    }
+
+    // MARK: - People index
+
+    /// The face with this string id, while the store lists it.
+    func face(id: String) -> FaceObservation? { faceByFaceID[id] }
+
+    private var peopleIndexKey: PeopleIndexKey {
+        PeopleIndexKey(faces: faceFactsGeneration, photos: photoFaceRevision)
+    }
+
+    /// The people index for the faces and photos as they are now, if it has
+    /// been built; else `nil` (call `peopleIndex()`). Also `nil` while saves
+    /// wait to be applied (a merge or a name saved this turn): the models
+    /// already say more than any index.
+    var currentPeopleIndex: PeopleFaceIndex? {
+        guard pendingChanges == nil, sliceTask == nil else { return nil }
+        guard let cached = peopleIndexCache, cached.key == peopleIndexKey else { return nil }
+        return cached.index
+    }
+
+    /// Every face grouped by person and unnamed group, over the shown photos
+    /// (live, not screen images). Built off the main thread from the facts
+    /// read when each face was saved, once per change; callers asking during
+    /// a build share it.
+    func peopleIndex() async -> PeopleFaceIndex {
+        let key: PeopleIndexKey = peopleIndexKey
+        if let cached = peopleIndexCache, cached.key == key { return cached.index }
+        if let build = peopleIndexBuild, build.key == key { return await build.task.value }
+        let facts: [PersistentIdentifier: FaceFacts] = faceFacts
+        let shown: [String] = regularIDs
+        #if DEBUG
+        let probeStarted: TimeInterval = ProcessInfo.processInfo.systemUptime
+        #endif
+        let task = Task.detached(priority: .userInitiated) { () -> PeopleFaceIndex in
+            // In the order of `faces`, so a tie for the best face goes the
+            // same way on every surface.
+            var list: [FaceFacts] = Array(facts.values)
+            list.sort { (left: FaceFacts, right: FaceFacts) -> Bool in left.id < right.id }
+            return PeopleFaceIndex(faces: list, shownPhotoIDs: Set(shown))
+        }
+        peopleIndexBuild = (key, task)
+        let index: PeopleFaceIndex = await task.value
+        if peopleIndexBuild?.key == key { peopleIndexBuild = nil }
+        if peopleIndexKey == key { peopleIndexCache = (key, index) }
+        #if DEBUG
+        PageProbe.tally("people index built (off main)", seconds: ProcessInfo.processInfo.systemUptime - probeStarted)
+        #endif
+        return index
     }
 
     private func applyFavoriteChange(
@@ -1254,33 +1335,63 @@ final class LibraryStore {
 
     private func rebuildPhotos() {
         removedSinceRebuild = []
-        var live: [(keys: PhotoKeys, item: MediaItem)] = []
-        var gone: [(keys: PhotoKeys, item: MediaItem)] = []
-        live.reserveCapacity(itemByPID.count)
+        // The keys are read once into plain arrays and only positions are
+        // sorted. A comparator over (keys, item) pairs copied a string, two
+        // dates and a model reference on every comparison, which took about
+        // a second on the main thread for 50,000 photos.
+        var liveKeys: [PhotoKeys] = []
+        var liveModels: [MediaItem] = []
+        var goneKeys: [PhotoKeys] = []
+        var goneModels: [MediaItem] = []
+        liveKeys.reserveCapacity(itemByPID.count)
+        liveModels.reserveCapacity(itemByPID.count)
         for (id, item) in itemByPID {
             guard let keys = itemKeys[id] else { continue }
-            if keys.deletedAt == nil { live.append((keys, item)) } else { gone.append((keys, item)) }
+            if keys.deletedAt == nil {
+                liveKeys.append(keys)
+                liveModels.append(item)
+            } else {
+                goneKeys.append(keys)
+                goneModels.append(item)
+            }
         }
         // A nil capture date sorts first, as SwiftData sorts it today; the
         // string id breaks ties so the order never depends on storage order.
-        live.sort { lhs, rhs in
-            let left = lhs.keys.captureDate ?? .distantPast
-            let right = rhs.keys.captureDate ?? .distantPast
-            if left != right { return left < right }
-            return lhs.keys.id < rhs.keys.id
+        let liveTimes: [Double] = liveKeys.map { (keys: PhotoKeys) -> Double in
+            (keys.captureDate ?? .distantPast).timeIntervalSinceReferenceDate
         }
-        gone.sort { lhs, rhs in
-            let left = lhs.keys.deletedAt ?? .distantPast
-            let right = rhs.keys.deletedAt ?? .distantPast
-            if left != right { return left > right }
-            return lhs.keys.id < rhs.keys.id
+        let liveOrder: [Int] = Self.order(times: liveTimes, keys: liveKeys, newestFirst: false)
+        // The trash: most recently deleted first.
+        let goneTimes: [Double] = goneKeys.map { (keys: PhotoKeys) -> Double in
+            (keys.deletedAt ?? .distantPast).timeIntervalSinceReferenceDate
         }
+        let goneOrder: [Int] = Self.order(times: goneTimes, keys: goneKeys, newestFirst: true)
 
-        let liveItems = live.map(\.item)
-        let regular = live.filter { !$0.keys.isScreenshot }.map(\.item)
-        let screenshots = live.filter { $0.keys.isScreenshot }.map(\.item)
-        let goneItems = gone.map(\.item)
-        let byID = Dictionary(live.map { ($0.keys.id, $0.item) }, uniquingKeysWith: { first, _ in first })
+        var liveItems: [MediaItem] = []
+        var regular: [MediaItem] = []
+        var screenshots: [MediaItem] = []
+        var nextRegularIDs: [String] = []
+        var nextScreenshotIDs: [String] = []
+        var byID: [String: MediaItem] = [:]
+        liveItems.reserveCapacity(liveOrder.count)
+        regular.reserveCapacity(liveOrder.count)
+        nextRegularIDs.reserveCapacity(liveOrder.count)
+        byID.reserveCapacity(liveOrder.count)
+        for index in liveOrder {
+            let keys: PhotoKeys = liveKeys[index]
+            let item: MediaItem = liveModels[index]
+            liveItems.append(item)
+            if keys.isScreenshot {
+                screenshots.append(item)
+                nextScreenshotIDs.append(keys.id)
+            } else {
+                regular.append(item)
+                nextRegularIDs.append(keys.id)
+            }
+            // The first of two rows with one id wins, in list order.
+            if byID[keys.id] == nil { byID[keys.id] = item }
+        }
+        let goneItems: [MediaItem] = goneOrder.map { (index: Int) -> MediaItem in goneModels[index] }
 
         // Assign only when a list really differs, so an unchanged list never
         // notifies the views that read it.
@@ -1288,11 +1399,30 @@ final class LibraryStore {
         if !regularItems.elementsEqual(regular, by: { $0 === $1 }) { regularItems = regular }
         if !screenshotItems.elementsEqual(screenshots, by: { $0 === $1 }) { screenshotItems = screenshots }
         if !deletedItems.elementsEqual(goneItems, by: { $0 === $1 }) { deletedItems = goneItems }
-        regularIDs = live.filter { !$0.keys.isScreenshot }.map(\.keys.id)
-        screenshotIDs = live.filter { $0.keys.isScreenshot }.map(\.keys.id)
+        regularIDs = nextRegularIDs
+        screenshotIDs = nextScreenshotIDs
         if byID.count != itemsByID.count || byID.contains(where: { itemsByID[$0.key] !== $0.value }) {
             itemsByID = byID
         }
+    }
+
+    /// Positions of `keys` sorted by `times` (oldest first, or newest first),
+    /// then by string id. Only integers move; the comparator reads the times
+    /// and ids in place.
+    private static func order(times: [Double], keys: [PhotoKeys], newestFirst: Bool) -> [Int] {
+        var order: [Int] = Array(times.indices)
+        let ids: [String] = keys.map { (keys: PhotoKeys) -> String in keys.id }
+        times.withUnsafeBufferPointer { (times: UnsafeBufferPointer<Double>) -> Void in
+            ids.withUnsafeBufferPointer { (ids: UnsafeBufferPointer<String>) -> Void in
+                order.sort { (left: Int, right: Int) -> Bool in
+                    let leftTime: Double = times[left]
+                    let rightTime: Double = times[right]
+                    if leftTime != rightTime { return newestFirst ? leftTime > rightTime : leftTime < rightTime }
+                    return ids[left] < ids[right]
+                }
+            }
+        }
+        return order
     }
 
     /// Sorts by face string id, then persistent id. The keys are read into one
@@ -1564,7 +1694,20 @@ final class LibraryStore {
         return hasher.finalize()
     }
 
-    private static func hash(of face: FaceObservation) -> Int {
+    /// The face's fields the people surfaces read, each read once.
+    private static func facts(of face: FaceObservation) -> FaceFacts {
+        FaceFacts(
+            id: face.id,
+            mediaID: face.mediaID,
+            personID: face.personID,
+            clusterID: face.clusterID,
+            confirmed: face.confirmed,
+            assignmentSource: face.assignmentSource,
+            quality: face.quality
+        )
+    }
+
+    private static func hash(of face: FaceFacts) -> Int {
         var hasher = Hasher()
         hasher.combine(face.id)
         hasher.combine(face.mediaID)

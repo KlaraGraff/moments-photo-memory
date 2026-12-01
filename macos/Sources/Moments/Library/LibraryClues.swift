@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftData
 import SwiftUI
 
@@ -31,69 +32,23 @@ enum PeopleStrip {
     /// group big enough to ask about, largest first. There is no cap, so the
     /// row never hides people; it scrolls instead (`LibraryPeopleStrip`).
     /// Faces in screenshots and in Recently Deleted photos do not count.
+    /// Pages use `row(store:people:)`, which builds the same off the main
+    /// thread; this form takes the faces and photos directly.
     static func entries(
         faces: [FaceObservation],
         people: [Person],
         itemsByID: [String: MediaItem],
         decisions: any DecisionStore = LibraryDecisions.shared
     ) -> [PeopleStripEntry] {
-        var names: [String: String] = [:]
-        for person in people where !person.hidden {
-            let name: String = person.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !name.isEmpty { names[person.id] = name }
-        }
-        // A face is a SwiftData model, so each property is read once.
-        var byPerson: [String: [FaceObservation]] = [:]
-        var byCluster: [String: [FaceObservation]] = [:]
-        var photos: [String: Set<String>] = [:]
-        for face in faces {
-            let mediaID: String = face.mediaID
-            guard let item = itemsByID[mediaID], !item.isScreenshot else { continue }
-            if let personID = face.personID {
-                guard names[personID] != nil else { continue }
-                byPerson[personID, default: []].append(face)
-                photos["person." + personID, default: []].insert(mediaID)
-            } else if let clusterID = face.clusterID, !clusterID.hasPrefix("loose-") {
-                byCluster[clusterID, default: []].append(face)
-                photos["cluster." + clusterID, default: []].insert(mediaID)
-            }
-        }
-        var named: [PeopleStripEntry] = []
-        for (personID, group) in byPerson {
-            let mediaIDs: Set<String> = photos["person." + personID] ?? []
-            let cover: FaceObservation? = PeopleFacePicker.cover(group, keyFaceID: PeopleStoreActions.keyFaceID(for: personID, defaults: decisions))
-            named.append(PeopleStripEntry(
-                id: "person." + personID,
-                personID: personID,
-                clusterID: nil,
-                name: names[personID],
-                cover: cover,
-                mediaIDs: mediaIDs
-            ))
-        }
-        named.sort { (left: PeopleStripEntry, right: PeopleStripEntry) -> Bool in
-            if left.photoCount != right.photoCount { return left.photoCount > right.photoCount }
-            return (left.name ?? "").localizedStandardCompare(right.name ?? "") == .orderedAscending
-        }
-        var unnamed: [PeopleStripEntry] = []
-        for (clusterID, group) in byCluster {
-            guard group.count >= PeopleStoreActions.minimumCardFaces else { continue }
-            let mediaIDs: Set<String> = photos["cluster." + clusterID] ?? []
-            guard mediaIDs.count >= minimumUnnamedPhotos else { continue }
-            unnamed.append(PeopleStripEntry(
-                id: "cluster." + clusterID,
-                personID: nil,
-                clusterID: clusterID,
-                name: nil,
-                cover: PeopleFacePicker.cover(group, keyFaceID: PeopleStoreActions.keyFaceID(for: PeopleStoreActions.groupKey(clusterID), defaults: decisions)),
-                mediaIDs: mediaIDs
-            ))
-        }
-        unnamed.sort { (left: PeopleStripEntry, right: PeopleStripEntry) -> Bool in
-            if left.photoCount != right.photoCount { return left.photoCount > right.photoCount }
-            return left.id < right.id
-        }
-        return named + unnamed
+        let index: PeopleFaceIndex = Self.index(faces: faces, itemsByID: itemsByID)
+        let found: [PeopleFaceEntry] = index.row(
+            names: Self.names(people),
+            keyFaces: Self.keyFaces(decisions),
+            minimumGroupFaces: PeopleStoreActions.minimumCardFaces,
+            minimumUnnamedPhotos: minimumUnnamedPhotos
+        )
+        let byID: [String: FaceObservation] = Self.facesByID(faces)
+        return found.map { (entry: PeopleFaceEntry) -> PeopleStripEntry in Self.entry(entry) { byID[$0] } }
     }
 
     /// The named people in a set of photos, most photos first, for the small
@@ -145,6 +100,8 @@ extension PeopleStrip {
     /// about, most photos in the set first, at most `limit` each. Faces in
     /// screenshots, in photos that are gone, of hidden people, of people
     /// without a name and of groups too small to ask about do not count.
+    /// Pages use `companions(in:store:people:limit:)`, which builds the same
+    /// off the main thread; this form takes the faces and photos directly.
     static func companions(
         in sets: [String: Set<String>],
         faces: [FaceObservation],
@@ -154,89 +111,113 @@ extension PeopleStrip {
         decisions: any DecisionStore = LibraryDecisions.shared
     ) -> [String: [PeopleStripEntry]] {
         guard !sets.isEmpty, limit > 0 else { return [:] }
+        let index: PeopleFaceIndex = Self.index(faces: faces, itemsByID: itemsByID)
+        let found: [String: [PeopleFaceEntry]] = index.companions(
+            in: sets,
+            names: Self.names(people),
+            keyFaces: Self.keyFaces(decisions),
+            limit: limit,
+            minimumGroupFaces: PeopleStoreActions.minimumCardFaces,
+            minimumUnnamedPhotos: minimumUnnamedPhotos
+        )
+        let byID: [String: FaceObservation] = Self.facesByID(faces)
+        return found.mapValues { (entries: [PeopleFaceEntry]) -> [PeopleStripEntry] in
+            entries.map { (entry: PeopleFaceEntry) -> PeopleStripEntry in Self.entry(entry) { byID[$0] } }
+        }
+    }
+
+    /// The row of faces, built off the main thread from the store's people
+    /// index (see `entries`).
+    static func row(store: LibraryStore, people: [Person], decisions: any DecisionStore = LibraryDecisions.shared) async -> [PeopleStripEntry] {
+        let index: PeopleFaceIndex = await store.peopleIndex()
+        let names: [String: String] = Self.names(people)
+        let keyFaces: [String: String] = Self.keyFaces(decisions)
+        let minimumGroupFaces: Int = PeopleStoreActions.minimumCardFaces
+        let minimumPhotos: Int = minimumUnnamedPhotos
+        let found: [PeopleFaceEntry] = await Task.detached(priority: .userInitiated) { () -> [PeopleFaceEntry] in
+            index.row(names: names, keyFaces: keyFaces, minimumGroupFaces: minimumGroupFaces, minimumUnnamedPhotos: minimumPhotos)
+        }.value
+        return found.map { (entry: PeopleFaceEntry) -> PeopleStripEntry in Self.entry(entry) { store.face(id: $0) } }
+    }
+
+    /// Who was there in each set, built off the main thread from the store's
+    /// people index (see `companions(in:faces:people:itemsByID:limit:)`).
+    static func companions(
+        in sets: [String: Set<String>],
+        store: LibraryStore,
+        people: [Person],
+        limit: Int,
+        decisions: any DecisionStore = LibraryDecisions.shared
+    ) async -> [String: [PeopleStripEntry]] {
+        guard !sets.isEmpty, limit > 0 else { return [:] }
+        let index: PeopleFaceIndex = await store.peopleIndex()
+        let names: [String: String] = Self.names(people)
+        let keyFaces: [String: String] = Self.keyFaces(decisions)
+        let minimumGroupFaces: Int = PeopleStoreActions.minimumCardFaces
+        let minimumPhotos: Int = minimumUnnamedPhotos
+        let found: [String: [PeopleFaceEntry]] = await Task.detached(priority: .userInitiated) { () -> [String: [PeopleFaceEntry]] in
+            index.companions(in: sets, names: names, keyFaces: keyFaces, limit: limit, minimumGroupFaces: minimumGroupFaces, minimumUnnamedPhotos: minimumPhotos)
+        }.value
+        return found.mapValues { (entries: [PeopleFaceEntry]) -> [PeopleStripEntry] in
+            entries.map { (entry: PeopleFaceEntry) -> PeopleStripEntry in Self.entry(entry) { store.face(id: $0) } }
+        }
+    }
+
+    /// The shown people with a name, by id: not hidden, name not blank.
+    static func names(_ people: [Person]) -> [String: String] {
         var names: [String: String] = [:]
         for person in people where !person.hidden {
             let name: String = person.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !name.isEmpty { names[person.id] = name }
         }
-        // Which sets each photo is in.
-        var owners: [String: [String]] = [:]
-        for (setID, ids) in sets {
-            for id in ids { owners[id, default: []].append(setID) }
-        }
-        // The groups the row of faces asks about, counted over every photo.
-        var clusterFaces: [String: Int] = [:]
-        var clusterPhotos: [String: Set<String>] = [:]
-        // Each set's faces, by "person.<id>" or "cluster.<id>".
-        var perSet: [String: [String: [FaceObservation]]] = [:]
-        // Every photo's faces by the same key: a person shows the same face
-        // on every chapter as in the row of faces, not the best one of that
-        // chapter, which looked like somebody else.
-        var everywhere: [String: [FaceObservation]] = [:]
+        return names
+    }
+
+    /// Every picked key face, by person id or `PeopleStoreActions.groupKey`.
+    static func keyFaces(_ decisions: any DecisionStore = LibraryDecisions.shared) -> [String: String] {
+        (decisions.dictionary(forKey: PeopleStoreActions.keyFacesKey) as? [String: String]) ?? [:]
+    }
+
+    /// An index over `faces`, counting the photos in `itemsByID` that are
+    /// not screenshots. Keeps the order of `faces`.
+    private static func index(faces: [FaceObservation], itemsByID: [String: MediaItem]) -> PeopleFaceIndex {
+        var facts: [FaceFacts] = []
+        facts.reserveCapacity(faces.count)
+        var shown = Set<String>()
+        var checked = Set<String>()
         for face in faces {
             let mediaID: String = face.mediaID
-            guard let item = itemsByID[mediaID], !item.isScreenshot else { continue }
-            let key: String
-            if let personID = face.personID {
-                guard names[personID] != nil else { continue }
-                key = "person." + personID
-            } else if let clusterID = face.clusterID, !clusterID.hasPrefix("loose-") {
-                key = "cluster." + clusterID
-                clusterFaces[clusterID, default: 0] += 1
-                clusterPhotos[clusterID, default: []].insert(mediaID)
-            } else {
-                continue
+            if checked.insert(mediaID).inserted, let item = itemsByID[mediaID], !item.isScreenshot {
+                shown.insert(mediaID)
             }
-            everywhere[key, default: []].append(face)
-            guard let setIDs = owners[mediaID] else { continue }
-            for setID in setIDs { perSet[setID, default: [:]][key, default: []].append(face) }
+            facts.append(FaceFacts(
+                id: face.id,
+                mediaID: mediaID,
+                personID: face.personID,
+                clusterID: face.clusterID,
+                confirmed: face.confirmed,
+                assignmentSource: face.assignmentSource,
+                quality: face.quality
+            ))
         }
-        var askedIDs: Set<String> = []
-        for (clusterID, photos) in clusterPhotos {
-            guard (clusterFaces[clusterID] ?? 0) >= PeopleStoreActions.minimumCardFaces,
-                  photos.count >= minimumUnnamedPhotos else { continue }
-            askedIDs.insert(clusterID)
-        }
+        return PeopleFaceIndex(faces: facts, shownPhotoIDs: shown)
+    }
 
-        var result: [String: [PeopleStripEntry]] = [:]
-        for (setID, groups) in perSet {
-            var named: [PeopleStripEntry] = []
-            var unnamed: [PeopleStripEntry] = []
-            for (key, group) in groups {
-                let mediaIDs: Set<String> = Set(group.map { (face: FaceObservation) -> String in face.mediaID })
-                if key.hasPrefix("person.") {
-                    let personID = String(key.dropFirst("person.".count))
-                    named.append(PeopleStripEntry(
-                        id: key,
-                        personID: personID,
-                        clusterID: nil,
-                        name: names[personID],
-                        cover: PeopleFacePicker.cover(everywhere[key] ?? group, keyFaceID: PeopleStoreActions.keyFaceID(for: personID, defaults: decisions)),
-                        mediaIDs: mediaIDs
-                    ))
-                } else {
-                    let clusterID = String(key.dropFirst("cluster.".count))
-                    guard askedIDs.contains(clusterID) else { continue }
-                    unnamed.append(PeopleStripEntry(
-                        id: key,
-                        personID: nil,
-                        clusterID: clusterID,
-                        name: nil,
-                        cover: PeopleFacePicker.cover(everywhere[key] ?? group),
-                        mediaIDs: mediaIDs
-                    ))
-                }
-            }
-            let byCount = { (left: PeopleStripEntry, right: PeopleStripEntry) -> Bool in
-                if left.photoCount != right.photoCount { return left.photoCount > right.photoCount }
-                return left.id < right.id
-            }
-            named.sort(by: byCount)
-            unnamed.sort(by: byCount)
-            let entries: [PeopleStripEntry] = Array((named + unnamed).prefix(limit))
-            if !entries.isEmpty { result[setID] = entries }
-        }
-        return result
+    private static func facesByID(_ faces: [FaceObservation]) -> [String: FaceObservation] {
+        var byID: [String: FaceObservation] = [:]
+        for face in faces where byID[face.id] == nil { byID[face.id] = face }
+        return byID
+    }
+
+    private static func entry(_ entry: PeopleFaceEntry, face: (String) -> FaceObservation?) -> PeopleStripEntry {
+        PeopleStripEntry(
+            id: entry.id,
+            personID: entry.personID,
+            clusterID: entry.clusterID,
+            name: entry.name,
+            cover: entry.coverFaceID.flatMap(face),
+            mediaIDs: entry.mediaIDs
+        )
     }
 }
 
@@ -260,9 +241,13 @@ enum PersonClue {
     /// they are already showing under another name (see `showInLibrary`).
     static func showPhotos(ofPerson personID: String, name: String?, store: LibraryStore, selection: SelectionModel, replacing: Bool = false) {
         var ids = Set<String>()
-        for face in store.faces where face.personID == personID {
-            guard let item = store.itemsByID[face.mediaID], !item.isScreenshot else { continue }
-            ids.insert(face.mediaID)
+        if let index = store.currentPeopleIndex {
+            ids = index.photoIDs(personID: personID)
+        } else {
+            for face in store.faces where face.personID == personID {
+                guard let item = store.itemsByID[face.mediaID], !item.isScreenshot else { continue }
+                ids.insert(face.mediaID)
+            }
         }
         selection.showInLibrary(ids, title: name ?? String(localized: "Who is this?"), personID: personID, replacing: replacing)
     }
@@ -367,7 +352,11 @@ struct LibraryPeopleIndexer: View {
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
             .task(id: key) {
-                state.peopleEntries = PeopleStrip.entries(faces: store.faces, people: people, itemsByID: store.itemsByID)
+                // Grouped off the main thread; only the few faces that stand
+                // for someone are looked up here.
+                let entries: [PeopleStripEntry] = await PeopleStrip.row(store: store, people: people)
+                guard !Task.isCancelled else { return }
+                state.peopleEntries = entries
             }
     }
 }
@@ -549,6 +538,8 @@ struct LibraryScopeHeading: View {
     @State private var stops: [TripRouteStop] = []
     @State private var pendingMerge: PendingMerge?
     @State private var isPickingKeyFace = false
+    /// The store's people index, once built for the faces as they are now.
+    @State private var loadedIndex: PeopleFaceIndex?
     @FocusState private var isNaming: Bool
 
     /// A typed name that another person already has, waiting for the answer
@@ -657,6 +648,13 @@ struct LibraryScopeHeading: View {
                 resetName()
             }
         }
+        .task(id: store.photoFaceRevision) {
+            // A place's photos have no face to show.
+            guard isPerson else { return }
+            let index: PeopleFaceIndex = await store.peopleIndex()
+            guard !Task.isCancelled else { return }
+            loadedIndex = index
+        }
         .task(id: scope) {
             nameText = scope.personID != nil || scope.placeName != nil ? scope.title : ""
             let items: [MediaItem] = scope.itemIDs.compactMap { (id: String) -> MediaItem? in store.itemsByID[id] }
@@ -697,11 +695,27 @@ struct LibraryScopeHeading: View {
         }
     }
 
+    /// The same face the row of faces shows for them, from the store's
+    /// people index (the last one built while a newer one is on its way), so
+    /// drawing the heading never sorts their faces.
     private var cover: FaceObservation? {
+        // Read so a new key face redraws the heading.
+        _ = store.keyFaceRevision
+        if let index = store.currentPeopleIndex ?? loadedIndex {
+            let faceID: String?
+            if let personID = scope.personID {
+                faceID = index.coverFaceID(personID: personID, keyFaceID: PeopleStoreActions.keyFaceID(for: personID))
+            } else if let clusterID = scope.clusterID {
+                faceID = index.coverFaceID(clusterID: clusterID, keyFaceID: PeopleStoreActions.keyFaceID(for: PeopleStoreActions.groupKey(clusterID)))
+            } else {
+                faceID = nil
+            }
+            if let face = faceID.flatMap({ (id: String) -> FaceObservation? in store.face(id: id) }) { return face }
+        }
+        // Not in an index yet (no index built, or a name or merge saved this
+        // moment): worked out from the faces themselves, as it always was.
         let group: [FaceObservation] = faces
         if let owner = keyOwner {
-            // Read so a new key face redraws the heading.
-            _ = store.keyFaceRevision
             return PeopleFacePicker.cover(group, keyFaceID: PeopleStoreActions.keyFaceID(for: owner))
         }
         return PeopleFacePicker.cover(group)
@@ -1027,7 +1041,8 @@ struct ChapterPeopleRow: View {
             }
         }
         .task(id: key) {
-            let found = PeopleStrip.companions(in: ["chapter": itemIDs], faces: store.faces, people: people, itemsByID: store.itemsByID, limit: 6)
+            let found: [String: [PeopleStripEntry]] = await PeopleStrip.companions(in: ["chapter": itemIDs], store: store, people: people, limit: 6)
+            guard !Task.isCancelled else { return }
             entries = found["chapter"] ?? []
         }
     }

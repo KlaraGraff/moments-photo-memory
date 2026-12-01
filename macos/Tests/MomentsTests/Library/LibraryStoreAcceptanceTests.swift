@@ -35,6 +35,39 @@ final class LibraryStoreAcceptanceTests: XCTestCase {
         XCTAssertEqual(store.regularItems.map(\.id), ["a", "b", "c"])
     }
 
+    func testListsKeepTheirOrderForTiesMissingDatesScreenshotsAndTheTrash() throws {
+        let (store, context, container) = try started { context in
+            // Same day: the string id decides.
+            context.insert(photo("b", day: 2))
+            context.insert(photo("a", day: 2))
+            // No capture date: first.
+            context.insert(MediaItem(id: "z", title: "Synthetic z"))
+            let shot = photo("s", day: 1)
+            shot.isScreenshot = true
+            context.insert(shot)
+            context.insert(photo("c", day: 3))
+            context.insert(photo("d", day: 4))
+            context.insert(photo("e", day: 5))
+        }
+        defer { withExtendedLifetime(container) {} }
+        XCTAssertEqual(store.items.map(\.id), ["z", "s", "a", "b", "c", "d", "e"])
+        XCTAssertEqual(store.regularItems.map(\.id), ["z", "a", "b", "c", "d", "e"])
+        XCTAssertEqual(store.regularIDs, ["z", "a", "b", "c", "d", "e"])
+        XCTAssertEqual(store.screenshotItems.map(\.id), ["s"])
+        XCTAssertEqual(store.screenshotIDs, ["s"])
+
+        // The trash lists the most recently deleted first; same time, by id.
+        let deletedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        store.itemsByID["c"]?.deletedAt = deletedAt
+        store.itemsByID["e"]?.deletedAt = deletedAt
+        store.itemsByID["d"]?.deletedAt = deletedAt.addingTimeInterval(60)
+        try context.save()
+        store.refreshNow()
+        XCTAssertEqual(store.deletedItems.map(\.id), ["d", "c", "e"])
+        XCTAssertEqual(store.items.map(\.id), ["z", "s", "a", "b"])
+        XCTAssertEqual(Set(store.itemsByID.keys), ["z", "s", "a", "b"])
+    }
+
     func testTrashMovesAPhotoBetweenListsAndBumpsRevision() throws {
         let (store, context, container) = try started { context in
             context.insert(photo("a", day: 1))

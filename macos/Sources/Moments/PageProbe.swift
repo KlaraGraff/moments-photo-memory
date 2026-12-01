@@ -332,7 +332,12 @@ enum PageProbe {
             report += "tally (\(phase.name)): \(row.key) x\(row.count), \(milliseconds) ms\n"
         }
         tallies = [:]
-        report += MainThreadSampler.stopAndReport(top: 25, ownTop: 30, selfTop: 12)
+        let worst = mine.max { (left: (end: CFTimeInterval, length: CFTimeInterval), right: (end: CFTimeInterval, length: CFTimeInterval)) -> Bool in left.length < right.length }
+        // Only a stall worth explaining gets its own list.
+        let stall: (start: Double, end: Double)? = worst.flatMap { (stretch: (end: CFTimeInterval, length: CFTimeInterval)) -> (start: Double, end: Double)? in
+            stretch.length >= 0.1 ? (start: stretch.end - stretch.length, end: stretch.end) : nil
+        }
+        report += MainThreadSampler.stopAndReport(top: 25, ownTop: 30, selfTop: 12, stall: stall)
         status.finished(phase.name, timedOut: timedOut)
         activePhaseStart = nil
         activePhaseToken = nil

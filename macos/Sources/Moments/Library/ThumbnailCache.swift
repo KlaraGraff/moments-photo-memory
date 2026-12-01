@@ -145,8 +145,7 @@ final class ThumbnailCache {
             return FileManager.default.temporaryDirectory.appending(path: "MomentsTestThumbnails-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
         }
         #endif
-        return URL.applicationSupportDirectory
-            .appending(path: "Moments", directoryHint: .isDirectory)
+        return MomentsPersistence.appDataFolder
             .appending(path: "Thumbnails", directoryHint: .isDirectory)
     }
 

@@ -12,6 +12,9 @@ enum MainThreadSampler {
     private static let maxDepth = 96
     private static let frames = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: maxSamples * maxDepth)
     private static let depths = UnsafeMutablePointer<Int32>.allocate(capacity: maxSamples)
+    /// When each sample was taken (uptime in ns, the clock `CACurrentMediaTime`
+    /// counts), so a report can single out the samples inside one stall.
+    private static let times = UnsafeMutablePointer<UInt64>.allocate(capacity: maxSamples)
     private nonisolated(unsafe) static var count = 0
     private nonisolated(unsafe) static var recording = false
     private nonisolated(unsafe) static var mainThread: pthread_t?
@@ -60,6 +63,7 @@ enum MainThreadSampler {
         // Allocate the buffers here: the signal handler must not malloc.
         _ = frames
         _ = depths
+        _ = times
         generation += 1
         let run = generation
         installHandlerIfNeeded()
@@ -84,12 +88,19 @@ enum MainThreadSampler {
         }
         let depth = backtrace(frames + count * maxDepth, Int32(maxDepth))
         depths[count] = depth
+        times[count] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         count += 1
     }
 
     /// Stops sampling and returns the report. Call on the main thread.
-    static func stopAndReport(top: Int = 45, ownTop: Int = 60, selfTop: Int = 30) -> String {
+    /// With `stall` (start and end in `CACurrentMediaTime` seconds), the
+    /// report also lists the app's own frames seen inside that stretch alone,
+    /// so the longest freeze of a phase shows its own cause apart from the
+    /// phase's other work.
+    static func stopAndReport(top: Int = 45, ownTop: Int = 60, selfTop: Int = 30, stall: (start: Double, end: Double)? = nil) -> String {
         recording = false
+        var stallCount = 0
+        var stallInclusive: [String: Int] = [:]
         var inclusive: [String: Int] = [:]
         var selfCounts: [String: Int] = [:]
         var names: [UInt: String] = [:]
@@ -117,12 +128,18 @@ enum MainThreadSampler {
                 }
             }
             guard depth > skip else { continue }
+            let at: Double = Double(times[sample]) / 1e9
+            let inStall: Bool = stall.map { (window: (start: Double, end: Double)) -> Bool in at >= window.start && at <= window.end } ?? false
+            if inStall { stallCount += 1 }
             var seen = Set<String>()
             for index in skip..<depth {
                 guard let address = frames[sample * maxDepth + index] else { continue }
                 let symbol = name(address)
                 if index == skip { selfCounts[symbol, default: 0] += 1 }
-                if seen.insert(symbol).inserted { inclusive[symbol, default: 0] += 1 }
+                if seen.insert(symbol).inserted {
+                    inclusive[symbol, default: 0] += 1
+                    if inStall { stallInclusive[symbol, default: 0] += 1 }
+                }
             }
         }
         var text = "main thread samples: \(count) (every \(Double(interval) / 1_000) ms)"
@@ -138,6 +155,13 @@ enum MainThreadSampler {
         text += "inclusive, Moments code only:\n"
         for (symbol, hits) in inclusive.filter({ $0.key.contains("Moments.") && !$0.key.contains("$main") }).sorted(by: { $0.value > $1.value }).prefix(ownTop) {
             text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(count, 1)), String(symbol.prefix(240)))
+        }
+        if let stall {
+            text += String(format: "during the longest stall (%.0f ms, %d samples), Moments code only:\n", (stall.end - stall.start) * 1000, stallCount)
+            let own = stallInclusive.filter { (entry: (key: String, value: Int)) -> Bool in entry.key.contains("Moments.") && !entry.key.contains("$main") }
+            for (symbol, hits) in own.sorted(by: { $0.value > $1.value }).prefix(ownTop) {
+                text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(stallCount, 1)), String(symbol.prefix(240)))
+            }
         }
         text += "self (top of stack):\n"
         for (symbol, hits) in selfCounts.sorted(by: { $0.value > $1.value }).prefix(selfTop) {

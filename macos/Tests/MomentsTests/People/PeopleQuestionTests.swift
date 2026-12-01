@@ -138,6 +138,11 @@ final class PeopleQuestionTests: XCTestCase {
             XCTAssertEqual(moved.assignmentSource, "auto")
         }
         XCTAssertTrue(PeopleStoreActions.storedQuestions(defaults).isEmpty)
+        // The "yes" is kept with both cards' faces for later grouping runs.
+        XCTAssertEqual(
+            PeopleStoreActions.sameCardAnswers(defaults),
+            [PeopleSameCardAnswer(first: [first.id], second: [second.id, third.id])]
+        )
     }
 
     func testNoIsRememberedAndRemoved() {

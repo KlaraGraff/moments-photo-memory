@@ -5,15 +5,26 @@ import SwiftUI
 /// Recently Deleted, as in Photos: what was deleted from Moments in the last
 /// 30 days, newest first, each with the days it has left. Recover puts photos
 /// back where they were; Delete removes them from Moments for good.
+///
+/// Below them, while there are any, the photos Moments hid on its own because
+/// they look like screenshots (`ScreenImageSweep`). "Not a Screenshot" shows
+/// one again where it was, and it is never hidden again. Screenshots Apple
+/// Photos marked are not listed: they were never Moments' guess.
 struct RecentlyDeletedScreen: View {
     @Environment(SelectionModel.self) private var shared
     @Environment(\.modelContext) private var modelContext
+    @Environment(LibraryStore.self) private var store
     @Query(filter: #Predicate<MediaItem> { $0.deletedAt != nil }, sort: \MediaItem.deletedAt, order: .reverse)
     private var items: [MediaItem]
     @State private var selected: Set<String> = []
     @State private var anchor: String?
     /// The photos waiting for "Delete for good?".
     @State private var pendingPurge: [String]?
+    @State private var screenImages = ScreenImageRecordStore.record()
+    /// Selected among the hidden screenshots, apart from the deleted photos,
+    /// so Recover and Delete never act on them.
+    @State private var screenSelected: Set<String> = []
+    @State private var screenAnchor: String?
 
     private var own: [MediaItem] { items.filter { RecentlyDeleted.canDelete($0) } }
 
@@ -22,13 +33,30 @@ struct RecentlyDeletedScreen: View {
         selected.isEmpty ? own : own.filter { selected.contains($0.id) }
     }
 
+    /// Photos Moments hid on its own that are still hidden, newest first.
+    private var autoHidden: [MediaItem] {
+        screenImages.hidden
+            .compactMap { (id: String) -> MediaItem? in store.itemsByID[id] }
+            .filter { (item: MediaItem) -> Bool in item.isScreenshot && item.deletedAt == nil }
+            .sorted { (lhs: MediaItem, rhs: MediaItem) -> Bool in
+                let left: Double = lhs.captureDate?.timeIntervalSinceReferenceDate ?? -Double.infinity
+                let right: Double = rhs.captureDate?.timeIntervalSinceReferenceDate ?? -Double.infinity
+                return left != right ? left > right : lhs.id < rhs.id
+            }
+    }
+
     var body: some View {
+        let hiddenScreens: [MediaItem] = autoHidden
         VStack(alignment: .leading, spacing: 0) {
-            actionBar
-                .padding(.horizontal, PaperMetrics.screenInset)
-                .padding(.top, PaperMetrics.screenTopInset)
-                .padding(.bottom, 14)
-            if items.isEmpty {
+            // With only hidden screenshots here, Recover and Delete have
+            // nothing to act on, and the 30 days don't apply.
+            if !items.isEmpty || hiddenScreens.isEmpty {
+                actionBar
+                    .padding(.horizontal, PaperMetrics.screenInset)
+                    .padding(.top, PaperMetrics.screenTopInset)
+                    .padding(.bottom, 14)
+            }
+            if items.isEmpty && hiddenScreens.isEmpty {
                 ContentUnavailableView {
                     Label(String(localized: "Nothing in Recently Deleted"), systemImage: "trash")
                 } description: {
@@ -38,9 +66,17 @@ struct RecentlyDeletedScreen: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 200), spacing: 14)], spacing: 16) {
-                        ForEach(items, id: \.id) { item in
-                            cell(item)
+                    VStack(alignment: .leading, spacing: 30) {
+                        if !items.isEmpty {
+                            LazyVGrid(columns: Self.columns, spacing: 16) {
+                                ForEach(items, id: \.id) { item in
+                                    cell(item)
+                                }
+                            }
+                        }
+                        if !hiddenScreens.isEmpty {
+                            screenImagesSection(hiddenScreens)
+                                .padding(.top, items.isEmpty ? PaperMetrics.screenTopInset : 0)
                         }
                     }
                     .padding(.horizontal, PaperMetrics.screenInset)
@@ -48,7 +84,10 @@ struct RecentlyDeletedScreen: View {
                     .background {
                         Color.clear
                             .contentShape(Rectangle())
-                            .onTapGesture { selected = [] }
+                            .onTapGesture {
+                                selected = []
+                                screenSelected = []
+                            }
                     }
                 }
                 .scrollIndicators(.visible)
@@ -58,9 +97,19 @@ struct RecentlyDeletedScreen: View {
         .background(Paper.canvas)
         .navigationTitle(String(localized: "Recently Deleted"))
         .navigationSubtitle(items.isEmpty ? "" : String(localized: "\(items.count) items"))
-        .onAppear { RecentlyDeleted.purgeExpired(context: modelContext) }
+        .onAppear {
+            RecentlyDeleted.purgeExpired(context: modelContext)
+            screenImages = ScreenImageRecordStore.record()
+        }
         .onChange(of: items.map(\.id)) { _, ids in
             selected.formIntersection(ids)
+        }
+        .onChange(of: hiddenScreens.map(\.id)) { _, ids in
+            screenSelected.formIntersection(ids)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
+            guard note.object as? String == ScreenImageRecordStore.key else { return }
+            screenImages = ScreenImageRecordStore.record()
         }
         .alert(
             Self.purgeTitle(pendingPurge?.count ?? 0),
@@ -195,9 +244,18 @@ struct RecentlyDeletedScreen: View {
 
     /// The grid's own click rules: a click selects, ⌘ adds or removes, ⇧ extends.
     private func click(_ id: String) {
+        screenSelected = []
+        Self.click(id, order: items.map(\.id), selected: &selected, anchor: &anchor)
+    }
+
+    private func screenClick(_ id: String, order: [String]) {
+        selected = []
+        Self.click(id, order: order, selected: &screenSelected, anchor: &screenAnchor)
+    }
+
+    private static func click(_ id: String, order: [String], selected: inout Set<String>, anchor: inout String?) {
         let flags = NSApp.currentEvent?.modifierFlags ?? []
-        let order = items.map(\.id)
-        if flags.contains(.shift), let anchor, let from = order.firstIndex(of: anchor), let to = order.firstIndex(of: id) {
+        if flags.contains(.shift), let start = anchor, let from = order.firstIndex(of: start), let to = order.firstIndex(of: id) {
             selected.formUnion(order[min(from, to)...max(from, to)])
         } else if flags.contains(.command) {
             if selected.contains(id) { selected.remove(id) } else { selected.insert(id) }
@@ -205,6 +263,111 @@ struct RecentlyDeletedScreen: View {
         } else {
             selected = selected == [id] ? [] : [id]
             anchor = id
+        }
+    }
+
+    private static let columns: [GridItem] = [GridItem(.adaptive(minimum: 132, maximum: 200), spacing: 14)]
+
+    // MARK: Hidden as screenshots
+
+    /// A heading, what happened, and the photos, each with "Not a Screenshot".
+    /// With several selected, the heading's button brings them all back.
+    private func screenImagesSection(_ photos: [MediaItem]) -> some View {
+        let order: [String] = photos.map(\.id)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(String(localized: "Hidden as Screenshots"))
+                        .font(.headline)
+                        .foregroundStyle(Paper.ink)
+                    Text(String(localized: "Moments hid these on its own because they look like screenshots, order pages or documents. If one is a real photo, choose Not a Screenshot to put it back where it was."))
+                        .font(.callout)
+                        .foregroundStyle(Paper.muted)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .layoutPriority(-1)
+                Spacer(minLength: 8)
+                if screenSelected.count > 1 {
+                    ViewThatFits(in: .horizontal) {
+                        notScreenshotsButton(showsTitle: true)
+                        notScreenshotsButton(showsTitle: false)
+                    }
+                    .fixedSize()
+                }
+            }
+            LazyVGrid(columns: Self.columns, spacing: 16) {
+                ForEach(photos, id: \.id) { item in
+                    screenCell(item, order: order)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("recently-deleted.screen-images")
+    }
+
+    private func notScreenshotsButton(showsTitle: Bool) -> some View {
+        actionButton(
+            String(localized: "Not Screenshots (\(screenSelected.count))"),
+            icon: "arrow.uturn.backward",
+            identifier: "recently-deleted.not-screenshot",
+            showsTitle: showsTitle
+        ) {
+            bringBack(Array(screenSelected))
+        }
+    }
+
+    private func screenCell(_ item: MediaItem, order: [String]) -> some View {
+        let isSelected = screenSelected.contains(item.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            ThumbnailView(item: item, width: 280, height: 280)
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Paper.accent, lineWidth: 3)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if (NSApp.currentEvent?.clickCount ?? 1) >= 2 {
+                        shared.openViewer(item.id, in: order)
+                    } else {
+                        screenClick(item.id, order: order)
+                    }
+                }
+                .contextMenu {
+                    Button(String(localized: "Not a Screenshot")) {
+                        bringBack(screenSelected.contains(item.id) ? Array(screenSelected) : [item.id])
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(item.title.isEmpty ? String(localized: "Photo") : item.title)
+                .accessibilityValue(isSelected ? "Selected" : "Not selected")
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { screenClick(item.id, order: order) }
+                .accessibilityIdentifier("recently-deleted.screen-image.\(item.id)")
+            Button {
+                bringBack([item.id])
+            } label: {
+                Label(String(localized: "Not a Screenshot"), systemImage: "arrow.uturn.backward")
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(Paper.accent)
+            .help(String(localized: "Show this photo again where it was. Moments won't hide it again."))
+            .accessibilityIdentifier("recently-deleted.not-screenshot.\(item.id)")
+        }
+    }
+
+    private func bringBack(_ ids: [String]) {
+        let targets: [MediaItem] = ids.compactMap { (id: String) -> MediaItem? in store.itemsByID[id] }
+        withAnimation(Motion.snap) {
+            ScreenImageRecordStore.bringBack(targets, context: modelContext)
+            screenSelected.subtract(ids)
+            // At once, not after the decision's write a moment later.
+            screenImages = ScreenImageRecordStore.record()
         }
     }
 

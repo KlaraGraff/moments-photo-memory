@@ -37,20 +37,24 @@ struct SyncModelApplier {
 
     /// The server deleted the record. A photo that leaves the share is
     /// removed from this Mac only if it came from the other Mac; this
-    /// person's own photo (and its original) is never deleted by sync.
-    /// Likewise a place or tag this person's own photos still use, and a
+    /// person's own photo (and its original) is never deleted by sync, and
+    /// is this person's again (the same file joined to the other person's
+    /// trip was theirs in the zone). Likewise a place or tag this person's
+    /// own photos still use (a city through its areas and spots), and a
     /// chapter this person made, only left the share: they stay here.
     func delete(_ key: SyncRecordKey) throws {
         let id = key.id
         switch key.type {
         case .mediaItem:
             guard let item = try find(MediaItem.self, #Predicate { $0.id == id }) else { return }
-            if !Self.isOwn(item) { context.delete(item) }
+            if Self.isOwn(item) {
+                item.ownerAccountID = nil
+            } else {
+                context.delete(item)
+            }
         case .place:
             guard let place = try find(Place.self, #Predicate { $0.id == id }) else { return }
-            let usedHere = place.items.contains(where: Self.isOwn)
-                || place.children.contains { $0.items.contains(where: Self.isOwn) }
-            if !usedHere { context.delete(place) }
+            if !Self.isUsedHere(place) { context.delete(place) }
         case .tag:
             guard let tag = try find(Tag.self, #Predicate { $0.id == id }) else { return }
             let usedHere = tag.mediaTags.contains { $0.mediaItem.map(Self.isOwn) ?? false }
@@ -388,6 +392,14 @@ struct SyncModelApplier {
     }
 
     /// A photo added on this Mac, not one that came from the other Mac.
+    /// Whether this Mac's own photos lie in the place or in a place inside
+    /// it.
+    private static func isUsedHere(_ place: Place, depth: Int = 0) -> Bool {
+        if place.items.contains(where: isOwn) { return true }
+        guard depth < 8 else { return false }
+        return place.children.contains { isUsedHere($0, depth: depth + 1) }
+    }
+
     private static func isOwn(_ item: MediaItem) -> Bool {
         item.sourceRaw != SyncModelCoding.sharedSourceRaw
     }

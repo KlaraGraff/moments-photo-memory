@@ -354,7 +354,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         })
         var additions: [CKSyncEngine.PendingRecordZoneChange] = []
-        for item in coordinator.outgoingBatch(limit: 500) {
+        let outgoing = coordinator.outgoingBatch(limit: 500)
+        // Listing the queue can put back a change this Mac may not make
+        // (the other person's photo moved here); keep that on disk.
+        if context.hasChanges { saveLocal() }
+        for item in outgoing {
             switch item {
             case .save(_, let name, _, _) where !known.contains(name):
                 additions.append(.saveRecord(CKRecord.ID(recordName: name, zoneID: zoneID)))

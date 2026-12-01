@@ -101,6 +101,12 @@ enum MainThreadSampler {
         recording = false
         var stallCount = 0
         var stallInclusive: [String: Int] = [:]
+        // Inside the stall: the top of each stack, and the call out of the
+        // app's own code it was in (the frame just above the innermost
+        // Moments frame), which says what system work an app function waited
+        // on.
+        var stallSelf: [String: Int] = [:]
+        var stallCallsOut: [String: Int] = [:]
         var inclusive: [String: Int] = [:]
         var selfCounts: [String: Int] = [:]
         var names: [UInt: String] = [:]
@@ -130,7 +136,19 @@ enum MainThreadSampler {
             guard depth > skip else { continue }
             let at: Double = Double(times[sample]) / 1e9
             let inStall: Bool = stall.map { (window: (start: Double, end: Double)) -> Bool in at >= window.start && at <= window.end } ?? false
-            if inStall { stallCount += 1 }
+            if inStall {
+                stallCount += 1
+                if let address = frames[sample * maxDepth + skip] { stallSelf[name(address), default: 0] += 1 }
+                for index in skip..<depth {
+                    guard let address = frames[sample * maxDepth + index] else { continue }
+                    let symbol = name(address)
+                    guard symbol.contains("Moments."), !symbol.contains("$main") else { continue }
+                    if index > skip, let callee = frames[sample * maxDepth + index - 1] {
+                        stallCallsOut[String(name(callee).prefix(110)) + "  <-  " + String(symbol.prefix(110)), default: 0] += 1
+                    }
+                    break
+                }
+            }
             var seen = Set<String>()
             for index in skip..<depth {
                 guard let address = frames[sample * maxDepth + index] else { continue }
@@ -170,6 +188,15 @@ enum MainThreadSampler {
                 text += "  (no samples: it began before sampling started or after the sample buffer filled)\n"
             } else if stallCount < 5 {
                 text += "  (too few samples to rely on)\n"
+            }
+            let byHits = { (left: (key: String, value: Int), right: (key: String, value: Int)) -> Bool in left.value > right.value }
+            text += "inside the worst stall, calls out of Moments code (callee  <-  innermost Moments frame):\n"
+            for (symbol, hits) in stallCallsOut.sorted(by: byHits).prefix(20) {
+                text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(stallCount, 1)), symbol)
+            }
+            text += "inside the worst stall, top of stack:\n"
+            for (symbol, hits) in stallSelf.sorted(by: byHits).prefix(selfTop) {
+                text += String(format: "  %5.1f%% %@\n", Double(hits) * 100 / Double(max(stallCount, 1)), String(symbol.prefix(200)))
             }
         }
         text += "self (top of stack):\n"

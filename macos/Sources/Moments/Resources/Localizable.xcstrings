@@ -25417,6 +25417,116 @@
         }
       }
     },
+    "Hidden as Screenshots" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatisch ausgeblendete Bildschirmfotos"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hidden as Screenshots"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动藏起的截图"
+          }
+        }
+      }
+    },
+    "Moments hid these on its own because they look like screenshots, order pages or documents. If one is a real photo, choose Not a Screenshot to put it back where it was." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese sehen aus wie Bildschirmfotos, Bestellseiten oder Dokumente, deshalb hat Moments sie von selbst ausgeblendet. Ist eines davon ein echtes Foto, wähle „Kein Bildschirmfoto“, dann kommt es dorthin zurück, wo es war."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments hid these on its own because they look like screenshots, order pages or documents. If one is a real photo, choose Not a Screenshot to put it back where it was."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些看起来像截图、订单页或文件，Moments 自动把它们藏了起来。如果哪张其实是照片，点「这不是截图」，它会回到原来的位置。"
+          }
+        }
+      }
+    },
+    "Not a Screenshot" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kein Bildschirmfoto"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not a Screenshot"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这不是截图"
+          }
+        }
+      }
+    },
+    "Not Screenshots (%lld)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Bildschirmfotos (%lld)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not Screenshots (%lld)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这些不是截图（%lld）"
+          }
+        }
+      }
+    },
+    "Show this photo again where it was. Moments won't hide it again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeigt dieses Foto wieder dort, wo es war. Moments blendet es nicht wieder aus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show this photo again where it was. Moments won't hide it again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "让这张照片回到原来的位置。Moments 以后不会再把它藏起来。"
+          }
+        }
+      }
+    },
     "Original not found" : {
       "localizations" : {
         "de" : {

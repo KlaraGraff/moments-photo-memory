@@ -18,7 +18,6 @@ struct PhotoInfoPanel: View {
 
     @Query private var trips: [Trip]
     @Query private var people: [Person]
-    @Query private var faces: [FaceObservation]
 
     @State private var placeText = ""
     @State private var tripNameText = ""
@@ -38,8 +37,6 @@ struct PhotoInfoPanel: View {
         self.item = item
         self.libraryState = libraryState
         _isEditing = isEditing
-        let mediaID = item.id
-        _faces = Query(filter: #Predicate<FaceObservation> { $0.mediaID == mediaID }, sort: \FaceObservation.rectX)
     }
 
     var body: some View {
@@ -349,6 +346,13 @@ struct PhotoInfoPanel: View {
 
     private var hiddenPersonIDs: Set<String> {
         Set(people.filter(\.hidden).map(\.id))
+    }
+
+    /// This photo's faces, left to right. From the store's faces by photo:
+    /// a query here searched every face of the library each time a photo
+    /// was opened (about 80 ms of the freeze at 50,000 photos).
+    private var faces: [FaceObservation] {
+        store.faces(inPhoto: item.id)
     }
 
     /// Faces in this photo, left to right, leaving out people the person hid.

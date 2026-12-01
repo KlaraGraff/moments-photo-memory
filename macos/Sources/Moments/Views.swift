@@ -17,6 +17,8 @@ struct ContentView: View {
     /// per page, and refreshed when something the sidebar groups by changes.
     @Environment(LibraryStore.self) private var store
     @AppStorage(LibraryLaunchState.appStorageKey) private var firstLaunchCompleted = false
+    /// What Moments hid on its own as screenshots; Recently Deleted lists them.
+    @State private var screenImages = ScreenImageRecordStore.record()
 
     /// A click on a page in the sidebar also leaves the large map, even when
     /// that page was already the one behind it: a list tells nobody about a
@@ -48,8 +50,11 @@ struct ContentView: View {
                     }
 
                     // Shown once something was deleted, like a Trash that
-                    // appears when it has something in it.
-                    if !deletedItems.isEmpty || selection == .recentlyDeleted {
+                    // appears when it has something in it, or while photos
+                    // Moments hid on its own as screenshots wait there. The
+                    // count is the deleted photos only: hidden ones don't
+                    // run out.
+                    if !deletedItems.isEmpty || hasAutoHiddenScreenImages || selection == .recentlyDeleted {
                         Section {
                             Label {
                                 HStack(spacing: 2) {
@@ -222,7 +227,12 @@ struct ContentView: View {
             selection = destination
             shared.requestedDestination = nil
         }
+        .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
+            guard note.object as? String == ScreenImageRecordStore.key else { return }
+            screenImages = ScreenImageRecordStore.record()
+        }
         .onAppear {
+            screenImages = ScreenImageRecordStore.record()
             if !items.isEmpty { firstLaunchCompleted = true }
             // Photos whose 30 days in Recently Deleted are up go for good.
             RecentlyDeleted.purgeExpired(context: modelContext)
@@ -269,6 +279,13 @@ struct ContentView: View {
 
     /// Photos in Recently Deleted, most recently deleted first.
     private var deletedItems: [MediaItem] { store.deletedItems }
+
+    /// A photo Moments hid on its own is still hidden and not deleted.
+    private var hasAutoHiddenScreenImages: Bool {
+        screenImages.hidden.contains { (id: String) -> Bool in
+            store.itemsByID[id]?.isScreenshot == true
+        }
+    }
 
     private func sidebarRow(
         _ title: LocalizedStringKey,

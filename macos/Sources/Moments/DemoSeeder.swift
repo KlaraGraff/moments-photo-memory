@@ -203,6 +203,37 @@ public enum DemoSeeder {
     }
     #endif
 
+    #if DEBUG
+    /// UI tests: one synthetic "order page" Moments hid on its own as a
+    /// screenshot, an hour after the newest demo photo and in its chapter,
+    /// for "Not a Screenshot" in Recently Deleted.
+    static func addSyntheticHiddenScreenImage(context: ModelContext, decisions: any DecisionStore = TripAssignmentLocks.store) throws {
+        let id = "demo-screen-image-1"
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+        guard !items.contains(where: { $0.id == id }),
+              let newest = items.filter({ $0.captureDate != nil && !$0.isScreenshot }).max(by: { $0.captureDate! < $1.captureDate! }),
+              let date = newest.captureDate?.addingTimeInterval(3_600) else { return }
+        let item = MediaItem(
+            id: id,
+            captureDate: date,
+            latitude: nil,
+            longitude: nil,
+            kind: .photo,
+            width: 1_170,
+            height: 2_532,
+            source: .demo,
+            title: "Synthetic order page",
+            tripID: newest.tripID,
+            trip: newest.trip
+        )
+        item.isScreenshot = true
+        context.insert(item)
+        newest.trip?.items.append(item)
+        try context.save()
+        ScreenImageRecordStore.change(defaults: decisions) { $0.noteHidden([id]) }
+    }
+    #endif
+
     public static func seedIfNeeded(context: ModelContext, bundle: Bundle = .main) throws {
         guard let url = bundle.url(forResource: "sample-data", withExtension: "json") else { return }
         try seedIfNeeded(context: context, data: Data(contentsOf: url))

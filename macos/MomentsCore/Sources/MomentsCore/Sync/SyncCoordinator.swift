@@ -104,8 +104,12 @@ public final class SyncCoordinator {
         for record in records where record.type == .mediaItem {
             guard let base = state.base(for: record.key),
                   accounts.role(of: base.fields["ownerAccountID"]?.stringValue) != .me else { continue }
-            let kept = ownersChoices(record, keptFrom: base)
-            guard kept != record else { continue }
+            guard ownersChoices(record, keptFrom: base) != record,
+                  let live = local.record(for: record.key) else { continue }
+            // From this Mac's copy as it is now, so an edit of another
+            // field made since the snapshot is kept.
+            let kept = ownersChoices(live, keptFrom: base)
+            guard kept != live else { continue }
             local.apply(Self.sameApartFromStamp(kept, base) ? base : kept)
             putBack = true
         }

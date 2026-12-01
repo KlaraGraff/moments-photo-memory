@@ -72,6 +72,11 @@ struct TripsScreen: View {
     @State private var judge = ChapterJudgeRunner()
     @State private var judgeBook = ChapterJudgeStore.book()
     @State private var asking: [ChapterQuestion] = []
+    /// Which question is open and what was typed, kept while a photo is large.
+    @State private var askProgress = ChapterAskProgressBox()
+    /// The question sheet steps aside while one of its photos is open large,
+    /// and comes back when the large view closes.
+    @State private var isAskShowingPhoto = false
     /// Chapters that are not trips, built like trips, by "chapter.<id>".
     @State private var chapterDocs: [String: TimelineTrip] = [:]
     /// Moves each time `inputKey` changes.
@@ -342,7 +347,10 @@ struct TripsScreen: View {
                         } else if !questionTrips.isEmpty {
                             ChapterQuestionBanner(
                                 count: questionTrips.count,
-                                onLook: { asking = questionTrips.map(question(for:)) },
+                                onLook: {
+                                    askProgress.value = ChapterAskProgress()
+                                    asking = questionTrips.map(question(for:))
+                                },
                                 onLater: deferQuestions
                             )
                         }
@@ -419,10 +427,33 @@ struct TripsScreen: View {
             default: break
             }
         }
-        .sheet(isPresented: Binding(get: { !asking.isEmpty }, set: { if !$0 { asking = [] } })) {
-            ChapterAskSheet(questions: asking, onAnswer: { setKind($0.id, $1) }, onLater: { question in
-                judgeBook = ChapterJudgeStore.change { $0.deferQuestion(for: question.id, now: .now) }
-            })
+        .sheet(isPresented: Binding(
+            get: { !asking.isEmpty && !isAskShowingPhoto },
+            set: { if !$0, !isAskShowingPhoto { asking = [] } }
+        )) {
+            ChapterAskSheet(
+                questions: asking,
+                progress: askProgress.value,
+                onAnswer: { setKind($0.id, $1) },
+                onLater: { question in
+                    judgeBook = ChapterJudgeStore.change { $0.deferQuestion(for: question.id, now: .now) }
+                },
+                onOpenPhoto: { question, itemID in
+                    isAskShowingPhoto = true
+                    selection.openViewer(itemID, in: question.photoIDs)
+                },
+                onProgress: { askProgress.value = $0 }
+            )
+        }
+        // The large view closed (Esc, Space, a click outside): the question
+        // is back where it was. Left for another page or a chapter from the
+        // large view, it waits on the banner instead.
+        .onChange(of: selection.viewerRequest == nil) { _, closed in
+            guard closed, isAskShowingPhoto else { return }
+            if selection.requestedDestination != nil || selection.mapScope != nil || selection.openTripID != nil {
+                asking = []
+            }
+            isAskShowingPhoto = false
         }
         .sheet(isPresented: $isCreatingTrip) {
             ChapterNewSheet(
@@ -927,6 +958,7 @@ struct TripsScreen: View {
             id: trip.id,
             place: ChapterEvidenceBuilder.placeName(of: items),
             photos: photos,
+            photoIDs: items.map(\.id),
             facts: ChapterJudgeText.facts(start: trip.startDate, end: trip.endDate, verdict: verdict),
             verdict: verdict,
             options: options
@@ -956,10 +988,24 @@ struct TripsScreen: View {
     /// Judges the trips that need it, then settles the ones it is sure were
     /// ordinary days.
     private func judgeChapters() async {
-        guard !items.isEmpty, !ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") else { return }
+        guard !items.isEmpty else { return }
+        guard !ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") else {
+            askAboutNewestChapterForUITests()
+            return
+        }
         await judge.run(trips: trips, places: KnownPlaceStore.book(), found: foundPlaces)
         guard !Task.isCancelled else { return }
         settleOrdinaryDays()
+    }
+
+    /// UI tests don't run the judge: with -MomentsUITestChapterQuestion the
+    /// newest chapter becomes a question, so the asking sheet can be tested.
+    private func askAboutNewestChapterForUITests() {
+        guard ProcessInfo.processInfo.arguments.contains("-MomentsUITestChapterQuestion"),
+              let newest = trips.filter({ !$0.items.isEmpty }).max(by: { ($0.startDate ?? .distantPast) < ($1.startDate ?? .distantPast) }),
+              judgeBook.verdict(for: newest.id) == nil else { return }
+        let verdict = ChapterVerdict(kind: .trip, confidence: .low, source: .rules)
+        judgeBook = ChapterJudgeStore.change { $0.record(verdict, for: newest.id, signature: "ui-test", now: .now) }
     }
 
     /// Trips the judge is sure were ordinary days, from any pass: removed

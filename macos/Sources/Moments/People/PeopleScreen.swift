@@ -861,6 +861,8 @@ enum PeopleStoreActions {
         }
         setKeepSeparate(sourceID, false, defaults: defaults)
         setKeyFace(nil, for: sourceID, defaults: defaults)
+        // The person kept keeps their relation, or takes the other's.
+        PeopleRelationStore.merge(sourceID: sourceID, into: targetID, defaults: defaults)
         if let source = people.first(where: { $0.id == sourceID }) { context.delete(source) }
     }
 

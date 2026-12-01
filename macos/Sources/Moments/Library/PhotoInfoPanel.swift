@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftData
 import SwiftUI
 
@@ -27,6 +28,9 @@ struct PhotoInfoPanel: View {
     @State private var namingFaceID: String?
     @State private var faceNameText = ""
     @State private var isHoveringDate = false
+    /// The order of each face's "Who is this?", kept up to date by a task so
+    /// drawing the column never reads every face in the library.
+    @State private var faceMenuOrder = FaceMenuOrder()
     @FocusState private var field: Field?
 
     private enum Field: Hashable {
@@ -428,6 +432,49 @@ struct PhotoInfoPanel: View {
                 }
             }
         }
+        .task(id: faceMenuOrderKey) { await refreshFaceMenuOrder() }
+    }
+
+    /// Moves when the faces here, anyone's faces, or the relations change.
+    private var faceMenuOrderKey: Int {
+        var hasher = Hasher()
+        hasher.combine(store.photoFaceRevision)
+        hasher.combine(store.relationRevision)
+        for person in people {
+            hasher.combine(person.id)
+            hasher.combine(person.name)
+            hasher.combine(person.hidden)
+        }
+        for face in visibleFaces {
+            hasher.combine(face.id)
+            hasher.combine(face.personID)
+            hasher.combine(face.rejectedPersonIDs)
+        }
+        return hasher.finalize()
+    }
+
+    /// Works out the order of each face's menu. While faces keep moving (an
+    /// import or a scan) it waits for a pause, so a run of saves reads the
+    /// library's faces once; until then the menus keep the last order.
+    private func refreshFaceMenuOrder() async {
+        let shown: [FaceObservation] = visibleFaces
+        guard !shown.isEmpty else { return }
+        if let revision = faceMenuOrder.revision, revision != store.photoFaceRevision {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+        }
+        let named: [Person] = namedPeople
+        let ids: Set<String> = Set(named.map { (person: Person) -> String in person.id })
+        var likely: [String: [String]] = [:]
+        for face in shown {
+            likely[face.id] = store.likelyPeople(for: face, among: ids)
+        }
+        let counts: [String: Int] = store.personFaceIndex().photoCounts
+        faceMenuOrder = FaceMenuOrder(
+            revision: store.photoFaceRevision,
+            likely: likely,
+            rowOrder: FaceMenuChoices.rowOrder(people: named, relations: store.relations, photoCounts: counts)
+        )
     }
 
     /// An ignored face reads "Ignored"; its one choice brings the whole group
@@ -452,17 +499,27 @@ struct PhotoInfoPanel: View {
 
     private func faceMenu(_ face: FaceObservation) -> some View {
         let current = name(of: face)
+        let choices: (likely: [Person], others: [Person]) = menuPeople(for: face)
         return Menu {
             // On a named face this reads "This isn't Anna, it's…": picking
             // someone moves the face to them and Anna is not suggested again.
+            // The people the face looks most like come first.
             Section(current.map { String(localized: "This isn’t \($0), it’s…") } ?? String(localized: "Who is this?")) {
-                ForEach(namedPeople.filter { $0.id != face.personID }, id: \.id) { person in
+                ForEach(choices.likely.isEmpty ? choices.others : choices.likely, id: \.id) { person in
                     Button(person.name ?? "") { assign(face, to: person) }
                 }
-                Button(String(localized: "New name…")) {
-                    faceNameText = ""
-                    namingFaceID = face.id
+            }
+            if !choices.likely.isEmpty, !choices.others.isEmpty {
+                Section(String(localized: "Other people")) {
+                    ForEach(choices.others, id: \.id) { person in
+                        Button(person.name ?? "") { assign(face, to: person) }
+                    }
                 }
+            }
+            Divider()
+            Button(String(localized: "New name…")) {
+                faceNameText = ""
+                namingFaceID = face.id
             }
             if let personID = face.personID {
                 Divider()
@@ -479,6 +536,14 @@ struct PhotoInfoPanel: View {
         }
         .inlineMenuStyle()
         .accessibilityIdentifier("viewer.face.\(face.id)")
+    }
+
+    /// The people a face can be moved to: the three it looks most like, then
+    /// everyone else in the order of the row of faces ("me", the
+    /// sweetheart, then most photos first). Read from `faceMenuOrder`.
+    private func menuPeople(for face: FaceObservation) -> (likely: [Person], others: [Person]) {
+        let candidates: [Person] = namedPeople.filter { (person: Person) -> Bool in person.id != face.personID }
+        return FaceMenuChoices.split(candidates: candidates, likelyIDs: faceMenuOrder.likely[face.id] ?? [], rowOrder: faceMenuOrder.rowOrder)
     }
 
     private func assign(_ face: FaceObservation, to person: Person) {
@@ -503,7 +568,10 @@ struct PhotoInfoPanel: View {
         guard !value.isEmpty else { return }
         // A name someone already has joins them, as on the People screen.
         let observations = (try? modelContext.fetch(FetchDescriptor<FaceObservation>())) ?? []
-        record(FaceCorrection.reassign(face, toName: value, people: people, observations: observations, context: modelContext), name: value)
+        let snapshot: FaceCorrection.Snapshot? = FaceCorrection.reassign(face, toName: value, people: people, observations: observations, context: modelContext)
+        record(snapshot, name: value)
+        // A new person named "我" or "妈妈" is that.
+        if let created = snapshot?.createdPersonID { store.noteNamed(personID: created, name: value) }
     }
 
     private func save() {

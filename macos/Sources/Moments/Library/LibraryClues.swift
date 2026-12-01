@@ -19,6 +19,8 @@ struct PeopleStripEntry: Identifiable {
     let name: String?
     let cover: FaceObservation?
     let mediaIDs: Set<String>
+    /// What the person is to whoever uses this Mac, when they said.
+    var relation: PersonRelation? = nil
 
     var photoCount: Int { mediaIDs.count }
 }
@@ -28,8 +30,9 @@ enum PeopleStrip {
     /// An unnamed group shows once it is in this many photos.
     static let minimumUnnamedPhotos = 5
 
-    /// Everyone: named people first, most photos first; then every unnamed
-    /// group big enough to ask about, largest first. There is no cap, so the
+    /// Everyone: named people first ("me", then the sweetheart, then most
+    /// photos first); then every unnamed group big enough to ask about,
+    /// largest first. There is no cap, so the
     /// row never hides people; it scrolls instead (`LibraryPeopleStrip`).
     /// Faces in screenshots and in Recently Deleted photos do not count.
     /// Pages use `row(store:people:)`, which builds the same off the main
@@ -48,7 +51,8 @@ enum PeopleStrip {
             minimumUnnamedPhotos: minimumUnnamedPhotos
         )
         let byID: [String: FaceObservation] = Self.facesByID(faces)
-        return found.map { (entry: PeopleFaceEntry) -> PeopleStripEntry in Self.entry(entry) { byID[$0] } }
+        let shown: [PeopleStripEntry] = found.map { (entry: PeopleFaceEntry) -> PeopleStripEntry in Self.entry(entry) { byID[$0] } }
+        return Self.withRelations(shown, decisions: decisions)
     }
 
     /// The named people in a set of photos, most photos first, for the small
@@ -137,7 +141,8 @@ extension PeopleStrip {
         let found: [PeopleFaceEntry] = await Task.detached(priority: .userInitiated) { () -> [PeopleFaceEntry] in
             index.row(names: names, keyFaces: keyFaces, minimumGroupFaces: minimumGroupFaces, minimumUnnamedPhotos: minimumPhotos)
         }.value
-        return found.map { (entry: PeopleFaceEntry) -> PeopleStripEntry in Self.entry(entry) { store.face(id: $0) } }
+        let shown: [PeopleStripEntry] = found.map { (entry: PeopleFaceEntry) -> PeopleStripEntry in Self.entry(entry) { store.face(id: $0) } }
+        return Self.withRelations(shown, decisions: decisions)
     }
 
     /// Who was there in each set, built off the main thread from the store's
@@ -201,6 +206,30 @@ extension PeopleStrip {
             ))
         }
         return PeopleFaceIndex(faces: facts, shownPhotoIDs: shown)
+    }
+
+    /// Each person's relation on their entry, and "me" first, then the
+    /// sweetheart, then everyone in the index's order (most photos first,
+    /// then unnamed groups).
+    private static func withRelations(_ entries: [PeopleStripEntry], decisions: any DecisionStore) -> [PeopleStripEntry] {
+        let relations: PersonRelations = PeopleRelationStore.relations(decisions)
+        guard !relations.values.isEmpty else { return entries }
+        var me: [PeopleStripEntry] = []
+        var sweetheart: [PeopleStripEntry] = []
+        var rest: [PeopleStripEntry] = []
+        for var entry in entries {
+            guard let personID = entry.personID else {
+                rest.append(entry)
+                continue
+            }
+            entry.relation = relations.relation(of: personID)
+            switch relations.rank(of: personID) {
+            case 0: me.append(entry)
+            case 1: sweetheart.append(entry)
+            default: rest.append(entry)
+            }
+        }
+        return me + sweetheart + rest
     }
 
     private static func facesByID(_ faces: [FaceObservation]) -> [String: FaceObservation] {
@@ -293,6 +322,9 @@ enum GroupNaming {
             context: context
         )
         context.saveOrReport()
+        // A new person named "我" or "妈妈" is that, unless they joined
+        // someone who already has a name and maybe a relation.
+        if target == nil, let shownID { store.noteNamed(personID: shownID, name: value) }
         if let shownID {
             let groupKey: String = PeopleStoreActions.groupKey(clusterID)
             if let picked = PeopleStoreActions.keyFaceID(for: groupKey) {
@@ -339,6 +371,7 @@ struct LibraryPeopleIndexer: View {
         hasher.combine(store.photoFaceRevision)
         hasher.combine(store.refreshCount)
         hasher.combine(store.keyFaceRevision)
+        hasher.combine(store.relationRevision)
         for person in people {
             hasher.combine(person.id)
             hasher.combine(person.name)
@@ -413,7 +446,7 @@ struct LibraryPeopleStrip: View {
                             }
                             Button { open(entry) } label: { label(entry) }
                                 .buttonStyle(.plain)
-                                .help(entry.name.map { String(localized: "Show photos of \($0)") } ?? String(localized: "Who is this?"))
+                                .help(Self.tooltip(entry))
                                 .accessibilityLabel(entry.name ?? String(localized: "Who is this?"))
                                 .accessibilityIdentifier("library.person." + (entry.name ?? "unnamed"))
                                 .id(entry.id)
@@ -512,6 +545,14 @@ struct LibraryPeopleStrip: View {
         .contentShape(Rectangle())
     }
 
+    /// A person with a relation reads "小王 · Friend"; anyone else says what
+    /// a click does.
+    static func tooltip(_ entry: PeopleStripEntry) -> String {
+        guard let name = entry.name else { return String(localized: "Who is this?") }
+        guard let relation = entry.relation else { return String(localized: "Show photos of \(name)") }
+        return name + " · " + PeopleRelationStore.label(relation)
+    }
+
     private func open(_ entry: PeopleStripEntry) {
         selection.showInLibrary(
             entry.mediaIDs,
@@ -538,6 +579,9 @@ struct LibraryScopeHeading: View {
     @State private var stops: [TripRouteStop] = []
     @State private var pendingMerge: PendingMerge?
     @State private var isPickingKeyFace = false
+    /// A relation picked for a group before it has a name; it goes to the
+    /// person the name makes.
+    @State private var pendingRelation: PersonRelation?
     /// The store's people index, once built for the faces as they are now.
     @State private var loadedIndex: PeopleFaceIndex?
     @FocusState private var isNaming: Bool
@@ -587,6 +631,13 @@ struct LibraryScopeHeading: View {
                         if !focused { commitName() }
                     }
                     .accessibilityIdentifier("library.scope.name")
+                PersonRelationMenu(
+                    relation: shownRelation,
+                    meHolder: holderName(of: .me),
+                    partnerHolder: holderName(of: .partner),
+                    onPick: pickRelation
+                )
+                .accessibilityIdentifier("library.scope.relation")
             } else if isPlace {
                 Image(systemName: "mappin.and.ellipse")
                     .foregroundStyle(Paper.accent)
@@ -657,6 +708,7 @@ struct LibraryScopeHeading: View {
         }
         .task(id: scope) {
             nameText = scope.personID != nil || scope.placeName != nil ? scope.title : ""
+            pendingRelation = nil
             let items: [MediaItem] = scope.itemIDs.compactMap { (id: String) -> MediaItem? in store.itemsByID[id] }
             stops = MiniMapStops.make(items)
             // A group nobody has named: the cursor waits in the name field.
@@ -779,6 +831,7 @@ struct LibraryScopeHeading: View {
         // Otherwise a later naming would offer to fold the two together again.
         if keepSeparate { PeopleStoreActions.setKeepSeparate(person.id, true) }
         modelContext.saveOrReport()
+        store.noteNamed(personID: person.id, name: value)
         selection.libraryScope = LibraryScope(title: value, itemIDs: scope.itemIDs, personID: person.id)
     }
 
@@ -800,6 +853,8 @@ struct LibraryScopeHeading: View {
             store: store,
             context: modelContext
         )
+        if let pendingRelation, let shownID { store.setRelation(pendingRelation, for: shownID) }
+        pendingRelation = nil
         if let target, let shownID {
             // Joined someone: their photos and these, together.
             PersonClue.showPhotos(ofPerson: shownID, name: target.name ?? value, store: store, selection: selection, replacing: true)
@@ -810,6 +865,38 @@ struct LibraryScopeHeading: View {
                 personID: shownID,
                 clusterID: shownID == nil ? clusterID : nil
             )
+        }
+    }
+
+    /// The relation beside the name: the person's, or the one picked for a
+    /// group that has no name yet.
+    private var shownRelation: PersonRelation? {
+        guard let personID = scope.personID else { return pendingRelation }
+        return store.relations.relation(of: personID)
+    }
+
+    /// The name of whoever else is "me" or the sweetheart, for the menu.
+    private func holderName(of role: PersonRelation.Role) -> String? {
+        guard let holderID = store.relations.personID(for: role), holderID != scope.personID else { return nil }
+        guard let holder = people.first(where: { (person: Person) -> Bool in person.id == holderID && !person.hidden }) else { return nil }
+        let name: String = holder.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? nil : name
+    }
+
+    /// A person takes the relation at once. A group with no name keeps it
+    /// until it is named: the name is never filled in for them, so the
+    /// cursor waits in the name field unless a name is typed already.
+    private func pickRelation(_ relation: PersonRelation?) {
+        if let personID = scope.personID {
+            store.setRelation(relation, for: personID)
+            return
+        }
+        pendingRelation = relation
+        guard relation != nil else { return }
+        if nameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            isNaming = true
+        } else {
+            commitName()
         }
     }
 

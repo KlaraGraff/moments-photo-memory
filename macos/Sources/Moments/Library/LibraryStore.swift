@@ -320,6 +320,98 @@ final class LibraryStore {
         keyFaceRevision &+= 1
     }
 
+    /// Moves when someone's relation ("me", the sweetheart, a friend…)
+    /// changes. A relation is a library decision, not a save, so nothing
+    /// else moves.
+    private(set) var relationRevision = 0
+
+    /// Everyone's relations, read so a change redraws the reader.
+    var relations: PersonRelations {
+        _ = relationRevision
+        return PeopleRelationStore.relations()
+    }
+
+    /// Sets (or with nil clears) one person's relation.
+    func setRelation(_ relation: PersonRelation?, for personID: String) {
+        PeopleRelationStore.set(relation, for: personID)
+        relationRevision &+= 1
+    }
+
+    /// A person just got this name; a relation word ("我", "妈妈") becomes
+    /// their relation when they have none.
+    func noteNamed(personID: String, name: String?) {
+        if PeopleRelationStore.noteNamed(personID: personID, name: name) { relationRevision &+= 1 }
+    }
+
+    /// Something other than this store changed the relations.
+    func relationsChanged() {
+        relationRevision &+= 1
+    }
+
+    /// Each named person's face centre and photo count, worked out once
+    /// after faces move, when the viewer's face menus ask (from a task,
+    /// never while drawing).
+    @ObservationIgnored private var personFaceIndexCache: (revision: Int, index: PersonFaceIndex)?
+
+    struct PersonFaceIndex {
+        /// Person ID → the unit mean of a sample of their faces.
+        var centres: [String: [Double]] = [:]
+        /// Person ID → how many photos (not screenshots) they are in, as the
+        /// row of faces counts them.
+        var photoCounts: [String: Int] = [:]
+    }
+
+    /// How many faces of each person go into their centre: the ones the
+    /// owner named first, then the machine's.
+    static let faceSampleSize = 24
+
+    func personFaceIndex() -> PersonFaceIndex {
+        if let cached = personFaceIndexCache, cached.revision == photoFaceRevision { return cached.index }
+        var photos: [String: Set<String>] = [:]
+        var confirmed: [String: [FaceObservation]] = [:]
+        var automatic: [String: [FaceObservation]] = [:]
+        let limit: Int = Self.faceSampleSize
+        for face in faces {
+            guard let personID = face.personID else { continue }
+            let mediaID: String = face.mediaID
+            guard let item = itemsByID[mediaID], !item.isScreenshot else { continue }
+            photos[personID, default: []].insert(mediaID)
+            if face.assignmentSource == "user" {
+                if confirmed[personID, default: []].count < limit { confirmed[personID, default: []].append(face) }
+            } else if automatic[personID, default: []].count < limit {
+                automatic[personID, default: []].append(face)
+            }
+        }
+        var index = PersonFaceIndex()
+        for (personID, mediaIDs) in photos {
+            index.photoCounts[personID] = mediaIDs.count
+            let sample: [FaceObservation] = Array(((confirmed[personID] ?? []) + (automatic[personID] ?? [])).prefix(limit))
+            let embeddings: [[Float]] = sample.compactMap { (face: FaceObservation) -> [Float]? in Self.embedding(of: face) }
+            let centre: [Double] = FaceSuggestions.centre(of: embeddings)
+            if !centre.isEmpty { index.centres[personID] = centre }
+        }
+        personFaceIndexCache = (photoFaceRevision, index)
+        return index
+    }
+
+    /// The people `face` most looks like, closest first, leaving out the
+    /// person it is now and anyone it was said not to be.
+    func likelyPeople(for face: FaceObservation, among personIDs: Set<String>, limit: Int = 3) -> [String] {
+        guard let embedding = Self.embedding(of: face) else { return [] }
+        let centres: [String: [Double]] = personFaceIndex().centres.filter { (entry: (key: String, value: [Double])) -> Bool in
+            personIDs.contains(entry.key)
+        }
+        var excluded: Set<String> = face.rejectedPersonIDSet
+        if let current = face.personID { excluded.insert(current) }
+        return FaceSuggestions.closest(to: embedding, centres: centres, excluding: excluded, limit: limit)
+    }
+
+    private static func embedding(of face: FaceObservation) -> [Float]? {
+        let data: Data = face.embedding
+        guard !data.isEmpty, data.count % MemoryLayout<Float>.size == 0 else { return nil }
+        return data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> [Float] in Array(buffer.bindMemory(to: Float.self)) }
+    }
+
     /// How many times the whole library was fetched again from scratch. Only
     /// `refreshNow()` bumps it, so a test can tell an applied batch from a
     /// full fetch.

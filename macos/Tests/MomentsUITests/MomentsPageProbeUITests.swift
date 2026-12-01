@@ -19,6 +19,15 @@ final class MomentsPageProbeUITests: XCTestCase {
         let count = Int(environment["MOMENTS_PAGE_STRESS_COUNT"] ?? "") ?? 5_000
         // Phases the run leaves out, e.g. "Map" while that page freezes the app.
         let skipped = Set((environment["MOMENTS_PAGE_SKIP"] ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+        // As the probe does: without "Library again" the phases that act on
+        // the Library already on screen are left out too.
+        let libraryOnScreen: Set<String> = [
+            "person photos", "back from person photos",
+            "Library search", "Library search cleared",
+            "Library search typing", "Library search typing cleared",
+            "write a memory"
+        ]
+        let leftOut: Set<String> = skipped.contains("Library again") ? skipped.union(libraryOnScreen) : skipped
         let folderURL = URL(fileURLWithPath: folder)
         try? FileManager.default.removeItem(at: folderURL)
         let app = XCUIApplication()
@@ -54,8 +63,12 @@ final class MomentsPageProbeUITests: XCTestCase {
             "Map", "Chapters", "Library",
             "viewer open", "viewer close", "Chapters again",
             "chapter with most photos", "back to chapters",
-            "Library again"
-        ].filter { !skipped.contains($0) }
+            "Library again",
+            "person photos", "back from person photos",
+            "Library search", "Library search cleared",
+            "Library search typing", "Library search typing cleared",
+            "write a memory"
+        ].filter { !leftOut.contains($0) }
         for phase in phases {
             XCTAssertTrue(text.contains("page report (\(phase)):"), "Missing \(phase) report")
         }
@@ -76,7 +89,13 @@ final class MomentsPageProbeUITests: XCTestCase {
         let pageOfPhase = [
             "Map": "map", "Chapters": "chapters",
             "Library": "library", "Chapters again": "chapters", "chapter with most photos": "chapter",
-            "back to chapters": "chapters", "Library again": "library"
+            "back to chapters": "chapters", "Library again": "library",
+            // One person's photos, the searches and a written memory all
+            // happen on the Library already on screen: no new shell.
+            "person photos": "library", "back from person photos": "library",
+            "Library search": "library", "Library search cleared": "library",
+            "Library search typing": "library", "Library search typing cleared": "library",
+            "write a memory": "library"
         ]
         var pageOnScreen = "library"
         var shellPhases: [String] = []
@@ -88,7 +107,24 @@ final class MomentsPageProbeUITests: XCTestCase {
                 pageOnScreen = page
             }
         }
-        let contentPhases = shellPhases
+        // Steps on the Library already on screen still wait for its new
+        // grid; a clearing or back step whose partner was skipped changes
+        // nothing, so it has no content to wait for.
+        let partnerOf: [String: String] = [
+            "back from person photos": "person photos",
+            "Library search cleared": "Library search",
+            "Library search typing cleared": "Library search typing"
+        ]
+        let libraryContentPhases: [String] = [
+            "person photos", "back from person photos",
+            "Library search", "Library search cleared",
+            "Library search typing", "Library search typing cleared"
+        ].filter { (phase: String) -> Bool in
+            guard phases.contains(phase) else { return false }
+            guard let partner = partnerOf[phase] else { return true }
+            return phases.contains(partner)
+        }
+        let contentPhases: [String] = shellPhases + libraryContentPhases.filter { (phase: String) -> Bool in !shellPhases.contains(phase) }
         let pagePhases = phases.filter { $0 != "first import" && !$0.hasPrefix("after import") }
         let pageReportLines = text
             .split(separator: "\n")

@@ -1463,6 +1463,8 @@ private struct TripShelfView: View {
         var hasher = Hasher()
         hasher.combine(store.photoFaceRevision)
         hasher.combine(store.refreshCount)
+        // A newly picked key face shows on every chapter at once.
+        hasher.combine(store.keyFaceRevision)
         for trip in trips {
             hasher.combine(trip.id)
             hasher.combine(trip.itemCount)
@@ -1532,13 +1534,15 @@ private struct TripShelfView: View {
                 for trip in trips where !trip.isUnsorted {
                     sets[trip.id] = Set(trip.orderedItems.map { (item: TimelineItemSnapshot) -> String in item.id })
                 }
-                companions = PeopleStrip.companions(
+                // Grouped off the main thread from the store's people index.
+                let found: [String: [PeopleStripEntry]] = await PeopleStrip.companions(
                     in: sets,
-                    faces: store.faces,
+                    store: store,
                     people: people,
-                    itemsByID: store.itemsByID,
                     limit: Self.companionLimit
                 )
+                guard !Task.isCancelled else { return }
+                companions = found
             }
             // The page's name lives in the window's title bar, not in the page.
             .navigationTitle(String(localized: "Chapters"))

@@ -195,6 +195,103 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m1"])
     }
 
+    /// A tag or place leaves the zone when the other Mac no longer shares a
+    /// photo that uses it; this Mac's own photos keep it, and a chapter this
+    /// person made stays too. One only the other Mac's photos used goes.
+    func testDeletionFromTheZoneKeepsWhatThisMacsOwnPhotosUse() throws {
+        let context: ModelContext = try makeContext()
+        try seedLibrary(context)
+        let theirs = MediaItem(id: "shared-1", captureDate: t0, width: 10, height: 10, title: "", updatedAt: t0)
+        theirs.sourceRaw = SyncModelCoding.sharedSourceRaw
+        let theirTag = Tag(id: "tg2", displayName: "Theirs", updatedAt: t0)
+        context.insert(theirs)
+        context.insert(theirTag)
+        context.insert(MediaTag(id: "shared-1:tg2", updatedAt: t0, mediaItem: theirs, tag: theirTag))
+        // Imports file a photo under city, area and spot.
+        let places: [Place] = try context.fetch(FetchDescriptor<Place>())
+        let city: Place = try XCTUnwrap(places.first { $0.id == "p-city" })
+        let area = Place(id: "p-area", name: "Synthetic Area", kind: .area, latitude: 0.011, longitude: 0.021, parent: city, updatedAt: t0)
+        context.insert(area)
+        try XCTUnwrap(places.first { $0.id == "p-spot" }).parent = area
+        try context.save()
+        let receiver: SwiftDataSyncStore = store(context, account: partnerAccount, partner: ownerAccount)
+
+        let gone: [SyncRecordKey] = [
+            SyncRecordKey(.tag, "tg1"), SyncRecordKey(.place, "p-spot"), SyncRecordKey(.place, "p-area"),
+            SyncRecordKey(.place, "p-city"), SyncRecordKey(.userGroup, "g1"), SyncRecordKey(.tag, "tg2")
+        ]
+        for key in gone { receiver.applyDeletion(key) }
+        try receiver.save()
+
+        let tags: [String] = try context.fetch(FetchDescriptor<Tag>()).map(\.id).sorted()
+        XCTAssertEqual(tags, ["tg1"], "the tag on this Mac's photo stays; the other Mac's goes")
+        let kept: [String] = try context.fetch(FetchDescriptor<Place>()).map(\.id).sorted()
+        XCTAssertEqual(kept, ["p-area", "p-city", "p-spot"], "the city stays through its area and spot")
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Place>()).first { $0.id == "p-spot" }?.parent?.id, "p-area")
+        XCTAssertEqual(try context.fetch(FetchDescriptor<UserGroup>()).map(\.id), ["g1"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "m1" }?.tags.map(\.id), ["tg1"])
+    }
+
+    /// The same file she joined to his trip was his photo in the zone. When
+    /// it leaves the zone, her copy stays and is hers again.
+    func testHerOwnFileLeavingTheZoneIsHersAgain() throws {
+        let context: ModelContext = try makeContext()
+        try seedLibrary(context)
+        let item: MediaItem = try XCTUnwrap(context.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "m1" })
+        item.ownerAccountID = ownerAccount
+        try context.save()
+        let receiver: SwiftDataSyncStore = store(context, account: partnerAccount, partner: ownerAccount)
+
+        receiver.applyDeletion(SyncRecordKey(.mediaItem, "m1"))
+        try receiver.save()
+
+        let kept: MediaItem? = try context.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "m1" }
+        XCTAssertNotNil(kept)
+        XCTAssertNil(kept?.ownerAccountID, "this Mac's person owns it again")
+        XCTAssertEqual(kept?.memories.map(\.id), ["mem1"], "with what was written on it")
+    }
+
+    /// On her Mac his shared trip is deleted and his photo taken out of it
+    /// (a merge the wrong way round, say). Reconcile puts both back in
+    /// SwiftData and sends nothing, so his Mac keeps them.
+    func testHerMacPutsBackHisTripAndPhotoThroughSwiftData() throws {
+        let server = InMemorySyncServer()
+        let hisContext: ModelContext = try makeContext()
+        try seedLibrary(hisContext)
+        let herContext: ModelContext = try makeContext()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "moments-sync-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let his: SwiftDataSyncStore = store(hisContext, account: ownerAccount, partner: partnerAccount)
+        let hers: SwiftDataSyncStore = store(herContext, account: partnerAccount, partner: ownerAccount)
+        let hisSync = SyncCoordinator(accounts: his.accounts, state: try SyncStateStore(folder: folder.appending(path: "his")), database: .privateDatabase, local: his)
+        let herSync = SyncCoordinator(accounts: hers.accounts, state: try SyncStateStore(folder: folder.appending(path: "hers")), database: .sharedDatabase, local: hers)
+        let hisRecords: [SyncRecord] = try his.allRecords()
+        hisSync.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: hisRecords))
+        InMemorySyncDriver(coordinator: hisSync, server: server).send()
+        InMemorySyncDriver(coordinator: herSync, server: server).fetch()
+        try hers.save()
+
+        let photo: MediaItem = try XCTUnwrap(herContext.fetch(FetchDescriptor<MediaItem>()).first)
+        photo.trip = nil
+        photo.tripID = nil
+        photo.updatedAt = t0.addingTimeInterval(120)
+        let trip: Trip = try XCTUnwrap(herContext.fetch(FetchDescriptor<Trip>()).first)
+        herContext.delete(trip)
+        try herContext.save()
+
+        let herRecords: [SyncRecord] = try hers.allRecords()
+        herSync.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips([]), records: herRecords))
+        herSync.reconcile(localRecords: herRecords)
+        try hers.save()
+
+        XCTAssertTrue(herSync.pending.isEmpty, "nothing of his is changed or deleted from her Mac")
+        let trips: [String] = try herContext.fetch(FetchDescriptor<Trip>()).map(\.id)
+        XCTAssertEqual(trips, ["t1"])
+        let back: MediaItem? = try herContext.fetch(FetchDescriptor<MediaItem>()).first
+        XCTAssertEqual(back?.tripID, "t1")
+        XCTAssertEqual(back?.trip?.id, "t1")
+    }
+
     /// The whole path on SwiftData: his Mac shares one trip, hers receives
     /// it, she writes a memory, he receives it under her name.
     func testTwoMacsShareATripThroughSwiftData() throws {

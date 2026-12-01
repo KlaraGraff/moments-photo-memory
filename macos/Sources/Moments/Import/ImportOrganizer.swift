@@ -37,6 +37,24 @@ public actor ImportGeocodeCache {
         isDirty = false
     }
 
+    /// Every cached answer with its coordinate, read back from the keys, so
+    /// the background backfill can reuse an answer for a place nearby.
+    public func entries() -> [(point: GeoPoint, result: ImportGeocodeResult)] {
+        var found: [(point: GeoPoint, result: ImportGeocodeResult)] = []
+        found.reserveCapacity(values.count)
+        for (key, result) in values {
+            let parts = key.split(separator: ",")
+            guard parts.count == 2, let latitude = Double(parts[0]), let longitude = Double(parts[1]) else { continue }
+            found.append((point: GeoPoint(latitude: latitude, longitude: longitude), result: result))
+        }
+        // Dictionary order changes from run to run; a fixed order keeps the
+        // nearest-answer choice the same every time.
+        found.sort { lhs, rhs in
+            lhs.point.latitude == rhs.point.latitude ? lhs.point.longitude < rhs.point.longitude : lhs.point.latitude < rhs.point.latitude
+        }
+        return found
+    }
+
     private func key(for coordinate: GeoPoint) -> String {
         String(format: "%.5f,%.5f", coordinate.latitude, coordinate.longitude)
     }
@@ -503,9 +521,13 @@ struct ImportOrganizer {
                     && cityWasDeferred
                     && borrowedZone == nil
                     && item.captureDateSource != .fileDateFallback
+                // A city the lookup answered without a zone is open sea: the
+                // nautical zone of the photo's longitude, not this Mac's zone.
+                let seaZone: String? = city == nil ? nil : coordinate.map { NauticalTimeZone.identifier(longitude: $0.longitude) }
                 let timeZoneIdentifier = item.timeZoneIdentifier
                     ?? city?.timeZoneIdentifier
                     ?? borrowedZone
+                    ?? seaZone
                     ?? TimeZone.autoupdatingCurrent.identifier
                 var reasons: [ImportReviewReason] = []
                 var detailParts: [String] = []
@@ -631,12 +653,22 @@ struct ImportOrganizer {
             let point = coordinate(for: item)!
             return "\((point.latitude * 2).rounded()),\((point.longitude * 2).rounded())"
         }
+        // A cell the lookup answered without a zone is open sea: its photos
+        // still prefer a real zone nearby in time, but never fall back to this
+        // Mac's zone; the nautical zone of their own longitude is the guess.
+        var seaZones: [String: String] = [:]
         await geocodeGate.plan(cells.count)
         for (_, members) in cells.sorted(by: { $0.key < $1.key }) {
             try Task.checkCancellation()
             guard let representative = members.first.flatMap(coordinate(for:)),
-                  let result = try await lookupGeocode(coordinate: representative, for: .timeZone),
-                  let identifier = result.timeZoneIdentifier else { continue }
+                  let result = try await lookupGeocode(coordinate: representative, for: .timeZone) else { continue }
+            guard let identifier = result.timeZoneIdentifier else {
+                for member in members {
+                    guard let point = coordinate(for: member) else { continue }
+                    seaZones[member.id] = NauticalTimeZone.identifier(longitude: point.longitude)
+                }
+                continue
+            }
             for member in members { timeZones[member.id] = identifier }
         }
 
@@ -650,7 +682,7 @@ struct ImportOrganizer {
             let identifier = timeZones[item.id]
                 ?? Self.nearestIdentifier(in: candidates, to: item.captureDate)
             let zoneUnknown = identifier == nil
-            let resolvedIdentifier = identifier ?? TimeZone.autoupdatingCurrent.identifier
+            let resolvedIdentifier = identifier ?? seaZones[item.id] ?? TimeZone.autoupdatingCurrent.identifier
             let resolvedDate = Self.resolveWallClockDate(
                 wallClockDate,
                 in: TimeZone(identifier: resolvedIdentifier) ?? .autoupdatingCurrent

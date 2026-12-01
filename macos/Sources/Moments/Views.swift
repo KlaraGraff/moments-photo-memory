@@ -119,6 +119,10 @@ struct ContentView: View {
             .overlay(alignment: .bottom) {
                 if shared.viewerRequest == nil { CorrectionUndoBar() }
             }
+            #if DEBUG
+            // The page probe presses Back the way the toolbar button does.
+            .onReceive(NotificationCenter.default.publisher(for: PageProbe.pressBack)) { _ in goBack() }
+            #endif
             .toolbar {
                 // One back button for the whole window, where Finder and
                 // Photos have theirs: it returns to where the last click into

@@ -32,6 +32,14 @@ public struct TripSegmenter: Sendable {
     /// them, to count as a usual place.
     public var minimumUsualPlaceDays: Int = 10
     public var minimumUsualPlaceShare: Double = 0.25
+    /// ... and in this share of the weeks of the place with the most weeks in
+    /// the window: home is there week after week, while a few visits to a
+    /// frequent place, a long stay or a slow travel touch only a handful of
+    /// weeks. 0 turns it off.
+    public var minimumUsualPlaceWeekShare: Double = 0.3
+    /// A far place photographed in this many weeks is a second home or a new
+    /// home, not a stay to leave out of the usual-place counts.
+    public var minimumUsualPlaceSpreadWeeks: Int = 20
     /// ... spread over this many 30-day stretches, so one long stay away is
     /// never a usual place.
     public var minimumUsualPlaceMonths: Int = 3
@@ -127,7 +135,10 @@ public struct TripSegmenter: Sendable {
     /// density, the everyday place found by spread, and frequent places.
     /// 5: homes of the whole library (home town, former work sites), stays of
     /// a month or more as daily life, and journeys between two homes.
-    public static let rulesVersion = 5
+    /// 6: a place counts as usual only when it holds a fair share of the
+    /// weeks, and far places that are only stays or separate visits are left
+    /// out of the counts, so a frequent place or a stay never eats home.
+    public static let rulesVersion = 6
 
     public init() {}
 
@@ -143,12 +154,12 @@ public struct TripSegmenter: Sendable {
             },
             uniquingKeysWith: { (first: Int, _: Int) -> Int in first }
         )
-        let initialUsual = UsualPlaceFinder(segmenter: self, stops: ordered + context)
         // The everyday place, even in a year a long stay or a slow travel
         // takes most of the photo days: the place whose photo days are spread
         // over the most months. It tells a day at home from a day away when a
         // usual place alone cannot.
         let home = fixedUsualPlace ?? Self.spreadHome(segmenter: self, stops: ordered + context)
+        let initialUsual = UsualPlaceFinder(segmenter: self, stops: ordered + context, home: home)
         // A long stay (or a slow travel that is one long trip) must not turn
         // its far place into a usual place, and a place that is only ever
         // visited on separate short trips is a frequent place, not a home:
@@ -169,7 +180,7 @@ public struct TripSegmenter: Sendable {
             ? []
             : Self.longStayIDs(segmenter: self, stops: ordered + context, longStays: longStays)
                 .union(frequent.excludedIDs)
-        let usual = Self.finalFinder(segmenter: self, stops: ordered + context, initial: initialUsual, longStays: longStays, excludedIDs: excludedIDs)
+        let usual = Self.finalFinder(segmenter: self, stops: ordered + context, initial: initialUsual, home: home, longStays: longStays, excludedIDs: excludedIDs)
         func isAway(_ coordinate: GeoPoint, at date: Date) -> Bool {
             usual.places(at: date).allSatisfy { coordinate.distance(to: $0) > awayRadiusMeters }
         }
@@ -552,6 +563,7 @@ public struct TripSegmenter: Sendable {
         segmenter: TripSegmenter,
         stops: [PhotoStop],
         initial: UsualPlaceFinder,
+        home: GeoPoint?,
         longStays: [LongStay],
         excludedIDs: Set<String>
     ) -> UsualPlaceFinder {
@@ -560,6 +572,7 @@ public struct TripSegmenter: Sendable {
         return UsualPlaceFinder(
             segmenter: segmenter,
             stops: stops.filter { (stop: PhotoStop) -> Bool in !excludedIDs.contains(stop.id) },
+            home: home,
             lifetimeHomes: true,
             // A place someone lived at for a while, like a former work
             // site, stays home: going back there for a few days is no trip.
@@ -641,12 +654,12 @@ public struct TripSegmenter: Sendable {
         var search = self
         search.knownPlaces = []
         search.fixedUsualPlace = nil
-        let initial = UsualPlaceFinder(segmenter: search, stops: ordered)
         let home = Self.spreadHome(segmenter: search, stops: ordered)
+        let initial = UsualPlaceFinder(segmenter: search, stops: ordered, home: home)
         let longStays = Self.longStays(segmenter: search, stops: ordered, usual: initial, home: home)
         let frequent = Self.frequentPlaceVisits(segmenter: search, stops: ordered, usual: initial, home: home, longStays: longStays)
         let excludedIDs = Self.longStayIDs(segmenter: search, stops: ordered, longStays: longStays).union(frequent.excludedIDs)
-        let finder = Self.finalFinder(segmenter: search, stops: ordered, initial: initial, longStays: longStays, excludedIDs: excludedIDs)
+        let finder = Self.finalFinder(segmenter: search, stops: ordered, initial: initial, home: home, longStays: longStays, excludedIDs: excludedIDs)
 
         var centres: [GeoPoint] = []
         for centre in finder.lifetimeHomes + finder.places(at: lastStop.date)
@@ -924,16 +937,33 @@ private final class UsualPlaceFinder {
     private let fixed: GeoPoint?
     private let centres: [GeoPoint]
     private let daysByCluster: [[Int]]
+    /// The distinct weeks that hold photo days, per cluster and for the whole
+    /// library, so a few visits or one long stay cannot pass for home.
+    private let weeksByCluster: [[Int]]
+    private let weeksWithDays: [Int]
+    /// Per cluster: more than `awayRadiusMeters` from the everyday place (or
+    /// none known), and visited now and then rather than week after week.
+    /// Only such a place must hold a share of the weeks; home, places near
+    /// it, a second home and a work site someone commutes to are judged by
+    /// their days as before.
+    private let needsWeekShare: [Bool]
     private let segmenter: TripSegmenter
     private var cache: [Int: [GeoPoint]] = [:]
 
     /// `lifetimeHomes` adds the homes of the whole library to every window.
     /// Only the final finder may: before long stays are left out, a long
     /// stay would look like a home of its own.
-    init(segmenter: TripSegmenter, stops: [PhotoStop], lifetimeHomes: Bool = false, livedAt: [GeoPoint] = []) {
+    init(segmenter: TripSegmenter, stops: [PhotoStop], home: GeoPoint?, lifetimeHomes: Bool = false, livedAt: [GeoPoint] = []) {
         self.segmenter = segmenter
         fixed = segmenter.fixedUsualPlace
-        guard fixed == nil else { centres = []; daysByCluster = []; return }
+        guard fixed == nil else {
+            centres = []
+            daysByCluster = []
+            weeksByCluster = []
+            weeksWithDays = []
+            needsWeekShare = []
+            return
+        }
         var pointsByDay: [Int: [GeoPoint]] = [:]
         for stop in stops {
             guard let coordinate = stop.coordinate else { continue }
@@ -949,6 +979,74 @@ private final class UsualPlaceFinder {
                 centres.append(point)
                 days.append([day])
             }
+        }
+        // A far place someone stays at for three weeks or more in one stretch,
+        // or visits on three or more short separate trips, is a stay or a
+        // frequent place, never an everyday place: its days are left out of
+        // the counts, so it cannot eat home's share. A second home, or a work
+        // site someone commutes to for the week, is there week after week and
+        // keeps its days.
+        if let home {
+            let libraryWeeks: Int = Set(days.joined().map { (day: Int) -> Int in Self.week(of: day) }).count
+            // Days at home, to tell separate visits apart: someone who
+            // visits a place goes home in between, while the place someone
+            // moved to has no day at the old home between its photo days.
+            let homeDays: [Int] = pointsByDay.keys
+                .filter { (day: Int) -> Bool in
+                    Self.median(pointsByDay[day] ?? []).distance(to: home) <= segmenter.awayRadiusMeters
+                }
+                .sorted()
+            var excludedDays = Set<Int>()
+            for index in centres.indices where centres[index].distance(to: home) > segmenter.awayRadiusMeters {
+                let clusterDays: [Int] = days[index]
+                let clusterWeeks: [Int] = Array(Set(clusterDays.map { (day: Int) -> Int in Self.week(of: day) })).sorted()
+                let weeks: Int = clusterWeeks.count
+                // Separate visits: a day at home lies between them.
+                let visits: [[Int]] = Self.visits(of: clusterDays, homeDays: homeDays)
+                // A stay is one visit whose photo days have no quiet gap
+                // longer than `stayMaximumGapDays`, so monthly weekends seen
+                // with no photo at home between them are no stay either.
+                let stretches: [[Int]] = visits.flatMap { (visit: [Int]) -> [[Int]] in
+                    Self.runs(of: visit, maximumGap: Self.stayMaximumGapDays)
+                }
+                let oneLongStay: Bool = weeks < segmenter.minimumUsualPlaceSpreadWeeks
+                    && stretches.contains { (stretch: [Int]) -> Bool in
+                        guard let first = stretch.first, let last = stretch.last else { return false }
+                        return last - first + 1 >= segmenter.minimumLongStayDays
+                    }
+                // A weekly commute or a second home is there week after week.
+                let shortVisits: Bool = !Self.isRegular(clusterWeeks)
+                    && visits.count >= segmenter.minimumFrequentPlaceVisits
+                    && visits.allSatisfy { (visit: [Int]) -> Bool in
+                        guard let first = visit.first, let last = visit.last else { return false }
+                        return last - first + 1 < segmenter.maximumVisitDays
+                    }
+                    && libraryWeeks > 0
+                    && 4 * weeks < libraryWeeks
+                guard oneLongStay || shortVisits else { continue }
+                excludedDays.formUnion(clusterDays)
+            }
+            if !excludedDays.isEmpty {
+                var keptCentres: [GeoPoint] = []
+                var keptDays: [[Int]] = []
+                for index in centres.indices {
+                    let kept: [Int] = days[index].filter { (day: Int) -> Bool in !excludedDays.contains(day) }
+                    guard !kept.isEmpty else { continue }
+                    keptCentres.append(centres[index])
+                    keptDays.append(kept)
+                }
+                centres = keptCentres
+                days = keptDays
+            }
+        }
+        let clusterWeeks: [[Int]] = days.map { (clusterDays: [Int]) -> [Int] in
+            Array(Set(clusterDays.map { (day: Int) -> Int in Self.week(of: day) })).sorted()
+        }
+        weeksByCluster = clusterWeeks
+        weeksWithDays = Array(Set(days.joined().map { (day: Int) -> Int in Self.week(of: day) })).sorted()
+        needsWeekShare = centres.indices.map { (index: Int) -> Bool in
+            if let home, centres[index].distance(to: home) <= segmenter.awayRadiusMeters { return false }
+            return !Self.isRegular(clusterWeeks[index])
         }
         self.centres = centres
         daysByCluster = days
@@ -1003,9 +1101,16 @@ private final class UsualPlaceFinder {
         let counts = daysByCluster.map { Self.count(of: window, in: $0) }
         let months = daysByCluster.map { Self.months(of: window, in: $0) }
         let total = Double(counts.reduce(0, +))
+        let weekWindow: ClosedRange<Int> = Self.weeks(of: window)
+        let weeks: [Int] = weeksByCluster.map { (clusterWeeks: [Int]) -> Int in Self.count(of: weekWindow, in: clusterWeeks) }
+        let weeksInWindow: Int = Self.count(of: weekWindow, in: weeksWithDays)
         var usual = counts.indices
             .filter { counts[$0] >= segmenter.minimumUsualPlaceDays && Double(counts[$0]) >= segmenter.minimumUsualPlaceShare * total }
             .filter { months[$0] >= segmenter.minimumUsualPlaceMonths }
+            .filter { (cluster: Int) -> Bool in
+                guard weeksInWindow > 0, needsWeekShare[cluster] else { return true }
+                return Double(weeks[cluster]) >= segmenter.minimumUsualPlaceWeekShare * Double(weeksInWindow)
+            }
         // Someone who takes few photos at home and many away still comes
         // back home month after month: the place seen in the most months of
         // the window is a usual place even when trips hold most photo days.
@@ -1040,6 +1145,76 @@ private final class UsualPlaceFinder {
 
     private static func day(of date: Date) -> Int {
         Int((date.timeIntervalSince1970 / 86_400).rounded(.down))
+    }
+
+    /// The week a day belongs to: weeks start every seven days from the epoch.
+    private static func week(of day: Int) -> Int {
+        Int((Double(day) / 7).rounded(.down))
+    }
+
+    /// The same day window in week numbers.
+    private static func weeks(of window: ClosedRange<Int>) -> ClosedRange<Int> {
+        week(of: window.lowerBound)...week(of: window.upperBound)
+    }
+
+    /// Splits sorted days at a place into visits: a day at home between two
+    /// of its days ends a visit.
+    private static func visits(of days: [Int], homeDays: [Int]) -> [[Int]] {
+        var visits: [[Int]] = []
+        var current: [Int] = []
+        for day in days {
+            if let previous = current.last,
+               lowerBound(day, in: homeDays) > lowerBound(previous + 1, in: homeDays) {
+                visits.append(current)
+                current = []
+            }
+            current.append(day)
+        }
+        if !current.isEmpty { visits.append(current) }
+        return visits
+    }
+
+    /// Photo days at a far place at most this many days apart belong to
+    /// one stay: a weekend without photos inside a stay is still the stay.
+    private static let stayMaximumGapDays = 4
+    /// A far place with photo days in this many weeks in a row is visited
+    /// week after week, like a work site someone commutes to for the week:
+    /// never a frequent place. Visits now and then leave weeks between them.
+    private static let regularRunWeeks = 8
+    /// The same over a longer stretch with a week now and then without a
+    /// photo there (a two-week holiday, a quiet week): photo days in
+    /// `regularSpanVisitedWeeks` of any `regularSpanWeeks` weeks in a row.
+    private static let regularSpanWeeks = 20
+    private static let regularSpanVisitedWeeks = 16
+
+    /// True when the sorted, distinct weeks hold `regularRunWeeks` weeks in a
+    /// row, or `regularSpanVisitedWeeks` weeks within `regularSpanWeeks`.
+    private static func isRegular(_ weeks: [Int]) -> Bool {
+        var run = 0
+        var previous: Int?
+        for (index, week) in weeks.enumerated() {
+            run = previous.map { (last: Int) -> Bool in week == last + 1 } == true ? run + 1 : 1
+            if run >= regularRunWeeks { return true }
+            let spanStart: Int = index - regularSpanVisitedWeeks + 1
+            if spanStart >= 0, week - weeks[spanStart] < regularSpanWeeks { return true }
+            previous = week
+        }
+        return false
+    }
+
+    /// Splits sorted days into runs with a gap of at most `maximumGap` days.
+    private static func runs(of days: [Int], maximumGap: Int) -> [[Int]] {
+        var runs: [[Int]] = []
+        var current: [Int] = []
+        for day in days {
+            if let previous = current.last, day - previous > maximumGap {
+                runs.append(current)
+                current = []
+            }
+            current.append(day)
+        }
+        if !current.isEmpty { runs.append(current) }
+        return runs
     }
 
     /// The per-axis median keeps one stray photo from moving the day.

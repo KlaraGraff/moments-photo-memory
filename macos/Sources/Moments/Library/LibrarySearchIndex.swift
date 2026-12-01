@@ -659,8 +659,16 @@ enum LibrarySearchIndex {
         guard !groups.isEmpty else { return [:] }
         var keyByGroupID: [String: String] = [:]
         for group in groups { keyByGroupID[group.id] = TripsScreen.chapterID(group) }
+        // Only the chapters' own rows: the photo stacks are groups too, with
+        // a row for every photo in a burst, and a fetch of every row read
+        // them all on each save that touched any group.
+        let groupIDs: [String] = Array(keyByGroupID.keys)
+        let memberDescriptor = FetchDescriptor<UserGroupItem>(
+            predicate: #Predicate<UserGroupItem> { groupIDs.contains($0.groupID) }
+        )
+        let members: [UserGroupItem] = (try? context.fetch(memberDescriptor)) ?? []
         var result: [String: [String]] = [:]
-        for member in (try? context.fetch(FetchDescriptor<UserGroupItem>())) ?? [] where !member.excluded {
+        for member in members where !member.excluded {
             guard let key = keyByGroupID[member.groupID] else { continue }
             result[member.mediaID, default: []].append(key)
         }

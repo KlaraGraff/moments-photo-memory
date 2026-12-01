@@ -17,11 +17,13 @@ final class LongStayChaptersTests: XCTestCase {
         var unsorted: [TimelineItemSnapshot] = (0..<20).map { (index: Int) -> TimelineItemSnapshot in
             snapshot("stay-\(index)", day: index * 3, at: stayPlace)
         }
-        // On the stay's days: a photo without a place taken here, one that
-        // arrived from the other person's Mac, and one of theirs at home.
+        // On the stay's days: a photo without a place taken here, and three
+        // that arrived from the other person's Mac: one without a place, one
+        // at home, and one right where the stay is.
         unsorted.append(snapshot("plain", day: 10, at: nil))
         unsorted.append(snapshot("theirs-plain", day: 11, at: nil))
         unsorted.append(snapshot("theirs-home", day: 12, at: homePlace))
+        unsorted.append(snapshot("theirs-there", day: 13, at: stayPlace))
         // Home, after the stay.
         unsorted.append(snapshot("home-after", day: 70, at: homePlace))
         let outing: [TimelineItemSnapshot] = [
@@ -29,11 +31,14 @@ final class LongStayChaptersTests: XCTestCase {
             snapshot("outing-2", day: 21, at: outingPlace, tripID: "outing")
         ]
         let later: [TimelineItemSnapshot] = [snapshot("later-1", day: 90, at: outingPlace, tripID: "later")]
+        // A trip of the other person's alone, during the stay.
+        let theirs: [TimelineItemSnapshot] = [snapshot("theirs-trip-1", day: 30, at: outingPlace, tripID: "theirs")]
         let document: TimelineDocument = TimelineBuilder(calendar: calendar).build(
-            items: unsorted + outing + later,
+            items: unsorted + outing + later + theirs,
             trips: [
                 TimelineSourceTrip(id: "outing", name: "Outing", itemIDs: ["outing-1", "outing-2"], startDate: date(day: 20), endDate: date(day: 21)),
-                TimelineSourceTrip(id: "later", name: "Later", itemIDs: ["later-1"], startDate: date(day: 90), endDate: date(day: 90))
+                TimelineSourceTrip(id: "later", name: "Later", itemIDs: ["later-1"], startDate: date(day: 90), endDate: date(day: 90)),
+                TimelineSourceTrip(id: "theirs", name: "Theirs", itemIDs: ["theirs-trip-1"], startDate: date(day: 30), endDate: date(day: 30))
             ]
         )
         let stay = TripSegmenter.Stay(
@@ -48,7 +53,7 @@ final class LongStayChaptersTests: XCTestCase {
             stays: [stay],
             names: ["Paris"],
             document: document,
-            receivedIDs: ["theirs-plain", "theirs-home"],
+            receivedIDs: ["theirs-plain", "theirs-home", "theirs-there", "theirs-trip-1"],
             radiusMeters: 50_000,
             calendar: calendar
         )
@@ -62,6 +67,7 @@ final class LongStayChaptersTests: XCTestCase {
         XCTAssertEqual(Set(chapter.trip.orderedItems.map(\.id)), expected)
         XCTAssertEqual(chapter.outings.map(\.id), ["outing"])
         XCTAssertEqual(chapter.outings.first?.photoCount, 2)
+        XCTAssertEqual(chapter.outingPhotoIDs, ["outing-1", "outing-2"])
         XCTAssertEqual(chapter.weeks.count, 9)
         XCTAssertTrue(chapter.weeks[2].hasOuting)
         XCTAssertFalse(chapter.looksLikeTravel)
@@ -122,6 +128,8 @@ final class LongStayChaptersTests: XCTestCase {
 
         XCTAssertEqual(places.count, 1)
         XCTAssertTrue(places.allSatisfy { (place: FrequentPlaceChapter) -> Bool in FrequentPlaceChapter.isFrequentPlace(place.id) })
+        // Named after its oldest visit, so it keeps its place on the shelf.
+        XCTAssertEqual(places.first?.id, "often.visit-0")
         XCTAssertEqual(places.first?.visits.map(\.id), ["visit-3", "visit-2", "visit-0"])
         XCTAssertEqual(places.first?.trip.itemCount, 6)
         XCTAssertEqual(places.first?.dayCount, 6)
@@ -140,18 +148,28 @@ final class LongStayChaptersTests: XCTestCase {
         XCTAssertTrue(fewer.isEmpty)
     }
 
-    func testAFrequentPlaceKeepsItsNameNearby() {
-        let town = GeoPoint(latitude: 49.0, longitude: 8.4)
-        var book = FrequentPlaceBook()
-        book.setLabel("  Grandma's  ", near: town, radiusMeters: 25_000)
-        let moved = GeoPoint(latitude: 49.05, longitude: 8.42)
+    /// A filter or search that finds a photo of a trip listed on a long
+    /// stay's card finds the stay.
+    func testAFilterFindsAStayByTheTripsOnItsCard() throws {
+        let document: TimelineDocument = TimelineBuilder(calendar: calendar).build(
+            items: [snapshot("stay-1", day: 0, at: stayPlace, tripID: "stay.x")],
+            trips: [TimelineSourceTrip(id: "stay.x", name: "Stay", itemIDs: ["stay-1"])]
+        )
+        let stay: TimelineTrip = try XCTUnwrap(document.trips.first { (trip: TimelineTrip) -> Bool in trip.id == "stay.x" })
+        let extra: [String: [String]] = ["stay.x": ["outing-1"]]
 
-        XCTAssertEqual(book.label(near: moved, radiusMeters: 25_000), "Grandma's")
-        XCTAssertNil(book.label(near: homePlace, radiusMeters: 25_000))
-        XCTAssertEqual(FrequentPlaceBook.decode(book.encoded()), book)
+        XCTAssertEqual(ChapterShelfFilter.chapters([stay], passing: ["outing-1"], alsoHolding: extra).map(\.id), ["stay.x"])
+        XCTAssertEqual(ChapterShelfFilter.chapters([stay], passing: ["stay-1"], alsoHolding: extra).map(\.id), ["stay.x"])
+        XCTAssertTrue(ChapterShelfFilter.chapters([stay], passing: ["elsewhere"], alsoHolding: extra).isEmpty)
+        XCTAssertTrue(ChapterShelfFilter.chapters([stay], passing: ["outing-1"]).isEmpty)
+    }
 
-        book.setLabel("", near: moved, radiusMeters: 25_000)
-        XCTAssertNil(book.label(near: town, radiusMeters: 25_000))
+    /// Without a place name the stay is called by its length alone.
+    func testAStayWithoutAPlaceNameIsCalledByItsLength() {
+        let name: String = LongStayChapter.name(place: " ", first: date(day: 0), last: date(day: 60), calendar: calendar)
+
+        XCTAssertFalse(name.contains("·"), name)
+        XCTAssertFalse(name.hasPrefix(" "), name)
     }
 
     // MARK: Helpers

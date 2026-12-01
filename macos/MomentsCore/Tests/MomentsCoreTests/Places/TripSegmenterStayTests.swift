@@ -81,6 +81,33 @@ final class TripSegmenterStayTests: XCTestCase {
         XCTAssertGreaterThan(Double(truth.intersection(found).count), 0.9 * Double(truth.count))
     }
 
+    /// The answer only turns stays that ended back home into trips: two
+    /// months photographed every day somewhere the person then stayed on is
+    /// where they live now, not one long trip.
+    func testTheTripAnswerLeavesAStayThatGoesOnAlone() {
+        var stops: [PhotoStop] = []
+        for day in 0..<200 where day % 2 == 0 {
+            stops.append(stop("home-\(day)", day: day, hour: 12, at: home))
+        }
+        for day in 200..<260 {
+            for index in 0..<6 {
+                stops.append(stop("lisbon-\(day)-\(index)", day: day, hour: 9 + Double(index) * 2, at: lisbon))
+            }
+        }
+        var segmenter = TripSegmenter()
+        var book = KnownPlaceBook()
+        book.longStaysThatLookLikeTravel = .trip
+        book.apply(to: &segmenter)
+        let answered: TripSegmenter.Result = segmenter.segment(stops)
+        let unanswered: TripSegmenter.Result = TripSegmenter().segment(stops)
+
+        XCTAssertEqual(answered.trips, unanswered.trips)
+        let inTrips: Int = answered.trips.flatMap { (trip: [String]) -> [String] in trip }
+            .filter { (id: String) -> Bool in id.hasPrefix("lisbon-") }
+            .count
+        XCTAssertLessThan(inTrips, 60, "the move is no trip")
+    }
+
     /// The answer "a long stay" changes nothing in the trips.
     func testAnsweringStayKeepsTheStay() throws {
         let scenario: SyntheticScenario = try XCTUnwrap(scenario(named: "slow-travel"))

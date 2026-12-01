@@ -403,6 +403,8 @@ public struct TripSegmenter: Sendable {
             }
         }
         result.home = home
+        // Most libraries have no long stay: nothing more to read then.
+        guard longStays.contains(where: { (stay: LongStay) -> Bool in stay.dailyLife }) else { return result }
         let locatedFixes: [(date: Date, coordinate: GeoPoint)] = located.map { (fix: (date: Date, coordinate: GeoPoint, away: Bool)) -> (date: Date, coordinate: GeoPoint) in
             (date: fix.date, coordinate: fix.coordinate)
         }
@@ -433,10 +435,7 @@ public struct TripSegmenter: Sendable {
         let locatedDates: [Date] = located.map { (fix: (date: Date, coordinate: GeoPoint)) -> Date in fix.date }
         var found: [Stay] = []
         for stay in longStays where stay.dailyLife && !segmenter.isNearKnownPlace(stay.centre) {
-            let dayBefore = Date(timeIntervalSince1970: (Double(stay.days.lowerBound) - 0.5) * 86_400)
-            var homes: [GeoPoint] = segmenter.knownPlaces + usual.places(at: dayBefore)
-            if let home { homes.append(home) }
-            homes = homes.filter { (place: GeoPoint) -> Bool in place.distance(to: stay.centre) > segmenter.awayRadiusMeters }
+            let homes: [GeoPoint] = homesBeforeStay(at: stay.centre, firstDay: stay.days.lowerBound, segmenter: segmenter, usual: usual, home: home)
             guard !homes.isEmpty else { continue }
             let dayAfter = Date(timeIntervalSince1970: Double(stay.days.upperBound + 1) * 86_400)
             let next: Int = lowerBound(dayAfter, in: locatedDates)
@@ -457,6 +456,22 @@ public struct TripSegmenter: Sendable {
             ))
         }
         return found.sorted { (left: Stay, right: Stay) -> Bool in left.firstDate < right.firstDate }
+    }
+
+    /// The places a stay at `centre` is away from: the places the person
+    /// named, the home, and the usual places just before the stay, as long as
+    /// they are away from it.
+    private static func homesBeforeStay(
+        at centre: GeoPoint,
+        firstDay: Int,
+        segmenter: TripSegmenter,
+        usual: UsualPlaceFinder,
+        home: GeoPoint?
+    ) -> [GeoPoint] {
+        let dayBefore = Date(timeIntervalSince1970: (Double(firstDay) - 0.5) * 86_400)
+        var homes: [GeoPoint] = segmenter.knownPlaces + usual.places(at: dayBefore)
+        if let home { homes.append(home) }
+        return homes.filter { (place: GeoPoint) -> Bool in place.distance(to: centre) > segmenter.awayRadiusMeters }
     }
 
     /// A frequent place exists before the trips are read: a place away from
@@ -879,6 +894,17 @@ public struct TripSegmenter: Sendable {
             return false
         }
 
+        /// A photo after the stay at one of its homes, as `stays` reads it.
+        func cameHome(after span: ClosedRange<Int>, centre: GeoPoint) -> Bool {
+            let homes: [GeoPoint] = homesBeforeStay(at: centre, firstDay: span.lowerBound, segmenter: segmenter, usual: usual, home: home)
+            return allDays.contains { (later: Int) -> Bool in
+                guard later > span.upperBound else { return false }
+                return (pointsByDay[later] ?? []).contains { (point: GeoPoint) -> Bool in
+                    homes.contains { (place: GeoPoint) -> Bool in point.distance(to: place) <= segmenter.awayRadiusMeters }
+                }
+            }
+        }
+
         var stays: [LongStay] = []
         for (index, days) in daysByPlace.enumerated() {
             let centre = centres[index]
@@ -913,9 +939,12 @@ public struct TripSegmenter: Sendable {
                     // A month or more at one place is living there, however
                     // many photos it holds: a new work site photographed
                     // every day is no trip. Unless the person said such a
-                    // stay was one long trip.
+                    // stay was one long trip, and this one ended with a day
+                    // back home: a stay that goes on is still where they live.
+                    let livedThere: Bool = span.count >= segmenter.livedThereDays
+                        && !(segmenter.denseLongStaysAreTrips && dense && cameHome(after: span, centre: centre))
                     let dailyLife = !dense
-                        || (span.count >= segmenter.livedThereDays && !segmenter.denseLongStaysAreTrips)
+                        || livedThere
                         // A stay at a place the person named is never a trip.
                         || segmenter.isNearKnownPlace(centre)
                     stays.append(LongStay(centre: centre, days: span, dailyLife: dailyLife, dense: dense))

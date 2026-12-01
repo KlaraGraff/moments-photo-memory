@@ -23,6 +23,9 @@ struct LongStayChapter: Identifiable, Sendable {
     let placeName: String
     /// The trips made from it, newest first.
     let outings: [LongStayOuting]
+    /// The photos of those trips: a filter or search that finds one of them
+    /// finds the stay too, since the trips show on its card only.
+    let outingPhotoIDs: [String]
     let weeks: [LongStayLayout.Week]
     /// Photographed on most days with many photos a day: it may have been
     /// one long trip, so the card asks once.
@@ -34,10 +37,13 @@ struct LongStayChapter: Identifiable, Sendable {
 
     static func isStay(_ id: String) -> Bool { id.hasPrefix(idPrefix) }
 
-    /// "Berlin · 4 months": the place, and how long the stay lasted.
+    /// "Berlin · 4 months": the place, and how long the stay lasted. Just
+    /// "4 months" while the place has no name.
     static func name(place: String, first: Date, last: Date, calendar: Calendar) -> String {
         let months: Int = LongStayLayout.months(from: first, to: last, calendar: calendar)
-        return "\(place) · \(String(localized: "\(months) months"))"
+        let length: String = String(localized: "\(months) months")
+        let named: String = place.trimmingCharacters(in: .whitespacesAndNewlines)
+        return named.isEmpty ? length : "\(named) · \(length)"
     }
 }
 
@@ -45,7 +51,8 @@ struct LongStayChapter: Identifiable, Sendable {
 /// as one chapter each: "Frequent place" or the name the person gave it,
 /// with each visit (a trip of its own) listed in it.
 struct FrequentPlaceChapter: Identifiable, Sendable {
-    /// `often.` and the place's rounded centre.
+    /// `often.` and the id of its oldest visit, so the card keeps its place
+    /// while the visits' photos move a little.
     let id: String
     /// Every visit's photos, built like a chapter.
     let trip: TimelineTrip
@@ -71,67 +78,109 @@ struct PlaceChapterFinds: Sendable {
     /// Per frequent place, the photo ids of its visits.
     var frequentPlaceIDs: [[String]] = []
     var home: GeoPoint?
+    /// The photos that came from the other person's Mac, read in the same
+    /// pass: they belong to no stay.
+    var receivedIDs: Set<String> = []
 }
 
 /// Finds the long stays and frequent places in this Mac's own photos and
 /// lays them out as chapters.
 enum LongStayFinder {
-    /// What was last found, under the photos and places it was found with.
-    @MainActor private static var lastFound: (key: Int, finds: PlaceChapterFinds)?
+    /// What was found lately, newest last, under the photos and places it
+    /// was found with: answering the question on a card and taking it back
+    /// finds nothing again.
+    @MainActor private static var found: [(key: Int, finds: PlaceChapterFinds)] = []
+    private static let foundKept = 3
 
+    /// Moves when the photos change, or anything about the person's places
+    /// that changes what is found: the places themselves, the days that
+    /// make a stay daily life, and the answer about stays like trips.
     @MainActor
     static func key(revision: Int, book: KnownPlaceBook) -> Int {
         var hasher = Hasher()
         hasher.combine(revision)
-        hasher.combine(book.encoded())
+        for place in book.coordinates {
+            hasher.combine(place.latitude)
+            hasher.combine(place.longitude)
+        }
+        hasher.combine(book.effectiveLivedThereDays)
+        hasher.combine(book.longStaysThatLookLikeTravel?.rawValue)
         return hasher.finalize()
     }
 
     /// What was found for this key before, if anything.
     @MainActor
     static func cached(key: Int) -> PlaceChapterFinds? {
-        guard let lastFound, lastFound.key == key else { return nil }
-        return lastFound.finds
+        found.last { (entry: (key: Int, finds: PlaceChapterFinds)) -> Bool in entry.key == key }?.finds
     }
 
     /// The long stays and frequent places in the photos taken on this Mac:
     /// the other person's photos tell about their days, not about where
-    /// this person lived or went.
+    /// this person lived or went. Nil when the photos or places changed
+    /// while they were read: a newer look follows.
     @MainActor
-    static func find(items: [MediaItem], key: Int, book: KnownPlaceBook) async -> PlaceChapterFinds {
+    static func find(store: LibraryStore, key: Int, book: KnownPlaceBook) async -> PlaceChapterFinds? {
         if let finds = cached(key: key) { return finds }
+        // Taken before anything is read: the photos below belong to it.
+        let revisionAtStart: Int = store.photoPlaceRevision
+        let items: [MediaItem] = store.regularItems
         let received: String = SyncModelCoding.sharedSourceRaw
+        func readIsCurrent() -> Bool {
+            PagePrebuildSliceRule.readIsCurrent(
+                startedAtPhotoPlaceRevision: revisionAtStart,
+                photoPlaceRevision: store.photoPlaceRevision,
+                startedAtVisibleGeneration: nil,
+                visibleGeneration: nil,
+                isCancelled: Task.isCancelled
+            )
+        }
         // Read in slices with a yield between them, so a large library never
-        // means one long pass on the main actor.
+        // means one long pass on the main actor. A photo is only touched while
+        // the library it was read for still stands.
         var stops: [PhotoStop] = []
+        var receivedIDs: Set<String> = []
         var start = 0
         while start < items.count {
+            guard readIsCurrent() else { return nil }
             let end: Int = min(items.count, start + PagePrebuildSliceRule.sliceSize)
-            let own: [MediaItem] = items[start..<end].filter { (item: MediaItem) -> Bool in item.sourceRaw != received }
+            var own: [MediaItem] = []
+            own.reserveCapacity(end - start)
+            for item in items[start..<end] {
+                if item.sourceRaw == received {
+                    receivedIDs.insert(item.id)
+                } else {
+                    own.append(item)
+                }
+            }
             stops += ImportOrganizer.libraryStops(own)
             start = end
             await Task.yield()
-            if Task.isCancelled { return PlaceChapterFinds() }
         }
+        guard readIsCurrent() else { return nil }
         var segmenter = TripSegmenter()
         book.apply(to: &segmenter)
         let finder: TripSegmenter = segmenter
-        var finds = PlaceChapterFinds()
+        var finds = PlaceChapterFinds(receivedIDs: receivedIDs)
         if !stops.isEmpty {
-            finds = await Task.detached(priority: .utility) { () -> PlaceChapterFinds in
-                let result: TripSegmenter.Result = finder.segment(stops)
-                return PlaceChapterFinds(stays: result.stays, frequentPlaceIDs: result.frequentPlaceIDs, home: result.home)
+            let result: TripSegmenter.Result = await Task.detached(priority: .utility) { () -> TripSegmenter.Result in
+                finder.segment(stops)
             }.value
+            finds.stays = result.stays
+            finds.frequentPlaceIDs = result.frequentPlaceIDs
+            finds.home = result.home
         }
-        lastFound = (key: key, finds: finds)
+        guard !Task.isCancelled else { return nil }
+        found.removeAll { (entry: (key: Int, finds: PlaceChapterFinds)) -> Bool in entry.key == key }
+        found.append((key: key, finds: finds))
+        if found.count > foundKept { found.removeFirst(found.count - foundKept) }
         return finds
     }
 
     /// The stays as chapters, from the shelf's document. A stay holds the
-    /// photos of its days that are still in no trip and were taken near it
-    /// (or without a place, on this Mac); the trips within its days are its
-    /// outings. A stay whose photos someone put in a trip of their own is
-    /// left to that trip.
+    /// photos taken on this Mac on its days that are still in no trip and
+    /// were taken near it or without a place; the trips within its days with
+    /// a photo from this Mac are its outings. A stay whose photos someone
+    /// put in a trip of their own is left to that trip.
     nonisolated static func chapters(
         stays: [TripSegmenter.Stay],
         names: [String],
@@ -146,14 +195,19 @@ enum LongStayFinder {
         for trip in trips {
             for item in trip.orderedItems { inTrips.insert(item.id) }
         }
+        // Only the trips this person was on: one made of the other person's
+        // photos alone tells about their days.
+        let ownTrips: [TimelineTrip] = trips.filter { (trip: TimelineTrip) -> Bool in
+            trip.orderedItems.contains { (item: TimelineItemSnapshot) -> Bool in !receivedIDs.contains(item.id) }
+        }
         let builder = TimelineBuilder(calendar: calendar)
         var chapters: [LongStayChapter] = []
         for (index, stay) in stays.enumerated() where LongStayLayout.isShown(stay, tripPhotoIDs: inTrips) {
             let start: Date = calendar.startOfDay(for: stay.firstDate)
             guard let end: Date = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: stay.lastDate)) else { continue }
             let members: [TimelineItemSnapshot] = unsorted.filter { (item: TimelineItemSnapshot) -> Bool in
-                guard let date = item.date, !(date < start), date < end else { return false }
-                guard let coordinate = item.coordinate else { return !receivedIDs.contains(item.id) }
+                guard !receivedIDs.contains(item.id), let date = item.date, !(date < start), date < end else { return false }
+                guard let coordinate = item.coordinate else { return true }
                 return coordinate.distance(to: stay.centre) <= radiusMeters
             }
             guard !members.isEmpty else { continue }
@@ -168,12 +222,12 @@ enum LongStayFinder {
                 endDate: stay.lastDate
             )
             guard let built = builder.build(items: members, trips: [source]).trips.first(where: { (trip: TimelineTrip) -> Bool in trip.id == id }) else { continue }
-            let spans: [(id: String, start: Date, end: Date)] = trips.compactMap { (trip: TimelineTrip) -> (id: String, start: Date, end: Date)? in
+            let spans: [(id: String, start: Date, end: Date)] = ownTrips.compactMap { (trip: TimelineTrip) -> (id: String, start: Date, end: Date)? in
                 guard let first = trip.startDate ?? trip.orderedItems.compactMap(\.date).min() else { return nil }
                 return (id: trip.id, start: first, end: max(first, trip.endDate ?? first))
             }
             let outingIDs: [String] = LongStayLayout.outings(from: stay.firstDate, to: stay.lastDate, among: spans, calendar: calendar)
-            let byID: [String: TimelineTrip] = Dictionary(trips.map { (trip: TimelineTrip) -> (String, TimelineTrip) in (trip.id, trip) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
+            let byID: [String: TimelineTrip] = Dictionary(ownTrips.map { (trip: TimelineTrip) -> (String, TimelineTrip) in (trip.id, trip) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
             let outings: [LongStayOuting] = outingIDs.compactMap { (outingID: String) -> LongStayOuting? in
                 guard let trip = byID[outingID] else { return nil }
                 return LongStayOuting(
@@ -186,6 +240,9 @@ enum LongStayFinder {
             }
             .sorted { (left: LongStayOuting, right: LongStayOuting) -> Bool in
                 (left.startDate ?? .distantPast) > (right.startDate ?? .distantPast)
+            }
+            let outingPhotoIDs: [String] = outings.flatMap { (outing: LongStayOuting) -> [String] in
+                byID[outing.id]?.orderedItems.map(\.id) ?? []
             }
             let outingSpans: [(start: Date, end: Date)] = outings.compactMap { (outing: LongStayOuting) -> (start: Date, end: Date)? in
                 guard let first = outing.startDate else { return nil }
@@ -203,6 +260,7 @@ enum LongStayFinder {
                 trip: built,
                 placeName: place,
                 outings: outings,
+                outingPhotoIDs: outingPhotoIDs,
                 weeks: weeks,
                 looksLikeTravel: stay.looksLikeTravel,
                 firstDate: stay.firstDate,
@@ -242,10 +300,14 @@ enum LongStayFinder {
             let members: [TimelineItemSnapshot] = visits.flatMap(\.orderedItems)
             let located: [GeoPoint] = members.filter { (item: TimelineItemSnapshot) -> Bool in ids.contains(item.id) }.compactMap(\.coordinate)
             guard let centre: GeoPoint = Self.middle(of: located) else { continue }
-            let id: String = FrequentPlaceChapter.idPrefix
-                + "\(Int((centre.latitude * 10).rounded())).\(Int((centre.longitude * 10).rounded()))"
-            let place: String = index < names.count ? names[index] : ""
             let starts: [Date] = visits.compactMap { (trip: TimelineTrip) -> Date? in trip.startDate ?? trip.orderedItems.compactMap(\.date).min() }
+            let oldest: TimelineTrip? = visits.min { (left: TimelineTrip, right: TimelineTrip) -> Bool in
+                let leftStart: Date = left.startDate ?? left.orderedItems.compactMap(\.date).min() ?? .distantFuture
+                let rightStart: Date = right.startDate ?? right.orderedItems.compactMap(\.date).min() ?? .distantFuture
+                return leftStart == rightStart ? left.id < right.id : leftStart < rightStart
+            }
+            let id: String = FrequentPlaceChapter.idPrefix + (oldest?.id ?? "\(index)")
+            let place: String = index < names.count ? names[index] : ""
             let ends: [Date] = visits.compactMap(\.endDate)
             let source = TimelineSourceTrip(
                 id: id,
@@ -291,5 +353,34 @@ enum LongStayFinder {
         let latitudes: [Double] = points.map(\.latitude).sorted()
         let longitudes: [Double] = points.map(\.longitude).sorted()
         return GeoPoint(latitude: latitudes[latitudes.count / 2], longitude: longitudes[longitudes.count / 2])
+    }
+}
+
+extension LongStayFinder {
+    /// "It was one trip": each stay becomes a trip over its days, with the
+    /// trips made from it merged in. A trip shared with the other person
+    /// stays as it is. Every change goes into `session`, so one Undo takes
+    /// it all back.
+    @MainActor
+    static func makeTrips(
+        of stays: [LongStayChapter],
+        tripsByID: [String: Trip],
+        sharing: TripRegrouping.Sharing,
+        session: TripEdits.Session,
+        locked: Set<String> = TripAssignmentLocks.lockedIDs()
+    ) {
+        for stay in stays {
+            let created: (trip: Trip, outcome: TripEdits.DatesOutcome) = TripEdits.create(
+                named: "",
+                start: stay.firstDate,
+                end: stay.lastDate,
+                session: session,
+                locked: locked
+            )
+            for outing in stay.outings {
+                guard let other = tripsByID[outing.id], !TripRegrouping.isShared(other, sharing: sharing) else { continue }
+                TripEdits.merge(other, into: created.trip, session: session)
+            }
+        }
     }
 }

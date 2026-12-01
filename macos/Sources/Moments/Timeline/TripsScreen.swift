@@ -86,6 +86,12 @@ struct TripsScreen: View {
     @State private var longStays: [LongStayChapter] = []
     @State private var frequentPlaces: [FrequentPlaceChapter] = []
     @State private var frequentBook = FrequentPlaceStore.book()
+    /// The `buildCacheKey` the shown document was built for.
+    @State private var documentKey = 0
+    /// The last stays and frequent places built as chapters, kept across
+    /// visits like `lastBuild`, so coming back shows them with the shelf at
+    /// once instead of a moment later.
+    @MainActor private static var lastPlaceChapters: (key: Int, stays: [LongStayChapter], places: [FrequentPlaceChapter])?
     /// Moves each time `inputKey` changes.
     @State private var wantedBuild = 0
     /// The `wantedBuild` the shown result was built for.
@@ -712,6 +718,8 @@ struct TripsScreen: View {
             document = cached.document
             chapterDocs = cached.chapterDocs
             itemByID = store.itemsByID
+            documentKey = cacheKey
+            restorePlaceChapters()
             #if DEBUG
             PageProbe.tally("chapters last build reused", seconds: 0)
             #endif
@@ -739,6 +747,7 @@ struct TripsScreen: View {
         document = built.document
         chapterDocs = built.chapterDocs
         itemByID = libraryItemByID
+        documentKey = cacheKey
         Self.storeBuild(built, key: cacheKey)
     }
 
@@ -1160,7 +1169,7 @@ struct TripsScreen: View {
     /// chapters of their own change.
     private var placeChaptersKey: Int {
         var hasher = Hasher()
-        hasher.combine(shownBuild)
+        hasher.combine(documentKey)
         hasher.combine(staysKey)
         hasher.combine(finds.stays.count)
         for stay in finds.stays {
@@ -1187,9 +1196,20 @@ struct TripsScreen: View {
         // An import saves in steps; look once it is done.
         try? await Task.sleep(for: .seconds(3))
         guard !Task.isCancelled else { return }
-        let found = await LongStayFinder.find(items: items, key: key, book: placeBook)
-        guard !Task.isCancelled else { return }
+        // Nil when the photos changed meanwhile: the key moved with them, so
+        // the next look is already on its way.
+        guard let found = await LongStayFinder.find(store: store, key: key, book: placeBook), !Task.isCancelled else { return }
         finds = found
+    }
+
+    /// The stays and frequent places last built for the shelf now shown,
+    /// with what was found for them, at the same moment as the shelf.
+    private func restorePlaceChapters() {
+        guard let cached = LongStayFinder.cached(key: staysKey) else { return }
+        finds = cached
+        guard let last = Self.lastPlaceChapters, last.key == placeChaptersKey else { return }
+        longStays = last.stays
+        frequentPlaces = last.places
     }
 
     /// The stays and frequent places as chapters, from the document the
@@ -1200,6 +1220,12 @@ struct TripsScreen: View {
             frequentPlaces = []
             return
         }
+        let key = placeChaptersKey
+        if let last = Self.lastPlaceChapters, last.key == key {
+            longStays = last.stays
+            frequentPlaces = last.places
+            return
+        }
         let found = finds
         let byID = store.itemsByID
         func name(of ids: [String]) -> String {
@@ -1207,8 +1233,7 @@ struct TripsScreen: View {
         }
         let stayNames: [String] = found.stays.map { (stay: TripSegmenter.Stay) -> String in name(of: stay.photoIDs) }
         let placeNames: [String] = found.frequentPlaceIDs.map { (ids: [String]) -> String in name(of: ids) }
-        let received: String = SyncModelCoding.sharedSourceRaw
-        let receivedIDs = Set(items.filter { (item: MediaItem) -> Bool in item.sourceRaw == received }.map(\.id))
+        let receivedIDs: Set<String> = found.receivedIDs
         let ownChapters = Set(frequentBook.ownChapters)
         let shown = document
         let radius: Double = TripSegmenter().awayRadiusMeters
@@ -1236,6 +1261,7 @@ struct TripsScreen: View {
         guard !Task.isCancelled else { return }
         longStays = built.stays
         frequentPlaces = built.places
+        Self.lastPlaceChapters = (key: key, stays: built.stays, places: built.places)
     }
 
     /// A visit to a frequent place back on the shelf as a chapter of its
@@ -1269,17 +1295,13 @@ struct TripsScreen: View {
             post(TripNotice(message: String(localized: "Kept as a long stay"), undo: TripEdits.Undo(), placesBefore: before))
             return
         }
-        let travel = longStays.filter(\.looksLikeTravel)
         let session = TripEdits.Session(context: modelContext)
-        let byID = tripByID
-        let sharing = SharingController.sharingOnThisMac(context: modelContext)
-        for stay in travel {
-            let created = TripEdits.create(named: "", start: stay.firstDate, end: stay.lastDate, session: session)
-            for outing in stay.outings {
-                guard let other = byID[outing.id], !TripRegrouping.isShared(other, sharing: sharing) else { continue }
-                TripEdits.merge(other, into: created.trip, session: session)
-            }
-        }
+        LongStayFinder.makeTrips(
+            of: longStays.filter(\.looksLikeTravel),
+            tripsByID: tripByID,
+            sharing: SharingController.sharingOnThisMac(context: modelContext),
+            session: session
+        )
         let before = KnownPlaceStore.change(context: nil) { $0.longStaysThatLookLikeTravel = .trip }
         placeBook = KnownPlaceStore.book()
         post(TripNotice(message: String(localized: "Stays like this are trips now"), undo: session.undo, placesBefore: before))
@@ -1639,10 +1661,17 @@ private struct TripNoticeBar: View {
 /// Which chapters the shelf shows while a Library filter or search is on.
 enum ChapterShelfFilter {
     /// The chapters with at least one photo in `ids`; every chapter for `nil`.
-    static func chapters(_ trips: [TimelineTrip], passing ids: Set<String>?) -> [TimelineTrip] {
+    /// `alsoHolding` adds photos a card shows besides its own, by chapter id:
+    /// the trips listed on a long stay's card.
+    static func chapters(
+        _ trips: [TimelineTrip],
+        passing ids: Set<String>?,
+        alsoHolding extra: [String: [String]] = [:]
+    ) -> [TimelineTrip] {
         guard let ids else { return trips }
         return trips.filter { (trip: TimelineTrip) -> Bool in
             trip.orderedItems.contains { (item: TimelineItemSnapshot) -> Bool in ids.contains(item.id) }
+                || (extra[trip.id] ?? []).contains { (id: String) -> Bool in ids.contains(id) }
         }
     }
 }
@@ -1700,7 +1729,9 @@ private struct TripShelfView: View {
     /// While a Library filter or search is on, only the chapters with a
     /// photo that passes it.
     private var shownTrips: [TimelineTrip] {
-        ChapterShelfFilter.chapters(trips, passing: selection.filteredItemIDs)
+        guard let ids = selection.filteredItemIDs else { return trips }
+        let outings: [String: [String]] = stays.mapValues { (stay: LongStayChapter) -> [String] in stay.outingPhotoIDs }
+        return ChapterShelfFilter.chapters(trips, passing: ids, alsoHolding: outings)
     }
 
     var body: some View {

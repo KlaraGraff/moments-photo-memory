@@ -137,7 +137,7 @@ final class MomentsPageProbeUITests: XCTestCase {
         }
         // A timed-out phase is a failed responsiveness assertion. It remains
         // visible in the attachment so the slow phase can be diagnosed.
-        let phases = [
+        let phases: [String] = [
             "first import", "after import (faces, bursts, place names)",
             "Map", "Chapters", "Library",
             "viewer open", "viewer close", "Chapters again",
@@ -152,6 +152,7 @@ final class MomentsPageProbeUITests: XCTestCase {
             "sharing on: first sync", "sharing on: write a memory",
             "memory by part", "open a large library"
         ].filter { !leftOut.contains($0) }
+            + (measuresFolderImport ? ["folder import", "faces and bursts after folder import"] : [])
         for phase in phases {
             XCTAssertTrue(text.contains("page report (\(phase)):"), "Missing \(phase) report")
         }

@@ -116,7 +116,7 @@ jobs:
         run: |
           sdk="$(xcrun --sdk macosx --show-sdk-path)"
           products=macos/.derivedData/Build/Products/Debug
-          common=(-sdk "$sdk" -target arm64-apple-macos14.0 -swift-version 5)
+          common=(-sdk "$sdk" -target arm64-apple-macos15.0 -swift-version 5)
           bash scripts/check_date_operators.sh MomentsCore macos/MomentsCore/Sources/MomentsCore "${common[@]}"
           bash scripts/check_date_operators.sh Moments macos/Sources/Moments "${common[@]}" -I "$products" -D DEBUG
           bash scripts/check_date_operators.sh Moments macos/Sources/Moments "${common[@]}" -I "$products"

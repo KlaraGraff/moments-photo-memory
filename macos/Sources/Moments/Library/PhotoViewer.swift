@@ -856,7 +856,6 @@ struct PhotoViewer: View {
     /// already keeps, and from the database only for a photo the table
     /// doesn't hold (one in Recently Deleted, or saved a moment ago).
     private func model(_ id: String) -> MediaItem? {
-        if let live = store.liveItem(id: id), !live.isDeleted { return live }
         var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         return try? modelContext.fetch(descriptor).first

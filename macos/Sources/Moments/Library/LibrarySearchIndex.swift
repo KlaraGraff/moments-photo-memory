@@ -193,6 +193,10 @@ enum LibrarySearchIndex {
         var sliceTask: Task<Void, Never>?
 
         var photosRead = 0
+        /// Of `photosRead`, the ones read from the photo replica.
+        var photosFromReplica = 0
+        /// The replica generation the index's photos are current to.
+        var replicaGeneration: Int?
         var entriesChanged = 0
         var longestSlice: CFTimeInterval = 0
 
@@ -260,6 +264,8 @@ enum LibrarySearchIndex {
             #endif
             var changes: [String: [String]?] = [:]
             var taken = 0
+            var fromModels = 0
+            let replica: PhotoReplica = store.photoReplica
             for id in pending {
                 taken += 1
                 pendingSet.remove(id)
@@ -269,13 +275,24 @@ enum LibrarySearchIndex {
                     changes[id] = .some(nil)
                     continue
                 }
-                fields[id] = LibrarySearchIndex.fields(of: item, calendar: calendar)
+                // The photo's copy when it is current: no model is read.
+                if let record = replica.record(for: id) {
+                    fields[id] = LibrarySearchIndex.fields(of: record, calendar: calendar)
+                    photosFromReplica += 1
+                } else {
+                    fields[id] = LibrarySearchIndex.fields(of: item, calendar: calendar)
+                    fromModels += 1
+                }
                 photosRead += 1
                 changes[id] = entry(for: id)
                 // Checked every few photos; reading one is microseconds.
                 if taken % 32 == 0 && CACurrentMediaTime() - started >= budget * 0.6 { break }
             }
             pending.removeFirst(taken)
+            #if DEBUG
+            // Which way this slice read its photos, as counts in the report.
+            PageProbe.tally(fromModels == 0 ? "search: slice read from the replica only" : "search: slice read models")
+            #endif
             entriesChanged += index.update(changes)
             if pending.isEmpty {
                 // A full read waits `fullReadInterval` after any read ends.
@@ -387,6 +404,22 @@ enum LibrarySearchIndex {
         }
         state.photoRevision = store.photoFaceRevision
         state.placeKey = placeKey
+
+        // The photo replica swaps records in after the store's revision has
+        // moved: a photo read meanwhile came from its model, and one whose
+        // record changed since is read again (from the record, now current).
+        let replica: PhotoReplica = store.photoReplica
+        if replica.isReady {
+            if let from = state.replicaGeneration, from != replica.generation {
+                if let ids = replica.changedIDs(since: from) {
+                    state.enqueue(ids.filter { (id: String) -> Bool in state.fields[id] != nil })
+                } else {
+                    // A full swap: the records equal what the models gave,
+                    // so nothing is read again for it.
+                }
+            }
+            state.replicaGeneration = replica.generation
+        }
 
         // Tags.
         let tagKey: Int = revision(of: tagEntities, in: store)
@@ -503,6 +536,31 @@ enum LibrarySearchIndex {
         for key in old.keys where new[key] == nil { keys.insert(key) }
         return keys
     }
+
+    /// The same fields from the photo's replica record, which holds the same
+    /// values read off the main thread (the tests compare the two).
+    private static func fields(of record: PhotoRecord, calendar: Calendar) -> Fields {
+        var texts: [String] = [record.effectivePlaceName, record.displayPlaceName].compactMap { $0 }
+        texts += LibraryFilterEngine.dateWords(of: record.effectiveCaptureDate, calendar: calendar)
+        var tripIDs: [String] = []
+        if let tripID = record.tripID { tripIDs.append(tripID) }
+        if let tripID = record.tripRelationID { tripIDs.append(tripID) }
+        return Fields(
+            texts: texts,
+            dayKey: record.dayKey,
+            tripIDs: tripIDs,
+            placeNames: [record.namedPlace, record.effectivePlaceName, record.displayPlaceName].compactMap { $0 }
+        )
+    }
+
+    #if DEBUG
+    /// Both ways of reading one photo, for the tests that hold them equal.
+    static func fieldsMatch(_ item: MediaItem, _ record: PhotoRecord, calendar: Calendar) -> Bool {
+        fields(of: item, calendar: calendar) == fields(of: record, calendar: calendar)
+    }
+
+    static var photosFromReplica: Int { state?.photosFromReplica ?? 0 }
+    #endif
 
     /// A photo's own fields: where it was taken and when.
     private static func fields(of item: MediaItem, calendar: Calendar) -> Fields {

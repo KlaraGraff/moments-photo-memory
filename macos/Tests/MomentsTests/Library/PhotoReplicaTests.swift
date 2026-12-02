@@ -1,0 +1,237 @@
+import Foundation
+import SwiftData
+import XCTest
+@testable import Moments
+
+/// The photo replica gives the search the same values the models give, read
+/// off the main thread, follows every save, and never answers for a photo
+/// it has not read since the photo changed. Synthetic data, in-memory
+/// stores only.
+@MainActor
+final class PhotoReplicaTests: XCTestCase {
+    private let base: Date = Date(timeIntervalSince1970: 1_715_947_200)
+    /// Kept for the length of a test, so its main context stays valid.
+    private var container: ModelContainer?
+    private var wasEnabled: Bool = false
+
+    override func setUp() async throws {
+        wasEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        LibrarySearchIndex.reset()
+    }
+
+    override func tearDown() async throws {
+        PhotoReplica.isEnabled = wasEnabled
+        LibrarySearchIndex.reset()
+        container = nil
+    }
+
+    private func makeContext() throws -> ModelContext {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        return container.mainContext
+    }
+
+    private func makeStore(context: ModelContext) -> LibraryStore {
+        let store: LibraryStore = LibraryStore()
+        store.start(context: context)
+        return store
+    }
+
+    private var calendar: Calendar {
+        var calendar: Calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        calendar.locale = Locale(identifier: "en_US")
+        return calendar
+    }
+
+    private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// Every case the names and days have rules for: a named city, an area
+    /// under it, a spot with only a placeholder name under the area, a
+    /// renamed place, a photo's own override (and another person's, which
+    /// does not count), a blank override, a corrected date, a recorded local
+    /// day, a trip relation that differs from the stored trip id, no place.
+    @discardableResult
+    private func makeLibrary(context: ModelContext, count: Int = 240) throws -> [MediaItem] {
+        let city: Place = Place(id: "place-city", name: "Synthetic City", kind: .city)
+        let area: Place = Place(id: "place-area", name: "Unknown area", kind: .area, parent: city)
+        let spot: Place = Place(id: "place-spot-0a1b2c", name: "Spot 0a1b2c", kind: .spot, parent: area)
+        let renamed: Place = Place(id: "place-renamed", name: "Synthetic Old Name", kind: .area, parent: city)
+        let harbour: Place = Place(id: "place-harbour", name: "Synthetic Harbour", kind: .city)
+        for place in [city, area, spot, renamed, harbour] { context.insert(place) }
+        context.insert(PlaceOverride(nameOverride: "Synthetic New Name", place: renamed))
+        let tripA: Trip = Trip(id: "trip-a", name: "Synthetic Trip A")
+        let tripB: Trip = Trip(id: "trip-b", name: "Synthetic Trip B")
+        context.insert(tripA)
+        context.insert(tripB)
+        let places: [Place?] = [city, area, spot, renamed, harbour, nil]
+        var photos: [MediaItem] = []
+        for index in 0..<count {
+            let photo: MediaItem = MediaItem(
+                id: "photo-\(index)",
+                captureDate: base.addingTimeInterval(Double(index) * 3_600 * 7),
+                tripID: index % 5 == 0 ? tripA.id : nil,
+                localDayKey: index % 3 == 0 ? "2024-05-\(10 + index % 9)" : nil,
+                userCorrectedCaptureDateUTC: index % 11 == 0 ? base.addingTimeInterval(-86_400 * 40) : nil
+            )
+            context.insert(photo)
+            photo.place = places[index % places.count]
+            if index % 5 == 0 { photo.trip = index % 10 == 0 ? tripA : tripB }
+            if index % 7 == 0 {
+                context.insert(PlaceOverride(mediaID: photo.id, nameOverride: index % 14 == 0 ? "Synthetic Corner \(index)" : "   ", mediaItem: photo))
+            }
+            if index % 13 == 0 {
+                context.insert(PlaceOverride(mediaID: photo.id, accountID: "synthetic-partner", nameOverride: "Theirs", mediaItem: photo))
+            }
+            photos.append(photo)
+        }
+        try context.save()
+        return photos
+    }
+
+    private func assertRecordsMatchModels(_ store: LibraryStore, _ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        for photo in store.items {
+            guard let record = store.photoReplica.record(for: photo.id) else {
+                XCTFail("\(label): no record for \(photo.id)", file: file, line: line)
+                continue
+            }
+            XCTAssertEqual(record.effectivePlaceName, photo.effectivePlaceName, "\(label): \(photo.id)", file: file, line: line)
+            XCTAssertEqual(record.displayPlaceName, photo.displayPlaceName, "\(label): \(photo.id)", file: file, line: line)
+            XCTAssertEqual(record.namedPlace, photo.namedPlace, "\(label): \(photo.id)", file: file, line: line)
+            XCTAssertEqual(record.dayKey, PhotoNoteDay.key(for: photo), "\(label): \(photo.id)", file: file, line: line)
+            XCTAssertTrue(LibrarySearchIndex.fieldsMatch(photo, record, calendar: calendar), "\(label): \(photo.id)", file: file, line: line)
+        }
+    }
+
+    func testRecordsGiveWhatTheModelsGive() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let store: LibraryStore = makeStore(context: context)
+
+        let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the first full read never came in")
+        assertRecordsMatchModels(store, "after the first read")
+    }
+
+    /// A renamed place, a new and a removed override, a moved photo and a
+    /// deleted one each reach the records, without a full read.
+    func testEverySaveReachesTheRecords() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 60)
+        let store: LibraryStore = makeStore(context: context)
+        var ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+        #if DEBUG
+        let fullReads: Int = store.photoReplica.fullReads
+        #endif
+
+        let city: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-city" })).first)
+        city.name = "Synthetic City, renamed"
+        try context.save()
+        ready = await waitUntil { () -> Bool in store.photoReplica.record(for: "photo-6")?.effectivePlaceName == "Synthetic City, renamed" }
+        XCTAssertTrue(ready, "a renamed place must reach its photos")
+        assertRecordsMatchModels(store, "after a place rename")
+
+        let plain: MediaItem = photos[4]
+        context.insert(PlaceOverride(mediaID: plain.id, nameOverride: "Synthetic Bench", mediaItem: plain))
+        try context.save()
+        ready = await waitUntil { () -> Bool in store.photoReplica.record(for: plain.id)?.effectivePlaceName == "Synthetic Bench" }
+        XCTAssertTrue(ready, "a new override must reach its photo")
+        assertRecordsMatchModels(store, "after a new override")
+
+        let overridden: MediaItem = photos[14]
+        for override in overridden.placeOverrides { context.delete(override) }
+        try context.save()
+        ready = await waitUntil { () -> Bool in
+            store.photoReplica.isCurrent && store.photoReplica.record(for: overridden.id)?.overrideRows.isEmpty == true
+        }
+        XCTAssertTrue(ready, "a removed override must reach its photo")
+        assertRecordsMatchModels(store, "after a removed override")
+
+        let harbour: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-harbour" })).first)
+        context.insert(PlaceOverride(nameOverride: "Synthetic Harbour, as we call it", place: harbour))
+        try context.save()
+        ready = await waitUntil { () -> Bool in store.photoReplica.record(for: "photo-10")?.namedPlace == "Synthetic Harbour, as we call it" }
+        XCTAssertTrue(ready, "a place's own override must reach the photos under it")
+        assertRecordsMatchModels(store, "after a place's own override")
+
+        photos[2].place = harbour
+        photos[2].userCorrectedCaptureDateUTC = base.addingTimeInterval(86_400 * 3)
+        try context.save()
+        ready = await waitUntil { () -> Bool in store.photoReplica.record(for: photos[2].id)?.dateWasCorrected == true }
+        XCTAssertTrue(ready, "a moved and redated photo must be read again")
+        assertRecordsMatchModels(store, "after a moved photo")
+
+        let gone: String = photos[3].id
+        context.delete(photos[3])
+        try context.save()
+        ready = await waitUntil { () -> Bool in store.photoReplica.isCurrent && store.photoReplica.record(for: gone) == nil }
+        XCTAssertTrue(ready, "a deleted photo leaves the records")
+        #if DEBUG
+        XCTAssertEqual(store.photoReplica.fullReads, fullReads, "saves are read row by row, not by a full read")
+        #endif
+    }
+
+    /// Between a save and its read, the photo is answered with nil, so the
+    /// search reads the model: never an older value.
+    func testAPhotoWaitingToBeReadIsNotAnswered() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 20)
+        let store: LibraryStore = makeStore(context: context)
+        let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertNotNil(store.photoReplica.record(for: photos[1].id))
+
+        var changes: SavedChanges = SavedChanges()
+        changes.updated = [photos[1].persistentModelID]
+        changes.isKnown = true
+        store.photoReplica.noteSave(changes)
+
+        XCTAssertNil(store.photoReplica.record(for: photos[1].id), "a photo waiting to be read again is not answered")
+        XCTAssertNotNil(store.photoReplica.record(for: photos[2].id), "the others still are")
+        let readAgain: Bool = await waitUntil { () -> Bool in store.photoReplica.record(for: photos[1].id) != nil }
+        XCTAssertTrue(readAgain)
+
+        var unknown: SavedChanges = SavedChanges()
+        unknown.isKnown = false
+        store.photoReplica.noteSave(unknown)
+        XCTAssertNil(store.photoReplica.record(for: photos[2].id), "after a save that said nothing, no photo is answered until all are read")
+    }
+
+    /// The search reads its photos from the records once they are in, and
+    /// finds exactly what it found from the models.
+    func testTheSearchFindsTheSameFromTheRecords() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context, count: 120)
+        let store: LibraryStore = makeStore(context: context)
+        let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+
+        for query in ["synthetic", "corner", "harbour", "new name", "2024-05", "May 2024", "theirs", "city"] {
+            LibrarySearchIndex.reset()
+            let fromRecords: Set<String>? = LibrarySearchIndex.matchingIDs(
+                query: query, store: store, people: [], personIndex: [:], context: context, calendar: calendar
+            )
+            #if DEBUG
+            LibrarySearchIndex.finishReading()
+            XCTAssertGreaterThan(LibrarySearchIndex.photosFromReplica, 0, "\(query): read from the records")
+            #endif
+            let afterRecords: Set<String>? = LibrarySearchIndex.matchingIDs(
+                query: query, store: store, people: [], personIndex: [:], context: context, calendar: calendar
+            )
+            let criteria: LibraryFilterCriteria = LibraryFilterCriteria(searchText: query)
+            let old: Set<String> = Set(LibraryFilterEngine.filteredItems(store.items, by: criteria, calendar: calendar).map(\.id))
+            let shown: Set<String> = Set(LibraryFilterEngine.filteredItems(store.items, by: criteria, calendar: calendar, searchMatches: afterRecords).map(\.id))
+            XCTAssertEqual(shown, old, query)
+            XCTAssertNotNil(fromRecords, query)
+        }
+    }
+}

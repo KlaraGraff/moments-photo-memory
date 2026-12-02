@@ -49,6 +49,13 @@ final class MomentsPageProbeUITests: XCTestCase {
         if environment["MOMENTS_PAGE_SQL_DEBUG"] == "1" {
             app.launchArguments += ["-com.apple.CoreData.SQLDebug", "1"]
         }
+        // Extra arguments for the app (MOMENTS_PAGE_APP_ARGS), the same on
+        // both launches, e.g. "-MomentsPhotoReplica NO" to measure without
+        // the photo replica on the same build.
+        let appArguments: [String] = (environment["MOMENTS_PAGE_APP_ARGS"] ?? "")
+            .split(separator: " ")
+            .map { (part: Substring) -> String in String(part) }
+        app.launchArguments += appArguments
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
 
@@ -78,7 +85,7 @@ final class MomentsPageProbeUITests: XCTestCase {
                 "-MomentsUITesting", "-MomentsUITestPageProbe", folder, "-MomentsUITestPageProbeLaunch",
                 "-MomentsUITestStoreDirectory", storeDirectory,
                 "-ApplePersistenceIgnoreState", "YES"
-            ]
+            ] + appArguments
             again.launch()
             let launchDone = folderURL.appending(path: "launch-report-done")
             let launchDeadline = Date().addingTimeInterval(10 * 60)

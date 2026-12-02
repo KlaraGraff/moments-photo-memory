@@ -384,7 +384,12 @@ enum LibraryFilterEngine {
     /// The year and month a photo was taken, the ways someone would type
     /// them: "2024", "2024-05", "2024年5月", "May 2024".
     static func dateWords(of item: MediaItem, calendar: Calendar) -> [String] {
-        guard let date = item.effectiveCaptureDate else { return [] }
+        dateWords(of: item.effectiveCaptureDate, calendar: calendar)
+    }
+
+    /// The same for a date already read.
+    static func dateWords(of date: Date?, calendar: Calendar) -> [String] {
+        guard let date else { return [] }
         let parts = calendar.dateComponents([.year, .month], from: date)
         guard let year = parts.year, let month = parts.month else { return [] }
         let symbols: [String] = calendar.monthSymbols

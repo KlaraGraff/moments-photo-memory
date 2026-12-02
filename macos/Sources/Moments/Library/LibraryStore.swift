@@ -23,6 +23,8 @@ struct SavedChanges: Sendable {
     /// Which of `searchSourceEntityNames` the save touched, so the search
     /// index reads again only those kinds of record.
     var touchedSearchSources: Set<String> = []
+    /// Every entity the save touched, tracked by this store or not.
+    var touchedEntities: Set<String> = []
     /// The rows of `searchSourceEntityNames` the save inserted or updated,
     /// and the ones it deleted, so the search reads only those rows again.
     var searchSourceSaved: [PersistentIdentifier] = []
@@ -41,6 +43,7 @@ struct SavedChanges: Sendable {
         touchesGroupSources = touchesGroupSources || other.touchesGroupSources
         touchesWrittenText = touchesWrittenText || other.touchesWrittenText
         touchedSearchSources.formUnion(other.touchedSearchSources)
+        touchedEntities.formUnion(other.touchedEntities)
         searchSourceSaved += other.searchSourceSaved
         searchSourceDeleted += other.searchSourceDeleted
     }
@@ -95,6 +98,23 @@ let searchSourceEntityNames: Set<String> = writtenTextEntityNames.union([
     String(describing: UserGroup.self),
     String(describing: UserGroupItem.self)
 ])
+
+/// What the Library's regroup reads besides the photos, faces and places:
+/// trips (their names head sections), memories and place overrides.
+let libraryRowEntityNames: Set<String> = [
+    String(describing: Memory.self),
+    String(describing: Trip.self),
+    String(describing: PlaceOverride.self)
+]
+
+/// What the Chapters page builds from besides the photos and places:
+/// memories, trips, chapter groups and their memberships.
+let chapterSourceEntityNames: Set<String> = [
+    String(describing: Memory.self),
+    String(describing: Trip.self),
+    String(describing: UserGroup.self),
+    String(describing: UserGroupItem.self)
+]
 
 /// The library's photos, faces and places, fetched once for every page
 /// instead of once per page. Pages read these lists and use `revision` in
@@ -153,6 +173,17 @@ final class LibraryStore {
     /// search index follows it, so a new day memory or comment is found
     /// without re-reading anything while nothing was written.
     private(set) var writtenTextRevision = 0
+    /// Moves when a save touched memories, trips, groups or memberships
+    /// (`chapterSourceEntityNames`), or could not say what it touched. The
+    /// Chapters page keys its build on it and `photoPlaceRevision` instead of
+    /// reading every one of those rows each time its body runs; every edit to
+    /// them is saved right away.
+    private(set) var chapterSourcesRevision = 0
+    /// Moves when a save touched memories, trips or place overrides
+    /// (`libraryRowEntityNames`), or could not say what it touched. The
+    /// Library's regroup key follows it instead of reading each of those rows
+    /// every time the page's body runs.
+    private(set) var libraryRowsRevision = 0
     /// One revision per entity in `searchSourceEntityNames`, moved by a save
     /// that touched it. Read through `searchSourceRevision(of:)`.
     @ObservationIgnored private var searchSourceRevisions: [String: Int] = [:]
@@ -469,6 +500,19 @@ final class LibraryStore {
     @ObservationIgnored private var stackPhotoByPID: [PersistentIdentifier: StackPhoto] = [:]
     /// The persistent ids of `items`, in the same order.
     @ObservationIgnored private var itemPIDs: [PersistentIdentifier] = []
+    /// The persistent ids of `regularItems`, in the same order.
+    @ObservationIgnored private var regularPIDs: [PersistentIdentifier] = [] {
+        didSet { regularDatesMemo = nil }
+    }
+    /// Each photo's effective capture date (a corrected date wins), read
+    /// together with its stack fields, so a page can test dates across the
+    /// library without reading a model.
+    @ObservationIgnored private var effectiveDateByPID: [PersistentIdentifier: Date] = [:] {
+        didSet { regularDatesMemo = nil }
+    }
+    /// `regularEffectiveDates()` as last built; dropped whenever a date or
+    /// the regular list moves.
+    @ObservationIgnored private var regularDatesMemo: [Date?]?
     /// The same sum over the live photos only, which is exactly the set a page
     /// hands `PhotoStackModel`. `stackSum` also covers Recently Deleted, so it
     /// cannot answer for a page's photo list.
@@ -578,6 +622,16 @@ final class LibraryStore {
                 writtenTextRevision &+= 1
             }
         }
+        if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: chapterSourceEntityNames) {
+            if savedContext == nil || savedContext?.container === container {
+                chapterSourcesRevision &+= 1
+            }
+        }
+        if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: libraryRowEntityNames) {
+            if savedContext == nil || savedContext?.container === container {
+                libraryRowsRevision &+= 1
+            }
+        }
         if !changes.touchedSearchSources.isEmpty || !changes.isKnown {
             if savedContext == nil || savedContext?.container === container {
                 if !changes.isKnown { unknownSaveRevision &+= 1 }
@@ -650,6 +704,7 @@ final class LibraryStore {
         layoutHash = [:]
         stackHash = [:]
         stackPhotoByPID = [:]
+        effectiveDateByPID = [:]
         itemKeys = [:]
         pidByPhotoID = [:]
         itemSum = 0
@@ -673,6 +728,7 @@ final class LibraryStore {
             layoutHash[id] = layout
             stackHash[id] = stack
             stackPhotoByPID[id] = fields.photo
+            effectiveDateByPID[id] = fields.captureDate
             itemKeys[id] = read.keys
             pidByPhotoID[read.id] = id
             itemSum &+= hash
@@ -732,6 +788,7 @@ final class LibraryStore {
             if let array = value as? [PersistentIdentifier] { ids = array }
             else if let set = value as? Set<PersistentIdentifier> { ids = Array(set) }
             else { continue }
+            for id in ids { changes.touchedEntities.insert(id.entityName) }
             // Before the filter: a membership, memory, tag, override or group
             // is not listed by the store, yet the sidebar counts it.
             if ids.contains(where: { groupSourceEntityNames.contains($0.entityName) }) {
@@ -845,9 +902,6 @@ final class LibraryStore {
             var insertedAt = 0
             var updatedAt = 0
             var size: Int = Self.sliceSizer.first
-            // The pass may already be spent by other jobs: the first slice
-            // waits for budget like every later one.
-            var left: Double = await MainThreadTurns.waitForBudget()
             if !deleted.isEmpty {
                 // A full fetch since has applied these already.
                 if Task.isCancelled { return }
@@ -856,15 +910,13 @@ final class LibraryStore {
                 slice.isKnown = true
                 let isLast: Bool = inserted.isEmpty && updated.isEmpty
                 self.apply(slice, finish: isLast)
-                if !isLast { left = await Self.nextPass() }
+                if !isLast { try? await Task.sleep(for: .milliseconds(10)) }
             }
             while insertedAt < inserted.count || updatedAt < updated.count {
                 if Task.isCancelled { return }
                 var slice = SavedChanges()
                 slice.isKnown = true
-                // Sized for the slice budget, and cut down to what the main
-                // thread's other jobs left of this pass.
-                let rows: Int = Self.sliceSizer.rows(size, left: left)
+                let rows: Int = max(Self.sliceSizer.minimum, size)
                 let fromInserted: Int = min(rows, inserted.count - insertedAt)
                 if fromInserted > 0 {
                     slice.inserted = Array(inserted[insertedAt..<(insertedAt + fromInserted)])
@@ -880,25 +932,14 @@ final class LibraryStore {
                 let started: CFTimeInterval = CACurrentMediaTime()
                 self.apply(current, finish: isLastSlice)
                 guard !isLastSlice else { break }
-                // A slice cut down to the pass's remainder can only shrink the
-                // size (rows got costlier), never grow it.
-                size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started, plannedSize: size)
+                size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started)
                 // Let the run loop draw a frame between slices.
-                left = await Self.nextPass()
+                try? await Task.sleep(for: .milliseconds(10))
             }
             guard !Task.isCancelled else { return }
             self.sliceTask = nil
             if self.pendingChanges != nil { self.applyPending() }
         }
-    }
-
-    /// Waits for a later pass of the run loop, so a frame is drawn between
-    /// two slices, then for budget the main thread's other jobs left in it
-    /// (`MainThreadTurns`). Returns the seconds left. In unit tests, where
-    /// the budget is not started, a 1 ms sleep and a yield.
-    private static func nextPass() async -> Double {
-        try? await Task.sleep(for: .milliseconds(1))
-        return await MainThreadTurns.waitForBudget()
     }
 
     /// `ids` with the photos ahead of every other row, each group in its
@@ -1197,6 +1238,7 @@ final class LibraryStore {
         layoutHash[id] = layout
         stackHash[id] = stack
         stackPhotoByPID[id] = fields.photo
+        effectiveDateByPID[id] = fields.captureDate
         #if DEBUG
         // How many existing photos a batch really moved in a page's layout:
         // the size a page would have to patch instead of rebuilding.
@@ -1254,6 +1296,7 @@ final class LibraryStore {
         }
         itemKeys[id] = nil
         stackPhotoByPID[id] = nil
+        effectiveDateByPID[id] = nil
         if itemByPID.removeValue(forKey: id) != nil {
             touched.photoLists = true
             touched.photoMembershipChanged = true
@@ -1768,6 +1811,8 @@ final class LibraryStore {
         nextItemIDs.reserveCapacity(liveOrder.count)
         regular.reserveCapacity(liveOrder.count)
         nextRegularIDs.reserveCapacity(liveOrder.count)
+        var nextRegularPIDs: [PersistentIdentifier] = []
+        nextRegularPIDs.reserveCapacity(liveOrder.count)
         byID.reserveCapacity(liveOrder.count)
         for index in liveOrder {
             let keys: PhotoKeys = liveKeys[index]
@@ -1781,6 +1826,7 @@ final class LibraryStore {
             } else {
                 regular.append(item)
                 nextRegularIDs.append(keys.id)
+                nextRegularPIDs.append(livePIDs[index])
             }
             // The first of two rows with one id wins, in list order.
             if byID[keys.id] == nil { byID[keys.id] = item }
@@ -1796,6 +1842,7 @@ final class LibraryStore {
         itemIDs = nextItemIDs
         itemPIDs = nextItemPIDs
         regularIDs = nextRegularIDs
+        regularPIDs = nextRegularPIDs
         screenshotIDs = nextScreenshotIDs
         if byID.count != itemsByID.count || byID.contains(where: { itemsByID[$0.key] !== $0.value }) {
             itemsByID = byID
@@ -1999,6 +2046,16 @@ final class LibraryStore {
         return key
     }
 
+    /// The effective capture date of each of `regularItems`, in the same
+    /// order, without reading a model. A page that reads `regularItems` in
+    /// the same pass can zip the two; it checks the counts first.
+    func regularEffectiveDates() -> [Date?] {
+        if let regularDatesMemo { return regularDatesMemo }
+        let dates: [Date?] = regularPIDs.map { (id: PersistentIdentifier) -> Date? in effectiveDateByPID[id] }
+        regularDatesMemo = dates
+        return dates
+    }
+
     /// The live photos that can stack (no videos, no screenshots), in `items`
     /// order, as the store last read them: the list `PhotoStackModel` would
     /// read from `items` itself, for the same `stackFieldsKey`.
@@ -2176,6 +2233,8 @@ final class LibraryStore {
     struct StackFields {
         let hash: Int
         let photo: StackPhoto?
+        /// The photo's effective capture date, read with the other fields.
+        let captureDate: Date?
     }
 
     nonisolated static func stackFields(of item: MediaItem, wantsPhoto: Bool = true) -> StackFields {
@@ -2210,13 +2269,15 @@ final class LibraryStore {
         let hash: Int = hasher.finalize()
         // The same rule as `PhotoStackModel`: no videos, no screenshots.
         let kind: MediaKind = MediaKind(rawValue: kindRaw) ?? .photo
-        guard wantsPhoto, kind != .video, !isScreenshot else { return StackFields(hash: hash, photo: nil) }
+        guard wantsPhoto, kind != .video, !isScreenshot else {
+            return StackFields(hash: hash, photo: nil, captureDate: captureDate)
+        }
         let photo = StackPhoto(
             id: id,
             captureDate: captureDate,
             perceptualHash: StackPhoto.hash(fromHex: perceptualHash)
         )
-        return StackFields(hash: hash, photo: photo)
+        return StackFields(hash: hash, photo: photo, captureDate: captureDate)
     }
 
     /// The face's fields the people surfaces read, each read once.

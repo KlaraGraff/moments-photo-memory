@@ -98,38 +98,20 @@ final class PagePrebuilder {
     /// Returns false when the pre-build must stop: the library moved during
     /// the sliced read, the build was cancelled, or its result was stale.
     private func prebuildChapters(context: ModelContext, store: LibraryStore) async -> Bool {
-        // Taken before anything is read: a change during the read must not
-        // end up under this key.
-        let revisionBefore: Int = store.photoPlaceRevision
-        #if DEBUG
-        let keyStarted: CFTimeInterval = CACurrentMediaTime()
-        #endif
-        let rows: ChaptersRows = Self.chaptersRows(context: context)
-        let key: Int = TripsScreen.buildKey(
-            store: store,
-            memories: rows.memories,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems,
-            calendar: Calendar.autoupdatingCurrent
-        )
-        #if DEBUG
-        PageProbe.job("prebuild: rows and key", since: keyStarted)
-        #endif
-        // The rows the key was taken from must still be the library's rows.
-        guard store.photoPlaceRevision == revisionBefore, !Task.isCancelled else { return false }
+        // Taken before anything is read: a change during the read moves it,
+        // and the result is then dropped below instead of stored under it.
+        let key: Int = TripsScreen.buildKey(store: store, calendar: Calendar.autoupdatingCurrent)
+        guard !Task.isCancelled else { return false }
         if TripsScreen.cachedBuild(key: key) != nil {
             tally("prebuild chapters skipped (cached)")
             return true
         }
+        let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
         let cancelsAtStart: Int = cancelCount
         guard let inputs: ChaptersBuildInputs = await TripsScreen.buildInputsSliced(
             key: key,
             store: store,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems,
-            memories: rows.memories,
+            rows: rows,
             calendar: Calendar.autoupdatingCurrent
         ) else {
             // The library moved under the read; no photo is touched further.
@@ -144,10 +126,9 @@ final class PagePrebuilder {
             let built: ChaptersBuildResult = await TripsScreen.build(inputs, priority: .utility)
             // A cancelled pre-build stores nothing.
             guard !Task.isCancelled else { return nil }
-            // The key must still be the current one, read from freshly
-            // fetched rows, or the result is dropped: an old build never
-            // overwrites a newer page build.
-            guard Self.chaptersKey(context: context, store: store) == key else {
+            // The key must still be the current one, or the result is
+            // dropped: an old build never overwrites a newer page build.
+            guard TripsScreen.buildKey(store: store, calendar: Calendar.autoupdatingCurrent) == key else {
                 tally("prebuild chapters dropped (stale)")
                 return nil
             }
@@ -159,67 +140,6 @@ final class PagePrebuilder {
         let result: ChaptersBuildResult? = await task.value
         clearRunning(id)
         return result != nil
-    }
-
-    // MARK: Rows and keys
-
-    private struct ChaptersRows {
-        let trips: [Trip]
-        let chapterGroups: [UserGroup]
-        let groupItems: [UserGroupItem]
-        let memories: [Memory]
-    }
-
-    /// Every memory, oldest `updatedAt` first, as the page's `@Query` holds
-    /// them. The key sums each row's own hash, so the order is not part of
-    /// it, but the fetch matches the page for the build's memory lines.
-    private static func memories(context: ModelContext) -> [Memory] {
-        let fetched: [Memory] = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
-        return fetched.sorted { (first: Memory, second: Memory) -> Bool in
-            first.updatedAt < second.updatedAt
-        }
-    }
-
-    private static func chapterGroups(context: ModelContext) -> [UserGroup] {
-        (try? context.fetch(
-            FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "chapter" })
-        )) ?? []
-    }
-
-    private static func groupItems(context: ModelContext) -> [UserGroupItem] {
-        (try? context.fetch(FetchDescriptor<UserGroupItem>())) ?? []
-    }
-
-    private static func trips(context: ModelContext) -> [Trip] {
-        (try? context.fetch(FetchDescriptor<Trip>())) ?? []
-    }
-
-    /// The rows the page's `@Query`s hold, fetched from this context with the
-    /// same filters, so the key is the one the page computes.
-    private static func chaptersRows(context: ModelContext) -> ChaptersRows {
-        ChaptersRows(
-            trips: trips(context: context),
-            chapterGroups: chapterGroups(context: context),
-            groupItems: groupItems(context: context),
-            memories: memories(context: context)
-        )
-    }
-
-    /// The Chapters key recomputed from freshly fetched rows.
-    private static func chaptersKey(context: ModelContext, store: LibraryStore) -> Int {
-        #if DEBUG
-        let probeStarted: CFTimeInterval = CACurrentMediaTime()
-        defer { PageProbe.job("prebuild: rows and key again", since: probeStarted) }
-        #endif
-        let rows: ChaptersRows = chaptersRows(context: context)
-        return TripsScreen.buildKey(
-            store: store,
-            memories: rows.memories,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems,
-            calendar: Calendar.autoupdatingCurrent
-        )
     }
 
     // MARK: Run bookkeeping

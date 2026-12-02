@@ -68,28 +68,9 @@ final class PagePrebuildTests: XCTestCase {
         return trip
     }
 
-    /// The Chapters key from the same rows, reversed, in another
-    /// `ModelContext`, as the page's `@Query`s hold them: the pre-builder's
-    /// key must not depend on the order they come in.
-    private func reversedChaptersKey(
-        from context: ModelContext,
-        store: LibraryStore
-    ) throws -> Int {
-        let other: ModelContext = ModelContext(try XCTUnwrap(container))
-        let trips: [Trip] = try other.fetch(FetchDescriptor<Trip>())
-        let memories: [Memory] = try other.fetch(FetchDescriptor<Memory>())
-        let chapterGroups: [UserGroup] = try other.fetch(
-            FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "chapter" })
-        )
-        let groupItems: [UserGroupItem] = try other.fetch(FetchDescriptor<UserGroupItem>())
-        return TripsScreen.buildKey(
-            store: store,
-            memories: Array(memories.reversed()),
-            trips: Array(trips.reversed()),
-            chapterGroups: Array(chapterGroups.reversed()),
-            groupItems: Array(groupItems.reversed()),
-            calendar: Calendar.autoupdatingCurrent
-        )
+    /// The Chapters key the page computes for itself.
+    private func pageChaptersKey(store: LibraryStore) -> Int {
+        TripsScreen.buildKey(store: store, calendar: Calendar.autoupdatingCurrent)
     }
 
     /// One quiet pre-build fills the page's cache, under the key the page
@@ -102,7 +83,7 @@ final class PagePrebuildTests: XCTestCase {
 
         await PagePrebuilder.shared.prebuild(context: context, store: store)
 
-        let chaptersKey: Int = try reversedChaptersKey(from: context, store: store)
+        let chaptersKey: Int = pageChaptersKey(store: store)
         let chaptersBuild: ChaptersBuildResult? = TripsScreen.cachedBuild(key: chaptersKey)
         XCTAssertNotNil(chaptersBuild, "the pre-build must fill the Chapters cache")
         XCTAssertEqual(
@@ -124,7 +105,7 @@ final class PagePrebuildTests: XCTestCase {
         let store: LibraryStore = makeStore(context: context)
 
         await PagePrebuilder.shared.prebuild(context: context, store: store)
-        let chaptersKey: Int = try reversedChaptersKey(from: context, store: store)
+        let chaptersKey: Int = pageChaptersKey(store: store)
         let firstChapters: ChaptersBuildResult? = TripsScreen.cachedBuild(key: chaptersKey)
         let firstChapterDocs: [String: TimelineTrip] = firstChapters?.chapterDocs ?? [:]
         let firstDocs: [String] = firstChapterDocs.keys.sorted()
@@ -146,20 +127,12 @@ final class PagePrebuildTests: XCTestCase {
         let context: ModelContext = try makeContext()
         try makeLibrary(context: context, prefix: "chapters", count: 510)
         let store: LibraryStore = makeStore(context: context)
-        let trips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
-        let groups: [UserGroup] = try context.fetch(
-            FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "chapter" })
-        )
-        let members: [UserGroupItem] = try context.fetch(FetchDescriptor<UserGroupItem>())
-        let memories: [Memory] = try context.fetch(FetchDescriptor<Memory>())
+        let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
 
         let inputs: ChaptersBuildInputs? = await TripsScreen.buildInputsSliced(
             key: 2,
             store: store,
-            trips: trips,
-            chapterGroups: groups,
-            groupItems: members,
-            memories: memories,
+            rows: rows,
             calendar: Calendar.autoupdatingCurrent
         )
 
@@ -175,21 +148,13 @@ final class PagePrebuildTests: XCTestCase {
         let context: ModelContext = try makeContext()
         try makeLibrary(context: context, prefix: "cancelled", count: 600)
         let store: LibraryStore = makeStore(context: context)
-        let trips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
-        let groups: [UserGroup] = try context.fetch(
-            FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "chapter" })
-        )
-        let members: [UserGroupItem] = try context.fetch(FetchDescriptor<UserGroupItem>())
-        let memories: [Memory] = try context.fetch(FetchDescriptor<Memory>())
+        let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
 
         let task: Task<ChaptersBuildInputs?, Never> = Task { @MainActor () -> ChaptersBuildInputs? in
             await TripsScreen.buildInputsSliced(
                 key: 3,
                 store: store,
-                trips: trips,
-                chapterGroups: groups,
-                groupItems: members,
-                memories: memories,
+                rows: rows,
                 calendar: Calendar.autoupdatingCurrent
             )
         }

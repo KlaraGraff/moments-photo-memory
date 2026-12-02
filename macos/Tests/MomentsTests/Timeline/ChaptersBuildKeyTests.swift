@@ -3,17 +3,31 @@ import SwiftData
 import XCTest
 @testable import Moments
 
-/// The Chapters build key is the one number the page and, later, an
-/// app-level pre-builder both use to find a finished build. A fetch from a
-/// second `ModelContext` may return the same rows in another order, so the
-/// key must not depend on that order; changing what a row says must still
-/// change the key.
+/// The Chapters build key is the one number the page and the app-level
+/// pre-builder both use to find a finished build. It is made of the store's
+/// revisions, not of the rows, so it costs nothing on a large library; it
+/// must still move after every edit the page shows, through the edit paths
+/// the app really uses, as each of them saves.
 @MainActor
 final class ChaptersBuildKeyTests: XCTestCase {
     private let base: Date = Date(timeIntervalSince1970: 1_700_000_000)
 
     /// Kept for the length of a test, so its main context stays valid.
     private var container: ModelContainer?
+    private var defaults: UserDefaults!
+    private var suiteName: String = ""
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "ChaptersBuildKeyTests-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        container = nil
+        super.tearDown()
+    }
 
     /// An in-memory store, so nothing here touches the real library.
     private func makeContext() throws -> ModelContext {
@@ -28,12 +42,20 @@ final class ChaptersBuildKeyTests: XCTestCase {
         return store
     }
 
-    /// Three synthetic photos in one synthetic trip, three memories, two
-    /// chapter groups and two memberships: the rows the key hashes.
-    private func makeRows(
-        context: ModelContext
-    ) throws -> (trips: [Trip], memories: [Memory], chapterGroups: [UserGroup], groupItems: [UserGroupItem]) {
-        let trip: Trip = Trip(id: "trip-b", name: "Synthetic Harbour")
+    private var calendar: Calendar {
+        var calendar: Calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }
+
+    private func session(_ context: ModelContext) -> TripEdits.Session {
+        TripEdits.Session(context: context, calendar: calendar, defaults: defaults)
+    }
+
+    /// Three synthetic photos in one synthetic trip, a second trip, three
+    /// memories, two chapters with two members, and an album with one.
+    private func makeLibrary(context: ModelContext) throws {
+        let trip: Trip = Trip(id: "trip-b", name: "Synthetic Harbour", startDate: base, endDate: base.addingTimeInterval(3_600))
         context.insert(trip)
         for index in 0..<3 {
             let photo: MediaItem = MediaItem(
@@ -45,6 +67,7 @@ final class ChaptersBuildKeyTests: XCTestCase {
             )
             context.insert(photo)
             photo.trip = trip
+            photo.tripID = trip.id
             let memory: Memory = Memory(
                 id: "memory-\(index)",
                 text: "Synthetic memory \(index)",
@@ -54,174 +77,236 @@ final class ChaptersBuildKeyTests: XCTestCase {
             )
             context.insert(memory)
         }
-        let secondTrip: Trip = Trip(id: "trip-a", name: "Synthetic Hills")
+        let loose: MediaItem = MediaItem(
+            id: "photo-loose",
+            captureDate: base.addingTimeInterval(86_400 * 10),
+            title: "Synthetic photo in no trip"
+        )
+        context.insert(loose)
+        let secondTrip: Trip = Trip(
+            id: "trip-a",
+            name: "Synthetic Hills",
+            startDate: base.addingTimeInterval(86_400 * 20),
+            endDate: base.addingTimeInterval(86_400 * 21)
+        )
         context.insert(secondTrip)
-        let firstGroup: UserGroup = UserGroup(id: "group-a", name: "Synthetic Birthday", kind: .chapter)
-        let secondGroup: UserGroup = UserGroup(id: "group-b", name: "Synthetic Reunion", kind: .chapter)
-        context.insert(firstGroup)
-        context.insert(secondGroup)
-        let firstMember: UserGroupItem = UserGroupItem(id: "member-a", groupID: "group-a", mediaID: "photo-0")
-        let secondMember: UserGroupItem = UserGroupItem(id: "member-b", groupID: "group-a", mediaID: "photo-1")
-        context.insert(firstMember)
-        context.insert(secondMember)
+        context.insert(UserGroup(id: "group-a", name: "Synthetic Birthday", kind: .chapter))
+        context.insert(UserGroup(id: "group-b", name: "Synthetic Reunion", kind: .chapter))
+        context.insert(UserGroup(id: "album-a", name: "Synthetic Album"))
+        context.insert(UserGroupItem(id: "member-a", groupID: "group-a", mediaID: "photo-0"))
+        context.insert(UserGroupItem(id: "member-b", groupID: "group-a", mediaID: "photo-1"))
+        context.insert(UserGroupItem(id: "album-member", groupID: "album-a", mediaID: "photo-2"))
         try context.save()
-
-        let trips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
-        let memories: [Memory] = try context.fetch(FetchDescriptor<Memory>())
-        let chapterGroups: [UserGroup] = try context.fetch(
-            FetchDescriptor<UserGroup>(predicate: #Predicate { $0.kindRaw == "chapter" })
-        )
-        let groupItems: [UserGroupItem] = try context.fetch(FetchDescriptor<UserGroupItem>())
-        XCTAssertEqual(trips.count, 2)
-        XCTAssertEqual(memories.count, 3)
-        XCTAssertEqual(chapterGroups.count, 2)
-        XCTAssertEqual(groupItems.count, 2)
-        return (trips: trips, memories: memories, chapterGroups: chapterGroups, groupItems: groupItems)
     }
 
-    private var calendar: Calendar {
-        var calendar: Calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        return calendar
+    private func key(_ store: LibraryStore) -> Int {
+        TripsScreen.buildKey(store: store, calendar: calendar)
     }
 
-    private func key(
-        store: LibraryStore,
-        memories: [Memory],
-        trips: [Trip],
-        chapterGroups: [UserGroup],
-        groupItems: [UserGroupItem]
-    ) -> Int {
-        TripsScreen.buildKey(
-            store: store,
-            memories: memories,
-            trips: trips,
-            chapterGroups: chapterGroups,
-            groupItems: groupItems,
-            calendar: calendar
-        )
+    private func fetchOne<T: PersistentModel>(_ type: T.Type, _ predicate: Predicate<T>, context: ModelContext) throws -> T {
+        try XCTUnwrap(try context.fetch(FetchDescriptor<T>(predicate: predicate)).first)
     }
 
-    /// A fetch from another `ModelContext` may hand the same rows over in
-    /// another order; the key must stay the same.
-    func testTheSameRowsInReversedOrderGiveTheSameKey() throws {
+    /// Polls every 50 ms until the store has seen the save, so the key read
+    /// after it is the one the page would read.
+    private func waitForKeyChange(_ store: LibraryStore, from before: Int, timeout: TimeInterval = 3) async -> Int {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if key(store) != before { return key(store) }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return key(store)
+    }
+
+    /// With nothing saved in between, the key stays the same, so a finished
+    /// build is found again, and the page reads no row to know it.
+    func testAKeyIsStableWithoutSaves() throws {
         let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
         let store: LibraryStore = makeStore(context: context)
-        let rows: (trips: [Trip], memories: [Memory], chapterGroups: [UserGroup], groupItems: [UserGroupItem]) = try makeRows(context: context)
+        XCTAssertEqual(key(store), key(store))
+    }
 
-        let forward: Int = key(
-            store: store,
-            memories: rows.memories,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems
-        )
-        let reversedMemories: [Memory] = Array(rows.memories.reversed())
-        let reversedTrips: [Trip] = Array(rows.trips.reversed())
-        let reversedGroups: [UserGroup] = Array(rows.chapterGroups.reversed())
-        let reversedMembers: [UserGroupItem] = Array(rows.groupItems.reversed())
-        let reversed: Int = key(
-            store: store,
-            memories: reversedMemories,
-            trips: reversedTrips,
-            chapterGroups: reversedGroups,
-            groupItems: reversedMembers
-        )
-
-        XCTAssertEqual(forward, reversed)
-        XCTAssertNotEqual(reversedMemories.first?.id, rows.memories.first?.id)
-        XCTAssertNotEqual(reversedTrips.first?.id, rows.trips.first?.id)
-        XCTAssertNotEqual(reversedGroups.first?.id, rows.chapterGroups.first?.id)
-        XCTAssertNotEqual(reversedMembers.first?.id, rows.groupItems.first?.id)
+    /// Another calendar groups days differently, so it never shows the old
+    /// result.
+    func testAnotherCalendarChangesTheKey() throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let store: LibraryStore = makeStore(context: context)
+        var tokyo: Calendar = calendar
+        tokyo.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        XCTAssertNotEqual(key(store), TripsScreen.buildKey(store: store, calendar: tokyo))
     }
 
     /// A renamed trip shows another name on the page, so it must rebuild.
-    func testRenamingATripChangesTheKey() throws {
+    func testRenamingATripChangesTheKey() async throws {
         let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
         let store: LibraryStore = makeStore(context: context)
-        let rows: (trips: [Trip], memories: [Memory], chapterGroups: [UserGroup], groupItems: [UserGroupItem]) = try makeRows(context: context)
+        let before: Int = key(store)
+        let trip: Trip = try fetchOne(Trip.self, #Predicate<Trip> { $0.id == "trip-b" }, context: context)
 
-        let before: Int = key(
-            store: store,
-            memories: rows.memories,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems
-        )
-        let trip: Trip = try XCTUnwrap(rows.trips.first { (candidate: Trip) -> Bool in candidate.id == "trip-b" })
-        trip.overrideName = "Synthetic Harbour, renamed"
-        try context.save()
-        let after: Int = key(
-            store: store,
-            memories: rows.memories,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems
-        )
+        TripRenaming.rename(trip, to: "Synthetic Harbour, renamed", context: context)
 
         XCTAssertEqual(trip.effectiveName, "Synthetic Harbour, renamed")
+        let after: Int = await waitForKeyChange(store, from: before)
         XCTAssertNotEqual(before, after)
     }
 
-    /// A memory's words appear on the page, so an edit must rebuild. Every
-    /// edit path also moves `updatedAt` (the field the key hashes), exactly
-    /// as the app's save does here.
-    func testChangingAMemoryTextChangesTheKey() throws {
+    /// A memory's words appear on the page, so an edit must rebuild once it
+    /// is saved, as the Library's memory editor saves each edit.
+    func testEditingAMemoryChangesTheKey() async throws {
         let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
         let store: LibraryStore = makeStore(context: context)
-        let rows: (trips: [Trip], memories: [Memory], chapterGroups: [UserGroup], groupItems: [UserGroupItem]) = try makeRows(context: context)
+        let before: Int = key(store)
+        let memory: Memory = try fetchOne(Memory.self, #Predicate<Memory> { $0.id == "memory-1" }, context: context)
 
-        let before: Int = key(
-            store: store,
-            memories: rows.memories,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems
-        )
-        let memory: Memory = try XCTUnwrap(rows.memories.first { (candidate: Memory) -> Bool in candidate.id == "memory-1" })
         memory.text = "Synthetic memory, edited"
         memory.updatedAt = base.addingTimeInterval(3_600)
         try context.save()
-        let after: Int = key(
-            store: store,
-            memories: rows.memories,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems
-        )
 
-        XCTAssertEqual(memory.text, "Synthetic memory, edited")
+        let after: Int = await waitForKeyChange(store, from: before)
+        XCTAssertNotEqual(before, after)
+    }
+
+    /// Photos added to a chapter by hand change what it shows.
+    func testAddingPhotosToAChapterChangesTheKey() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let store: LibraryStore = makeStore(context: context)
+        let before: Int = key(store)
+        let group: UserGroup = try fetchOne(UserGroup.self, #Predicate<UserGroup> { $0.id == "group-b" }, context: context)
+
+        TripEdits.add(["photo-2"], to: group, session: session(context))
+
+        let after: Int = await waitForKeyChange(store, from: before)
         XCTAssertNotEqual(before, after)
     }
 
     /// A membership taken out of a chapter changes which photos it shows, so
     /// flipping `excluded` must rebuild.
-    func testFlippingOneMembershipsExcludedChangesTheKey() throws {
+    func testFlippingOneMembershipsExcludedChangesTheKey() async throws {
         let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
         let store: LibraryStore = makeStore(context: context)
-        let rows: (trips: [Trip], memories: [Memory], chapterGroups: [UserGroup], groupItems: [UserGroupItem]) = try makeRows(context: context)
-
-        let before: Int = key(
-            store: store,
-            memories: rows.memories,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems
+        let before: Int = key(store)
+        let membership: UserGroupItem = try fetchOne(
+            UserGroupItem.self,
+            #Predicate<UserGroupItem> { $0.id == "member-b" },
+            context: context
         )
-        let membership: UserGroupItem = try XCTUnwrap(
-            rows.groupItems.first { (candidate: UserGroupItem) -> Bool in candidate.id == "member-b" }
+
+        membership.excluded = true
+        try context.save()
+
+        let after: Int = await waitForKeyChange(store, from: before)
+        XCTAssertNotEqual(before, after)
+    }
+
+    /// New dates for a trip move photos in or out of it.
+    func testChangingATripsDatesChangesTheKey() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let store: LibraryStore = makeStore(context: context)
+        let before: Int = key(store)
+        let trip: Trip = try fetchOne(Trip.self, #Predicate<Trip> { $0.id == "trip-a" }, context: context)
+
+        _ = TripEdits.changeDates(
+            of: trip,
+            start: base.addingTimeInterval(86_400 * 9),
+            end: base.addingTimeInterval(86_400 * 21),
+            session: session(context),
+            locked: []
+        )
+
+        let after: Int = await waitForKeyChange(store, from: before)
+        XCTAssertNotEqual(before, after)
+    }
+
+    /// Merging two trips leaves one shelf entry where there were two.
+    func testMergingTwoTripsChangesTheKey() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let store: LibraryStore = makeStore(context: context)
+        let before: Int = key(store)
+        let trip: Trip = try fetchOne(Trip.self, #Predicate<Trip> { $0.id == "trip-b" }, context: context)
+        let other: Trip = try fetchOne(Trip.self, #Predicate<Trip> { $0.id == "trip-a" }, context: context)
+
+        TripEdits.merge(other, into: trip, session: session(context))
+
+        let after: Int = await waitForKeyChange(store, from: before)
+        XCTAssertNotEqual(before, after)
+    }
+
+    /// A deleted chapter leaves the shelf.
+    func testDeletingAChapterChangesTheKey() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let store: LibraryStore = makeStore(context: context)
+        let before: Int = key(store)
+        let group: UserGroup = try fetchOne(UserGroup.self, #Predicate<UserGroup> { $0.id == "group-b" }, context: context)
+
+        TripEdits.delete(group, session: session(context))
+
+        let after: Int = await waitForKeyChange(store, from: before)
+        XCTAssertNotEqual(before, after)
+    }
+
+    /// Undo puts a chapter's photos back where they were, so the page must
+    /// rebuild again.
+    func testUndoingAnEditChangesTheKey() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let store: LibraryStore = makeStore(context: context)
+        let group: UserGroup = try fetchOne(UserGroup.self, #Predicate<UserGroup> { $0.id == "group-b" }, context: context)
+        let edit: TripEdits.Session = session(context)
+        TripEdits.add(["photo-2"], to: group, session: edit)
+        let start: Int = key(store)
+        let added: Int = await waitForKeyChange(store, from: start)
+
+        TripEdits.undo(edit.undo, context: context, defaults: defaults)
+
+        let undone: Int = await waitForKeyChange(store, from: added)
+        XCTAssertNotEqual(added, undone)
+    }
+
+    /// A photo moved into another trip from the photo's info panel changes
+    /// what both trips hold.
+    func testMovingAPhotoToAnotherTripChangesTheKey() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let store: LibraryStore = makeStore(context: context)
+        let before: Int = key(store)
+        let photo: MediaItem = try fetchOne(MediaItem.self, #Predicate<MediaItem> { $0.id == "photo-2" }, context: context)
+        let target: Trip = try fetchOne(Trip.self, #Predicate<Trip> { $0.id == "trip-a" }, context: context)
+
+        PhotoInfoEditing.setTrip(target, on: photo, defaults: defaults, logsCorrection: false)
+        try context.save()
+
+        let after: Int = await waitForKeyChange(store, from: before)
+        XCTAssertNotEqual(before, after)
+    }
+
+    /// The build reads only the chapters' own members that are not excluded:
+    /// an album's memberships are no part of it.
+    func testRowsHoldOnlyTheChaptersOwnMembers() throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let membership: UserGroupItem = try fetchOne(
+            UserGroupItem.self,
+            #Predicate<UserGroupItem> { $0.id == "member-b" },
+            context: context
         )
         membership.excluded = true
         try context.save()
-        let after: Int = key(
-            store: store,
-            memories: rows.memories,
-            trips: rows.trips,
-            chapterGroups: rows.chapterGroups,
-            groupItems: rows.groupItems
-        )
 
-        XCTAssertTrue(membership.excluded)
-        XCTAssertNotEqual(before, after)
+        let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
+
+        XCTAssertEqual(rows.chapterMembers.map(\.id), ["member-a"])
+        XCTAssertEqual(Set(rows.chapterGroups.map(\.id)), ["group-a", "group-b"])
+        XCTAssertEqual(Set(rows.trips.map(\.id)), ["trip-a", "trip-b"])
+        let updated: [Date] = rows.memories.map { (memory: Memory) -> Date in memory.updatedAt }
+        XCTAssertEqual(updated, updated.sorted(), "memories oldest first, as the page held them")
     }
 }

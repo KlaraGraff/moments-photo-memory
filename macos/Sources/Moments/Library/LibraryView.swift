@@ -248,23 +248,15 @@ struct LibraryView: View {
             hasher.combine(store.writtenTextRevision)
             hasher.combine(store.groupSourcesRevision)
         }
-        for trip in allTrips {
-            hasher.combine(trip.id)
-            hasher.combine(trip.name)
-            hasher.combine(trip.overrideName)
-        }
-        for override in placeOverrides {
-            hasher.combine(override.id)
-            hasher.combine(override.mediaID)
-            hasher.combine(override.nameOverride)
-            hasher.combine(override.updatedAt)
-        }
-        for memory in memoryRecords {
-            hasher.combine(memory.id)
-            hasher.combine(memory.mediaID)
-            hasher.combine(memory.updatedAt)
-            hasher.combine(memory.revision)
-        }
+        // Trips, place overrides and memories, as the store's revision of
+        // them (moved by every save that touched one) instead of every row's
+        // fields read through its model on each body evaluation. The counts
+        // move again once the queries hold a row a save added or removed,
+        // so the regroup that reads them runs with the rows in place.
+        hasher.combine(store.libraryRowsRevision)
+        hasher.combine(allTrips.count)
+        hasher.combine(placeOverrides.count)
+        hasher.combine(memoryRecords.count)
         // Bursts regroup when someone changes a stack or new analysis arrives.
         hasher.combine(stacks.generation)
         for record in stackRecords {
@@ -281,26 +273,10 @@ struct LibraryView: View {
         var filters = Hasher()
         combineFilters(into: &filters)
         filters.combine(selection.libraryScope?.itemIDs)
-        var trips = Hasher()
-        for trip in allTrips {
-            trips.combine(trip.id)
-            trips.combine(trip.name)
-            trips.combine(trip.overrideName)
-        }
-        var overrides = Hasher()
-        for override in placeOverrides {
-            overrides.combine(override.id)
-            overrides.combine(override.mediaID)
-            overrides.combine(override.nameOverride)
-            overrides.combine(override.updatedAt)
-        }
-        var memories = Hasher()
-        for memory in memoryRecords {
-            memories.combine(memory.id)
-            memories.combine(memory.mediaID)
-            memories.combine(memory.updatedAt)
-            memories.combine(memory.revision)
-        }
+        var rows = Hasher()
+        rows.combine(allTrips.count)
+        rows.combine(placeOverrides.count)
+        rows.combine(memoryRecords.count)
         var records = Hasher()
         for record in stackRecords {
             records.combine(record.id)
@@ -315,9 +291,8 @@ struct LibraryView: View {
             ("store.photoFaceRevision", store.photoFaceRevision),
             ("store.placeRevision", readsPlaceNames ? store.placeRevision : -1),
             ("written text", query.isEmpty ? -1 : written.finalize()),
-            ("trips", trips.finalize()),
-            ("place overrides", overrides.finalize()),
-            ("memories", memories.finalize()),
+            ("store.libraryRowsRevision", store.libraryRowsRevision),
+            ("trip, override and memory counts", rows.finalize()),
             ("stacks.generation", stacks.generation),
             ("stack records", records.finalize())
         ]

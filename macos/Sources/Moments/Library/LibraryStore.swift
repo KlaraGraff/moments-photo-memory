@@ -536,19 +536,8 @@ final class LibraryStore {
     static let maximumDelay: TimeInterval = 1
     /// A batch larger than this is applied in slices, the main thread free
     /// between them; the lists and `revision` still move once, after the
-    /// last slice. On macOS 14 known rows are still read by string id, a
-    /// scan of the whole table per chunk, so there small slices would add
-    /// scans: it keeps the old 5,000.
-    static var maximumBatchSize: Int {
-        if #available(macOS 15, *) { return 500 }
-        return 5_000
-    }
-    /// The fewest rows one slice applies: on macOS 14 a slice is never
-    /// smaller than the old fixed 1,000 rows, for the same reason.
-    static var minimumSliceRows: Int {
-        if #available(macOS 15, *) { return sliceSizer.minimum }
-        return 1_000
-    }
+    /// last slice.
+    static let maximumBatchSize = 500
     /// How long one slice may take: its row count is set from how long the
     /// slice before it took (`SliceSizer`).
     static let sliceSizer = SliceSizer(budget: 0.025, first: 250, minimum: 50, maximum: 2_000)
@@ -870,7 +859,7 @@ final class LibraryStore {
                 if Task.isCancelled { return }
                 var slice = SavedChanges()
                 slice.isKnown = true
-                let rows: Int = max(Self.minimumSliceRows, size)
+                let rows: Int = max(Self.sliceSizer.minimum, size)
                 let fromInserted: Int = min(rows, inserted.count - insertedAt)
                 if fromInserted > 0 {
                     slice.inserted = Array(inserted[insertedAt..<(insertedAt + fromInserted)])
@@ -1535,21 +1524,21 @@ final class LibraryStore {
         // lookup each. Only a chunk that fails, or finds none of its rows,
         // asks again by string id below.
         var unresolved: Set<PersistentIdentifier> = wantedPIDs
-        if #available(macOS 15, *) {
-            #if DEBUG
-            let probeStarted: CFTimeInterval = CACurrentMediaTime()
-            defer { PageProbe.job("store: refetch known photos by row", since: probeStarted) }
-            #endif
-            for chunk in Array(wantedPIDs).chunked(every: Self.fetchChunkSize) {
-                let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.persistentModelID) })
-                guard let found: [MediaItem] = try? context.fetch(descriptor), !found.isEmpty else { continue }
-                for model in found where wantedPIDs.contains(model.persistentModelID) {
-                    result[model.persistentModelID] = model
-                }
-                // A row the fetch did not return is gone: applied as removed.
-                for id in chunk { unresolved.remove(id) }
+        #if DEBUG
+        let rowStarted: CFTimeInterval = CACurrentMediaTime()
+        #endif
+        for chunk in Array(wantedPIDs).chunked(every: Self.fetchChunkSize) {
+            let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.persistentModelID) })
+            guard let found: [MediaItem] = try? context.fetch(descriptor), !found.isEmpty else { continue }
+            for model in found where wantedPIDs.contains(model.persistentModelID) {
+                result[model.persistentModelID] = model
             }
+            // A row the fetch did not return is gone: applied as removed.
+            for id in chunk { unresolved.remove(id) }
         }
+        #if DEBUG
+        PageProbe.job("store: refetch known photos by row", since: rowStarted)
+        #endif
         guard !unresolved.isEmpty else { return result }
         var unresolvedIDs = Set<String>()
         for id in unresolved {
@@ -1594,15 +1583,6 @@ final class LibraryStore {
         defer { PageProbe.job("store: fetch new rows", since: probeStarted) }
         #endif
         result.reserveCapacity(ids.count)
-        // A predicate on `persistentModelID` is only checked on the macOS the
-        // test Macs run (15 and later; macOS 14 runners are gone). On 14 the
-        // rows are asked for one by one, as before.
-        guard #available(macOS 15, *) else {
-            for id in ids {
-                if let model = context.model(for: id) as? Model { result[id] = model }
-            }
-            return result
-        }
         for chunk in ids.chunked(every: fetchChunkSize) {
             // Nothing back for a chunk of rows just saved means the fetch did
             // not work, not that every row went away again: ask one by one.
@@ -1648,20 +1628,20 @@ final class LibraryStore {
         result.reserveCapacity(result.count + wantedPIDs.count)
         // By row first, as for photos.
         var unresolved: Set<PersistentIdentifier> = wantedPIDs
-        if #available(macOS 15, *) {
-            #if DEBUG
-            let probeStarted: CFTimeInterval = CACurrentMediaTime()
-            defer { PageProbe.job("store: refetch known faces by row", since: probeStarted) }
-            #endif
-            for chunk in Array(wantedPIDs).chunked(every: Self.fetchChunkSize) {
-                let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
-                guard let found: [FaceObservation] = try? context.fetch(descriptor), !found.isEmpty else { continue }
-                for model in found where wantedPIDs.contains(model.persistentModelID) {
-                    result[model.persistentModelID] = model
-                }
-                for id in chunk { unresolved.remove(id) }
+        #if DEBUG
+        let rowStarted: CFTimeInterval = CACurrentMediaTime()
+        #endif
+        for chunk in Array(wantedPIDs).chunked(every: Self.fetchChunkSize) {
+            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            guard let found: [FaceObservation] = try? context.fetch(descriptor), !found.isEmpty else { continue }
+            for model in found where wantedPIDs.contains(model.persistentModelID) {
+                result[model.persistentModelID] = model
             }
+            for id in chunk { unresolved.remove(id) }
         }
+        #if DEBUG
+        PageProbe.job("store: refetch known faces by row", since: rowStarted)
+        #endif
         guard !unresolved.isEmpty else { return result }
         var unresolvedIDs = Set<String>()
         for id in unresolved {
@@ -1918,8 +1898,8 @@ final class LibraryStore {
         return true
     }
 
-    /// The quick path: fetches just the changed places themselves (by row on
-    /// macOS 15 and later) and the places a changed place-wide override
+    /// The quick path: fetches just the changed places themselves (by row)
+    /// and the places a changed place-wide override
     /// named, by string id, in chunks of `fetchChunkSize`. The fetch refreshes
     /// the values of the objects the store already holds, so `places` is not
     /// reassigned and only those places are hashed again. A named place that
@@ -1927,16 +1907,14 @@ final class LibraryStore {
     /// has.
     private func refreshOnlyChangedPlaces(_ touched: Touched, in context: ModelContext) {
         placeQuickRefreshCount += 1
-        // The changed places themselves by row (macOS 15 and later); a chunk
-        // that fails or finds none of its rows is asked for by string id.
+        // The changed places themselves by row; a chunk that fails or finds
+        // none of its rows is asked for by string id.
         var byRowLeft: Set<PersistentIdentifier> = touched.changedPlacePIDs
-        if #available(macOS 15, *) {
-            for chunk in Array(touched.changedPlacePIDs).chunked(every: Self.fetchChunkSize) {
-                let descriptor = FetchDescriptor<Place>(predicate: #Predicate<Place> { chunk.contains($0.persistentModelID) })
-                guard let found: [Place] = try? context.fetch(descriptor), !found.isEmpty else { continue }
-                for place in found { rehashPlace(place) }
-                for id in chunk { byRowLeft.remove(id) }
-            }
+        for chunk in Array(touched.changedPlacePIDs).chunked(every: Self.fetchChunkSize) {
+            let descriptor = FetchDescriptor<Place>(predicate: #Predicate<Place> { chunk.contains($0.persistentModelID) })
+            guard let found: [Place] = try? context.fetch(descriptor), !found.isEmpty else { continue }
+            for place in found { rehashPlace(place) }
+            for id in chunk { byRowLeft.remove(id) }
         }
         let changedIDs: [String] = byRowLeft.compactMap { (pid: PersistentIdentifier) -> String? in
             placeByPID[pid]?.id

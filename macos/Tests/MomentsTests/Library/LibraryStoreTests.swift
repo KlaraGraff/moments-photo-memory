@@ -597,7 +597,6 @@ final class LibraryStoreTests: XCTestCase {
 
     // 10
     func testRowsAnotherContextInsertedArriveInChunkedFetches() async throws {
-        guard #available(macOS 15, *) else { throw XCTSkip("The chunked fetch runs on macOS 15 and later") }
         let context: ModelContext = try makeContext()
         context.insert(MediaItem(id: "photo-old", captureDate: base))
         try context.save()
@@ -982,7 +981,6 @@ final class LibraryStoreTests: XCTestCase {
     // longest part of the freeze after an import. Rows the store already
     // lists are fetched by persistent id instead, with the values just saved.
     func testKnownRowsAnotherContextChangedAreReadByRowWithTheirNewValues() async throws {
-        guard #available(macOS 15, *) else { throw XCTSkip("Rows are fetched by persistent id on macOS 15 and later") }
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container
         let context = container.mainContext
@@ -1038,7 +1036,6 @@ final class LibraryStoreTests: XCTestCase {
     // many favorites) finds the photo by the persistent id the store
     // recorded: no query by string id per favorite.
     func testFavoritesInABigBatchFindTheirPhotosWithoutAStringQuery() async throws {
-        guard #available(macOS 15, *) else { throw XCTSkip("Rows are fetched by persistent id on macOS 15 and later") }
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container
         let context = container.mainContext

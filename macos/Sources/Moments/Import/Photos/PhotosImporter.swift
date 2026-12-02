@@ -140,31 +140,27 @@ public struct PhotosImporter {
             if !isIncrementalRefresh { return asset.localIdentifier }
             return existingByPhotosID[asset.localIdentifier]?.perceptualHash == nil ? asset.localIdentifier : nil
         })
+        let hashTargets: [String] = freshAssets.map(\.localIdentifier).filter { hashIdentifiers.contains($0) }
+        // Photos that need no thumbnail count as read from the start, so the
+        // bar covers every photo as it did when they were read one by one.
+        let readWithoutThumbnail: Int = freshAssets.count - hashTargets.count
+        let hashes: [String: String] = try await perceptualHashes(of: hashTargets) { done in
+            progress(ImportProgress(phase: .readingMetadata, completed: readWithoutThumbnail + done, total: freshAssets.count, message: String(localized: "Reading Apple Photos metadata")))
+        }
         var mapped: [PhotosMappedAsset] = []
         mapped.reserveCapacity(freshAssets.count)
-        for (index, asset) in freshAssets.enumerated() {
+        for asset in freshAssets {
             try Task.checkCancellation()
             let mappedAsset = mapper.map(asset)
-            let perceptualHash: String?
-            if hashIdentifiers.contains(asset.localIdentifier),
-               let thumbnail = await source.thumbnailImage(
-                   forLocalIdentifier: asset.localIdentifier,
-                   targetSize: CGSize(width: 64, height: 64),
-                   networkAccessAllowed: false
-               ) {
-                perceptualHash = PerceptualHash.dHash(thumbnail)
-            } else {
-                perceptualHash = nil
-            }
             mapped.append(PhotosMappedAsset(
                 asset: mappedAsset.asset,
                 metadata: mappedAsset.metadata,
                 isScreenshot: mappedAsset.isScreenshot,
                 isFavorite: mappedAsset.isFavorite,
-                perceptualHash: perceptualHash
+                perceptualHash: hashes[asset.localIdentifier]
             ))
-            progress(ImportProgress(phase: .readingMetadata, completed: index + 1, total: freshAssets.count, message: String(localized: "Reading Apple Photos metadata")))
         }
+        progress(ImportProgress(phase: .readingMetadata, completed: freshAssets.count, total: freshAssets.count, message: String(localized: "Reading Apple Photos metadata")))
         let fresh = mapped
 
         let duplicateDetector = PhotosImportDuplicateDetector()
@@ -232,6 +228,48 @@ public struct PhotosImporter {
             flags: mergedFlags,
             conflicts: plan.conflicts
         )
+    }
+
+    /// How many small thumbnails are asked of Photos at once. Photos answers
+    /// each request on its own queue; one at a time left the Mac idle
+    /// between answers.
+    static let thumbnailRequestsAtOnce = 8
+
+    /// The fingerprint of each photo's 64-pixel thumbnail, by local
+    /// identifier, several requests in flight at once. A photo whose
+    /// thumbnail Photos can't give without the network gets none, as before.
+    func perceptualHashes(
+        of identifiers: [String],
+        progress: (Int) -> Void
+    ) async throws -> [String: String] {
+        guard !identifiers.isEmpty else { return [:] }
+        let source = self.source
+        var hashes: [String: String] = [:]
+        hashes.reserveCapacity(identifiers.count)
+        try await withThrowingTaskGroup(of: (String, String?).self) { group in
+            var next = 0
+            var done = 0
+            while done < identifiers.count {
+                while next < identifiers.count, next - done < Self.thumbnailRequestsAtOnce {
+                    let identifier: String = identifiers[next]
+                    next += 1
+                    group.addTask {
+                        try Task.checkCancellation()
+                        guard let thumbnail = await source.thumbnailImage(
+                            forLocalIdentifier: identifier,
+                            targetSize: CGSize(width: 64, height: 64),
+                            networkAccessAllowed: false
+                        ) else { return (identifier, nil) }
+                        return (identifier, PerceptualHash.dHash(thumbnail))
+                    }
+                }
+                guard let result: (String, String?) = try await group.next() else { break }
+                if let hash = result.1 { hashes[result.0] = hash }
+                done += 1
+                progress(done)
+            }
+        }
+        return hashes
     }
 
     @discardableResult

@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
@@ -28,11 +29,16 @@ final class ChaptersBuildKeyTests: XCTestCase {
             .appending(path: "chapters-key-corrections-\(UUID().uuidString).jsonl")
         TripCorrectionRecorder.log = TripCorrectionLog(fileURL: logURL)
         TripCorrectionRecorder.defaults = defaults
+        // No real geocoding folder is read: synthetic countries only.
+        TripCorrectionRecorder.countryLookup = { (_: GeoPoint) -> String? in "Portugal" }
     }
 
     override func tearDown() {
         TripCorrectionRecorder.log = .shared
         TripCorrectionRecorder.defaults = .standard
+        TripCorrectionRecorder.countryLookup = { (coordinate: GeoPoint) -> String? in
+            FootprintsGeocodeCache().result(for: coordinate)?.countryName
+        }
         try? FileManager.default.removeItem(at: logURL)
         defaults.removePersistentDomain(forName: suiteName)
         container = nil

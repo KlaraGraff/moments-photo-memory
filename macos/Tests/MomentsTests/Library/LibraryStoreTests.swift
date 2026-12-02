@@ -1568,8 +1568,8 @@ final class LibraryStoreTests: XCTestCase {
 
     // MARK: - Page keys follow revisions of the rows they read
 
-    // A trip rename, a memory and a place override each move the Library's
-    // row revision, which its regroup key follows instead of every row.
+    // A memory and a place override each move the Library's row revision,
+    // which its regroup key follows instead of every row; a trip save does not.
     func testMemoryAndOverrideSavesMoveTheLibraryRowsRevision() async throws {
         let context: ModelContext = try makeContext()
         let photo: MediaItem = MediaItem(id: "photo-rows", captureDate: base.addingTimeInterval(30))

@@ -5,6 +5,11 @@ import XCTest
 /// the real Apple Photos import, then opens each page itself and measures its
 /// main thread (PageProbe, -MomentsUITestPageProbe); the CI workflow prints
 /// the report. MOMENTS_PAGE_STRESS_COUNT sets the library size.
+///
+/// The library lives in a throwaway on-disk store inside the probe folder.
+/// After the pages, the app is quit and opened again on that store, and the
+/// second run times opening a large library ("open a large library"); its
+/// report is added to the first one.
 final class MomentsPageProbeUITests: XCTestCase {
     override func setUp() {
         super.setUp()
@@ -30,10 +35,13 @@ final class MomentsPageProbeUITests: XCTestCase {
         let leftOut: Set<String> = skipped.contains("Library again") ? skipped.union(libraryOnScreen) : skipped
         let folderURL = URL(fileURLWithPath: folder)
         try? FileManager.default.removeItem(at: folderURL)
+        let storeDirectory: String = folderURL.appending(path: "store").path
         let app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITesting", "-MomentsUITestPageProbe", folder, "-MomentsUITestStressLibrary", String(count),
-            "-MomentsUITestPageProbeSkip", skipped.sorted().joined(separator: ",")
+            "-MomentsUITestPageProbeSkip", skipped.sorted().joined(separator: ","),
+            "-MomentsUITestStoreDirectory", storeDirectory,
+            "-ApplePersistenceIgnoreState", "YES"
         ]
         // A run that collects Core Data's SQL log beside the report, to list
         // the queries the main thread runs (scripts/run_page_probe_local.sh
@@ -55,13 +63,44 @@ final class MomentsPageProbeUITests: XCTestCase {
         while !FileManager.default.fileExists(atPath: done.path), Date() < deadline {
             Thread.sleep(forTimeInterval: 2)
         }
-        let text = (try? String(contentsOf: folderURL.appending(path: "page-report.txt"), encoding: .utf8)) ?? "missing page report"
+        var text = (try? String(contentsOf: folderURL.appending(path: "page-report.txt"), encoding: .utf8)) ?? "missing page report"
+        // Opening the library just imported: quit, launch again on the same
+        // store, and let the app time its own launch.
+        let measuresLaunch: Bool = !skipped.contains("open a large library") && FileManager.default.fileExists(atPath: done.path)
+        var launchMeasured = false
+        if measuresLaunch {
+            // Quit as a person quits (⌘Q, so the store closes), then open
+            // again; only a quit that hangs is cut short.
+            app.typeKey("q", modifierFlags: .command)
+            if !app.wait(for: .notRunning, timeout: 60) { app.terminate() }
+            let again = XCUIApplication()
+            again.launchArguments = [
+                "-MomentsUITesting", "-MomentsUITestPageProbe", folder, "-MomentsUITestPageProbeLaunch",
+                "-MomentsUITestStoreDirectory", storeDirectory,
+                "-ApplePersistenceIgnoreState", "YES"
+            ]
+            again.launch()
+            let launchDone = folderURL.appending(path: "launch-report-done")
+            let launchDeadline = Date().addingTimeInterval(10 * 60)
+            while !FileManager.default.fileExists(atPath: launchDone.path), Date() < launchDeadline {
+                Thread.sleep(forTimeInterval: 2)
+            }
+            let launchText = (try? String(contentsOf: folderURL.appending(path: "launch-report.txt"), encoding: .utf8)) ?? "missing launch report\n"
+            // The app added its launch report to page-report.txt itself.
+            text += "\n" + launchText
+            launchMeasured = FileManager.default.fileExists(atPath: launchDone.path)
+        }
         let note = XCTAttachment(string: text)
         note.name = "page-report"
         note.lifetime = .keepAlways
         add(note)
         print("PAGE-REPORT-BEGIN\n\(text)\nPAGE-REPORT-END")
         XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "The page probe did not finish:\n\(text)")
+        // After the report is attached and printed, so a missing launch
+        // report never hides the rest.
+        if measuresLaunch {
+            XCTAssertTrue(launchMeasured, "Opening the large library was not measured:\n\(text)")
+        }
         // A timed-out phase is a failed responsiveness assertion. It remains
         // visible in the attachment so the slow phase can be diagnosed.
         let phases = [
@@ -73,7 +112,7 @@ final class MomentsPageProbeUITests: XCTestCase {
             "person photos", "back from person photos",
             "Library search", "Library search cleared",
             "Library search typing", "Library search typing cleared",
-            "write a memory"
+            "write a memory", "viewer paging", "Library scroll", "open a large library"
         ].filter { !leftOut.contains($0) }
         for phase in phases {
             XCTAssertTrue(text.contains("page report (\(phase)):"), "Missing \(phase) report")
@@ -147,6 +186,12 @@ final class MomentsPageProbeUITests: XCTestCase {
             let line = pageReportLines.first { $0.hasPrefix("page report (\(phase)):") }
             XCTAssertNotNil(line)
             XCTAssertFalse(line?.contains("first-content not observed") == true, "\(phase) never reported its first useful content:\n\(text)")
+        }
+        // A launch that never showed the Library's content was not measured.
+        if measuresLaunch {
+            let launchLine = text.split(separator: "\n").map(String.init).first { $0.hasPrefix("page report (open a large library):") }
+            XCTAssertNotNil(launchLine)
+            XCTAssertFalse(launchLine?.contains("first-content not observed") == true, "The reopened Library never showed its content:\n\(text)")
         }
         if !skipped.contains("viewer close") {
             let viewerClose = pageReportLines.first { $0.hasPrefix("page report (viewer close):") }

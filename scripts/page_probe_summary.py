@@ -46,10 +46,10 @@ TALLY = re.compile(
 )
 STALL = re.compile(
     r'#(?P<rank>\d+) (?P<length>\d+) ms \(with screen commit (?P<commit>\d+) ms\), '
-    r'(?P<at>[\d.]+) s into the phase: (?P<jobs>.*)$'
+    r'(?P<at>-?[\d.]+) s into the phase: (?P<jobs>.*)$'
 )
 # The phases whose named jobs a multi-run summary lists.
-JOB_PHASES = ('first import', 'after import (faces, bursts, place names)')
+JOB_PHASES = ('first import', 'after import (faces, bursts, place names)', 'open a large library')
 
 
 def seconds(value):
@@ -166,6 +166,26 @@ def summary(text, markdown=False):
     return out
 
 
+STORE = re.compile(r'^page probe: .*?, store (?P<store>on disk|in memory)', re.MULTILINE)
+
+
+def store_kind(text):
+    """'on disk' or 'in memory' from a report's header; reports from before
+    the header named it ran in memory."""
+    match = STORE.search(text)
+    return match.group('store') if match else 'in memory'
+
+
+def store_warning(before_texts, after_texts):
+    """A line saying the two sides ran on different stores, or ''."""
+    before = sorted({store_kind(text) for text in before_texts})
+    after = sorted({store_kind(text) for text in after_texts})
+    if before == after:
+        return ''
+    return (f"warning: the store differs (before: {', '.join(before)}; after: {', '.join(after)}), "
+            'so import and page numbers are not comparable\n\n')
+
+
 def compare(before_text, after_text, markdown=False):
     before, _ = parse(before_text)
     after, _ = parse(after_text)
@@ -174,7 +194,8 @@ def compare(before_text, after_text, markdown=False):
     by_before = {row['phase']: row for row in before}
     by_after = {row['phase']: row for row in after}
     phases = [row['phase'] for row in before] + [row['phase'] for row in after if row['phase'] not in by_before]
-    return table(COMPARE_COLUMNS, [compare_cells(phase, by_before.get(phase), by_after.get(phase)) for phase in phases], markdown)
+    return store_warning([before_text], [after_text]) + table(
+        COMPARE_COLUMNS, [compare_cells(phase, by_before.get(phase), by_after.get(phase)) for phase in phases], markdown)
 
 
 def median(values):
@@ -268,7 +289,7 @@ def compare_runs(before_texts, after_texts, markdown=False):
                   if old and new else '–')
         body.append([phase, f'{len(old)} → {len(new)}', pair(phase, 'content', 's'), pair(phase, 'longest', 'ms'),
                      stalls, pair(phase, 'busy', 's')])
-    out = table(header, body, markdown)
+    out = store_warning(before_texts, after_texts) + table(header, body, markdown)
     for phase in JOB_PHASES:
         old, new = job_longest(before_texts, phase), job_longest(after_texts, phase)
         if not old and not new:

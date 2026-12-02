@@ -234,4 +234,61 @@ final class PhotoReplicaTests: XCTestCase {
             XCTAssertNotNil(fromRecords, query)
         }
     }
+
+    #if DEBUG
+    /// A place renamed while a photo just moved to it is being read: the
+    /// read may hold the old name, and the old links did not tie the photo
+    /// to that place, so the photo must be read once more after it.
+    func testAPlaceSavedWhileAMovedPhotoIsReadReachesIt() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        var ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+        let harbour: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-harbour" })).first)
+
+        store.photoReplica.holdsReads = true
+        let held: Int = store.photoReplica.heldReads
+        photos[2].place = harbour
+        try context.save()
+        ready = await waitUntil { () -> Bool in store.photoReplica.heldReads > held }
+        XCTAssertTrue(ready, "the moved photo's read must be held")
+        harbour.name = "Synthetic Harbour, renamed"
+        try context.save()
+        store.photoReplica.holdsReads = false
+
+        ready = await waitUntil { () -> Bool in
+            store.photoReplica.isCurrent && store.photoReplica.record(for: photos[2].id)?.effectivePlaceName == "Synthetic Harbour, renamed"
+        }
+        XCTAssertTrue(ready, "the rename must reach the photo that moved there during the read")
+        assertRecordsMatchModels(store, "after a rename during a read")
+    }
+
+    /// A place renamed and a place's own override added while the first
+    /// full read is in flight reach every photo under them.
+    func testSavesDuringTheFirstFullReadReachTheRecords() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context, count: 60)
+        PhotoReplica.isEnabled = true
+        let store: LibraryStore = LibraryStore()
+        store.photoReplica.holdsReads = true
+        store.start(context: context)
+        var ready: Bool = await waitUntil { () -> Bool in store.photoReplica.heldReads > 0 }
+        XCTAssertTrue(ready, "the first full read must be held")
+
+        let harbour: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-harbour" })).first)
+        harbour.name = "Synthetic Harbour, renamed"
+        let city: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-city" })).first)
+        context.insert(PlaceOverride(nameOverride: "Synthetic City, as we call it", place: city))
+        try context.save()
+        store.photoReplica.holdsReads = false
+
+        ready = await waitUntil { () -> Bool in
+            store.photoReplica.isCurrent
+                && store.photoReplica.record(for: "photo-10")?.effectivePlaceName == "Synthetic Harbour, renamed"
+        }
+        XCTAssertTrue(ready, "saves during the first read must reach the records")
+        assertRecordsMatchModels(store, "after saves during the first read")
+    }
+    #endif
 }

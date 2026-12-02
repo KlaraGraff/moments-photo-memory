@@ -414,8 +414,10 @@ enum LibrarySearchIndex {
                 if let ids = replica.changedIDs(since: from) {
                     state.enqueue(ids.filter { (id: String) -> Bool in state.fields[id] != nil })
                 } else {
-                    // A full swap: the records equal what the models gave,
-                    // so nothing is read again for it.
+                    // Not known what changed (a full swap, or more swaps than
+                    // the replica keeps): every photo is read again, from
+                    // records, which costs little.
+                    state.enqueue(Set(state.fields.keys))
                 }
             }
             state.replicaGeneration = replica.generation

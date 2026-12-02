@@ -908,7 +908,10 @@ enum PageProbe {
         // out while it spun) counts up to now, and is named.
         let now: CFTimeInterval = CACurrentMediaTime()
         if wokeAt > 0, now - wokeAt > 0.5 {
-            mine.append(Stretch(end: now, length: now - wokeAt, withCommit: now - wokeAt))
+            // From the phase's start at the earliest: the phase before may
+            // have counted the earlier part of the same stretch.
+            let open: CFTimeInterval = now - max(wokeAt, phase.start)
+            mine.append(Stretch(end: now, length: open, withCommit: open))
             report += String(format: "note (%@): the main run loop had not slept for %.2f s when the phase ended\n", phase.name, now - wokeAt)
         }
         let longest = mine.map(\.length).max() ?? 0

@@ -1191,7 +1191,7 @@ public enum SchemaV3: VersionedSchema {
 public final class MediaItem {
     #Index<MediaItem>([\.id], [\.deletedAt], [\.tripID], [\.localDayKey])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var captureDate: Date?
     public var latitude: Double?
     public var longitude: Double?
@@ -1457,7 +1457,7 @@ public final class MediaItem {
 public final class Memory {
     #Index<Memory>([\.id], [\.mediaID])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var mediaID: String?
     public var text: String
     public var authorRaw: String
@@ -1504,7 +1504,7 @@ public final class Memory {
 public final class MemoryRevision {
     #Index<MemoryRevision>([\.id])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var memoryID: String?
     public var text: String
     public var editedBy: String?
@@ -1575,7 +1575,7 @@ public final class Comment {
 public final class Place {
     #Index<Place>([\.id])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var name: String
     public var kindRaw: String
     public var latitude: Double?
@@ -1621,7 +1621,7 @@ public final class Place {
 public final class PlaceOverride {
     #Index<PlaceOverride>([\.id], [\.mediaID])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var placeID: String?
     public var mediaID: String?
     public var accountID: String
@@ -1674,7 +1674,7 @@ public final class PlaceOverride {
 public final class Trip {
     #Index<Trip>([\.id])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var name: String
     public var startDate: Date?
     public var endDate: Date?
@@ -1735,7 +1735,7 @@ public final class Trip {
 public final class Tag {
     #Index<Tag>([\.id])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var normalizedName: String
     public var displayName: String
     public var updatedAt: Date
@@ -1799,7 +1799,7 @@ public final class Tag {
 public final class MediaTag {
     #Index<MediaTag>([\.id], [\.mediaID])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var mediaID: String?
     public var tagID: String?
     public var updatedAt: Date
@@ -1831,7 +1831,7 @@ public final class MediaTag {
 public final class Favorite {
     #Index<Favorite>([\.id], [\.mediaID])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var mediaID: String?
     public var accountID: String
     public var isFavorite: Bool
@@ -2515,7 +2515,7 @@ public final class UserGroup {
         case manual, smart, chapter, stack
     }
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var name: String
     public var kindRaw: String
     public var rulesData: Data
@@ -2556,7 +2556,7 @@ public final class UserGroup {
 public final class UserGroupItem {
     #Index<UserGroupItem>([\.id], [\.groupID], [\.mediaID])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var groupID: String
     public var mediaID: String
     public var addedBy: String
@@ -3315,7 +3315,7 @@ public final class Person {
 public final class FaceObservation {
     #Index<FaceObservation>([\.id], [\.mediaID], [\.personID])
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var mediaID: String
     public var rectX: Double
     public var rectY: Double
@@ -4335,6 +4335,13 @@ public enum SchemaV10: VersionedSchema {
 /// ID columns and the columns the app filters by, so looking a row up by its
 /// ID no longer scans the whole table. No field changes, so the stage is
 /// lightweight; the migration builds the indexes.
+///
+/// An index alone does not change an entity's version checksum, so V10 and V11
+/// would look identical: SwiftData then rejects the plan ("Duplicate version
+/// checksums detected") and opens a V10 store as current without building the
+/// indexes. Each indexed entity's `id` therefore carries the hash modifier
+/// "v11-indexes" (never change it: V11 stores are identified by it), which
+/// changes the checksum and nothing in the stored data.
 public enum SchemaV11: VersionedSchema {
     public static let versionIdentifier = Schema.Version(11, 0, 0)
     public static let models: [any PersistentModel.Type] = [

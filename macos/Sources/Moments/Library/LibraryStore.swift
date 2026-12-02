@@ -477,6 +477,19 @@ final class LibraryStore {
     /// Sort keys kept beside each photo, so rebuilding a list never reads a
     /// SwiftData property inside a comparator.
     @ObservationIgnored private var itemKeys: [PersistentIdentifier: PhotoKeys] = [:]
+    /// The persistent id of each photo by its string id, kept with `itemKeys`,
+    /// so a favorite or an override that names its photo by string id finds
+    /// the row without a query (`MediaItem.id` has no index: a query by it
+    /// reads the whole table). Two rows that share a string id keep the last
+    /// one written; a lookup that misses falls back to the query.
+    @ObservationIgnored private var pidByPhotoID: [String: PersistentIdentifier] = [:]
+    #if DEBUG
+    /// Queries this store ran that looked rows up by their string id, which
+    /// reads the whole table (no index on it), for tests: none on macOS 15
+    /// and later when the store already knows the rows. Per store, so
+    /// another store alive in the test host does not count.
+    @ObservationIgnored private(set) var stringIDFetches = 0
+    #endif
 
     @ObservationIgnored private var faceByPID: [PersistentIdentifier: FaceObservation] = [:]
     @ObservationIgnored private var faceHash: [PersistentIdentifier: Int] = [:]
@@ -521,11 +534,13 @@ final class LibraryStore {
     static let settleDelay: Duration = .milliseconds(250)
     /// While saves keep coming (an import), apply at least this often.
     static let maximumDelay: TimeInterval = 1
-    /// A batch larger than this is applied with a full fetch instead, unless
-    /// its identifiers are known: then it is applied in slices.
-    static let maximumBatchSize = 5_000
-    /// How many inserted and updated rows one slice applies.
-    static let sliceSize = 1_000
+    /// A batch larger than this is applied in slices, the main thread free
+    /// between them; the lists and `revision` still move once, after the
+    /// last slice.
+    static let maximumBatchSize = 500
+    /// How long one slice may take: its row count is set from how long the
+    /// slice before it took (`SliceSizer`).
+    static let sliceSizer = SliceSizer(budget: 0.025, first: 250, minimum: 50, maximum: 2_000)
 
     /// Call once with the main context, from the app's init.
     func start(context: ModelContext) {
@@ -646,27 +661,34 @@ final class LibraryStore {
         stackHash = [:]
         stackPhotoByPID = [:]
         itemKeys = [:]
+        pidByPhotoID = [:]
         itemSum = 0
         layoutSum = 0
         stackSum = 0
         stackLiveSum = 0
         stackLiveCount = 0
-        for item in live + deleted {
+        // Trashed photos first, so a live photo that shares a string id with
+        // one wins `pidByPhotoID`.
+        for item in deleted + live {
             let id = item.persistentModelID
-            let hash = Self.hash(of: item)
-            let layout = Self.layoutHash(of: item)
-            let fields: StackFields = Self.stackFields(of: item)
+            // Every field once: each read of a model property has a cost of
+            // its own, and the hashes below share most fields.
+            let read = PhotoRead(item)
+            let hash: Int = read.hash
+            let layout: Int = read.layoutHash
+            let fields: StackFields = read.stackFields
             let stack: Int = fields.hash
             itemByPID[id] = item
             itemHash[id] = hash
             layoutHash[id] = layout
             stackHash[id] = stack
             stackPhotoByPID[id] = fields.photo
-            itemKeys[id] = PhotoKeys(item: item)
+            itemKeys[id] = read.keys
+            pidByPhotoID[read.id] = id
             itemSum &+= hash
             layoutSum &+= layout
             stackSum &+= stack
-            if item.deletedAt == nil {
+            if read.deletedAt == nil {
                 stackLiveSum &+= stack
                 stackLiveCount += 1
             }
@@ -813,9 +835,10 @@ final class LibraryStore {
     }
 
     /// A known batch too big for one apply becomes slices: the first holds
-    /// every deletion, the rest at most `sliceSize` inserted and updated rows
-    /// each. The main thread is free between slices, so a first import draws
-    /// frames instead of freezing for seconds; the lists and `revision` are
+    /// every deletion, the rest the inserted and updated rows, as many as fit
+    /// in `sliceSizer`'s budget judged by how long the slice before took. The
+    /// main thread is free between slices, so a first import or a big face
+    /// save draws frames instead of freezing; the lists and `revision` are
     /// rebuilt once, after the last slice.
     private func applyInSlices(_ changes: SavedChanges) {
         var removed = Set<PersistentIdentifier>()
@@ -825,43 +848,50 @@ final class LibraryStore {
         for id in changes.deleted where removed.insert(id).inserted {
             deleted.append(id)
         }
-
-        var slices: [SavedChanges] = []
-        if !deleted.isEmpty {
-            var slice = SavedChanges()
-            slice.deleted = deleted
-            slice.isKnown = true
-            slices.append(slice)
-        }
         // A row deleted in this same batch is never read, so it is left out
-        // of the slices that carry inserted and updated rows.
-        let inserted: [PersistentIdentifier] = changes.inserted.filter { !removed.contains($0) }
-        let updated: [PersistentIdentifier] = changes.updated.filter { !removed.contains($0) }
-        let insertedChunks: [[PersistentIdentifier]] = inserted.chunked(every: Self.sliceSize)
-        let updatedChunks: [[PersistentIdentifier]] = updated.chunked(every: Self.sliceSize)
-        slices.reserveCapacity(slices.count + insertedChunks.count + updatedChunks.count)
-        for chunk in insertedChunks {
-            var slice = SavedChanges()
-            slice.inserted = chunk
-            slice.isKnown = true
-            slices.append(slice)
-        }
-        for chunk in updatedChunks {
-            var slice = SavedChanges()
-            slice.updated = chunk
-            slice.isKnown = true
-            slices.append(slice)
-        }
-        guard !slices.isEmpty else { return }
+        // of the slices that carry inserted and updated rows. Photos go first:
+        // a favorite or an override in a later slice then finds its photo
+        // among the rows the store knows, by persistent id.
+        let inserted: [PersistentIdentifier] = Self.photosFirst(changes.inserted.filter { !removed.contains($0) })
+        let updated: [PersistentIdentifier] = Self.photosFirst(changes.updated.filter { !removed.contains($0) })
+        guard !deleted.isEmpty || !inserted.isEmpty || !updated.isEmpty else { return }
 
         sliceTask = Task { [weak self] in
             guard let self else { return }
-            for (index, slice) in slices.enumerated() {
+            var insertedAt = 0
+            var updatedAt = 0
+            var size: Int = Self.sliceSizer.first
+            if !deleted.isEmpty {
+                // A full fetch since has applied these already.
                 if Task.isCancelled { return }
-                let isLastSlice: Bool = index == slices.count - 1
+                var slice = SavedChanges()
+                slice.deleted = deleted
+                slice.isKnown = true
+                let isLast: Bool = inserted.isEmpty && updated.isEmpty
+                self.apply(slice, finish: isLast)
+                if !isLast { try? await Task.sleep(for: .milliseconds(10)) }
+            }
+            while insertedAt < inserted.count || updatedAt < updated.count {
+                if Task.isCancelled { return }
+                var slice = SavedChanges()
+                slice.isKnown = true
+                let rows: Int = max(Self.sliceSizer.minimum, size)
+                let fromInserted: Int = min(rows, inserted.count - insertedAt)
+                if fromInserted > 0 {
+                    slice.inserted = Array(inserted[insertedAt..<(insertedAt + fromInserted)])
+                    insertedAt += fromInserted
+                }
+                let fromUpdated: Int = min(rows - fromInserted, updated.count - updatedAt)
+                if fromUpdated > 0 {
+                    slice.updated = Array(updated[updatedAt..<(updatedAt + fromUpdated)])
+                    updatedAt += fromUpdated
+                }
+                let isLastSlice: Bool = insertedAt == inserted.count && updatedAt == updated.count
                 let current: SavedChanges = self.sliceAfterRemovals(slice)
+                let started: CFTimeInterval = CACurrentMediaTime()
                 self.apply(current, finish: isLastSlice)
                 guard !isLastSlice else { break }
+                size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started)
                 // Let the run loop draw a frame between slices.
                 try? await Task.sleep(for: .milliseconds(10))
             }
@@ -869,6 +899,18 @@ final class LibraryStore {
             self.sliceTask = nil
             if self.pendingChanges != nil { self.applyPending() }
         }
+    }
+
+    /// `ids` with the photos ahead of every other row, each group in its
+    /// original order.
+    private static func photosFirst(_ ids: [PersistentIdentifier]) -> [PersistentIdentifier] {
+        let photoEntity: String = String(describing: MediaItem.self)
+        var photos: [PersistentIdentifier] = []
+        var others: [PersistentIdentifier] = []
+        for id in ids {
+            if id.entityName == photoEntity { photos.append(id) } else { others.append(id) }
+        }
+        return photos + others
     }
 
     /// The slice without any id another save deleted meanwhile: a row that is
@@ -1011,16 +1053,25 @@ final class LibraryStore {
         // values it read before another context saved. A small fetch by
         // identifier both refreshes those values and leaves the same object
         // in place, so the lists can keep their elements.
-        let photos = refreshedPhotoModels(for: updatedIDs, in: context)
-        // Favorites and overrides name their photo by string id; most of
-        // those photos are in this batch (setFavorite and a rename touch the
-        // photo too), so they are found here instead of by one fetch each.
-        var photosByID: [String: MediaItem] = [:]
-        photosByID.reserveCapacity(photos.count)
-        for model in photos.values { photosByID[model.id] = model }
-        let faces = refreshedFaceModels(for: updatedIDs, in: context)
+        var photos = refreshedPhotoModels(for: updatedIDs, in: context)
         let favorites = favoriteModels(for: updatedIDs, in: context)
         let overrides = placeOverrideModels(for: updatedIDs, in: context)
+        // Favorites and overrides name their photo by string id. Most of
+        // those photos are in this batch (setFavorite and a rename touch the
+        // photo too); the others (a slice of a big batch can split a favorite
+        // from its photo) are fetched together here, by the persistent ids the
+        // store knows, instead of one query by string id each.
+        let namedPhotos: [PersistentIdentifier] = photoPIDs(namedBy: favorites, overrides: overrides, besides: photos, removed: removed)
+        if !namedPhotos.isEmpty {
+            for (id, model) in refreshedPhotoModels(for: namedPhotos, in: context) { photos[id] = model }
+        }
+        var photosByID: [String: MediaItem] = [:]
+        photosByID.reserveCapacity(photos.count)
+        for (id, model) in photos {
+            // The recorded id, so no field is read again for it.
+            photosByID[itemKeys[id]?.id ?? model.id] = model
+        }
+        let faces = refreshedFaceModels(for: updatedIDs, in: context)
 
         var seen = Set<PersistentIdentifier>()
         seen.reserveCapacity(updatedIDs.count)
@@ -1135,9 +1186,12 @@ final class LibraryStore {
                 stackLiveCount -= 1
             }
         }
-        let hash = Self.hash(of: model)
-        let layout = Self.layoutHash(of: model)
-        let fields: StackFields = Self.stackFields(of: model)
+        // Every field once: the hashes, the stack fields and the sort keys
+        // share most of them.
+        let read = PhotoRead(model)
+        let hash: Int = read.hash
+        let layout: Int = read.layoutHash
+        let fields: StackFields = read.stackFields
         let stack: Int = fields.hash
         itemHash[id] = hash
         layoutHash[id] = layout
@@ -1151,26 +1205,28 @@ final class LibraryStore {
         itemSum &+= hash
         layoutSum &+= layout
         stackSum &+= stack
-        if model.deletedAt == nil {
+        if read.deletedAt == nil {
             stackLiveSum &+= stack
             stackLiveCount += 1
         }
         if oldHash != hash {
-            touched.changedPhotoIDs.insert(model.id)
-            notePhotoEdited(model.id)
+            touched.changedPhotoIDs.insert(read.id)
+            notePhotoEdited(read.id)
         }
 
         let existed = itemByPID[id] != nil
         if let oldKeys = itemKeys[id], existed {
-            let liveMoved: Bool = (oldKeys.deletedAt == nil) != (model.deletedAt == nil)
-            if liveMoved || oldKeys.isScreenshot != model.isScreenshot || oldKeys.id != model.id {
+            let liveMoved: Bool = (oldKeys.deletedAt == nil) != (read.deletedAt == nil)
+            if liveMoved || oldKeys.isScreenshot != read.isScreenshot || oldKeys.id != read.id {
                 touched.photoMembershipChanged = true
             }
         } else {
             touched.photoMembershipChanged = true
         }
         itemByPID[id] = model
-        let keys = PhotoKeys(item: model)
+        let keys: PhotoKeys = read.keys
+        if let oldID = itemKeys[id]?.id, oldID != keys.id, pidByPhotoID[oldID] == id { pidByPhotoID[oldID] = nil }
+        pidByPhotoID[keys.id] = id
         if itemKeys[id] != keys {
             itemKeys[id] = keys
             // New photo, restored or trashed, screenshot flag or date moved.
@@ -1184,6 +1240,7 @@ final class LibraryStore {
         if let photoID = itemKeys[id]?.id {
             notePhotoEdited(photoID)
             removedSinceRebuild.insert(photoID)
+            if pidByPhotoID[photoID] == id { pidByPhotoID[photoID] = nil }
         }
         if let old = itemHash.removeValue(forKey: id) { itemSum &-= old }
         if let old = layoutHash.removeValue(forKey: id) { layoutSum &-= old }
@@ -1400,9 +1457,45 @@ final class LibraryStore {
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("store: find one photo by string id", since: probeStarted) }
         #endif
+        #if DEBUG
+        stringIDFetches += 1
+        #endif
         let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id })
         let found: [MediaItem] = (try? context.fetch(descriptor)) ?? []
         return found.first
+    }
+
+    /// The photos the batch's favorites and photo overrides name that the
+    /// batch itself did not list, by the persistent ids the store recorded.
+    /// A photo the store does not know yet, or one this save removed, is left
+    /// to `photoModel`, as before.
+    private func photoPIDs(
+        namedBy favorites: [PersistentIdentifier: Favorite],
+        overrides: [PersistentIdentifier: PlaceOverride],
+        besides photos: [PersistentIdentifier: MediaItem],
+        removed: Set<PersistentIdentifier>
+    ) -> [PersistentIdentifier] {
+        var wanted = Set<PersistentIdentifier>()
+        let want = { (mediaID: String?, linked: MediaItem?) -> Void in
+            // The stored string id first; the relationship only when there is
+            // none, as `applyFavoriteChange` reads them.
+            let byID: PersistentIdentifier? = mediaID.flatMap { (id: String) -> PersistentIdentifier? in self.pidByPhotoID[id] }
+            let pid: PersistentIdentifier? = byID ?? linked?.persistentModelID
+            guard let pid, photos[pid] == nil, !removed.contains(pid), self.itemKeys[pid] != nil else { return }
+            wanted.insert(pid)
+        }
+        for favorite in favorites.values {
+            let mediaID: String? = favorite.mediaID
+            want(mediaID, mediaID == nil ? favorite.mediaItem : nil)
+        }
+        for override in overrides.values {
+            let mediaID: String? = override.mediaID
+            let linked: MediaItem? = mediaID == nil ? override.mediaItem : nil
+            // A place-wide rename names no photo.
+            guard mediaID != nil || linked != nil else { continue }
+            want(mediaID, linked)
+        }
+        return Array(wanted)
     }
 
     // MARK: - Reading the changed models
@@ -1442,15 +1535,42 @@ final class LibraryStore {
         }
         for (id, model) in newPhotos { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
+        result.reserveCapacity(result.count + wantedPIDs.count)
+        // By row: the persistent ids the store already holds, one indexed
+        // lookup each. Only a chunk that fails, or finds none of its rows,
+        // asks again by string id below.
+        var unresolved: Set<PersistentIdentifier> = wantedPIDs
+        #if DEBUG
+        let rowStarted: CFTimeInterval = CACurrentMediaTime()
+        #endif
+        for chunk in Array(wantedPIDs).chunked(every: Self.fetchChunkSize) {
+            let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.persistentModelID) })
+            guard let found: [MediaItem] = try? context.fetch(descriptor), !found.isEmpty else { continue }
+            for model in found where wantedPIDs.contains(model.persistentModelID) {
+                result[model.persistentModelID] = model
+            }
+            // A row the fetch did not return is gone: applied as removed.
+            for id in chunk { unresolved.remove(id) }
+        }
+        #if DEBUG
+        PageProbe.job("store: refetch known photos by row", since: rowStarted)
+        #endif
+        guard !unresolved.isEmpty else { return result }
+        var unresolvedIDs = Set<String>()
+        for id in unresolved {
+            if let known = itemKeys[id]?.id ?? itemByPID[id]?.id { unresolvedIDs.insert(known) }
+        }
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("store: refetch known photos by string id", since: probeStarted) }
         #endif
-        result.reserveCapacity(result.count + wantedPIDs.count)
-        for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {
+        for chunk in Array(unresolvedIDs).chunked(every: Self.fetchChunkSize) {
+            #if DEBUG
+            stringIDFetches += 1
+            #endif
             let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.id) })
             let found: [MediaItem] = (try? context.fetch(descriptor)) ?? []
-            for model in found where wantedPIDs.contains(model.persistentModelID) {
+            for model in found where unresolved.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model
             }
         }
@@ -1479,15 +1599,6 @@ final class LibraryStore {
         defer { PageProbe.job("store: fetch new rows", since: probeStarted) }
         #endif
         result.reserveCapacity(ids.count)
-        // A predicate on `persistentModelID` is only checked on the macOS the
-        // test Macs run (15 and later; macOS 14 runners are gone). On 14 the
-        // rows are asked for one by one, as before.
-        guard #available(macOS 15, *) else {
-            for id in ids {
-                if let model = context.model(for: id) as? Model { result[id] = model }
-            }
-            return result
-        }
         for chunk in ids.chunked(every: fetchChunkSize) {
             // Nothing back for a chunk of rows just saved means the fetch did
             // not work, not that every row went away again: ask one by one.
@@ -1530,15 +1641,39 @@ final class LibraryStore {
         }
         for (id, model) in newFaces { result[id] = model }
         guard !wantedIDs.isEmpty else { return result }
+        result.reserveCapacity(result.count + wantedPIDs.count)
+        // By row first, as for photos.
+        var unresolved: Set<PersistentIdentifier> = wantedPIDs
+        #if DEBUG
+        let rowStarted: CFTimeInterval = CACurrentMediaTime()
+        #endif
+        for chunk in Array(wantedPIDs).chunked(every: Self.fetchChunkSize) {
+            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            guard let found: [FaceObservation] = try? context.fetch(descriptor), !found.isEmpty else { continue }
+            for model in found where wantedPIDs.contains(model.persistentModelID) {
+                result[model.persistentModelID] = model
+            }
+            for id in chunk { unresolved.remove(id) }
+        }
+        #if DEBUG
+        PageProbe.job("store: refetch known faces by row", since: rowStarted)
+        #endif
+        guard !unresolved.isEmpty else { return result }
+        var unresolvedIDs = Set<String>()
+        for id in unresolved {
+            if let known = faceIDs[id] { unresolvedIDs.insert(known) }
+        }
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("store: refetch known faces by string id", since: probeStarted) }
         #endif
-        result.reserveCapacity(result.count + wantedPIDs.count)
-        for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {
+        for chunk in Array(unresolvedIDs).chunked(every: Self.fetchChunkSize) {
+            #if DEBUG
+            stringIDFetches += 1
+            #endif
             let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.id) })
             let found: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
-            for model in found where wantedPIDs.contains(model.persistentModelID) {
+            for model in found where unresolved.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model
             }
         }
@@ -1572,11 +1707,11 @@ final class LibraryStore {
         let deletedAt: Date?
         let isScreenshot: Bool
 
-        init(item: MediaItem) {
-            id = item.id
-            captureDate = item.captureDate
-            deletedAt = item.deletedAt
-            isScreenshot = item.isScreenshot
+        init(id: String, captureDate: Date?, deletedAt: Date?, isScreenshot: Bool) {
+            self.id = id
+            self.captureDate = captureDate
+            self.deletedAt = deletedAt
+            self.isScreenshot = isScreenshot
         }
     }
 
@@ -1779,36 +1914,51 @@ final class LibraryStore {
         return true
     }
 
-    /// The quick path: fetches just the changed places themselves and the
-    /// places a changed place-wide override named, by string id, in chunks of
-    /// `fetchChunkSize`. The fetch refreshes
+    /// The quick path: fetches just the changed places themselves (by row)
+    /// and the places a changed place-wide override
+    /// named, by string id, in chunks of `fetchChunkSize`. The fetch refreshes
     /// the values of the objects the store already holds, so `places` is not
     /// reassigned and only those places are hashed again. A named place that
     /// is not found is skipped, as the full path also only rehashes places it
     /// has.
     private func refreshOnlyChangedPlaces(_ touched: Touched, in context: ModelContext) {
         placeQuickRefreshCount += 1
-        let changedIDs: [String] = touched.changedPlacePIDs.compactMap { (pid: PersistentIdentifier) -> String? in
+        // The changed places themselves by row; a chunk that fails or finds
+        // none of its rows is asked for by string id.
+        var byRowLeft: Set<PersistentIdentifier> = touched.changedPlacePIDs
+        for chunk in Array(touched.changedPlacePIDs).chunked(every: Self.fetchChunkSize) {
+            let descriptor = FetchDescriptor<Place>(predicate: #Predicate<Place> { chunk.contains($0.persistentModelID) })
+            guard let found: [Place] = try? context.fetch(descriptor), !found.isEmpty else { continue }
+            for place in found { rehashPlace(place) }
+            for id in chunk { byRowLeft.remove(id) }
+        }
+        let changedIDs: [String] = byRowLeft.compactMap { (pid: PersistentIdentifier) -> String? in
             placeByPID[pid]?.id
         }
         var wantedIDs = Set(changedIDs)
         wantedIDs.formUnion(touched.changedPlaceIDs)
         guard !wantedIDs.isEmpty else { return }
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {
+            #if DEBUG
+            stringIDFetches += 1
+            #endif
             let descriptor = FetchDescriptor<Place>(predicate: #Predicate<Place> { chunk.contains($0.id) })
             let found: [Place] = (try? context.fetch(descriptor)) ?? []
-            for place in found {
-                let pid = place.persistentModelID
-                guard placeHash[pid] != nil || placeByPID[pid] != nil else { continue }
-                if let old = placeHash[pid] { placeSum &-= old }
-                let hash = Self.hash(of: place)
-                placeHash[pid] = hash
-                placeSum &+= hash
-                // The list holds this same object, so its values are the ones
-                // just fetched; keeping the map in step costs nothing.
-                placeByPID[pid] = place
-            }
+            for place in found { rehashPlace(place) }
         }
+    }
+
+    /// One fetched place's hash, if the store lists it.
+    private func rehashPlace(_ place: Place) {
+        let pid = place.persistentModelID
+        guard placeHash[pid] != nil || placeByPID[pid] != nil else { return }
+        if let old = placeHash[pid] { placeSum &-= old }
+        let hash = Self.hash(of: place)
+        placeHash[pid] = hash
+        placeSum &+= hash
+        // The list holds this same object, so its values are the ones just
+        // fetched; keeping the map in step costs nothing.
+        placeByPID[pid] = place
     }
 
     // MARK: - Revision
@@ -1924,40 +2074,92 @@ final class LibraryStore {
     #endif
     // MARK: - Per-object hashes
 
-    /// Everything pages group or filter by for one photo. `isFavorite` is
-    /// left out on purpose: it walks a relation for every photo, and
-    /// `setFavorite` already changes `updatedAt`.
-    private static func hash(of item: MediaItem) -> Int {
-        var hasher = Hasher()
-        hasher.combine(item.id)
-        hasher.combine(item.effectiveCaptureDate)
-        hasher.combine(item.localDayKey)
-        hasher.combine(item.latitude)
-        hasher.combine(item.longitude)
-        hasher.combine(item.tripID)
-        hasher.combine(item.place?.id)
-        hasher.combine(item.kindRaw)
-        hasher.combine(item.isScreenshot)
-        hasher.combine(item.updatedAt)
-        hasher.combine(item.deletedAt)
-        return hasher.finalize()
-    }
+    /// A photo's fields the store hashes and sorts by, each read from the
+    /// model once. Reading a model property has a cost of its own (a lock and
+    /// a snapshot lookup), and the hashes below share most fields.
+    private struct PhotoRead {
+        let id: String
+        let captureDate: Date?
+        let effectiveCaptureDate: Date?
+        let localDayKey: String?
+        let latitude: Double?
+        let longitude: Double?
+        let tripID: String?
+        let placeID: String?
+        let kindRaw: String
+        let isScreenshot: Bool
+        let updatedAt: Date
+        let deletedAt: Date?
+        let perceptualHash: String?
 
-    /// The same fields as `hash(of:)` without `updatedAt`: the layout a page
-    /// groups by, and nothing that a favorite or a rename moves.
-    private static func layoutHash(of item: MediaItem) -> Int {
-        var hasher = Hasher()
-        hasher.combine(item.id)
-        hasher.combine(item.effectiveCaptureDate)
-        hasher.combine(item.localDayKey)
-        hasher.combine(item.latitude)
-        hasher.combine(item.longitude)
-        hasher.combine(item.tripID)
-        hasher.combine(item.place?.id)
-        hasher.combine(item.kindRaw)
-        hasher.combine(item.isScreenshot)
-        hasher.combine(item.deletedAt)
-        return hasher.finalize()
+        init(_ item: MediaItem) {
+            id = item.id
+            captureDate = item.captureDate
+            effectiveCaptureDate = item.effectiveCaptureDate
+            localDayKey = item.localDayKey
+            latitude = item.latitude
+            longitude = item.longitude
+            tripID = item.tripID
+            placeID = item.place?.id
+            kindRaw = item.kindRaw
+            isScreenshot = item.isScreenshot
+            updatedAt = item.updatedAt
+            deletedAt = item.deletedAt
+            perceptualHash = item.perceptualHash
+        }
+
+        /// Everything pages group or filter by for one photo. `isFavorite` is
+        /// left out on purpose: it walks a relation for every photo, and
+        /// `setFavorite` already changes `updatedAt`.
+        var hash: Int {
+            var hasher = Hasher()
+            hasher.combine(id)
+            hasher.combine(effectiveCaptureDate)
+            hasher.combine(localDayKey)
+            hasher.combine(latitude)
+            hasher.combine(longitude)
+            hasher.combine(tripID)
+            hasher.combine(placeID)
+            hasher.combine(kindRaw)
+            hasher.combine(isScreenshot)
+            hasher.combine(updatedAt)
+            hasher.combine(deletedAt)
+            return hasher.finalize()
+        }
+
+        /// The same fields as `hash` without `updatedAt`: the layout a page
+        /// groups by, and nothing that a favorite or a rename moves.
+        var layoutHash: Int {
+            var hasher = Hasher()
+            hasher.combine(id)
+            hasher.combine(effectiveCaptureDate)
+            hasher.combine(localDayKey)
+            hasher.combine(latitude)
+            hasher.combine(longitude)
+            hasher.combine(tripID)
+            hasher.combine(placeID)
+            hasher.combine(kindRaw)
+            hasher.combine(isScreenshot)
+            hasher.combine(deletedAt)
+            return hasher.finalize()
+        }
+
+        /// What `LibraryStore.stackFields(of:)` gives for the same model.
+        var stackFields: StackFields {
+            LibraryStore.stackFields(
+                id: id,
+                captureDate: effectiveCaptureDate,
+                perceptualHash: perceptualHash,
+                kindRaw: kindRaw,
+                isScreenshot: isScreenshot,
+                deletedAt: deletedAt,
+                wantsPhoto: true
+            )
+        }
+
+        var keys: PhotoKeys {
+            PhotoKeys(id: id, captureDate: captureDate, deletedAt: deletedAt, isScreenshot: isScreenshot)
+        }
     }
 
     /// The fields `PhotoStackModel.key(of:)` combines, so a page can tell
@@ -1977,18 +2179,34 @@ final class LibraryStore {
     }
 
     nonisolated static func stackFields(of item: MediaItem, wantsPhoto: Bool = true) -> StackFields {
-        let id: String = item.id
-        let captureDate: Date? = item.effectiveCaptureDate
-        let perceptualHash: String? = item.perceptualHash
-        let kindRaw: String = item.kindRaw
-        let isScreenshot: Bool = item.isScreenshot
+        stackFields(
+            id: item.id,
+            captureDate: item.effectiveCaptureDate,
+            perceptualHash: item.perceptualHash,
+            kindRaw: item.kindRaw,
+            isScreenshot: item.isScreenshot,
+            deletedAt: item.deletedAt,
+            wantsPhoto: wantsPhoto
+        )
+    }
+
+    /// The same from fields already read.
+    nonisolated static func stackFields(
+        id: String,
+        captureDate: Date?,
+        perceptualHash: String?,
+        kindRaw: String,
+        isScreenshot: Bool,
+        deletedAt: Date?,
+        wantsPhoto: Bool
+    ) -> StackFields {
         var hasher = Hasher()
         hasher.combine(id)
         hasher.combine(captureDate)
         hasher.combine(perceptualHash)
         hasher.combine(kindRaw)
         hasher.combine(isScreenshot)
-        hasher.combine(item.deletedAt)
+        hasher.combine(deletedAt)
         let hash: Int = hasher.finalize()
         // The same rule as `PhotoStackModel`: no videos, no screenshots.
         let kind: MediaKind = MediaKind(rawValue: kindRaw) ?? .photo

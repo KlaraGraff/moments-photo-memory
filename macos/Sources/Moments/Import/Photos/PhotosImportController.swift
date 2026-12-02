@@ -202,7 +202,10 @@ public final class PhotosImportController {
                 authorizationStatus = await importer.requestAccess()
                 guard authorizationStatus.canRead else { throw PhotosImportError.permissionDenied(authorizationStatus) }
                 registerChangeObservationIfNeeded()
+                // A few updates a second reach the screen, not one per photo.
+                let gate = ProgressGate<ImportProgress.Phase>()
                 let value = try await importer.importPhotos(selection: selection, container: container) { [weak self] progress in
+                    guard gate.shouldPass(phase: progress.phase, completed: progress.completed, total: progress.total) else { return }
                     Task { @MainActor [weak self] in self?.progress = progress }
                 }
                 guard !Task.isCancelled else { return }

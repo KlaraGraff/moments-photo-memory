@@ -130,7 +130,9 @@ struct TripsScreen: View {
     private static func inputKey(store: LibraryStore) -> Int {
         var hasher = Hasher()
         // Faces are left out because the page does not read them, so a save
-        // that changed nothing but faces does not rebuild the chapters.
+        // that changed nothing but faces does not rebuild the chapters. The
+        // serial keeps one store's build from answering for another.
+        hasher.combine(store.serial)
         hasher.combine(store.photoPlaceRevision)
         hasher.combine(store.chapterSourcesRevision)
         return hasher.finalize()
@@ -173,7 +175,7 @@ struct TripsScreen: View {
         // every other group are most of the table and the build ignores them.
         let groupIDs: [String] = groups.map { (group: UserGroup) -> String in group.id }
         let members: [UserGroupItem] = groupIDs.isEmpty ? [] : ((try? context.fetch(
-            FetchDescriptor<UserGroupItem>(predicate: #Predicate<UserGroupItem> { (item: UserGroupItem) -> Bool in
+            FetchDescriptor<UserGroupItem>(predicate: #Predicate<UserGroupItem> { item in
                 groupIDs.contains(item.groupID) && !item.excluded
             })
         )) ?? [])
@@ -641,6 +643,9 @@ struct TripsScreen: View {
         // Taken before anything is read: this describes the library the
         // snapshots below belong to.
         let revisionAtStart: Int = store.photoPlaceRevision
+        // The rows were fetched before the slices: a save to them meanwhile
+        // (a trip or chapter deleted) ends the read before it touches one.
+        let chaptersAtStart: Int = store.chapterSourcesRevision
         let placeIndex = NearestPlaceIndex(places: store.places)
         let memoriesByPhotoID = Self.memoriesByPhotoID(rows.memories)
         let items: [MediaItem] = store.regularItems
@@ -675,7 +680,9 @@ struct TripsScreen: View {
                 visibleGeneration: nil,
                 isCancelled: Task.isCancelled
             ) else { return nil }
+            guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
         }
+        guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
         let sourceTrips: [TimelineSourceTrip] = rows.trips.map { (trip: Trip) -> TimelineSourceTrip in
             TimelineSourceTrip(
                 id: trip.id,
@@ -3201,24 +3208,30 @@ enum TripText {
         return formatter.string(from: start, to: max(trip.endDate ?? start, start))
     }
 
-    /// One medium-date interval formatter per locale, shared by every card:
-    /// a card lays its text out up to three times to fit its width, and
-    /// making a formatter each time cost more than the formatting.
-    /// Formatting from several threads is safe; making one is guarded.
+    /// One medium-date interval formatter per locale, time zone and
+    /// calendar, shared by every card: a card lays its text out up to three
+    /// times to fit its width, and making a formatter each time cost more
+    /// than the formatting. Every caller is on the main thread; the lock
+    /// only keeps the table whole if one ever is not.
     private final class SpanFormatters: @unchecked Sendable {
         static let shared = SpanFormatters()
         private let lock = NSLock()
-        private var byLocale: [String: DateIntervalFormatter] = [:]
+        private var byKey: [String: DateIntervalFormatter] = [:]
 
         func formatter(for locale: Locale) -> DateIntervalFormatter {
+            let timeZone: TimeZone = TimeZone.current
+            let calendar: Calendar = Calendar.current
+            let key: String = "\(locale.identifier)|\(timeZone.identifier)|\(calendar.identifier)"
             lock.lock()
             defer { lock.unlock() }
-            if let formatter = byLocale[locale.identifier] { return formatter }
+            if let formatter = byKey[key] { return formatter }
             let formatter = DateIntervalFormatter()
             formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.calendar = calendar
             formatter.dateStyle = .medium
             formatter.timeStyle = .none
-            byLocale[locale.identifier] = formatter
+            byKey[key] = formatter
             return formatter
         }
     }

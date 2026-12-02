@@ -1570,7 +1570,7 @@ final class LibraryStoreTests: XCTestCase {
 
     // A trip rename, a memory and a place override each move the Library's
     // row revision, which its regroup key follows instead of every row.
-    func testTripMemoryAndOverrideSavesMoveTheLibraryRowsRevision() async throws {
+    func testMemoryAndOverrideSavesMoveTheLibraryRowsRevision() async throws {
         let context: ModelContext = try makeContext()
         let photo: MediaItem = MediaItem(id: "photo-rows", captureDate: base.addingTimeInterval(30))
         let trip: Trip = Trip(id: "trip-rows", name: "Synthetic Trip")
@@ -1579,16 +1579,20 @@ final class LibraryStoreTests: XCTestCase {
         try context.save()
         let store: LibraryStore = makeStore(context: context)
 
+        // A trip save leaves it: the Library keys on trip names itself, so
+        // moving a photo to a trip can still be patched in.
         var revision: Int = store.libraryRowsRevision
+        let chapters: Int = store.chapterSourcesRevision
         trip.overrideName = "Synthetic Trip, renamed"
+        photo.trip = trip
         try context.save()
-        var moved: Bool = await waitUntil(timeout: 3) { () -> Bool in store.libraryRowsRevision != revision }
-        XCTAssertTrue(moved, "a trip rename must move the Library's row revision")
+        let seen: Bool = await waitUntil(timeout: 3) { () -> Bool in store.chapterSourcesRevision != chapters }
+        XCTAssertTrue(seen, "the store never saw the trip save")
+        XCTAssertEqual(store.libraryRowsRevision, revision, "a trip save must not move the Library's row revision")
 
-        revision = store.libraryRowsRevision
         context.insert(Memory(id: "memory-rows", text: "Synthetic memory", mediaItem: photo))
         try context.save()
-        moved = await waitUntil(timeout: 3) { () -> Bool in store.libraryRowsRevision != revision }
+        var moved: Bool = await waitUntil(timeout: 3) { () -> Bool in store.libraryRowsRevision != revision }
         XCTAssertTrue(moved, "a new memory must move the Library's row revision")
 
         revision = store.libraryRowsRevision

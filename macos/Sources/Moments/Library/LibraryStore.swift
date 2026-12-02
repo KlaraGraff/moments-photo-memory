@@ -99,11 +99,12 @@ let searchSourceEntityNames: Set<String> = writtenTextEntityNames.union([
     String(describing: UserGroupItem.self)
 ])
 
-/// What the Library's regroup reads besides the photos, faces and places:
-/// trips (their names head sections), memories and place overrides.
+/// What the Library's regroup reads besides the photos, faces, places and
+/// trips: memories and place overrides. Trips stay out: moving a photo to a
+/// trip lists the trip as updated, and the Library keys on trip names itself
+/// (there are few), so such an edit can still be patched in.
 let libraryRowEntityNames: Set<String> = [
     String(describing: Memory.self),
-    String(describing: Trip.self),
     String(describing: PlaceOverride.self)
 ]
 
@@ -179,10 +180,19 @@ final class LibraryStore {
     /// reading every one of those rows each time its body runs; every edit to
     /// them is saved right away.
     private(set) var chapterSourcesRevision = 0
-    /// Moves when a save touched memories, trips or place overrides
+    /// Tells stores apart in keys built only from revisions, which start
+    /// at 0 in every store (each test builds its own; the app has one).
+    let serial: Int = LibraryStore.takeSerial()
+    private static var lastSerial = 0
+    private static func takeSerial() -> Int {
+        lastSerial &+= 1
+        return lastSerial
+    }
+    /// Moves when a save touched memories or place overrides
     /// (`libraryRowEntityNames`), or could not say what it touched. The
     /// Library's regroup key follows it instead of reading each of those rows
-    /// every time the page's body runs.
+    /// every time the page's body runs, and the regroup fetches those rows
+    /// again when it moved, so another context's save is read as saved.
     private(set) var libraryRowsRevision = 0
     /// One revision per entity in `searchSourceEntityNames`, moved by a save
     /// that touched it. Read through `searchSourceRevision(of:)`.

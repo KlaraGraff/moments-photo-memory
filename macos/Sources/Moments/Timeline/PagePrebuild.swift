@@ -169,6 +169,9 @@ final class PagePrebuilder {
 /// the quiet window, and a running pre-build is replaced.
 struct PagePrebuildTrigger: Hashable {
     let photoPlaceRevision: Int
+    /// A trip renamed, a memory written or a chapter changed: the Chapters
+    /// build is stale too, so it is built again before the next visit.
+    let chapterSourcesRevision: Int
     let isImporting: Bool
     let isImportingPhotos: Bool
     let isAnalyzingStacks: Bool
@@ -214,6 +217,7 @@ struct PagePrebuildDriver: View {
     private var trigger: PagePrebuildTrigger {
         PagePrebuildTrigger(
             photoPlaceRevision: store.photoPlaceRevision,
+            chapterSourcesRevision: store.chapterSourcesRevision,
             isImporting: importController.isRunning,
             isImportingPhotos: photosImportController.isRunning,
             isAnalyzingStacks: stackAnalyzer.isRunning

@@ -16,14 +16,24 @@ final class ChaptersBuildKeyTests: XCTestCase {
     private var container: ModelContainer?
     private var defaults: UserDefaults!
     private var suiteName: String = ""
+    private var logURL: URL!
 
     override func setUp() {
         super.setUp()
         suiteName = "ChaptersBuildKeyTests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
+        // Renames and trip edits record corrections: to a temporary log,
+        // never the app's own.
+        logURL = FileManager.default.temporaryDirectory
+            .appending(path: "chapters-key-corrections-\(UUID().uuidString).jsonl")
+        TripCorrectionRecorder.log = TripCorrectionLog(fileURL: logURL)
+        TripCorrectionRecorder.defaults = defaults
     }
 
     override func tearDown() {
+        TripCorrectionRecorder.log = .shared
+        TripCorrectionRecorder.defaults = .standard
+        try? FileManager.default.removeItem(at: logURL)
         defaults.removePersistentDomain(forName: suiteName)
         container = nil
         super.tearDown()
@@ -120,11 +130,47 @@ final class ChaptersBuildKeyTests: XCTestCase {
 
     /// With nothing saved in between, the key stays the same, so a finished
     /// build is found again, and the page reads no row to know it.
-    func testAKeyIsStableWithoutSaves() throws {
+    func testAKeyIsStableWithoutSaves() async throws {
         let context: ModelContext = try makeContext()
         try makeLibrary(context: context)
         let store: LibraryStore = makeStore(context: context)
-        XCTAssertEqual(key(store), key(store))
+        let first: Int = key(store)
+        // Long enough for anything the store does after starting to land.
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(first, key(store))
+    }
+
+    /// Builds are kept process-wide by key; two stores over the same rows
+    /// (each test builds its own) must never find each other's build.
+    func testTwoStoresNeverShareAKey() throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let first: LibraryStore = makeStore(context: context)
+        let second: LibraryStore = makeStore(context: context)
+        XCTAssertEqual(first.photoPlaceRevision, second.photoPlaceRevision)
+        XCTAssertNotEqual(key(first), key(second))
+    }
+
+    /// A trip renamed by another context (the background trip naming, or a
+    /// partner's rename arriving by sync): the key moves, and the rows the
+    /// build then reads carry the new name.
+    func testARenameFromAnotherContextReachesTheRows() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context)
+        let store: LibraryStore = makeStore(context: context)
+        _ = TripsScreen.chaptersRows(context: context)
+        let before: Int = key(store)
+
+        let other: ModelContext = ModelContext(try XCTUnwrap(container))
+        let trip: Trip = try fetchOne(Trip.self, #Predicate<Trip> { $0.id == "trip-b" }, context: other)
+        trip.name = "Synthetic Harbour, named elsewhere"
+        try other.save()
+
+        let after: Int = await waitForKeyChange(store, from: before)
+        XCTAssertNotEqual(before, after)
+        let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
+        let names: [String] = rows.trips.map { (row: Trip) -> String in row.effectiveName }
+        XCTAssertTrue(names.contains("Synthetic Harbour, named elsewhere"), "\(names)")
     }
 
     /// Another calendar groups days differently, so it never shows the old
@@ -261,9 +307,10 @@ final class ChaptersBuildKeyTests: XCTestCase {
         let store: LibraryStore = makeStore(context: context)
         let group: UserGroup = try fetchOne(UserGroup.self, #Predicate<UserGroup> { $0.id == "group-b" }, context: context)
         let edit: TripEdits.Session = session(context)
-        TripEdits.add(["photo-2"], to: group, session: edit)
         let start: Int = key(store)
+        TripEdits.add(["photo-2"], to: group, session: edit)
         let added: Int = await waitForKeyChange(store, from: start)
+        XCTAssertNotEqual(start, added)
 
         TripEdits.undo(edit.undo, context: context, defaults: defaults)
 
@@ -278,6 +325,7 @@ final class ChaptersBuildKeyTests: XCTestCase {
         try makeLibrary(context: context)
         let store: LibraryStore = makeStore(context: context)
         let before: Int = key(store)
+        let chapters: Int = store.chapterSourcesRevision
         let photo: MediaItem = try fetchOne(MediaItem.self, #Predicate<MediaItem> { $0.id == "photo-2" }, context: context)
         let target: Trip = try fetchOne(Trip.self, #Predicate<Trip> { $0.id == "trip-a" }, context: context)
 
@@ -286,6 +334,8 @@ final class ChaptersBuildKeyTests: XCTestCase {
 
         let after: Int = await waitForKeyChange(store, from: before)
         XCTAssertNotEqual(before, after)
+        // Through the trips themselves, not only the photo's own revision.
+        XCTAssertNotEqual(store.chapterSourcesRevision, chapters, "the trips' save must move the chapters revision")
     }
 
     /// The build reads only the chapters' own members that are not excluded:

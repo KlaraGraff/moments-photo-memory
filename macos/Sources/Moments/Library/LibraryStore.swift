@@ -853,13 +853,17 @@ final class LibraryStore {
                 slice.isKnown = true
                 let isLast: Bool = inserted.isEmpty && updated.isEmpty
                 self.apply(slice, finish: isLast)
-                if !isLast { try? await Task.sleep(for: .milliseconds(10)) }
+                if !isLast { _ = await Self.nextPass() }
             }
+            var left: Double = Self.sliceSizer.budget
             while insertedAt < inserted.count || updatedAt < updated.count {
                 if Task.isCancelled { return }
                 var slice = SavedChanges()
                 slice.isKnown = true
-                let rows: Int = max(Self.sliceSizer.minimum, size)
+                // Sized for the slice budget, and cut down to what the main
+                // thread's other jobs left of this pass.
+                let share: Double = min(1, left / Self.sliceSizer.budget)
+                let rows: Int = max(Self.sliceSizer.minimum, Int(Double(size) * share))
                 let fromInserted: Int = min(rows, inserted.count - insertedAt)
                 if fromInserted > 0 {
                     slice.inserted = Array(inserted[insertedAt..<(insertedAt + fromInserted)])
@@ -877,12 +881,21 @@ final class LibraryStore {
                 guard !isLastSlice else { break }
                 size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started)
                 // Let the run loop draw a frame between slices.
-                try? await Task.sleep(for: .milliseconds(10))
+                left = await Self.nextPass()
             }
             guard !Task.isCancelled else { return }
             self.sliceTask = nil
             if self.pendingChanges != nil { self.applyPending() }
         }
+    }
+
+    /// Waits for a later pass of the run loop, so a frame is drawn between
+    /// two slices, then for budget the main thread's other jobs left in it
+    /// (`MainThreadTurns`). Returns the seconds left. In unit tests, where
+    /// the budget is not started, a short sleep as before.
+    private static func nextPass() async -> Double {
+        try? await Task.sleep(for: .milliseconds(1))
+        return await MainThreadTurns.waitForBudget()
     }
 
     /// `ids` with the photos ahead of every other row, each group in its

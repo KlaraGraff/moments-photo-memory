@@ -702,7 +702,9 @@ struct TripsScreen: View {
                 )
             }
             start = end
-            await Task.yield()
+            // The main thread's shared budget: the next slice waits for a
+            // later pass once this one has used it.
+            await MainThreadTurns.waitForBudget()
             guard PagePrebuildSliceRule.readIsCurrent(
                 startedAtPhotoPlaceRevision: revisionAtStart,
                 photoPlaceRevision: store.photoPlaceRevision,

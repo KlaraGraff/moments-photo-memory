@@ -154,7 +154,8 @@ enum LongStayFinder {
             }
             stops += ImportOrganizer.libraryStops(own)
             start = end
-            await Task.yield()
+            // The main thread's shared budget (MainThreadTurns).
+            await MainThreadTurns.waitForBudget()
         }
         guard readIsCurrent() else { return nil }
         var segmenter = TripSegmenter()

@@ -49,7 +49,8 @@ STALL = re.compile(
     r'(?P<at>-?[\d.]+) s into the phase: (?P<jobs>.*)$'
 )
 # The phases whose named jobs a multi-run summary lists.
-JOB_PHASES = ('first import', 'after import (faces, bursts, place names)', 'open a large library')
+JOB_PHASES = ('first import', 'after import (faces, bursts, place names)', 'open a large library',
+              'folder import', 'faces and bursts after folder import')
 
 
 def seconds(value):

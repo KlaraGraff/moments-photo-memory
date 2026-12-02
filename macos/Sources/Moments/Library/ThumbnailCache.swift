@@ -137,6 +137,14 @@ final class ThumbnailCache {
         if let directory { Self.prepare(directory) }
     }
 
+    #if DEBUG
+    /// The page probe weighs the bitmaps held in memory by dropping them;
+    /// the disk cache stays.
+    func dropMemoryForProbe() {
+        cache.removeAllObjects()
+    }
+    #endif
+
     private static var defaultDirectory: URL? {
         #if DEBUG
         // UI and unit tests never write into the user's Application Support.

@@ -273,7 +273,7 @@ struct MomentsApp: App {
                         peopleController.resumeIfInterrupted()
                         photoStacks.refresh(container: modelContainer)
                         #if DEBUG
-                        PageProbe.attach(container: modelContainer, selection: selection, people: peopleController, stacks: stackAnalyzer)
+                        PageProbe.attach(container: modelContainer, selection: selection, people: peopleController, stacks: stackAnalyzer, importer: importController)
                         StressLibrary.startIfRequested(container: modelContainer)
                         #endif
                     }

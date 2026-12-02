@@ -467,11 +467,14 @@ final class SharingController {
         scheduleSync(after: 0)
     }
 
-    /// Any save in the app schedules one reconcile-and-sync a moment later,
-    /// so a burst of edits is sent together.
+    /// Any save in the app that touches a synced kind of record schedules
+    /// one reconcile-and-sync a moment later, so a burst of edits is sent
+    /// together.
     private func observeSaves() {
         guard saveObserver == nil else { return }
         saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] note in
+            // Faces, scan records and the like never leave this Mac.
+            guard SyncSaveFilter.touchesSyncedRecords(note.userInfo) else { return }
             let source = note.object.map { ObjectIdentifier($0 as AnyObject) }
             Task { @MainActor [weak self] in
                 guard let self, source == nil || source != self.engineContextID else { return }

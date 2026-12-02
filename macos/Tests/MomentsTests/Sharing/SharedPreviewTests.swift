@@ -72,4 +72,26 @@ final class SharedPreviewTests: XCTestCase {
         files.remove(mediaID: "IMG 0001/secret")
         XCTAssertNil(files.data(mediaID: "IMG 0001/secret"))
     }
+
+    func testPreviewPresenceIsRememberedAndForgottenOnWriteAndRemove() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "moments-previews-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = SharedPreviewFiles(folder: folder)
+        let mediaID: String = "presence-\(UUID().uuidString)"
+        let presence: PreviewPresence = SharedPreviewFiles.presence
+        XCTAssertNil(presence.url(mediaID: mediaID, in: files))
+
+        // A remembered "not there" doesn't ask again for the folder.
+        var asked = 0
+        XCTAssertNil(presence.url(mediaID: mediaID, in: { asked += 1; return files }()))
+        XCTAssertEqual(asked, 0)
+
+        let written: URL = try files.write(Data([1, 2, 3]), mediaID: mediaID)
+        XCTAssertEqual(presence.url(mediaID: mediaID, in: files), written)
+        XCTAssertEqual(presence.url(mediaID: mediaID, in: { asked += 1; return files }()), written)
+        XCTAssertEqual(asked, 0)
+
+        files.remove(mediaID: mediaID)
+        XCTAssertNil(presence.url(mediaID: mediaID, in: files))
+    }
 }

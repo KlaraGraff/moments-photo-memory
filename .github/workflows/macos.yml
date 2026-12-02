@@ -25,6 +25,10 @@ on:
         description: 'Optional: also time the before-update backup on a synthetic library of this many photos (UpgradeBackupTimingTests; the result is in the test log)'
         required: false
         default: ''
+      lookup_timing_count:
+        description: 'Optional: also time the old and new lookups and decodes side by side on a synthetic library of this many photos (LookupTimingTests; the result is in the test log)'
+        required: false
+        default: ''
 
 # A new push to a pull request cancels that pull request's older run, so
 # superseded runs never hold one of the few hosted Macs; on main only the
@@ -99,6 +103,7 @@ jobs:
         env:
           # xcodebuild hands TEST_RUNNER_* to the tests without the prefix.
           TEST_RUNNER_MOMENTS_BACKUP_TIMING_COUNT: ${{ github.event.inputs.backup_timing_count }}
+          TEST_RUNNER_MOMENTS_LOOKUP_TIMING_COUNT: ${{ github.event.inputs.lookup_timing_count }}
         run: xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test
       - name: Check the app does not call Date >= or <=
         run: bash scripts/check_date_symbols.sh macos/.derivedData/Build/Products/Debug/Moments.app
@@ -111,7 +116,7 @@ jobs:
         run: |
           sdk="$(xcrun --sdk macosx --show-sdk-path)"
           products=macos/.derivedData/Build/Products/Debug
-          common=(-sdk "$sdk" -target arm64-apple-macos14.0 -swift-version 5)
+          common=(-sdk "$sdk" -target arm64-apple-macos15.0 -swift-version 5)
           bash scripts/check_date_operators.sh MomentsCore macos/MomentsCore/Sources/MomentsCore "${common[@]}"
           bash scripts/check_date_operators.sh Moments macos/Sources/Moments "${common[@]}" -I "$products" -D DEBUG
           bash scripts/check_date_operators.sh Moments macos/Sources/Moments "${common[@]}" -I "$products"

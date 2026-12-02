@@ -57,7 +57,7 @@ on:
         required: false
         default: ''
       measure_ref:
-        description: 'Page probe, optional: measure this branch or commit instead, with the probe files of the branch you run from laid over it (a branch name or a full commit SHA; it must already have the probe hooks, and be at or after PR #255: the probe waits on PlaceNameBackfillScheduler.isRunning)'
+        description: 'Page probe, optional: measure this branch or commit instead, with the probe files of the branch you run from laid over it (a branch name or a full commit SHA; it must already have the probe hooks, and be at or after PR #255: the probe waits on PlaceNameBackfillScheduler.isRunning; before the probe store moved to disk, also skip "open a large library", and know that such a commit runs the probe on an in-memory store, so compare it only with in-memory reports)'
         required: false
         default: ''
       optimise:
@@ -285,7 +285,7 @@ jobs:
     runs-on: macos-latest
     # Build about 6 minutes, probe 15 to 25 at 5,000 photos; the test itself
     # gives up after 50 minutes and the watchdog much sooner when stuck.
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       # Before the checkout below swaps the tree: an older commit to measure
@@ -379,8 +379,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: page-probe
+          # The synthetic test store is large and says nothing a report does not.
           path: |
             ${{ runner.temp }}/pages
+            !${{ runner.temp }}/pages/store
             ${{ runner.temp }}/probe-diagnostics
           if-no-files-found: ignore
           retention-days: 14

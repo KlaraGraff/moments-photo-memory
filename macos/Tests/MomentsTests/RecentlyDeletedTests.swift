@@ -241,6 +241,31 @@ final class RecentlyDeletedTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<ImportSource>()).map(\.id), [other.id])
     }
 
+    func testRemovingAFolderLeavesASourceWhoseIDOnlyContainsItsID() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        defer { withExtendedLifetime(container) {} }
+        let trip = ImportSource(kind: .folder, name: "Trip", locationKey: "/synthetic/trip")
+        context.insert(trip)
+        let inTrip = MediaItem(id: "in-trip", source: .file, title: "A")
+        inTrip.addImportSource(trip.id)
+        // Another source whose id starts with this one's, as the store's
+        // text match would also find.
+        let lookalike = MediaItem(id: "lookalike", source: .file, title: "B")
+        lookalike.importSourceIDsRaw = trip.id + "-other"
+        let alreadyDeleted = MediaItem(id: "already-deleted", source: .file, title: "C")
+        alreadyDeleted.addImportSource(trip.id)
+        alreadyDeleted.deletedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        for item in [inTrip, lookalike, alreadyDeleted] { context.insert(item) }
+        try context.save()
+
+        XCTAssertEqual(ImportSources.remove(trip, context: context), 1)
+        XCTAssertNotNil(inTrip.deletedAt)
+        XCTAssertNil(lookalike.deletedAt)
+        XCTAssertEqual(lookalike.importSourceIDsRaw, trip.id + "-other")
+        XCTAssertTrue(alreadyDeleted.importSourceIDs.isEmpty, "unlinked, so a recover doesn't tie it to a gone source")
+    }
+
     func testRemovingApplePhotosMovesOnlyItsPhotos() throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let context = container.mainContext

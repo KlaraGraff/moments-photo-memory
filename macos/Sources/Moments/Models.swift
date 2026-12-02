@@ -1189,7 +1189,9 @@ public enum SchemaV3: VersionedSchema {
 
 @Model
 public final class MediaItem {
-    public var id: String
+    #Index<MediaItem>([\.id], [\.deletedAt], [\.tripID], [\.localDayKey])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var captureDate: Date?
     public var latitude: Double?
     public var longitude: Double?
@@ -1453,7 +1455,9 @@ public final class MediaItem {
 
 @Model
 public final class Memory {
-    public var id: String
+    #Index<Memory>([\.id], [\.mediaID])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var mediaID: String?
     public var text: String
     public var authorRaw: String
@@ -1498,7 +1502,9 @@ public final class Memory {
 
 @Model
 public final class MemoryRevision {
-    public var id: String
+    #Index<MemoryRevision>([\.id])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var memoryID: String?
     public var text: String
     public var editedBy: String?
@@ -1567,7 +1573,9 @@ public final class Comment {
 
 @Model
 public final class Place {
-    public var id: String
+    #Index<Place>([\.id])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var name: String
     public var kindRaw: String
     public var latitude: Double?
@@ -1611,7 +1619,9 @@ public final class Place {
 
 @Model
 public final class PlaceOverride {
-    public var id: String
+    #Index<PlaceOverride>([\.id], [\.mediaID])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var placeID: String?
     public var mediaID: String?
     public var accountID: String
@@ -1662,7 +1672,9 @@ public final class PlaceOverride {
 
 @Model
 public final class Trip {
-    public var id: String
+    #Index<Trip>([\.id])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var name: String
     public var startDate: Date?
     public var endDate: Date?
@@ -1721,7 +1733,9 @@ public final class Trip {
 
 @Model
 public final class Tag {
-    public var id: String
+    #Index<Tag>([\.id])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var normalizedName: String
     public var displayName: String
     public var updatedAt: Date
@@ -1783,7 +1797,9 @@ public final class Tag {
 
 @Model
 public final class MediaTag {
-    public var id: String
+    #Index<MediaTag>([\.id], [\.mediaID])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var mediaID: String?
     public var tagID: String?
     public var updatedAt: Date
@@ -1813,7 +1829,9 @@ public final class MediaTag {
 
 @Model
 public final class Favorite {
-    public var id: String
+    #Index<Favorite>([\.id], [\.mediaID])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var mediaID: String?
     public var accountID: String
     public var isFavorite: Bool
@@ -2485,6 +2503,8 @@ public enum SchemaV4: VersionedSchema {
 /// without coupling groups to MediaItem.
 @Model
 public final class UserGroup {
+    #Index<UserGroup>([\.id], [\.kindRaw])
+
     public enum Kind: String, Codable, CaseIterable, Hashable, Sendable {
         /// `chapter`: a stretch of time on the Chapters page (an event, a
         /// celebration, a period); its details live in `rulesData` as
@@ -2495,7 +2515,7 @@ public final class UserGroup {
         case manual, smart, chapter, stack
     }
 
-    public var id: String
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var name: String
     public var kindRaw: String
     public var rulesData: Data
@@ -2534,7 +2554,9 @@ public final class UserGroup {
 
 @Model
 public final class UserGroupItem {
-    public var id: String
+    #Index<UserGroupItem>([\.id], [\.groupID], [\.mediaID])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var groupID: String
     public var mediaID: String
     public var addedBy: String
@@ -3291,7 +3313,9 @@ public final class Person {
 /// A detected and aligned face. The embedding and crop are deliberately opaque local data.
 @Model
 public final class FaceObservation {
-    public var id: String
+    #Index<FaceObservation>([\.id], [\.mediaID], [\.personID])
+
+    @Attribute(hashModifier: "v11-indexes") public var id: String
     public var mediaID: String
     public var rectX: Double
     public var rectY: Double
@@ -4267,19 +4291,19 @@ public enum SchemaV7: VersionedSchema {
 public enum SchemaV8: VersionedSchema {
     public static let versionIdentifier = Schema.Version(8, 0, 0)
     public static let models: [any PersistentModel.Type] = [
-        MediaItem.self,
-        Memory.self,
-        MemoryRevision.self,
-        Place.self,
-        PlaceOverride.self,
-        Trip.self,
-        Tag.self,
-        MediaTag.self,
-        Favorite.self,
-        UserGroup.self,
-        UserGroupItem.self,
+        SchemaV10.MediaItem.self,
+        SchemaV10.Memory.self,
+        SchemaV10.MemoryRevision.self,
+        SchemaV10.Place.self,
+        SchemaV10.PlaceOverride.self,
+        SchemaV10.Trip.self,
+        SchemaV10.Tag.self,
+        SchemaV10.MediaTag.self,
+        SchemaV10.Favorite.self,
+        SchemaV10.UserGroup.self,
+        SchemaV10.UserGroupItem.self,
         Person.self,
-        FaceObservation.self,
+        SchemaV10.FaceObservation.self,
         FaceScanRecord.self,
         PhotoNote.self,
         PlaceNote.self,
@@ -4299,15 +4323,53 @@ public enum SchemaV9: VersionedSchema {
     public static let models: [any PersistentModel.Type] = SchemaV8.models + [LocalDecision.self]
 }
 
-/// Current live schema: V9 plus `Comment`, comments and replies under a
-/// memory. Only a table is added, so the stage is lightweight.
+/// V9 plus `Comment`, comments and replies under a memory. Only a table is
+/// added, so the stage is lightweight. Frozen: the entities that gained
+/// indexes in V11 have their V8 to V10 shape in SchemaV10Frozen.swift.
 public enum SchemaV10: VersionedSchema {
     public static let versionIdentifier = Schema.Version(10, 0, 0)
     public static let models: [any PersistentModel.Type] = SchemaV9.models + [Comment.self]
 }
 
+/// Current live schema: V10 plus database indexes (`#Index`, macOS 15) on the
+/// ID columns and the columns the app filters by, so looking a row up by its
+/// ID no longer scans the whole table. No field changes, so the stage is
+/// lightweight; the migration builds the indexes.
+///
+/// An index alone does not change an entity's version checksum, so V10 and V11
+/// would look identical: SwiftData then rejects the plan ("Duplicate version
+/// checksums detected") and opens a V10 store as current without building the
+/// indexes. Each indexed entity's `id` therefore carries the hash modifier
+/// "v11-indexes" (never change it: V11 stores are identified by it), which
+/// changes the checksum and nothing in the stored data.
+public enum SchemaV11: VersionedSchema {
+    public static let versionIdentifier = Schema.Version(11, 0, 0)
+    public static let models: [any PersistentModel.Type] = [
+        MediaItem.self,
+        Memory.self,
+        MemoryRevision.self,
+        Place.self,
+        PlaceOverride.self,
+        Trip.self,
+        Tag.self,
+        MediaTag.self,
+        Favorite.self,
+        UserGroup.self,
+        UserGroupItem.self,
+        Person.self,
+        FaceObservation.self,
+        FaceScanRecord.self,
+        PhotoNote.self,
+        PlaceNote.self,
+        CollectionMemory.self,
+        ImportSource.self,
+        LocalDecision.self,
+        Comment.self
+    ]
+}
+
 public enum MomentsMigrationPlan: SchemaMigrationPlan {
-    public static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self, SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self]
+    public static let schemas: [any VersionedSchema.Type] = [SchemaV1.self, SchemaV2.self, SchemaV3.self, SchemaV4.self, SchemaV5.self, SchemaV6.self, SchemaV7.self, SchemaV8.self, SchemaV9.self, SchemaV10.self, SchemaV11.self]
 
     /// Legacy v1 stores are handled by the launch-time safety gate below.
     /// Each post-v2 change is additive and therefore lightweight. V5 is a
@@ -4321,7 +4383,8 @@ public enum MomentsMigrationPlan: SchemaMigrationPlan {
         .lightweight(fromVersion: SchemaV6.self, toVersion: SchemaV7.self),
         .lightweight(fromVersion: SchemaV7.self, toVersion: SchemaV8.self),
         .lightweight(fromVersion: SchemaV8.self, toVersion: SchemaV9.self),
-        .lightweight(fromVersion: SchemaV9.self, toVersion: SchemaV10.self)
+        .lightweight(fromVersion: SchemaV9.self, toVersion: SchemaV10.self),
+        .lightweight(fromVersion: SchemaV10.self, toVersion: SchemaV11.self)
     ]
 }
 
@@ -4447,7 +4510,7 @@ public enum MomentsPersistence {
         if inMemory {
             let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
             return try ModelContainer(
-                for: Schema(versionedSchema: SchemaV10.self),
+                for: Schema(versionedSchema: SchemaV11.self),
                 migrationPlan: MomentsMigrationPlan.self,
                 configurations: configuration
             )
@@ -4471,12 +4534,12 @@ public enum MomentsPersistence {
 
         let configuration = ModelConfiguration(
             "Moments",
-            schema: Schema(versionedSchema: SchemaV10.self),
+            schema: Schema(versionedSchema: SchemaV11.self),
             url: storeURL,
             cloudKitDatabase: .none
         )
         return try ModelContainer(
-            for: Schema(versionedSchema: SchemaV10.self),
+            for: Schema(versionedSchema: SchemaV11.self),
             migrationPlan: MomentsMigrationPlan.self,
             configurations: configuration
         )
@@ -4630,6 +4693,25 @@ public enum MomentsPersistence {
         )
         return try ModelContainer(
             for: Schema(versionedSchema: SchemaV9.self),
+            configurations: configuration
+        )
+    }
+
+    /// Creates a V10 store (before the V11 indexes) for the V10 -> V11
+    /// migration test. Production stores are opened through ``makeContainer``.
+    public static func makeV10Container(url: URL) throws -> ModelContainer {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let configuration = ModelConfiguration(
+            "Moments-v10",
+            schema: Schema(versionedSchema: SchemaV10.self),
+            url: url,
+            cloudKitDatabase: .none
+        )
+        return try ModelContainer(
+            for: Schema(versionedSchema: SchemaV10.self),
             configurations: configuration
         )
     }

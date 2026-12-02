@@ -358,7 +358,7 @@ final class CorrectionsTests: XCTestCase {
         [wrong, annaToo].forEach(context.insert)
         try context.save()
 
-        let snapshot = try XCTUnwrap(FaceCorrection.reassign(wrong, to: ben, observations: [wrong, annaToo]))
+        let snapshot = try XCTUnwrap(FaceCorrection.reassign(wrong, to: ben))
         XCTAssertEqual(wrong.personID, "ben")
         XCTAssertTrue(wrong.confirmed)
         XCTAssertEqual(wrong.assignmentSource, "user")
@@ -381,7 +381,7 @@ final class CorrectionsTests: XCTestCase {
         context.insert(face)
         try context.save()
 
-        let snapshot = try XCTUnwrap(FaceCorrection.reassign(face, to: ben, observations: [face]))
+        let snapshot = try XCTUnwrap(FaceCorrection.reassign(face, to: ben))
         XCTAssertTrue(anna.hidden)
         FaceCorrection.restore(snapshot, context: context)
         XCTAssertFalse(anna.hidden)
@@ -397,7 +397,7 @@ final class CorrectionsTests: XCTestCase {
         [face, other].forEach(context.insert)
         try context.save()
 
-        let snapshot = try XCTUnwrap(FaceCorrection.reassign(face, toName: " Carla ", people: [anna], observations: [face, other], context: context))
+        let snapshot = try XCTUnwrap(FaceCorrection.reassign(face, toName: " Carla ", people: [anna], context: context))
         try context.save()
         let carla = try XCTUnwrap(try context.fetch(FetchDescriptor<Person>()).first { $0.name == "Carla" })
         XCTAssertEqual(face.personID, carla.id)
@@ -415,7 +415,7 @@ final class CorrectionsTests: XCTestCase {
         [anna, ben].forEach(context.insert)
         let face = FaceObservation(id: "f1", mediaID: "m1", rect: (0.1, 0.1, 0.2, 0.2), embedding: Data(), cropData: Data(), quality: 1, personID: "anna")
         context.insert(face)
-        FaceCorrection.reassign(face, toName: "ben", people: [anna, ben], observations: [face], context: context)
+        FaceCorrection.reassign(face, toName: "ben", people: [anna, ben], context: context)
         XCTAssertEqual(face.personID, "ben")
         XCTAssertEqual(try context.fetch(FetchDescriptor<Person>()).count, 2)
     }

@@ -12,6 +12,7 @@ import SwiftUI
 struct PhotoViewer: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(PhotoStackModel.self) private var stacks
+    @Environment(LibraryStore.self) private var store
     @Environment(\.modelContext) private var modelContext
     @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -166,6 +167,12 @@ struct PhotoViewer: View {
         // has the keyboard; then the keys are the field's own.
         .onKeyPress(.leftArrow) { !isTyping && page(-1) ? .handled : .ignored }
         .onKeyPress(.rightArrow) { !isTyping && page(1) ? .handled : .ignored }
+        #if DEBUG
+        // The page probe turns pages the way the right arrow does.
+        .onReceive(NotificationCenter.default.publisher(for: PageProbe.pageViewer)) { _ in
+            if page(1) { PageProbe.pagesTurned += 1 }
+        }
+        #endif
         .onKeyPress(.space) {
             guard !isTyping else { return .ignored }
             close()
@@ -792,9 +799,7 @@ struct PhotoViewer: View {
         stopVideo()
         diskNotConnected = false
         originalMissing = false
-        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })
-        descriptor.fetchLimit = 1
-        guard let found = try? modelContext.fetch(descriptor).first else {
+        guard let found = model(id) else {
             item = nil
             image = nil
             return
@@ -844,9 +849,17 @@ struct PhotoViewer: View {
             return
         }
         guard stackMembers.map(\.id) != ids else { return }
-        let found = (try? modelContext.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { ids.contains($0.id) }))) ?? []
-        let byID = Dictionary(found.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        stackMembers = ids.compactMap { byID[$0] }
+        stackMembers = ids.compactMap { model($0) }
+    }
+
+    /// The photo with this id: from the store's table, which every page
+    /// already keeps, and from the database only for a photo the table
+    /// doesn't hold (one in Recently Deleted, or saved a moment ago).
+    private func model(_ id: String) -> MediaItem? {
+        if let live = store.liveItem(id: id), !live.isDeleted { return live }
+        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })
+        descriptor.fetchLimit = 1
+        return try? modelContext.fetch(descriptor).first
     }
 
     /// The photos either side, so a swipe can slide them in at once: a
@@ -866,9 +879,7 @@ struct PhotoViewer: View {
         }
         guard let id else { return set(nil) }
         if let cached = PhotoViewerImageCache.shared.image(for: id) { return set(cached) }
-        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })
-        descriptor.fetchLimit = 1
-        guard let neighbour = try? modelContext.fetch(descriptor).first else { return set(nil) }
+        guard let neighbour = model(id) else { return set(nil) }
         if let thumbnail = await ThumbnailCache.shared.image(for: neighbour, width: 560, height: 420),
            (isNext ? nextImage : previousImage) == nil {
             set(thumbnail)
@@ -937,8 +948,14 @@ final class PhotoViewerImageCache {
     func load(_ item: MediaItem, allowDownload: Bool) async -> NSImage? {
         if let cached = image(for: item.id) { return cached }
         if let preview = SharedPreviewFiles.previewURL(for: item) {
-            // A photo from the other person's Mac: its preview is all there is.
-            guard let image = NSImage(contentsOf: preview) else { return nil }
+            // A photo from the other person's Mac: its preview is all there
+            // is. Read and decoded off the main thread, so drawing it later
+            // has nothing left to decode.
+            let cgImage = await Task.detached(priority: .userInitiated) {
+                ImageDecoding.image(at: preview)
+            }.value
+            guard let cgImage else { return nil }
+            let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
             cache.setObject(image, forKey: item.id as NSString)
             return image
         }

@@ -111,6 +111,22 @@ class SummaryTests(unittest.TestCase):
                          (554, 560, 'store: apply 222 ms, search: prepare 166 ms'))
         self.assertEqual(stalls['Chapters'], [(355, 371, 'chapters: input key 131 ms')])
 
+    def test_a_stall_that_began_before_its_phase_is_read_too(self):
+        # A stretch already running when the phase began starts before it.
+        report_line = next(line for line in RUN_ONE.split('\n') if line.startswith('page report ('))
+        text = (report_line + '\n'
+                '  #1 1321 ms (with screen commit 1321 ms), -0.27 s into the phase: photo facts: read slice 3 ms\n')
+        _, stalls = summary.parse_details(text)
+        self.assertEqual(list(stalls.values())[0], [(1321, 1321, 'photo facts: read slice 3 ms')])
+
+    def test_a_comparison_across_store_kinds_says_so(self):
+        on_disk = RUN_ONE.replace('page probe: 18 cores, 50000 synthetic photos', 'page probe: 18 cores, 50000 synthetic photos, store on disk')
+        self.assertIn('page probe: 18 cores', RUN_ONE)
+        warned = summary.compare_runs([RUN_ONE], [on_disk])
+        self.assertIn('warning: the store differs (before: in memory; after: on disk)', warned)
+        self.assertNotIn('warning', summary.compare_runs([on_disk], [on_disk]))
+        self.assertIn('warning: the store differs', summary.compare(RUN_ONE, on_disk))
+
     def test_runs_give_the_median_and_the_range(self):
         text = summary.runs([RUN_ONE, RUN_TWO, RUN_THREE], markdown=True)
         self.assertIn('| after import (faces, bursts, place names) | 3 | 2.23 s (2.10–2.40) | 97.64 s (90.00–99.00) | 500 ms (466–554) | 46 (41–51) | 24.00 s (21.90–25.99) |', text)

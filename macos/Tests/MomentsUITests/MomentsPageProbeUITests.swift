@@ -67,8 +67,12 @@ final class MomentsPageProbeUITests: XCTestCase {
         // Opening the library just imported: quit, launch again on the same
         // store, and let the app time its own launch.
         let measuresLaunch: Bool = !skipped.contains("open a large library") && FileManager.default.fileExists(atPath: done.path)
+        var launchMeasured = false
         if measuresLaunch {
-            app.terminate()
+            // Quit as a person quits (⌘Q, so the store closes), then open
+            // again; only a quit that hangs is cut short.
+            app.typeKey("q", modifierFlags: .command)
+            if !app.wait(for: .notRunning, timeout: 60) { app.terminate() }
             let again = XCUIApplication()
             again.launchArguments = [
                 "-MomentsUITesting", "-MomentsUITestPageProbe", folder, "-MomentsUITestPageProbeLaunch",
@@ -82,10 +86,9 @@ final class MomentsPageProbeUITests: XCTestCase {
                 Thread.sleep(forTimeInterval: 2)
             }
             let launchText = (try? String(contentsOf: folderURL.appending(path: "launch-report.txt"), encoding: .utf8)) ?? "missing launch report\n"
+            // The app added its launch report to page-report.txt itself.
             text += "\n" + launchText
-            // One report for the summary scripts and the artifact.
-            try? text.write(to: folderURL.appending(path: "page-report.txt"), atomically: true, encoding: .utf8)
-            XCTAssertTrue(FileManager.default.fileExists(atPath: launchDone.path), "Opening the large library was not measured:\n\(launchText)")
+            launchMeasured = FileManager.default.fileExists(atPath: launchDone.path)
         }
         let note = XCTAttachment(string: text)
         note.name = "page-report"
@@ -93,6 +96,11 @@ final class MomentsPageProbeUITests: XCTestCase {
         add(note)
         print("PAGE-REPORT-BEGIN\n\(text)\nPAGE-REPORT-END")
         XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "The page probe did not finish:\n\(text)")
+        // After the report is attached and printed, so a missing launch
+        // report never hides the rest.
+        if measuresLaunch {
+            XCTAssertTrue(launchMeasured, "Opening the large library was not measured:\n\(text)")
+        }
         // A timed-out phase is a failed responsiveness assertion. It remains
         // visible in the attachment so the slow phase can be diagnosed.
         let phases = [

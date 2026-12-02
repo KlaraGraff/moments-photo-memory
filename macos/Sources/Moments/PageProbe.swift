@@ -67,6 +67,8 @@ enum PageProbe {
     private static var reportName = "page-report"
     /// "viewer paging": set when the last page was turned.
     private static var pagingFinished = false
+    /// "viewer paging": turns the open viewer answered.
+    static var pagesTurned = 0
     /// "Library scroll": the display link driving it and its frame times.
     private static var scrollLink: CADisplayLink?
     private static var scrollTarget: ScrollTarget?
@@ -75,6 +77,9 @@ enum PageProbe {
     private static var scrollLastFrame: CFTimeInterval = 0
     private static var scrollStarted: CFTimeInterval = 0
     private static var scrollFinished = false
+    /// The distance the wheel events asked for, to set against how far the
+    /// view went.
+    private static var scrollAsked: CGFloat = 0
     /// Points per frame (a quick, steady flick) and the longest it runs.
     private static let scrollSpeed: CGFloat = 40
     private static let scrollSeconds: CFTimeInterval = 15
@@ -188,28 +193,34 @@ enum PageProbe {
     /// before it can first answer an event.
     private static func beginLaunch() {
         reportName = "launch-report"
-        let start: CFTimeInterval = processStartMediaTime()
+        let fromKernel: CFTimeInterval? = processStartMediaTime()
+        let start: CFTimeInterval = fromKernel ?? CACurrentMediaTime()
         nextPhaseToken &+= 1
         let phase = Phase(name: "open a large library", start: start, footprint: 0, token: nextPhaseToken)
         launchPhase = phase
         begin(phase)
+        if fromKernel == nil { note("the process start time could not be read: timed from the probe's start, so the launch time is understated") }
+        // A test build keeps its thumbnails in a folder of its own process, so
+        // this launch reads none from disk, as a real reopen would.
+        note("thumbnails start cold: the test build's thumbnail folder is new for each launch")
         wokeAt = start
         commitWokeAt = start
         MainThreadSampler.start(interval: 4_000, covering: 120, keepingOnlyStretchesOf: 0.1)
         MainThreadSampler.stretchBegan()
     }
 
-    /// When this process started, on the `CACurrentMediaTime` clock.
-    nonisolated private static func processStartMediaTime() -> CFTimeInterval {
+    /// When this process started, on the `CACurrentMediaTime` clock; nil
+    /// when the kernel does not say.
+    nonisolated private static func processStartMediaTime() -> CFTimeInterval? {
         let now: CFTimeInterval = CACurrentMediaTime()
         var info = kinfo_proc()
         var size: Int = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
-        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return now }
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return nil }
         let started: timeval = info.kp_proc.p_un.__p_starttime
         let startedAt: Double = Double(started.tv_sec) + Double(started.tv_usec) / 1_000_000
         let age: Double = Date().timeIntervalSince1970 - startedAt
-        guard age > 0, age < 600 else { return now }
+        guard age > 0, age < 600 else { return nil }
         return now - age
     }
 
@@ -221,12 +232,19 @@ enum PageProbe {
         self.selection = selection
         self.people = people
         self.stacks = stacks
-        report = "page probe: \(ProcessInfo.processInfo.processorCount) cores, \(StressLibrary.requestedCount.map { "\($0) synthetic photos" } ?? "no stress library")\n"
+        // The store kind is named, so reports from an in-memory and an
+        // on-disk store are not compared as like for like. The launch run
+        // has its own label: the combined report holds both headers.
+        let inMemory: Bool = container.configurations.contains { (configuration: ModelConfiguration) -> Bool in configuration.isStoredInMemoryOnly }
+        let label: String = launchPhase == nil ? "page probe" : "launch probe"
+        // Notes written before the window (a fallback the launch noted) stay
+        // after the header.
+        report = "\(label): \(ProcessInfo.processInfo.processorCount) cores, \(StressLibrary.requestedCount.map { "\($0) synthetic photos" } ?? "no stress library"), store \(inMemory ? "in memory" : "on disk")\n" + report
         // Lets a log taken beside the probe (Core Data's SQL log) be cut down
         // to the queries the main thread ran.
         var threadID: UInt64 = 0
         pthread_threadid_np(nil, &threadID)
-        report += "main thread id: \(threadID) (0x\(String(threadID, radix: 16)))\n"
+        report += "\(label) main thread id: \(threadID) (0x\(String(threadID, radix: 16)))\n"
         if !skipped.isEmpty { report += "skipped: \(skipped.sorted().joined(separator: ", "))\n" }
         if let launchPhase {
             Task { await runLaunch(launchPhase) }
@@ -242,6 +260,7 @@ enum PageProbe {
         let ending = await settle(phase, timeout: 180, quiet: 3, waitsForContent: true, until: { true }, describe: { "" })
         finish(phase, settled: ending.settled, timedOut: ending.timedOut)
         write()
+        appendToPageReport()
         status.begin("done")
         if let folder { FileManager.default.createFile(atPath: folder.appending(path: "\(reportName)-done").path, contents: nil) }
     }
@@ -408,12 +427,16 @@ enum PageProbe {
                 selection?.openViewer(photos[0], in: photos)
                 try? await Task.sleep(for: .seconds(2))
                 pagingFinished = false
+                pagesTurned = 0
                 await measure("viewer paging", waitsForContent: false) {
                     Task { @MainActor in
                         for _ in 1..<photos.count {
                             NotificationCenter.default.post(name: PageProbe.pageViewer, object: nil)
                             try? await Task.sleep(for: .milliseconds(250))
                         }
+                        // A build whose viewer does not answer the probe
+                        // (a measure_ref from before it) turns nothing.
+                        PageProbe.note("pages turned: \(PageProbe.pagesTurned) of \(photos.count - 1)")
                         PageProbe.pagingFinished = true
                     }
                 } until: {
@@ -431,6 +454,13 @@ enum PageProbe {
             selection?.libraryScope = nil
             selection?.requestedDestination = .library
             try? await Task.sleep(for: .seconds(1))
+            // To the top before the phase, so the jump is not measured.
+            if let scroll = libraryScrollView() {
+                let clip: NSClipView = scroll.contentView
+                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: 0))
+                scroll.reflectScrolledClipView(clip)
+                try? await Task.sleep(for: .seconds(1))
+            }
             scrollFinished = false
             scrollStarted = 0
             await measure("Library scroll", timeout: scrollSeconds + 30, waitsForContent: false) {
@@ -638,6 +668,16 @@ enum PageProbe {
         return String(format: "%.2f s", value)
     }
 
+    /// A later run's report (the launch) goes at the end of the main run's
+    /// `page-report.txt` too, so the summary scripts read one file. The app
+    /// writes it: the UI test runner cannot write into the probe folder.
+    private static func appendToPageReport() {
+        guard let folder else { return }
+        let url: URL = folder.appending(path: "page-report.txt")
+        let earlier: String = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        try? (earlier + "\n" + report).write(to: url, atomically: true, encoding: .utf8)
+    }
+
     private static func write() {
         guard let folder else { return }
         try? report.write(to: folder.appending(path: "\(reportName).txt"), atomically: true, encoding: .utf8)
@@ -702,16 +742,22 @@ enum PageProbe {
         return best
     }
 
+    private static var probeWindow: NSWindow? {
+        NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { (window: NSWindow) -> Bool in window.isVisible }
+    }
+
+    private static func libraryScrollView() -> NSScrollView? {
+        guard let content = probeWindow?.contentView else { return nil }
+        return largestScrollView(in: content)
+    }
+
     private static func startScroll() {
-        let window: NSWindow? = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { (window: NSWindow) -> Bool in window.isVisible }
-        guard let content = window?.contentView, let scroll = largestScrollView(in: content) else {
+        guard let content = probeWindow?.contentView, let scroll = largestScrollView(in: content) else {
             endScroll(reason: "no scroll view on screen")
             return
         }
         scrollView = scroll
-        let clip: NSClipView = scroll.contentView
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: 0))
-        scroll.reflectScrolledClipView(clip)
+        scrollAsked = 0
         scrollIntervals = []
         scrollLastFrame = 0
         scrollStarted = CACurrentMediaTime()
@@ -730,12 +776,18 @@ enum PageProbe {
             endScroll(reason: "the scroll view went away")
             return
         }
+        // A pixel scroll-wheel event, as a trackpad sends, through the scroll
+        // view's own handling: SwiftUI keeps its scroll position in step with
+        // that, not with a clip view moved from outside.
+        if let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -Int32(scrollSpeed), wheel2: 0, wheel3: 0),
+           let event = NSEvent(cgEvent: wheel) {
+            scroll.scrollWheel(with: event)
+            scrollAsked += scrollSpeed
+        }
         let clip: NSClipView = scroll.contentView
         let height: CGFloat = scroll.documentView?.frame.height ?? 0
         let maxY: CGFloat = max(0, height - clip.bounds.height)
-        let y: CGFloat = min(clip.bounds.origin.y + scrollSpeed, maxY)
-        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
-        scroll.reflectScrolledClipView(clip)
+        let y: CGFloat = clip.bounds.origin.y
         // Lazy grids grow while scrolling, so the end is checked each frame.
         if y >= maxY - 1 {
             endScroll(reason: "reached the end")
@@ -757,8 +809,9 @@ enum PageProbe {
         let offset: CGFloat = scrollView?.contentView.bounds.origin.y ?? 0
         let height: CGFloat = scrollView?.documentView?.frame.height ?? 0
         note(String(
-            format: "scroll: %d frames over %.1f s (%@), longest frame %.0f ms, frames over 50 ms %d, scrolled %.0f of %.0f pt",
-            scrollIntervals.count, total, reason, longest * 1000, slow, offset, height
+            format: "scroll: %d frames over %.1f s (%@), longest frame %.0f ms, frames over 50 ms %d, scrolled %.0f of %.0f pt (wheel asked for %.0f), flipped %@",
+            scrollIntervals.count, total, reason, longest * 1000, slow, offset, height, scrollAsked,
+            scrollView?.documentView?.isFlipped == true ? "yes" : "no"
         ))
         scrollView = nil
         scrollFinished = true

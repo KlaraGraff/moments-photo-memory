@@ -169,7 +169,9 @@ struct PhotoViewer: View {
         .onKeyPress(.rightArrow) { !isTyping && page(1) ? .handled : .ignored }
         #if DEBUG
         // The page probe turns pages the way the right arrow does.
-        .onReceive(NotificationCenter.default.publisher(for: PageProbe.pageViewer)) { _ in _ = page(1) }
+        .onReceive(NotificationCenter.default.publisher(for: PageProbe.pageViewer)) { _ in
+            if page(1) { PageProbe.pagesTurned += 1 }
+        }
         #endif
         .onKeyPress(.space) {
             guard !isTyping else { return .ignored }

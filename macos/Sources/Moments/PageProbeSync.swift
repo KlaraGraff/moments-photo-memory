@@ -35,7 +35,8 @@ actor PageProbeSync {
     init(container: ModelContainer, folder: URL, scope: SharingScope) throws {
         let context = ModelContext(container)
         context.autosaveEnabled = false
-        let accounts = SyncAccountMap(currentAccountID: MomentsAccount.localID, partnerAccountID: "probe-partner")
+        // The wire name of this Mac's person; locally they stay `local-me`.
+        let accounts = SyncAccountMap(currentAccountID: "probe-me", partnerAccountID: "probe-partner")
         let state = try SyncStateStore(folder: folder)
         let store = SwiftDataSyncStore(
             context: context,

@@ -1004,7 +1004,7 @@ final class LibraryStoreTests: XCTestCase {
         }
         try context.save()
         let store = makeStore(context: context)
-        let stringFetchesBefore: Int = LibraryStore.stringIDFetches
+        let stringFetchesBefore: Int = store.stringIDFetches
         let placeRevision: Int = store.placeRevision
 
         // Another context moves every photo, renames every face's cluster
@@ -1027,7 +1027,7 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(store.items.count, 300)
         XCTAssertEqual(store.faces.count, 300)
         XCTAssertEqual(store.places.first?.name, "Synthetic Place Renamed")
-        XCTAssertEqual(LibraryStore.stringIDFetches - stringFetchesBefore, 0, "known rows must not be looked up by string id")
+        XCTAssertEqual(store.stringIDFetches - stringFetchesBefore, 0, "known rows must not be looked up by string id")
         // And the result is the one a fresh fetch gives.
         let fresh = LibraryStore()
         fresh.start(context: context)
@@ -1043,7 +1043,7 @@ final class LibraryStoreTests: XCTestCase {
         self.container = container
         let context = container.mainContext
         let store = makeStore(context: context)
-        let stringFetchesBefore: Int = LibraryStore.stringIDFetches
+        let stringFetchesBefore: Int = store.stringIDFetches
         let favoriteRevision: Int = store.favoriteRevision
 
         // One save: 1,200 photos, 600 of them favorites. More than
@@ -1060,7 +1060,66 @@ final class LibraryStoreTests: XCTestCase {
             store.items.count == 1_200 && store.favoriteRevision > favoriteRevision
         }
         XCTAssertTrue(arrived, "the store never applied the batch; items count is \(store.items.count)")
-        XCTAssertEqual(LibraryStore.stringIDFetches - stringFetchesBefore, 0, "a favorite must find its photo without a query by string id")
+        XCTAssertEqual(store.stringIDFetches - stringFetchesBefore, 0, "a favorite must find its photo without a query by string id")
+        let fresh = LibraryStore()
+        fresh.start(context: context)
+        XCTAssertEqual(store.measures, fresh.measures)
+    }
+
+    // A save that only deletes more than `maximumBatchSize` photos is applied
+    // in slices like any other big batch, and leaves the store as a fresh
+    // fetch would.
+    func testABigBatchOfDeletionsAloneLeavesTheStoreAsAFreshFetch() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        let count: Int = LibraryStore.maximumBatchSize + 300
+        for index in 0..<count {
+            context.insert(MediaItem(id: "gone-\(index)", captureDate: base.addingTimeInterval(Double(index))))
+        }
+        context.insert(MediaItem(id: "kept", captureDate: base.addingTimeInterval(-10)))
+        try context.save()
+        let store = makeStore(context: context)
+        XCTAssertEqual(store.items.count, count + 1)
+
+        let other = ModelContext(container)
+        let doomed: [MediaItem] = try other.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id != "kept" }))
+        for item in doomed { other.delete(item) }
+        try other.save()
+
+        let applied: Bool = await waitUntil(timeout: 30) { () -> Bool in store.items.count == 1 }
+        XCTAssertTrue(applied, "the deletions never arrived; items count is \(store.items.count)")
+        XCTAssertEqual(store.items.first?.id, "kept")
+        let fresh = LibraryStore()
+        fresh.start(context: context)
+        XCTAssertEqual(store.measures, fresh.measures)
+    }
+
+    // A favorite saved for a photo removed by an earlier save must not bring
+    // the photo back: its string id no longer names a row the store knows.
+    func testAFavoriteNamingARemovedPhotoDoesNotBringItBack() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        context.insert(MediaItem(id: "removed", captureDate: base))
+        context.insert(MediaItem(id: "stays", captureDate: base.addingTimeInterval(60)))
+        try context.save()
+        let store = makeStore(context: context)
+        XCTAssertEqual(store.items.count, 2)
+
+        let other = ModelContext(container)
+        let removed: [MediaItem] = try other.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == "removed" }))
+        for item in removed { other.delete(item) }
+        try other.save()
+        let gone: Bool = await waitUntil(timeout: 15) { () -> Bool in store.items.count == 1 }
+        XCTAssertTrue(gone, "the removal never arrived")
+
+        let favoriteRevision: Int = store.favoriteRevision
+        other.insert(Favorite(mediaID: "removed", isFavorite: true))
+        try other.save()
+        let arrived: Bool = await waitUntil(timeout: 15) { () -> Bool in store.favoriteRevision != favoriteRevision }
+        XCTAssertTrue(arrived, "the favorite never arrived")
+        XCTAssertEqual(store.items.map { (item: MediaItem) -> String in item.id }, ["stays"])
         let fresh = LibraryStore()
         fresh.start(context: context)
         XCTAssertEqual(store.measures, fresh.measures)

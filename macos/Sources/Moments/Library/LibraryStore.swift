@@ -483,6 +483,13 @@ final class LibraryStore {
     /// reads the whole table). Two rows that share a string id keep the last
     /// one written; a lookup that misses falls back to the query.
     @ObservationIgnored private var pidByPhotoID: [String: PersistentIdentifier] = [:]
+    #if DEBUG
+    /// Queries this store ran that looked rows up by their string id, which
+    /// reads the whole table (no index on it), for tests: none on macOS 15
+    /// and later when the store already knows the rows. Per store, so
+    /// another store alive in the test host does not count.
+    @ObservationIgnored private(set) var stringIDFetches = 0
+    #endif
 
     @ObservationIgnored private var faceByPID: [PersistentIdentifier: FaceObservation] = [:]
     @ObservationIgnored private var faceHash: [PersistentIdentifier: Int] = [:]
@@ -529,8 +536,19 @@ final class LibraryStore {
     static let maximumDelay: TimeInterval = 1
     /// A batch larger than this is applied in slices, the main thread free
     /// between them; the lists and `revision` still move once, after the
-    /// last slice.
-    static let maximumBatchSize = 500
+    /// last slice. On macOS 14 known rows are still read by string id, a
+    /// scan of the whole table per chunk, so there small slices would add
+    /// scans: it keeps the old 5,000.
+    static var maximumBatchSize: Int {
+        if #available(macOS 15, *) { return 500 }
+        return 5_000
+    }
+    /// The fewest rows one slice applies: on macOS 14 a slice is never
+    /// smaller than the old fixed 1,000 rows, for the same reason.
+    static var minimumSliceRows: Int {
+        if #available(macOS 15, *) { return sliceSizer.minimum }
+        return 1_000
+    }
     /// How long one slice may take: its row count is set from how long the
     /// slice before it took (`SliceSizer`).
     static let sliceSizer = SliceSizer(budget: 0.025, first: 250, minimum: 50, maximum: 2_000)
@@ -650,7 +668,9 @@ final class LibraryStore {
         stackSum = 0
         stackLiveSum = 0
         stackLiveCount = 0
-        for item in live + deleted {
+        // Trashed photos first, so a live photo that shares a string id with
+        // one wins `pidByPhotoID`.
+        for item in deleted + live {
             let id = item.persistentModelID
             // Every field once: each read of a model property has a cost of
             // its own, and the hashes below share most fields.
@@ -837,6 +857,8 @@ final class LibraryStore {
             var updatedAt = 0
             var size: Int = Self.sliceSizer.first
             if !deleted.isEmpty {
+                // A full fetch since has applied these already.
+                if Task.isCancelled { return }
                 var slice = SavedChanges()
                 slice.deleted = deleted
                 slice.isKnown = true
@@ -848,12 +870,13 @@ final class LibraryStore {
                 if Task.isCancelled { return }
                 var slice = SavedChanges()
                 slice.isKnown = true
-                let fromInserted: Int = min(size, inserted.count - insertedAt)
+                let rows: Int = max(Self.minimumSliceRows, size)
+                let fromInserted: Int = min(rows, inserted.count - insertedAt)
                 if fromInserted > 0 {
                     slice.inserted = Array(inserted[insertedAt..<(insertedAt + fromInserted)])
                     insertedAt += fromInserted
                 }
-                let fromUpdated: Int = min(size - fromInserted, updated.count - updatedAt)
+                let fromUpdated: Int = min(rows - fromInserted, updated.count - updatedAt)
                 if fromUpdated > 0 {
                     slice.updated = Array(updated[updatedAt..<(updatedAt + fromUpdated)])
                     updatedAt += fromUpdated
@@ -1430,7 +1453,7 @@ final class LibraryStore {
         defer { PageProbe.job("store: find one photo by string id", since: probeStarted) }
         #endif
         #if DEBUG
-        Self.stringIDFetches += 1
+        stringIDFetches += 1
         #endif
         let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id })
         let found: [MediaItem] = (try? context.fetch(descriptor)) ?? []
@@ -1538,7 +1561,7 @@ final class LibraryStore {
         #endif
         for chunk in Array(unresolvedIDs).chunked(every: Self.fetchChunkSize) {
             #if DEBUG
-            Self.stringIDFetches += 1
+            stringIDFetches += 1
             #endif
             let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.id) })
             let found: [MediaItem] = (try? context.fetch(descriptor)) ?? []
@@ -1600,10 +1623,6 @@ final class LibraryStore {
     #if DEBUG
     /// New rows `newModels` found with a chunked fetch, for tests.
     static var newModelsFetched = 0
-    /// Queries that looked rows up by their string id, which reads the whole
-    /// table (no index on it), for tests: none on macOS 15 and later when
-    /// the store already knows the rows.
-    static var stringIDFetches = 0
     #endif
 
     private func refreshedFaceModels(for ids: [PersistentIdentifier], in context: ModelContext) -> [PersistentIdentifier: FaceObservation] {
@@ -1654,7 +1673,7 @@ final class LibraryStore {
         #endif
         for chunk in Array(unresolvedIDs).chunked(every: Self.fetchChunkSize) {
             #if DEBUG
-            Self.stringIDFetches += 1
+            stringIDFetches += 1
             #endif
             let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.id) })
             let found: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
@@ -1899,9 +1918,9 @@ final class LibraryStore {
         return true
     }
 
-    /// The quick path: fetches just the changed places themselves and the
-    /// places a changed place-wide override named, by string id, in chunks of
-    /// `fetchChunkSize`. The fetch refreshes
+    /// The quick path: fetches just the changed places themselves (by row on
+    /// macOS 15 and later) and the places a changed place-wide override
+    /// named, by string id, in chunks of `fetchChunkSize`. The fetch refreshes
     /// the values of the objects the store already holds, so `places` is not
     /// reassigned and only those places are hashed again. A named place that
     /// is not found is skipped, as the full path also only rehashes places it
@@ -1927,7 +1946,7 @@ final class LibraryStore {
         guard !wantedIDs.isEmpty else { return }
         for chunk in Array(wantedIDs).chunked(every: Self.fetchChunkSize) {
             #if DEBUG
-            Self.stringIDFetches += 1
+            stringIDFetches += 1
             #endif
             let descriptor = FetchDescriptor<Place>(predicate: #Predicate<Place> { chunk.contains($0.id) })
             let found: [Place] = (try? context.fetch(descriptor)) ?? []

@@ -50,11 +50,16 @@ def number(fields, key, default=0.0):
 
 
 def finished_phases(page_dir):
-    report = Path(page_dir) / 'page-report.txt'
-    try:
-        return report.read_text(errors='replace').count('page report (')
-    except OSError:
-        return 0
+    """Phase reports written so far, by any of the probe's launches (the
+    relaunch and the folder import write their own report and add it to
+    page-report.txt only at their end)."""
+    total = 0
+    for name in ('page-report.txt', 'launch-report.txt', 'import-report.txt'):
+        try:
+            total += (Path(page_dir) / name).read_text(errors='replace').count('page report (')
+        except OSError:
+            pass
+    return total
 
 
 class Watchdog:
@@ -111,7 +116,9 @@ class Watchdog:
         if silent > self.main_silent:
             return (f'the main thread left a ping unanswered for {silent:.0f} s during '
                     f'"{beat.get("phase", "?")}" ({number(beat, "phase_elapsed"):.0f} s into it)')
-        progress = max(int(number(beat, 'phases_done')), finished_phases(self.page_dir))
+        # Each launch counts its phases from 0 again, so any change (a phase
+        # finished or begun, in any launch) is progress.
+        progress = (int(number(beat, 'phases_done')), beat.get('phase', ''), finished_phases(self.page_dir))
         if progress != self.progress:
             self.progress = progress
             self.progress_at = now

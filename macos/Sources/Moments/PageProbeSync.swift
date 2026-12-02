@@ -12,7 +12,8 @@ import SwiftData
 /// `InMemorySyncServer` with every record built as the app's `CKRecord` and
 /// read back. No iCloud, no network, no previews (the synthetic library has
 /// no originals to make them from). Each pass reports its time, its CPU
-/// time and how the app's memory moved.
+/// time and how the app's memory moved (which includes the stand-in
+/// server's copy of every record sent, which the real app does not keep).
 actor PageProbeSync {
     struct Pass: Sendable {
         let seconds: Double
@@ -77,6 +78,16 @@ actor PageProbeSync {
         try? coordinator.flush()
         let queued: Int = coordinator.pending.count
         driver.sync()
+        // One send stops after 50 batches; the app keeps sending until the
+        // queue is empty, so a first sync of a large share leaves no backlog
+        // for the next pass to time.
+        var rounds = 0
+        while !coordinator.pending.isEmpty, rounds < 100 {
+            let before: Int = coordinator.pending.count
+            _ = driver.send()
+            rounds += 1
+            if coordinator.pending.count >= before { break }
+        }
         try? coordinator.flush()
         let sent: Int = queued - coordinator.pending.count
         let cpu: UInt64 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStarted

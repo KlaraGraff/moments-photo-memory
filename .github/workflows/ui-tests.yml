@@ -57,7 +57,7 @@ on:
         required: false
         default: ''
       measure_ref:
-        description: 'Page probe, optional: measure this branch or commit instead, with the probe files of the branch you run from laid over it (a branch name or a full commit SHA; it must already have the probe hooks, and be at or after PR #255: the probe waits on PlaceNameBackfillScheduler.isRunning; before the probe store moved to disk, also skip "open a large library", and know that such a commit runs the probe on an in-memory store, so compare it only with in-memory reports; before folder import mode, set folder_import_count to 0)'
+        description: 'Page probe, optional: measure this branch or commit instead, with the probe files of the branch you run from laid over it (a branch name or a full commit SHA; it must already have the probe hooks, and be at or after PR #261: the probe calls its memory and thumbnail hooks; compare a commit before that by running the probe of that time on it instead)'
         required: false
         default: ''
       optimise:
@@ -307,11 +307,13 @@ jobs:
           git checkout --detach FETCH_HEAD
           git checkout "$probe" -- \
             macos/Sources/Moments/PageProbe.swift \
+            macos/Sources/Moments/PageProbeSync.swift \
             macos/Sources/Moments/MainThreadSampler.swift \
             macos/Sources/Moments/StressLibrary.swift \
             macos/Tests/MomentsUITests/MomentsPageProbeUITests.swift \
             scripts/page_probe_watchdog.py \
-            scripts/page_probe_summary.py
+            scripts/page_probe_summary.py \
+            scripts/make_synthetic_photo_folder.swift
           echo "PROBE_FROM=$(git rev-parse --short "$probe")" >> "$GITHUB_ENV"
           echo "measuring $(git rev-parse --short HEAD) with the probe from $(git rev-parse --short "$probe")"
       - name: Generate Xcode project
@@ -348,6 +350,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
           key: probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          # A partial match is only a fallback to restore from: the make step
+          # below starts the folder again whenever the exact key missed.
+          restore-keys: |
+            probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-
       - name: Make the folder import's photos
         if: inputs.folder_import_count != '0' && steps.photo_folder.outputs.cache-hit != 'true'
         env:

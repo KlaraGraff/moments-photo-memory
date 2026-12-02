@@ -282,6 +282,25 @@ enum PageProbe {
         if let folder { FileManager.default.createFile(atPath: folder.appending(path: "\(reportName)-done").path, contents: nil) }
     }
 
+    /// The app's import controller. In folder import mode its imports and
+    /// the place-name backfill after them name places with the synthetic
+    /// geocoder and keep no geocode cache on disk, as the stress import
+    /// does: no network lookups to time, nothing written to the user's
+    /// Application Support.
+    static func makeImportController() -> ImportController {
+        let arguments: [String] = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-MomentsUITestPageProbeImportFolder"),
+              arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") else {
+            return ImportController()
+        }
+        PlaceNameBackfillScheduler.shared.makeBackfill = { () -> PlaceNameBackfill in
+            PlaceNameBackfill(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+        }
+        return ImportController(makeImporter: { () -> FolderImporter in
+            FolderImporter(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+        })
+    }
+
     /// Folder import mode: the folder imported as Import Folder imports it
     /// (files read, thumbnails, places, trips), then the face scan and burst
     /// search it sets off, each timed, with photos a second.
@@ -672,7 +691,7 @@ enum PageProbe {
     /// Sharing on, without iCloud (`PageProbeSync`): the twenty chapters
     /// with the most photos shared, the first sync, then a memory written on
     /// a shared photo and the sync pass its save sets off. As in
-    /// `SharingController`, any save from another context starts a pass two
+    /// `SharingController`, any save of synced records from another context starts a pass two
     /// seconds later, one pass at a time.
     private static func sharingPhases(container: ModelContainer) async {
         guard ran("sharing on: first sync") || ran("sharing on: write a memory"), let folder else { return }
@@ -693,6 +712,8 @@ enum PageProbe {
         syncPassesDone = 0
         let syncContext: ObjectIdentifier = sync.contextID
         let observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { (notification: Notification) in
+            // Faces, scan records and the like never leave this Mac.
+            guard SyncSaveFilter.touchesSyncedRecords(notification.userInfo) else { return }
             let source: ObjectIdentifier? = notification.object.map { (object: Any) -> ObjectIdentifier in ObjectIdentifier(object as AnyObject) }
             guard source != syncContext else { return }
             MainActor.assumeIsolated { PageProbe.scheduleSyncPass(after: 2) }
@@ -746,7 +767,7 @@ enum PageProbe {
         tally("sync pass (off main)", seconds: pass.seconds)
         let megabyte: Double = 1_048_576
         note(String(
-            format: "sync pass: %d records read, %d shared, %d sent, %.2f s (CPU %.2f s), memory %.0f MB to %.0f MB (%+.0f)",
+            format: "sync pass: %d records read, %d shared, %d sent, %.2f s (CPU %.2f s), memory %.0f MB to %.0f MB (%+.0f, with the stand-in server's copies)",
             pass.records, pass.shared, pass.sent, pass.seconds, pass.cpuSeconds,
             Double(pass.footprintBefore) / megabyte, Double(pass.footprintAfter) / megabyte,
             (Double(pass.footprintAfter) - Double(pass.footprintBefore)) / megabyte
@@ -876,7 +897,13 @@ enum PageProbe {
 
     private static func finish(_ phase: Phase, settled: CFTimeInterval, timedOut: Bool) {
         let metrics = activeMetrics
-        var mine = stretches.filter { $0.end >= phase.start }
+        // A stretch that began before the phase (the run loop stayed awake
+        // across its start) counts only from the start, so the phase before,
+        // which counted it up to its own end, does not share it.
+        var mine: [Stretch] = stretches.filter { $0.end >= phase.start }.map { (stretch: Stretch) -> Stretch in
+            let length: CFTimeInterval = min(stretch.length, stretch.end - phase.start)
+            return Stretch(end: stretch.end, length: length, withCommit: stretch.withCommit - (stretch.length - length))
+        }
         // A stretch still open (the run loop never slept: a phase that timed
         // out while it spun) counts up to now, and is named.
         let now: CFTimeInterval = CACurrentMediaTime()

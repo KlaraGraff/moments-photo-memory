@@ -229,6 +229,24 @@ class WatchdogCheckTests(unittest.TestCase):
                 reason = dog.check()
             self.assertIn('no phase finished', reason)
 
+    def test_a_later_launch_counting_from_zero_still_makes_progress(self):
+        with tempfile.TemporaryDirectory() as folder:
+            clock = FakeClock()
+            # Each phase stays under the limit; the launch as a whole does not.
+            dog = self.make(folder, clock, no_progress=600)
+            path = Path(folder) / 'page-heartbeat.txt'
+            (Path(folder) / 'page-report.txt').write_text('page report (Library): x\n' * 30)
+            path.write_text(heartbeat(1, phases_done=30, phase='memory by part'))
+            self.assertIsNone(dog.check())
+            # The folder import launch begins at 0 phases and writes its own report.
+            for beat in range(2, 40):
+                clock.now += 25
+                phase = 'folder import' if beat < 20 else 'faces and bursts after folder import'
+                if beat == 20:
+                    (Path(folder) / 'import-report.txt').write_text('page report (folder import): x\n')
+                path.write_text(heartbeat(beat, phases_done=1 if beat >= 20 else 0, phase=phase))
+                self.assertIsNone(dog.check(), beat)
+
 
 SAMPLE = """Analysis of sampling Moments (pid 1) every 1 millisecond
 Call graph:
@@ -320,8 +338,6 @@ class WatchdogRunTests(unittest.TestCase):
             self.assertIn('waiting for the app to start the probe', result.stdout)
 
 
-if __name__ == '__main__':
-    unittest.main()
 
 
 class CrashDigestTests(unittest.TestCase):
@@ -349,3 +365,7 @@ class CrashDigestTests(unittest.TestCase):
 
     def test_text_that_is_not_json_is_shown_as_it_is(self):
         self.assertEqual(watchdog.crash_digest('first\nnot json'), 'first\nnot json')
+
+
+if __name__ == '__main__':
+    unittest.main()

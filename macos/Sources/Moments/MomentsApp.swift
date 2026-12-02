@@ -12,7 +12,11 @@ struct MomentsApp: App {
     private let storeError: MomentsStoreError?
     @State private var selection = SelectionModel()
     @State private var libraryState = LibraryViewState()
+    #if DEBUG
+    @State private var importController = PageProbe.makeImportController()
+    #else
     @State private var importController = ImportController()
+    #endif
     @State private var noteService: PhotoNoteService
     @State private var peopleController = PeopleScanController()
     @State private var photoStacks = PhotoStackModel()

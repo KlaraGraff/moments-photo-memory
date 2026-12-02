@@ -1,5 +1,6 @@
 """The PageProbe CI helpers: the report summary and the stall watchdog."""
 from pathlib import Path
+import json
 import importlib.util
 import subprocess
 import sys
@@ -321,3 +322,30 @@ class WatchdogRunTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CrashDigestTests(unittest.TestCase):
+    def test_a_crash_report_gives_its_reason_and_crashed_thread(self):
+        body = {
+            'exception': {'type': 'EXC_BREAKPOINT', 'signal': 'SIGTRAP'},
+            'termination': {'namespace': 'SIGNAL', 'indicator': 'Trace/BPT trap: 5'},
+            'asi': {'libswiftCore.dylib': ['Fatal error: synthetic']},
+            'usedImages': [{'name': 'Moments'}, {'name': 'libswiftCore.dylib'}],
+            'threads': [
+                {'id': 1, 'frames': [{'imageIndex': 0, 'symbol': 'idle'}]},
+                {'id': 2, 'triggered': True, 'queue': 'com.apple.root.default-qos',
+                 'frames': [{'imageIndex': 1, 'symbol': '_assertionFailure'},
+                            {'imageIndex': 0, 'symbol': 'PageProbeSync.pass()', 'sourceFile': 'PageProbeSync.swift', 'sourceLine': 70}]},
+            ],
+        }
+        text = json.dumps({'app_name': 'Moments'}) + '\n' + json.dumps(body)
+        digest = watchdog.crash_digest(text)
+        self.assertIn('exception: EXC_BREAKPOINT, SIGTRAP', digest)
+        self.assertIn('termination: SIGNAL Trace/BPT trap: 5', digest)
+        self.assertIn('libswiftCore.dylib: Fatal error: synthetic', digest)
+        self.assertIn('crashed thread: com.apple.root.default-qos', digest)
+        self.assertIn('Moments  PageProbeSync.pass() PageProbeSync.swift:70', digest)
+        self.assertNotIn('idle', digest)
+
+    def test_text_that_is_not_json_is_shown_as_it_is(self):
+        self.assertEqual(watchdog.crash_digest('first\nnot json'), 'first\nnot json')

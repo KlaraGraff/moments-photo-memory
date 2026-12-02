@@ -845,6 +845,13 @@ enum PageProbe {
                 status.set(detail: ready ? "waiting for a quiet main thread" : "waiting for background work: \(describe())")
             }
             guard now - phase.start > quiet, ready, hasContent else { continue }
+            // A main run loop that has not gone to sleep since it last woke
+            // is busy however short its recorded stretches are: it never
+            // reaches the observer that would record this one.
+            if wokeAt > 0, now - wokeAt > 0.05 {
+                status.set(detail: String(format: "the main run loop has not slept for %.1f s", now - wokeAt))
+                continue
+            }
             let recent = stretches.filter { $0.end > now - quiet }
             let busy = recent.reduce(0) { $0 + $1.length }
             if recent.allSatisfy({ $0.length < 0.05 }) && busy < quiet * 0.2 { break }
@@ -855,7 +862,14 @@ enum PageProbe {
 
     private static func finish(_ phase: Phase, settled: CFTimeInterval, timedOut: Bool) {
         let metrics = activeMetrics
-        let mine = stretches.filter { $0.end >= phase.start }
+        var mine = stretches.filter { $0.end >= phase.start }
+        // A stretch still open (the run loop never slept: a phase that timed
+        // out while it spun) counts up to now, and is named.
+        let now: CFTimeInterval = CACurrentMediaTime()
+        if wokeAt > 0, now - wokeAt > 0.05 {
+            mine.append(Stretch(end: now, length: now - wokeAt, withCommit: now - wokeAt))
+            report += String(format: "note (%@): the main run loop had not slept for %.2f s when the phase ended\n", phase.name, now - wokeAt)
+        }
         let longest = mine.map(\.length).max() ?? 0
         let longestWithCommit: CFTimeInterval = mine.map(\.withCommit).max() ?? 0
         let busy = mine.reduce(0) { $0 + $1.length }

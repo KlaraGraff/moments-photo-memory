@@ -14,10 +14,13 @@ minute, and ends the run early, with a diagnostics folder, when:
 
 A finished command keeps its own exit code; a run the watchdog ends exits 124.
 Only synthetic test data is involved; the diagnostics hold the probe's own
-files, a process list and (on a Mac) a screenshot of the synthetic library.
+files, a process list, the app's crash reports from this run (their reason
+and crashed thread go to the log too) and (on a Mac) a screenshot of the
+synthetic library.
 """
 from pathlib import Path
 import argparse
+import json
 import os
 import re
 import shutil
@@ -68,6 +71,9 @@ class Watchdog:
         self.app_name = app_name
         self.clock = clock
         self.started = clock()
+        # Crash reports are matched by file time, which is wall-clock.
+        self.wall_started = time.time()
+        self.crash_folder = Path.home() / 'Library' / 'Logs' / 'DiagnosticReports'
         self.last_print = None
         self.progress = None
         self.progress_at = self.started
@@ -148,6 +154,14 @@ class Watchdog:
         run(['ps', '-axo', 'pid,ppid,pcpu,pmem,rss,etime,command'], diag / 'processes.txt')
         if shutil.which('screencapture'):
             run(['screencapture', '-x', str(diag / 'screen.png')])
+        crashes = []
+        if self.crash_folder.is_dir():
+            crashes = sorted(
+                (item for item in self.crash_folder.glob(f'{self.app_name}*.ips')
+                 if item.stat().st_mtime >= self.wall_started - 5),
+                key=lambda item: item.stat().st_mtime)
+            for item in crashes:
+                shutil.copy2(item, diag / item.name)
         pid = app_pid(self.app_name)
         if pid and shutil.which('sample'):
             # The app samples its own main thread (page-stuck-main.txt);
@@ -174,11 +188,49 @@ class Watchdog:
             for line in processes.read_text(errors='replace').splitlines():
                 if self.app_name in line or 'xcodebuild' in line or 'Runner' in line:
                     print(line[:240])
+        if crashes:
+            print(f'-- the app crashed: {crashes[-1].name} (all {len(crashes)} in the artifact) --')
+            print(crash_digest(crashes[-1].read_text(errors='replace')))
         sample = diag / 'sample.txt'
         if sample.exists():
             print('-- sample: each thread\'s heaviest stack, innermost frames last (full file in the artifact) --')
             print(sample_digest(sample.read_text(errors='replace')))
         print('PROBE-WATCHDOG-END', flush=True)
+
+
+def crash_digest(text, frames=30):
+    """From a macOS `.ips` crash report (a JSON header line, then a JSON
+    body): the exception, why the process ended, and the crashed thread's
+    innermost frames."""
+    _, _, rest = text.partition('\n')
+    try:
+        body = json.loads(rest)
+    except ValueError:
+        return '\n'.join(text.splitlines()[:40])
+    out = []
+    exception = body.get('exception') or {}
+    if exception:
+        out.append('exception: ' + ', '.join(str(exception[key]) for key in ('type', 'signal', 'subtype', 'codes') if exception.get(key)))
+    termination = body.get('termination') or {}
+    if termination:
+        reasons = termination.get('reasons') or []
+        out.append('termination: ' + ' '.join(str(part) for part in [termination.get('namespace'), termination.get('indicator')] + reasons if part))
+    for key, values in (body.get('asi') or {}).items():
+        for value in values if isinstance(values, list) else [values]:
+            out.append(f'{key}: {str(value)[:400]}')
+    images = body.get('usedImages') or []
+    threads = body.get('threads') or []
+    crashed = next((thread for thread in threads if thread.get('triggered')), None)
+    if crashed is None:
+        return '\n'.join(out) or 'no crashed thread in the report'
+    out.append(f"crashed thread: {crashed.get('name') or crashed.get('queue') or crashed.get('id')}")
+    for frame in (crashed.get('frames') or [])[:frames]:
+        index = frame.get('imageIndex')
+        image = images[index].get('name', '?') if isinstance(index, int) and index < len(images) else '?'
+        symbol = frame.get('symbol') or hex(frame.get('imageOffset', 0))
+        place = f" {frame['sourceFile']}:{frame.get('sourceLine', '')}" if frame.get('sourceFile') else ''
+        out.append(f'   {image}  {symbol[:200]}{place}')
+    return '\n'.join(out)
 
 
 SAMPLE_LINE = re.compile(r'^(?P<lead>\s*[+!:| ]*)(?P<count>\d+) (?P<rest>.+)$')

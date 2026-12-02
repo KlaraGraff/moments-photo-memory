@@ -683,6 +683,9 @@ struct TripsScreen: View {
         sourceItems.reserveCapacity(items.count)
         var start = 0
         while start < items.count {
+            // The main thread's shared budget: each slice, the first too,
+            // waits for a later pass once the current one is used up.
+            await MainThreadTurns.waitForBudget()
             guard PagePrebuildSliceRule.readIsCurrent(
                 startedAtPhotoPlaceRevision: revisionAtStart,
                 photoPlaceRevision: store.photoPlaceRevision,
@@ -702,9 +705,6 @@ struct TripsScreen: View {
                 )
             }
             start = end
-            // The main thread's shared budget: the next slice waits for a
-            // later pass once this one has used it.
-            await MainThreadTurns.waitForBudget()
             guard PagePrebuildSliceRule.readIsCurrent(
                 startedAtPhotoPlaceRevision: revisionAtStart,
                 photoPlaceRevision: store.photoPlaceRevision,

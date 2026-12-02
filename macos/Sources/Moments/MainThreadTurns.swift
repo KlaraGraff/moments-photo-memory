@@ -25,11 +25,24 @@ enum MainThreadTurns {
         guard observer == nil else { return }
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue, true, 0) { _, _ in
             let now: CFTimeInterval = CACurrentMediaTime()
-            MainActor.assumeIsolated { MainThreadTurns.passStart = now }
+            // A menu, a drag or a live resize runs its own tracking loop,
+            // whose events the monitor below never sees: the person is
+            // active as long as it runs.
+            let tracking: Bool = CFRunLoopCopyCurrentMode(CFRunLoopGetMain()).map { (mode: CFRunLoopMode) -> Bool in
+                mode.rawValue as String == RunLoop.Mode.eventTracking.rawValue
+            } ?? false
+            MainActor.assumeIsolated {
+                MainThreadTurns.passStart = now
+                if tracking { MainThreadTurns.lastInput = now }
+            }
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
         self.observer = observer
-        let input: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel, .magnify]
+        let input: NSEvent.EventTypeMask = [
+            .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+            .leftMouseDragged, .rightMouseDragged, .scrollWheel,
+            .magnify, .swipe, .rotate, .smartMagnify
+        ]
         inputMonitor = NSEvent.addLocalMonitorForEvents(matching: input) { (event: NSEvent) -> NSEvent? in
             let now: CFTimeInterval = CACurrentMediaTime()
             MainActor.assumeIsolated { MainThreadTurns.lastInput = now }
@@ -38,16 +51,19 @@ enum MainThreadTurns {
     }
 
     /// Seconds of budget the current pass has left (0 when it is used up).
+    /// Before `start()` the whole budget, as there is no pass to measure.
     static var remaining: Double {
+        guard observer != nil else { return rule.budget }
         let now: CFTimeInterval = CACurrentMediaTime()
         let limit: Double = rule.limit(now: now, lastInput: lastInput)
         return max(0, limit - (now - passStart))
     }
 
     /// Whether the current pass has used its budget; cheap enough to ask
-    /// before every row.
+    /// before every row. Never before `start()` (unit tests).
     static var mustWait: Bool {
-        rule.mustWait(now: CACurrentMediaTime(), passStart: passStart, lastInput: lastInput)
+        guard observer != nil else { return false }
+        return rule.mustWait(now: CACurrentMediaTime(), passStart: passStart, lastInput: lastInput)
     }
 
     /// Returns at once while the pass has budget left; otherwise waits for a

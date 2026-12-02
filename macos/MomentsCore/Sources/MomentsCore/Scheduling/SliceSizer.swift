@@ -33,4 +33,12 @@ public struct SliceSizer: Sendable, Equatable {
         let grown: Double = min(scaled, Double(rows) * 4)
         return min(maximum, max(minimum, Int(grown)))
     }
+
+    /// The rows to take now: `size` (from `next`) cut down in proportion
+    /// when only `left` seconds of the run loop's pass remain, never fewer
+    /// than `minimum`.
+    public func rows(_ size: Int, left: Double) -> Int {
+        let share: Double = min(1, max(0, left) / budget)
+        return max(minimum, Int(Double(size) * share))
+    }
 }

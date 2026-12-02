@@ -23,6 +23,15 @@ final class SliceSizerTests: XCTestCase {
         XCTAssertEqual(sizer.next(after: 1_000, took: 0.001), 2_000)
     }
 
+    func testASliceIsCutDownToWhatThePassHasLeft() {
+        // The whole budget left: the whole size.
+        XCTAssertEqual(sizer.rows(400, left: 0.025), 400)
+        XCTAssertEqual(sizer.rows(400, left: 0.05), 400)
+        // Half of it: half the rows; never below the minimum.
+        XCTAssertEqual(sizer.rows(400, left: 0.0125), 200)
+        XCTAssertEqual(sizer.rows(400, left: 0), 50)
+    }
+
     func testAnEmptySliceStartsAgain() {
         XCTAssertEqual(sizer.next(after: 0, took: 0.5), 250)
     }

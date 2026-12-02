@@ -845,6 +845,9 @@ final class LibraryStore {
             var insertedAt = 0
             var updatedAt = 0
             var size: Int = Self.sliceSizer.first
+            // The pass may already be spent by other jobs: the first slice
+            // waits for budget like every later one.
+            var left: Double = await MainThreadTurns.waitForBudget()
             if !deleted.isEmpty {
                 // A full fetch since has applied these already.
                 if Task.isCancelled { return }
@@ -853,17 +856,15 @@ final class LibraryStore {
                 slice.isKnown = true
                 let isLast: Bool = inserted.isEmpty && updated.isEmpty
                 self.apply(slice, finish: isLast)
-                if !isLast { _ = await Self.nextPass() }
+                if !isLast { left = await Self.nextPass() }
             }
-            var left: Double = Self.sliceSizer.budget
             while insertedAt < inserted.count || updatedAt < updated.count {
                 if Task.isCancelled { return }
                 var slice = SavedChanges()
                 slice.isKnown = true
                 // Sized for the slice budget, and cut down to what the main
                 // thread's other jobs left of this pass.
-                let share: Double = min(1, left / Self.sliceSizer.budget)
-                let rows: Int = max(Self.sliceSizer.minimum, Int(Double(size) * share))
+                let rows: Int = Self.sliceSizer.rows(size, left: left)
                 let fromInserted: Int = min(rows, inserted.count - insertedAt)
                 if fromInserted > 0 {
                     slice.inserted = Array(inserted[insertedAt..<(insertedAt + fromInserted)])
@@ -879,7 +880,11 @@ final class LibraryStore {
                 let started: CFTimeInterval = CACurrentMediaTime()
                 self.apply(current, finish: isLastSlice)
                 guard !isLastSlice else { break }
-                size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started)
+                // Only a full slice says how many rows fit the budget; one cut
+                // down to the pass's remainder would shrink the next too far.
+                if rows >= size {
+                    size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started)
+                }
                 // Let the run loop draw a frame between slices.
                 left = await Self.nextPass()
             }
@@ -892,7 +897,7 @@ final class LibraryStore {
     /// Waits for a later pass of the run loop, so a frame is drawn between
     /// two slices, then for budget the main thread's other jobs left in it
     /// (`MainThreadTurns`). Returns the seconds left. In unit tests, where
-    /// the budget is not started, a short sleep as before.
+    /// the budget is not started, a 1 ms sleep and a yield.
     private static func nextPass() async -> Double {
         try? await Task.sleep(for: .milliseconds(1))
         return await MainThreadTurns.waitForBudget()

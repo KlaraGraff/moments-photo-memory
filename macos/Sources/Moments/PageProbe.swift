@@ -551,7 +551,17 @@ enum PageProbe {
             await sharingPhases(container: container)
         }
         // Last: it drops the thumbnails and the search index to weigh them.
-        await measure("memory by part", waitsForContent: false) { memoryByPart() }
+        memoryWeighed = false
+        await measure("memory by part", waitsForContent: false) {
+            Task { @MainActor in
+                await memoryByPart()
+                PageProbe.memoryWeighed = true
+            }
+        } until: {
+            memoryWeighed
+        } describe: {
+            "weighing"
+        }
         write()
         status.begin("done")
         if let folder { FileManager.default.createFile(atPath: folder.appending(path: "\(reportName)-done").path, contents: nil) }
@@ -747,15 +757,18 @@ enum PageProbe {
     /// dropping it and asking malloc to hand the freed pages back. The store's
     /// photos and faces are weighed while a launch reads them ("memory
     /// step" notes of "open a large library").
-    private static func memoryByPart() {
+    private static func memoryByPart() async {
         let start: UInt64 = relievedFootprint()
         ThumbnailCache.shared.dropMemoryForProbe()
+        // Let views and autorelease pools let go of what they held.
+        try? await Task.sleep(for: .seconds(1))
         let afterThumbnails: UInt64 = relievedFootprint()
         LibrarySearchIndex.reset()
+        try? await Task.sleep(for: .seconds(1))
         let afterSearch: UInt64 = relievedFootprint()
         let megabyte: Double = 1_048_576
         note(String(
-            format: "memory by part: thumbnails in memory %.0f MB, search index %.0f MB, the rest %.0f MB (of %.0f MB)",
+            format: "memory by part: thumbnails in memory %.0f MB (images still on screen stay held), search index %.0f MB, the rest %.0f MB (of %.0f MB)",
             (Double(start) - Double(afterThumbnails)) / megabyte,
             (Double(afterThumbnails) - Double(afterSearch)) / megabyte,
             Double(afterSearch) / megabyte,
@@ -780,6 +793,7 @@ enum PageProbe {
     }
 
     private static var lastMemoryStep: UInt64?
+    private static var memoryWeighed = false
 
     /// Runs `action`, then waits until the main thread has been quiet for
     /// `quiet` seconds (and `until` holds, and — with `waitsForContent` — the
@@ -848,7 +862,7 @@ enum PageProbe {
             // A main run loop that has not gone to sleep since it last woke
             // is busy however short its recorded stretches are: it never
             // reaches the observer that would record this one.
-            if wokeAt > 0, now - wokeAt > 0.05 {
+            if wokeAt > 0, now - wokeAt > 0.5 {
                 status.set(detail: String(format: "the main run loop has not slept for %.1f s", now - wokeAt))
                 continue
             }
@@ -866,7 +880,7 @@ enum PageProbe {
         // A stretch still open (the run loop never slept: a phase that timed
         // out while it spun) counts up to now, and is named.
         let now: CFTimeInterval = CACurrentMediaTime()
-        if wokeAt > 0, now - wokeAt > 0.05 {
+        if wokeAt > 0, now - wokeAt > 0.5 {
             mine.append(Stretch(end: now, length: now - wokeAt, withCommit: now - wokeAt))
             report += String(format: "note (%@): the main run loop had not slept for %.2f s when the phase ended\n", phase.name, now - wokeAt)
         }

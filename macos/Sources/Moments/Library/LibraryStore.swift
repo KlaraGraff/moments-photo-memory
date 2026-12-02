@@ -880,11 +880,9 @@ final class LibraryStore {
                 let started: CFTimeInterval = CACurrentMediaTime()
                 self.apply(current, finish: isLastSlice)
                 guard !isLastSlice else { break }
-                // Only a full slice says how many rows fit the budget; one cut
-                // down to the pass's remainder would shrink the next too far.
-                if rows >= size {
-                    size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started)
-                }
+                // A slice cut down to the pass's remainder can only shrink the
+                // size (rows got costlier), never grow it.
+                size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started, plannedSize: size)
                 // Let the run loop draw a frame between slices.
                 left = await Self.nextPass()
             }

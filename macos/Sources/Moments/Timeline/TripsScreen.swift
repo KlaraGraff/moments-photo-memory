@@ -713,6 +713,15 @@ struct TripsScreen: View {
                 isCancelled: Task.isCancelled
             ) else { return nil }
         }
+        // The trips and chapters below are read in a pass with budget too.
+        await MainThreadTurns.waitForBudget()
+        guard PagePrebuildSliceRule.readIsCurrent(
+            startedAtPhotoPlaceRevision: revisionAtStart,
+            photoPlaceRevision: store.photoPlaceRevision,
+            startedAtVisibleGeneration: nil,
+            visibleGeneration: nil,
+            isCancelled: Task.isCancelled
+        ) else { return nil }
         let sourceTrips: [TimelineSourceTrip] = trips.map { (trip: Trip) -> TimelineSourceTrip in
             TimelineSourceTrip(
                 id: trip.id,

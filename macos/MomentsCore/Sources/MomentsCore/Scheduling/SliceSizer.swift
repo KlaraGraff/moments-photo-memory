@@ -34,6 +34,17 @@ public struct SliceSizer: Sendable, Equatable {
         return min(maximum, max(minimum, Int(grown)))
     }
 
+    /// The size after a slice of `rows` rows that took `seconds`, when the
+    /// slice was meant to take `size` rows but may have been cut down
+    /// (`rows(_:left:)`). A full slice sizes the next as `next` does. A cut
+    /// slice says how much one row costs, but not that more would fit: it can
+    /// shrink the size (rows got costlier) and never grow it.
+    public func next(after rows: Int, took seconds: Double, plannedSize size: Int) -> Int {
+        guard rows > 0, rows < size else { return next(after: rows, took: seconds) }
+        let fullSliceSeconds: Double = seconds * Double(size) / Double(rows)
+        return min(size, next(after: size, took: fullSliceSeconds))
+    }
+
     /// The rows to take now: `size` (from `next`) cut down in proportion
     /// when only `left` seconds of the run loop's pass remain, never fewer
     /// than `minimum`.

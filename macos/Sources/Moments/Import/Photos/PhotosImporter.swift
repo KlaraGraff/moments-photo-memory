@@ -141,8 +141,11 @@ public struct PhotosImporter {
             return existingByPhotosID[asset.localIdentifier]?.perceptualHash == nil ? asset.localIdentifier : nil
         })
         let hashTargets: [String] = freshAssets.map(\.localIdentifier).filter { hashIdentifiers.contains($0) }
+        // Photos that need no thumbnail count as read from the start, so the
+        // bar covers every photo as it did when they were read one by one.
+        let readWithoutThumbnail: Int = freshAssets.count - hashTargets.count
         let hashes: [String: String] = try await perceptualHashes(of: hashTargets) { done in
-            progress(ImportProgress(phase: .readingMetadata, completed: done, total: freshAssets.count, message: String(localized: "Reading Apple Photos metadata")))
+            progress(ImportProgress(phase: .readingMetadata, completed: readWithoutThumbnail + done, total: freshAssets.count, message: String(localized: "Reading Apple Photos metadata")))
         }
         var mapped: [PhotosMappedAsset] = []
         mapped.reserveCapacity(freshAssets.count)

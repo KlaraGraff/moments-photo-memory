@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
@@ -49,12 +50,26 @@ final class SyncSaveFilterTests: XCTestCase {
     }
 
     func testEverySyncedModelIsListed() {
-        // The filter must name every kind sharing turns into records.
-        XCTAssertEqual(SyncSaveFilter.syncedEntityNames.count, 15)
-        for name in ["MediaItem", "Trip", "Memory", "CollectionMemory", "UserGroupItem", "PhotoNote"] {
-            XCTAssertTrue(SyncSaveFilter.syncedEntityNames.contains(name), name)
-        }
+        // Every kind sharing sends is a model of the same name, except the
+        // preview, which is a file next to the library.
+        let sent: Set<String> = Set(SyncRecordType.allCases.filter { $0 != .previewAsset }.map(\.rawValue))
+        XCTAssertEqual(SyncSaveFilter.syncedEntityNames, sent)
         XCTAssertFalse(SyncSaveFilter.syncedEntityNames.contains("FaceObservation"))
+    }
+
+    func testDeletingASyncedRowTouchesSharing() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        let item = MediaItem(id: "m1", captureDate: Date(timeIntervalSince1970: 1_700_000_000))
+        context.insert(item)
+        context.insert(Memory(text: "Synthetic", mediaItem: item))
+        try context.save()
+
+        let deletion: [AnyHashable: Any]? = try savedUserInfo(context) {
+            context.delete(item)
+        }
+        XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(deletion))
     }
 
     private func savedUserInfo(_ context: ModelContext, _ change: () -> Void) throws -> [AnyHashable: Any]? {

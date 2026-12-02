@@ -28,7 +28,8 @@ final class ProgressGateTests: XCTestCase {
         XCTAssertTrue(gate.shouldPass(phase: "reading", completed: 3, total: 3), "the last one of a phase")
         XCTAssertTrue(gate.shouldPass(phase: "organizing", completed: 0, total: 10), "a new phase")
         XCTAssertFalse(gate.shouldPass(phase: "organizing", completed: 1, total: 10))
-        clock.now += 0.1
+        // Past the interval: 100.1 - 100 is just under 0.1 in floating point.
+        clock.now += 0.11
         XCTAssertTrue(gate.shouldPass(phase: "organizing", completed: 2, total: 10))
     }
 }

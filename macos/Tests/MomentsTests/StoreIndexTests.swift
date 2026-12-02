@@ -141,8 +141,9 @@ final class StoreIndexTests: XCTestCase {
         XCTAssertFalse(plan.contains("SCAN ZMEDIAITEM"), "lookup by ID still scans the table: \(plan)")
     }
 
-    /// The first column of every index in the store, per table. Read-only;
-    /// SwiftData has already closed or checkpointed nothing it still needs.
+    /// The leading column of every index in the store, per table, read from
+    /// the file with a separate read-only connection (which also sees what is
+    /// still in the write-ahead log).
     private static func indexedColumns(in url: URL) throws -> [String: Set<String>] {
         let database: OpaquePointer = try open(url)
         defer { sqlite3_close(database) }

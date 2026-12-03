@@ -483,7 +483,8 @@ final class PhotoReplicaTimingTests: XCTestCase {
         return queries
     }
 
-    private static func makeLibrary(count: Int, at storeURL: URL) async throws -> String {
+    /// Also used by the snapshot spike.
+    static func makeLibrary(count: Int, at storeURL: URL) async throws -> String {
         let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
         typealias Shape = (assets: [PhotosAssetDescriptor], lookalikes: [String: String])
         let shape: Shape = await Task.detached { () -> Shape in

@@ -293,7 +293,7 @@ final class LookupTimingTests: XCTestCase {
             let context = ModelContext(container)
             var descriptor = FetchDescriptor<FaceObservation>()
             if listed { descriptor.propertiesToFetch = FaceBlobs.listedProperties }
-            let before: Double = Self.footprintMegabytes()
+            let before: Double = Self.heapMegabytes()
             let started: CFTimeInterval = CACurrentMediaTime()
             let faces: [FaceObservation] = try context.fetch(descriptor)
             // What the store reads of every face while it builds its tables.
@@ -302,21 +302,29 @@ final class LookupTimingTests: XCTestCase {
                 touched &+= face.assignmentSource.count
             }
             let ms: Double = (CACurrentMediaTime() - started) * 1_000
-            let megabytes: Double = Self.footprintMegabytes() - before
+            let megabytes: Double = Self.heapMegabytes() - before
             withExtendedLifetime((container, faces, touched)) {}
             return (ms, megabytes, faces.count)
         }
-        // Without first: memory once taken is not always given back, which
-        // would flatter whichever ran second.
+        // Taking turns, so neither way always meets a warmer disk cache;
+        // which goes first alternates too.
         var newRuns: [(ms: Double, megabytes: Double, count: Int)] = []
         var oldRuns: [(ms: Double, megabytes: Double, count: Int)] = []
-        for _ in 0..<6 { newRuns.append(try read(listed: true)) }
-        for _ in 0..<6 { oldRuns.append(try read(listed: false)) }
+        for round in 0..<8 {
+            if round % 2 == 0 {
+                newRuns.append(try read(listed: true))
+                oldRuns.append(try read(listed: false))
+            } else {
+                oldRuns.append(try read(listed: false))
+                newRuns.append(try read(listed: true))
+            }
+        }
         XCTAssertEqual(newRuns.last?.count, oldRuns.last?.count)
-        func middle(_ values: [Double]) -> Double { Array(values.dropFirst()).sorted()[2] }
+        // The first round warms up; the median of the other seven.
+        func middle(_ values: [Double]) -> Double { Array(values.dropFirst()).sorted()[3] }
         record("1-9 launch: read every face (\(oldRuns.last?.count ?? 0) faces, \(cropBytes / 1_024) KB crops)",
                old: middle(oldRuns.map(\.ms)), new: middle(newRuns.map(\.ms)))
-        lines.append(String(format: "1-9 launch: memory taken by that read, MB | %.1f | %.1f",
+        lines.append(String(format: "1-9 launch: heap held after that read, MB | %.1f | %.1f",
                             middle(oldRuns.map(\.megabytes)), middle(newRuns.map(\.megabytes))))
 
         // What the read leaves for later: each person's sample embeddings,
@@ -342,17 +350,13 @@ final class LookupTimingTests: XCTestCase {
 
     // MARK: Helpers
 
-    /// This process's memory footprint, as Activity Monitor counts it.
-    private static func footprintMegabytes() -> Double {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let result: kern_return_t = withUnsafeMutablePointer(to: &info) { (pointer: UnsafeMutablePointer<task_vm_info_data_t>) -> kern_return_t in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { (raw: UnsafeMutablePointer<integer_t>) -> kern_return_t in
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), raw, &count)
-            }
-        }
-        guard result == KERN_SUCCESS else { return 0 }
-        return Double(info.phys_footprint) / 1_048_576
+    /// Memory in use on the heap right now. Unlike the process footprint it
+    /// falls again when objects are freed, so reads that take turns compare
+    /// fairly.
+    private static func heapMegabytes() -> Double {
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(nil, &stats)
+        return Double(stats.size_in_use) / 1_048_576
     }
 
     /// A JPEG of noise, which compresses about as badly as a real face.

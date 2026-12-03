@@ -125,22 +125,29 @@ enum BackgroundTripEdits {
         TripEdits.undo(undo, context: container.mainContext, defaults: defaults)
     }
 
-    /// Runs `work` on the worker's context, in turn, off the main thread.
-    /// `work` saves what it changes; when that save fails, it runs again on
-    /// `container`'s main context.
-    static func perform(container: ModelContainer, _ work: @escaping @Sendable (ModelContext) -> Void) async {
+    /// Queues `work` for the worker's context, off the main thread, after
+    /// the edits queued before it; it counts as queued as soon as this
+    /// returns, so edits asked for later wait for it. `work` saves what it
+    /// changes; when a save fails there, it runs again on `container`'s main
+    /// context before the next queued edit starts. Done once the returned
+    /// task is.
+    @discardableResult
+    static func perform(container: ModelContainer, _ work: @escaping @Sendable (ModelContext) -> Void) -> Task<Void, Never> {
         started()
-        defer { finished() }
         let previous: Task<Void, Never>? = last
-        let task = Task.detached(priority: .userInitiated) { () -> Bool in
+        let onWorker = Task.detached(priority: .userInitiated) { () -> Bool in
             await previous?.value
             let worker = TripEditWorker(modelContainer: container)
             return await worker.perform(work)
         }
-        last = Task { _ = await task.value }
-        guard !(await task.value) else { return }
-        MomentsLog.error(.trips, "trip-edit-worker-save-failed")
-        work(container.mainContext)
+        let done = Task { @MainActor () -> Void in
+            defer { finished() }
+            guard !(await onWorker.value) else { return }
+            MomentsLog.error(.trips, "trip-edit-worker-save-failed")
+            work(container.mainContext)
+        }
+        last = done
+        return done
     }
 }
 

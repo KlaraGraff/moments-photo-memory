@@ -47,19 +47,17 @@ enum KnownPlaceStore {
         first.coordinates != second.coordinates || first.effectiveLivedThereDays != second.effectiveLivedThereDays
     }
 
-    /// `regroup` on the edit worker, after the edits queued before it.
-    /// What `context` still holds is saved first, so the worker reads it.
+    /// `regroup` on the edit worker, after the edits queued before it and
+    /// before any asked for later. What `context` still holds is saved
+    /// first, so the worker reads it.
     @MainActor
     @discardableResult
     static func regroupInBackground(context: ModelContext, defaults: any DecisionStore = TripAssignmentLocks.store) -> Task<Void, Never> {
         if context.hasChanges { context.saveOrReport() }
         // Sharing is known on the main thread; the worker gets a copy.
         let sharing = SharingController.sharingOnThisMac(context: context)
-        let container = context.container
-        return Task { @MainActor in
-            await BackgroundTripEdits.perform(container: container) { (worker: ModelContext) -> Void in
-                regroup(context: worker, defaults: defaults, sharing: sharing)
-            }
+        return BackgroundTripEdits.perform(container: context.container) { (worker: ModelContext) -> Void in
+            regroup(context: worker, defaults: defaults, sharing: sharing)
         }
     }
 

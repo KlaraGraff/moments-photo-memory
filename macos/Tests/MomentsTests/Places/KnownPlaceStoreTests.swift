@@ -57,6 +57,9 @@ final class KnownPlaceStoreTests: XCTestCase {
         let before = KnownPlaceStore.change(context: context, defaults: defaults) { book in
             book.add(KnownPlace(name: "Site", role: .work, centre: GeoPoint(latitude: 15.0, longitude: 25.0), addedAt: origin))
         }
+        // Queued on the edit worker before `change` returns: edits asked
+        // for now wait for it.
+        XCTAssertFalse(BackgroundTripEdits.isIdle)
         // Found again on the edit worker; the main context sees its save.
         await KnownPlaceStore.lastRegroup?.value
         let settled: Bool = await eventually { () -> Bool in

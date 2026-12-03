@@ -450,10 +450,17 @@ final class PhotoReplica {
     /// read: it may now belong to a photo it was not read with, and which
     /// one is known only once it is read.
     func record(for id: String) -> PhotoRecord? {
-        takeSaves()
-        guard isReady, !everythingUncertain, unplacedRows.isEmpty, relatedToLocate.isEmpty, dirtyMemoryRows.isEmpty,
-              !dirtyIDs.contains(id) else { return nil }
+        guard answersRecords, !dirtyIDs.contains(id) else { return nil }
         return tables.record(for: id)
+    }
+
+    /// Whether `record(for:)` answers for the photos not waiting to be read
+    /// themselves: false while it answers none (before the first read, or
+    /// while a memory, favorite or override waits that any photo could be
+    /// under). A caller reading many photos asks this once, not each photo.
+    var answersRecords: Bool {
+        takeSaves()
+        return isReady && !everythingUncertain && unplacedRows.isEmpty && relatedToLocate.isEmpty && dirtyMemoryRows.isEmpty
     }
 
     /// True while every record the replica holds is current: nothing waits

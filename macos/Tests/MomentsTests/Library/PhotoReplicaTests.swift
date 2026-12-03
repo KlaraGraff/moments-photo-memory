@@ -606,6 +606,7 @@ final class PhotoReplicaTests: XCTestCase {
         replica.noteSave(changes)
         XCTAssertNil(replica.record(for: photos[7].id), "the photo it moved to is not known yet")
         XCTAssertNil(replica.record(for: photos[20].id), "nor is any other")
+        XCTAssertFalse(replica.answersRecords, "a caller reading many photos can tell once")
 
         replica.holdsReads = false
         try context.save()
@@ -623,6 +624,7 @@ final class PhotoReplicaTests: XCTestCase {
         replica.holdsReads = false
         ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: photos[9].id) != nil }
         XCTAssertTrue(ready)
+        XCTAssertTrue(replica.answersRecords)
         assertRecordsMatchModels(store, "after a memory and a favorite were read again")
     }
 

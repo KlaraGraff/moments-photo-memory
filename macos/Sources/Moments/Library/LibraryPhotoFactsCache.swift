@@ -147,11 +147,24 @@ final class LibraryPhotoFactsCache {
         // The last, partial slice; nothing when the loop ended on a yield.
         defer { if readInSlice > 0 { PageProbe.job("photo facts: read slice", since: sliceStarted) } }
         #endif
+        // Like every user of the shared budget, the first slice waits too
+        // when the pass is already spent, but only once a photo has to be
+        // read: a regroup whose facts are all known never waits.
+        var waitedForFirstRead = false
         for photoID in ids {
             if store.isRemovedPendingRebuild(photoID) { continue }
             if let known = byID[photoID] {
                 result.append(known)
                 continue
+            }
+            if !waitedForFirstRead {
+                waitedForFirstRead = true
+                await MainThreadTurns.waitForBudget()
+                #if DEBUG
+                sliceStarted = CACurrentMediaTime()
+                #endif
+                if Task.isCancelled { return nil }
+                if store.isRemovedPendingRebuild(photoID) { continue }
             }
             guard let item = store.liveItem(id: photoID) else { continue }
             let facts = LibraryPhotoFacts(item: item, monthFormatter: monthFormatter)
@@ -159,12 +172,14 @@ final class LibraryPhotoFactsCache {
             result.append(facts)
             readCount += 1
             readInSlice += 1
-            if readInSlice >= Self.sliceSize {
+            // Ends the slice when the pass's shared budget is used up (asked
+            // every 32 rows), or at `sliceSize` rows at the most.
+            if readInSlice >= Self.sliceSize || (readInSlice % 32 == 0 && MainThreadTurns.mustWait) {
                 readInSlice = 0
                 #if DEBUG
                 PageProbe.job("photo facts: read slice", since: sliceStarted)
                 #endif
-                await Task.yield()
+                await MainThreadTurns.waitForBudget()
                 #if DEBUG
                 sliceStarted = CACurrentMediaTime()
                 #endif

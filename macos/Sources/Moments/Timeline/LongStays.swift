@@ -141,6 +141,9 @@ enum LongStayFinder {
         var receivedIDs: Set<String> = []
         var start = 0
         while start < items.count {
+            // The main thread's shared budget (MainThreadTurns): each slice,
+            // the first too, waits once the current pass is used up.
+            await MainThreadTurns.waitForBudget()
             guard readIsCurrent() else { return nil }
             let end: Int = min(items.count, start + PagePrebuildSliceRule.sliceSize)
             var own: [MediaItem] = []
@@ -154,7 +157,6 @@ enum LongStayFinder {
             }
             stops += ImportOrganizer.libraryStops(own)
             start = end
-            await Task.yield()
         }
         guard readIsCurrent() else { return nil }
         var segmenter = TripSegmenter()

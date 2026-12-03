@@ -464,6 +464,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard let data = try? Data(contentsOf: url),
               let mediaID = record["mediaID"] as? String else { return nil }
         _ = try? previews.write(data, mediaID: mediaID)
+        // An echo of a preview applies nothing, so the kept description of
+        // this file is brought up to date here.
+        store.refreshPreviews(mediaIDs: [mediaID])
         return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
     }
 

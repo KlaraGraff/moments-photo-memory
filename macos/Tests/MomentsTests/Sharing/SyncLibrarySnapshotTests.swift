@@ -60,6 +60,37 @@ final class SyncLibrarySnapshotTests: XCTestCase {
         XCTAssertGreaterThan(snapshot.rowsReread, 0)
     }
 
+    func testDeletingAPhotoOrATagMatchesAWholeRead() throws {
+        let (main, syncContext) = try makeContexts()
+        let item = try seed(main)
+        let snapshot = SyncLibrarySnapshot()
+        try assertMatchesWholeRead(snapshot, syncContext)
+        // The photo's memory, tag link and the like go with it (or lose
+        // their link): every row that changed is named by the save.
+        try save(main, into: snapshot) { main.delete(item) }
+        try assertMatchesWholeRead(snapshot, syncContext)
+        let tags: [Tag] = try main.fetch(FetchDescriptor<Tag>())
+        try save(main, into: snapshot) {
+            for tag in tags { main.delete(tag) }
+        }
+        try assertMatchesWholeRead(snapshot, syncContext)
+        XCTAssertEqual(snapshot.wholeReads, 1)
+    }
+
+    func testTheOrderIsTheSameFromPassToPass() throws {
+        let (main, syncContext) = try makeContexts()
+        _ = try seed(main)
+        // Two places sharing an id: the scope keeps the first, so it must be
+        // the same one each time.
+        main.insert(Place(id: "p-spot", name: "Synthetic Spot twin", kind: .spot, latitude: 0.02, longitude: 0.03, updatedAt: t0))
+        try main.save()
+        let snapshot = SyncLibrarySnapshot()
+        let first: [String] = try snapshot.read(in: syncContext).records.map(\.digest)
+        snapshot.invalidate()
+        let second: [String] = try snapshot.read(in: syncContext).records.map(\.digest)
+        XCTAssertEqual(first, second)
+    }
+
     func testDeletingATripOrAnUnknownSaveReadsWhole() throws {
         let (main, syncContext) = try makeContexts()
         _ = try seed(main)

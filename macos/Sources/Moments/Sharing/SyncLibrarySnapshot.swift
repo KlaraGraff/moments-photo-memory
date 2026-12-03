@@ -19,8 +19,8 @@ import SwiftData
 ///   that link without being named;
 /// - a query for named rows found none of them (the fetch did not work).
 ///
-/// Records come back in the order of a whole read: kind by kind, in the
-/// order `SyncModelCoding.allRecords(in:)` uses.
+/// Records come back kind by kind, in the order `SyncModelCoding.allRecords(in:)`
+/// uses, and by id within a kind.
 final class SyncLibrarySnapshot {
     /// What one read gave back.
     struct Read {
@@ -73,6 +73,7 @@ final class SyncLibrarySnapshot {
         }
         var touched = Set<String>()
         if !changes.isEmpty {
+            orderedMemo = nil
             do {
                 guard try reread(changes, in: context, touched: &touched) else { return try readWhole(in: context) }
             } catch {
@@ -111,17 +112,30 @@ final class SyncLibrarySnapshot {
         add(.placeNote, try context.fetch(FetchDescriptor<PlaceNote>())) { SyncModelCoding.record($0) }
         add(.collectionMemory, try context.fetch(FetchDescriptor<CollectionMemory>())) { SyncModelCoding.record($0) }
         rows = fresh
+        orderedMemo = nil
         isLoaded = true
         wholeReads += 1
         return Read(records: ordered(), wasWhole: true, touchedMediaIDs: [])
     }
 
+    /// Kind by kind, and within a kind by id (then by content, for two rows
+    /// that share an id), so the order is the same from pass to pass: the
+    /// scope keeps the first of two places with one id, and must keep the
+    /// same one each time. Built again only after rows changed.
+    private var orderedMemo: [SyncRecord]?
+
     private func ordered() -> [SyncRecord] {
+        if let orderedMemo { return orderedMemo }
         var records: [SyncRecord] = []
         records.reserveCapacity(rows.values.reduce(0) { $0 + $1.count })
         for type in Self.typeOrder {
-            if let byRow = rows[type] { records.append(contentsOf: byRow.values) }
+            guard let byRow = rows[type] else { continue }
+            let sorted: [SyncRecord] = byRow.values.sorted { (left: SyncRecord, right: SyncRecord) -> Bool in
+                left.id != right.id ? left.id < right.id : left.digest < right.digest
+            }
+            records.append(contentsOf: sorted)
         }
+        orderedMemo = records
         return records
     }
 

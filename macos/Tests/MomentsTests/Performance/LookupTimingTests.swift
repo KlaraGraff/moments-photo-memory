@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MomentsCore
 import QuartzCore
 import SwiftData
 import XCTest

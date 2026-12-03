@@ -2,7 +2,7 @@
 # Runs the page probe on a Mac several times against one build, the way the
 # CI job does with "optimise" on, and summarises the runs.
 #
-#   scripts/run_page_probe_local.sh --out DIR [--count 50000] [--skip Map] [--runs 3] [--sql]
+#   scripts/run_page_probe_local.sh --out DIR [--count 50000] [--skip Map] [--runs 3] [--sql] [--import-count 3000] [--app-args "-MomentsPhotoReplica NO"]
 #
 # Run it from a checkout (or worktree) of the commit to measure. It builds once
 # (Debug with the Swift optimiser, as `optimise: true` on CI), then runs the
@@ -12,10 +12,18 @@
 # (page_probe_summary.py --runs). Compare two builds with
 #   python3 scripts/page_probe_summary.py --before OLD/run-*/page-report.txt --after NEW/run-*/page-report.txt
 #
+# --app-args passes launch arguments to the app on every launch, e.g.
+# "-MomentsPhotoReplica NO" to measure one build without the photo replica.
+#
 # --sql adds one more run with Core Data's SQL log on, saved as DIR/sql/sql.log
 # beside its report; the report names the main thread's id, so the queries the
 # main thread ran can be picked out. The log slows every query: that run's
 # stall numbers are not comparable and are left out of the summary.
+#
+# --import-count N (default 3000, 0 leaves it out) makes N camera-sized
+# synthetic photo files once (scripts/make_synthetic_photo_folder.swift, kept
+# in DIR/photo-folder-N) and each run ends with "folder import": a real
+# Import Folder into a store of its own, then the face scan.
 #
 # Only a synthetic library is used, in the probe's own test store. The script
 # refuses to start on battery (face scanning pauses there, so runs are not
@@ -36,7 +44,9 @@ count=50000
 skip="Map"
 runs=3
 sql=0
+import_count=3000
 allow_battery=0
+app_args=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) out="$2"; shift 2 ;;
@@ -44,14 +54,17 @@ while [[ $# -gt 0 ]]; do
     --skip) skip="$2"; shift 2 ;;
     --runs) runs="$2"; shift 2 ;;
     --sql) sql=1; shift ;;
+    --import-count) import_count="$2"; shift 2 ;;
+    --app-args) app_args="$2"; shift 2 ;;
     --allow-battery) allow_battery=1; shift ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 [[ -n "$out" ]] || { echo "give --out DIR" >&2; exit 2; }
 [[ "$runs" =~ ^[1-9][0-9]*$ ]] || { echo "--runs must be a whole number, 1 or more" >&2; exit 2; }
 [[ "$count" =~ ^[1-9][0-9]*$ ]] || { echo "--count must be a whole number, 1 or more" >&2; exit 2; }
+[[ "$import_count" =~ ^[0-9]+$ ]] || { echo "--import-count must be a whole number" >&2; exit 2; }
 marker=".page-probe-runs"
 if [[ -d "$out" && -n "$(ls -A "$out")" && ! -f "$out/$marker" ]]; then
   echo "$out holds files this script did not write: give a new or empty folder" >&2
@@ -107,6 +120,16 @@ caffeinate -dimsu xcodebuild \
   "${signing[@]}" "${optimise[@]}" \
   build-for-testing > "$out/build.log" 2>&1 || { tail -40 "$out/build.log"; exit 1; }
 
+photo_folder=""
+if [[ "$import_count" != 0 ]]; then
+  photo_folder="$out/photo-folder-$import_count"
+  if [[ ! -f "$photo_folder/.complete" ]]; then
+    rm -rf "$photo_folder"
+    swift scripts/make_synthetic_photo_folder.swift "$photo_folder" "$import_count" > "$out/photo-folder.log" 2>&1 \
+      || { tail -20 "$out/photo-folder.log"; exit 1; }
+    touch "$photo_folder/.complete"
+  fi
+fi
 run_once() {
   local dir="$1" sql_debug="$2"
   rm -rf "$dir"
@@ -123,6 +146,8 @@ run_once() {
   TEST_RUNNER_MOMENTS_PAGE_STRESS_COUNT="$count" \
   TEST_RUNNER_MOMENTS_PAGE_SKIP="$skip" \
   TEST_RUNNER_MOMENTS_PAGE_SQL_DEBUG="$sql_debug" \
+  TEST_RUNNER_MOMENTS_PAGE_APP_ARGS="$app_args" \
+  TEST_RUNNER_MOMENTS_PAGE_IMPORT_FOLDER="$photo_folder" \
   caffeinate -dimsu python3 scripts/page_probe_watchdog.py \
     --page-dir "$dir/pages" \
     --diagnostics "$dir/diagnostics" \

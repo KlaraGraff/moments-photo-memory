@@ -194,6 +194,9 @@ final class LibraryStore {
     /// every time the page's body runs, and the regroup fetches those rows
     /// again when it moved, so another context's save is read as saved.
     private(set) var libraryRowsRevision = 0
+    /// Every photo as plain values, read off the main thread (2-0). The
+    /// search reads a photo from it when it is current.
+    let photoReplica = PhotoReplica()
     /// One revision per entity in `searchSourceEntityNames`, moved by a save
     /// that touched it. Read through `searchSourceRevision(of:)`.
     @ObservationIgnored private var searchSourceRevisions: [String: Int] = [:]
@@ -602,6 +605,7 @@ final class LibraryStore {
         self.context = context
         self.container = context.container
         refreshNow()
+        photoReplica.start(container: context.container)
         observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] notification in
             // Read what changed before leaving the notification's own thread.
             let changes = LibraryStore.changes(in: notification.userInfo)
@@ -649,7 +653,8 @@ final class LibraryStore {
                 if changes.isKnown { logSearchSources(changes) }
             }
         }
-        // Autosave fires often with nothing this store lists.
+        // Autosave fires often with nothing this store lists. (The photo
+        // replica follows saves itself, as they are made.)
         if changes.isKnown && changes.isEmpty { return }
         guard let savedContext else {
             // No context to check: fetch again from this store's own context.
@@ -701,13 +706,23 @@ final class LibraryStore {
         let liveDescriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { $0.deletedAt == nil }
         )
+        #if DEBUG
+        // The launch's memory by part ("open a large library").
+        PageProbe.memoryStep("store: before reading")
+        #endif
         let live: [MediaItem] = (try? context.fetch(liveDescriptor)) ?? []
         let deletedDescriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { $0.deletedAt != nil }
         )
         let deleted: [MediaItem] = (try? context.fetch(deletedDescriptor)) ?? []
+        #if DEBUG
+        PageProbe.memoryStep("store: photo rows read (\(live.count + deleted.count))")
+        #endif
         let facesDescriptor = FetchDescriptor<FaceObservation>()
         let allFaces: [FaceObservation] = (try? context.fetch(facesDescriptor)) ?? []
+        #if DEBUG
+        PageProbe.memoryStep("store: face rows read (\(allFaces.count))")
+        #endif
 
         itemByPID = [:]
         itemHash = [:]
@@ -771,9 +786,15 @@ final class LibraryStore {
             faceSum &+= hash
         }
 
+        #if DEBUG
+        PageProbe.memoryStep("store: photo and face maps filled")
+        #endif
         rebuildPhotos()
         rebuildFaces()
         refetchPlaces()
+        #if DEBUG
+        PageProbe.memoryStep("store: lists built")
+        #endif
         refreshCount += 1
         fullFetchCount += 1
         // A full fetch reads every favorite too, so pages that filter by

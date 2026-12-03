@@ -37,6 +37,21 @@ final class SearchIndexTests: XCTestCase {
         XCTAssertEqual(index.count, 2)
     }
 
+    /// Each photo says which chunk it is in, so a caller can take changes
+    /// chunk by chunk; a removed or unknown photo is in none.
+    func testEachPhotoSaysItsChunk() {
+        var index = SearchIndex(textsByID: ["a": ["one"], "b": ["two"], "c": ["three"]], chunkSize: 2)
+        XCTAssertEqual(index.chunk(of: "a"), 0)
+        XCTAssertEqual(index.chunk(of: "b"), 0)
+        XCTAssertEqual(index.chunk(of: "c"), 1)
+        XCTAssertNil(index.chunk(of: "unknown"))
+        index.update(["b": nil, "d": ["four"]])
+        XCTAssertNil(index.chunk(of: "b"))
+        XCTAssertEqual(index.chunk(of: "d"), 1)
+        index.update(["a": ["changed"]])
+        XCTAssertEqual(index.chunk(of: "a"), 0, "a changed text keeps its chunk")
+    }
+
     /// Many random edits leave the index matching a corpus built from the
     /// same texts at once.
     func testRandomEditsMatchARebuild() {

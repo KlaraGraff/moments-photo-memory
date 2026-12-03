@@ -65,6 +65,9 @@ final class SharingController {
     private var engineContextID: ObjectIdentifier?
     private var saveObserver: NSObjectProtocol?
     private var pendingReconcile: Task<Void, Never>?
+    /// Synced rows saved since the last reconcile was handed its changes,
+    /// so the engine reads only those again.
+    private var unsyncedChanges = SyncLocalChanges()
     /// The sync under way, if any.
     private var runningSync: Task<Void, Never>?
 
@@ -475,9 +478,11 @@ final class SharingController {
         saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] note in
             // Faces, scan records and the like never leave this Mac.
             guard SyncSaveFilter.touchesSyncedRecords(note.userInfo) else { return }
+            let changes = SyncSaveFilter.changes(in: note.userInfo)
             let source = note.object.map { ObjectIdentifier($0 as AnyObject) }
             Task { @MainActor [weak self] in
                 guard let self, source == nil || source != self.engineContextID else { return }
+                self.unsyncedChanges.merge(changes)
                 self.scheduleSync(after: 2)
             }
         }
@@ -493,8 +498,13 @@ final class SharingController {
             // The queue is brought up to date at once, even while an
             // earlier pass is sending (a trip unshared mid-send stops going
             // out). The sync itself waits for the one under way instead of
-            // cancelling its fetch or send halfway.
-            await engine.reconcile(sharingScope: scope)
+            // cancelling its fetch or send halfway. The saved rows are
+            // taken with no wait before the engine call, which notes them
+            // before it waits for anything: a pass cancelled after this
+            // point has already handed them on.
+            let changes = self.unsyncedChanges
+            self.unsyncedChanges = SyncLocalChanges()
+            await engine.reconcile(sharingScope: scope, localChanges: changes)
             guard !Task.isCancelled else { return }
             let previous = runningSync
             let pass = Task {

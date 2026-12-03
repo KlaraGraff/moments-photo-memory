@@ -283,6 +283,171 @@ final class TripEditsTests: XCTestCase {
         XCTAssertEqual(trip.startDate, day(8, hour: 0))
     }
 
+    /// Many photos added at once are all locked; Undo takes off only the
+    /// locks this edit added.
+    func testAddingManyPhotosLocksEachAndUndoKeepsOlderLocks() throws {
+        let context = try makeContext()
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        let other = Trip(id: "o", name: "o", startDate: day(14, hour: 0), endDate: day(15, hour: 23))
+        context.insert(trip)
+        context.insert(other)
+        photo("a", on: day(10), trip: trip, in: context)
+        let ids: [String] = (0..<30).map { (index: Int) -> String in "m\(index)" }
+        for id in ids { photo(id, on: day(14), trip: other, in: context) }
+        photo("shot", on: day(14), trip: other, in: context).isScreenshot = true
+        try context.save()
+        TripAssignmentLocks.lock("m0", defaults: defaults)
+
+        let edit = session(context)
+        TripEdits.add(ids + ["shot", "missing"], to: trip, session: edit)
+        for id in ids {
+            XCTAssertEqual(try tripID(of: id, in: context), "t")
+            XCTAssertEqual(try relatedTripID(of: id, in: context), "t")
+        }
+        XCTAssertEqual(try tripID(of: "shot", in: context), "o", "an old screenshot is not moved")
+        XCTAssertEqual(TripAssignmentLocks.lockedIDs(defaults: defaults), Set(ids))
+        XCTAssertEqual(edit.undo.newLocks, Set(ids.dropFirst()))
+        XCTAssertEqual(trip.endDate, TripEdits.endOfDay(day(14, hour: 0), calendar: utc))
+
+        TripEdits.undo(edit.undo, context: context, defaults: defaults)
+        for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "o") }
+        XCTAssertEqual(TripAssignmentLocks.lockedIDs(defaults: defaults), ["m0"])
+    }
+
+    /// The name follows the photos the trip holds after the edit, before it
+    /// is saved: photos that joined count, photos that left do not.
+    func testTheNameFollowsUnsavedMoves() throws {
+        let context = try makeContext()
+        let lisbon = Place(id: "lisbon", name: "Lisbon", kind: .city, latitude: 38.72, longitude: -9.14)
+        let porto = Place(id: "porto", name: "Porto", kind: .city, latitude: 41.15, longitude: -8.61)
+        let faro = Place(id: "faro", name: "Faro", kind: .city, latitude: 37.02, longitude: -7.93)
+        for place in [lisbon, porto, faro] { context.insert(place) }
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(12, hour: 23))
+        let other = Trip(id: "o", name: "o", startDate: day(11, hour: 0), endDate: day(11, hour: 23))
+        context.insert(trip)
+        context.insert(other)
+        photo("a", on: day(10), trip: trip, in: context).place = lisbon
+        photo("c", on: day(12), trip: trip, in: context).place = faro
+        photo("b", on: day(11), trip: other, in: context).place = porto
+        try context.save()
+
+        TripEdits.add(["b"], to: trip, session: session(context))
+        XCTAssertTrue(trip.name.contains("Lisbon"), trip.name)
+        XCTAssertTrue(trip.name.contains("Porto"), trip.name)
+        XCTAssertTrue(trip.name.contains("Faro"), trip.name)
+
+        TripEdits.removeDay("2026-08-12", from: trip, session: session(context))
+        XCTAssertTrue(trip.name.contains("Lisbon"), trip.name)
+        XCTAssertTrue(trip.name.contains("Porto"), trip.name)
+        XCTAssertFalse(trip.name.contains("Faro"), trip.name)
+    }
+
+    /// A chapter (not a trip) takes many photos at once; ones taken out by
+    /// hand come back when added again.
+    func testAddingManyPhotosToAChapter() throws {
+        let context = try makeContext()
+        for index in 0..<20 { photo("p\(index)", on: day(10 + index % 3), trip: nil, in: context) }
+        try context.save()
+        let group = TripEdits.createChapter(named: "Chapter", type: .celebration, symbol: nil, start: day(10), end: day(10), session: session(context))
+        XCTAssertEqual(TripEdits.memberIDs(of: group, context: context).count, 7)
+        TripEdits.removeDay("2026-08-10", from: group, session: session(context))
+        XCTAssertTrue(TripEdits.memberIDs(of: group, context: context).isEmpty)
+
+        let all: [String] = (0..<20).map { (index: Int) -> String in "p\(index)" }
+        TripEdits.add(all, to: group, session: session(context))
+        XCTAssertEqual(TripEdits.memberIDs(of: group, context: context), Set(all))
+        XCTAssertEqual(TripEdits.memberships(of: group, context: context).count, 20, "an excluded row is reused, not doubled")
+        XCTAssertEqual(group.chapterInfo.endDate, TripEdits.endOfDay(day(12, hour: 0), calendar: utc))
+    }
+
+    /// An edit made on the edit worker, off the main thread, reaches the
+    /// main context once saved, and its Undo (also on the worker) too.
+    func testAnEditOnTheWorkerReachesTheMainContext() async throws {
+        let context = try makeContext()
+        let container: ModelContainer = try XCTUnwrap(self.container)
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        let other = Trip(id: "o", name: "o", startDate: day(14, hour: 0), endDate: day(15, hour: 23))
+        context.insert(trip)
+        context.insert(other)
+        photo("a", on: day(10), trip: trip, in: context)
+        let ids: [String] = (0..<12).map { (index: Int) -> String in "w\(index)" }
+        for id in ids { photo(id, on: day(14), trip: other, in: context) }
+        try context.save()
+
+        let defaults: UserDefaults = self.defaults
+        let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+            guard let target = session.trip(id: "t") else { return }
+            TripEdits.add(ids, to: target, session: session)
+        }
+        XCTAssertEqual(Set(undo.items.keys), Set(ids))
+        let moved: Bool = await eventually { (try? self.tripID(of: "w0", in: context)) == "t" }
+        XCTAssertTrue(moved, "the main context sees the worker's save")
+        for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "t") }
+
+        XCTAssertEqual(TripAssignmentLocks.lockedIDs(defaults: defaults), Set(ids))
+        await BackgroundTripEdits.undo(undo, container: container, defaults: defaults)
+        XCTAssertTrue(TripAssignmentLocks.lockedIDs(defaults: defaults).isEmpty)
+        let back: Bool = await eventually { (try? self.tripID(of: "w0", in: context)) == "o" }
+        XCTAssertTrue(back, "Undo on the worker reaches the main context")
+        for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "o") }
+    }
+
+    /// Edits queued one after another without waiting run in that order,
+    /// and the page's own edits wait for them; an edit whose trip is gone
+    /// changes nothing.
+    func testWorkerEditsRunInTheOrderAsked() async throws {
+        let context = try makeContext()
+        let container: ModelContainer = try XCTUnwrap(self.container)
+        let first = Trip(id: "first", name: "first", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        let second = Trip(id: "second", name: "second", startDate: day(20, hour: 0), endDate: day(21, hour: 23))
+        context.insert(first)
+        context.insert(second)
+        let ids: [String] = (0..<6).map { (index: Int) -> String in "q\(index)" }
+        for id in ids { photo(id, on: day(14), trip: nil, in: context) }
+        try context.save()
+
+        let defaults: UserDefaults = self.defaults
+        let toFirst = Task { @MainActor () -> TripEdits.Undo in
+            await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+                guard let trip = session.trip(id: "first") else { return }
+                TripEdits.add(ids, to: trip, session: session)
+            }
+        }
+        let toSecond = Task { @MainActor () -> TripEdits.Undo in
+            await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+                guard let trip = session.trip(id: "second") else { return }
+                TripEdits.add(ids, to: trip, session: session)
+            }
+        }
+        var ranWhenIdle = false
+        await Task.yield()
+        BackgroundTripEdits.whenIdle { ranWhenIdle = true }
+        let firstUndo: TripEdits.Undo = await toFirst.value
+        let secondUndo: TripEdits.Undo = await toSecond.value
+        XCTAssertTrue(ranWhenIdle)
+        XCTAssertTrue(BackgroundTripEdits.isIdle)
+        XCTAssertEqual(firstUndo.items["q0"], .some(nil), "the first edit found the photos in no trip")
+        XCTAssertEqual(secondUndo.items["q0"], .some("first"), "the second edit found them in the first trip")
+        let landed: Bool = await eventually { (try? self.tripID(of: "q0", in: context)) == "second" }
+        XCTAssertTrue(landed)
+
+        let none: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+            guard let trip = session.trip(id: "gone") else { return }
+            TripEdits.add(ids, to: trip, session: session)
+        }
+        XCTAssertTrue(none.isEmpty)
+    }
+
+    /// Waits up to two seconds for `condition`, letting the main run loop
+    /// take in other contexts' saves meanwhile.
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
     func testCreatingATripGathersFreePhotosAndUndoRemovesIt() throws {
         let context = try makeContext()
         let other = Trip(id: "o", name: "Other", startDate: day(12), endDate: day(12))

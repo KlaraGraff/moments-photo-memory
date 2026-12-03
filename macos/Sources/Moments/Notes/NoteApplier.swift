@@ -41,10 +41,20 @@ public enum PhotoNoteDay {
     /// The photo's own local day when import recorded one and the date was not
     /// corrected since, so day memories don't move with the Mac's time zone.
     public static func key(for item: MediaItem) -> String? {
-        if item.userCorrectedCaptureDateUTC == nil, let local = item.localDayKey, local.count == 10 {
+        key(
+            localDayKey: item.localDayKey,
+            dateWasCorrected: item.userCorrectedCaptureDateUTC != nil,
+            effectiveCaptureDate: item.effectiveCaptureDate
+        )
+    }
+
+    /// The same from fields already read, so a copy of the photo made off
+    /// the main thread gives the same day.
+    public static func key(localDayKey: String?, dateWasCorrected: Bool, effectiveCaptureDate: Date?) -> String? {
+        if !dateWasCorrected, let local = localDayKey, local.count == 10 {
             return local
         }
-        return item.effectiveCaptureDate.map { key(for: $0) }
+        return effectiveCaptureDate.map { (date: Date) -> String in key(for: date) }
     }
 }
 

@@ -49,6 +49,13 @@ final class MomentsPageProbeUITests: XCTestCase {
         if environment["MOMENTS_PAGE_SQL_DEBUG"] == "1" {
             app.launchArguments += ["-com.apple.CoreData.SQLDebug", "1"]
         }
+        // Extra arguments for the app (MOMENTS_PAGE_APP_ARGS), the same on
+        // both launches, e.g. "-MomentsPhotoReplica NO" to measure without
+        // the photo replica on the same build.
+        let appArguments: [String] = (environment["MOMENTS_PAGE_APP_ARGS"] ?? "")
+            .split(separator: " ")
+            .map { (part: Substring) -> String in String(part) }
+        app.launchArguments += appArguments
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
 
@@ -78,7 +85,7 @@ final class MomentsPageProbeUITests: XCTestCase {
                 "-MomentsUITesting", "-MomentsUITestPageProbe", folder, "-MomentsUITestPageProbeLaunch",
                 "-MomentsUITestStoreDirectory", storeDirectory,
                 "-ApplePersistenceIgnoreState", "YES"
-            ]
+            ] + appArguments
             again.launch()
             let launchDone = folderURL.appending(path: "launch-report-done")
             let launchDeadline = Date().addingTimeInterval(10 * 60)
@@ -89,6 +96,35 @@ final class MomentsPageProbeUITests: XCTestCase {
             // The app added its launch report to page-report.txt itself.
             text += "\n" + launchText
             launchMeasured = FileManager.default.fileExists(atPath: launchDone.path)
+            again.terminate()
+        }
+        // A folder of real photo files (MOMENTS_PAGE_IMPORT_FOLDER, made by
+        // scripts/make_synthetic_photo_folder.swift), imported as Import
+        // Folder imports it into a store of its own, then faces and bursts.
+        let importFolder: String = environment["MOMENTS_PAGE_IMPORT_FOLDER"] ?? ""
+        let measuresFolderImport: Bool = !importFolder.isEmpty && !skipped.contains("folder import")
+            && FileManager.default.fileExists(atPath: importFolder) && FileManager.default.fileExists(atPath: done.path)
+        var importText = ""
+        var importMeasured = false
+        if measuresFolderImport {
+            app.terminate()
+            let importing = XCUIApplication()
+            importing.launchArguments = [
+                "-MomentsUITesting", "-MomentsUITestPageProbe", folder, "-MomentsUITestPageProbeImportFolder", importFolder,
+                "-MomentsUITestStoreDirectory", folderURL.appending(path: "import-store").path,
+                "-ApplePersistenceIgnoreState", "YES"
+            ]
+            importing.launch()
+            let importDone = folderURL.appending(path: "import-report-done")
+            let importDeadline = Date().addingTimeInterval(40 * 60)
+            while !FileManager.default.fileExists(atPath: importDone.path), Date() < importDeadline {
+                Thread.sleep(forTimeInterval: 2)
+            }
+            importText = (try? String(contentsOf: folderURL.appending(path: "import-report.txt"), encoding: .utf8)) ?? "missing folder import report\n"
+            // The app added it to page-report.txt itself.
+            text += "\n" + importText
+            importMeasured = FileManager.default.fileExists(atPath: importDone.path)
+            importing.terminate()
         }
         let note = XCTAttachment(string: text)
         note.name = "page-report"
@@ -101,9 +137,14 @@ final class MomentsPageProbeUITests: XCTestCase {
         if measuresLaunch {
             XCTAssertTrue(launchMeasured, "Opening the large library was not measured:\n\(text)")
         }
+        if measuresFolderImport {
+            XCTAssertTrue(importMeasured, "The folder import was not measured:\n\(importText)")
+            XCTAssertTrue(importText.contains("note (folder import): folder import: finished"), "The folder import did not finish:\n\(importText)")
+            XCTAssertTrue(importText.contains("page report (faces and bursts after folder import):"), "Faces after the folder import were not measured:\n\(importText)")
+        }
         // A timed-out phase is a failed responsiveness assertion. It remains
         // visible in the attachment so the slow phase can be diagnosed.
-        let phases = [
+        let phases: [String] = [
             "first import", "after import (faces, bursts, place names)",
             "Map", "Chapters", "Library",
             "viewer open", "viewer close", "Chapters again",
@@ -112,8 +153,13 @@ final class MomentsPageProbeUITests: XCTestCase {
             "person photos", "back from person photos",
             "Library search", "Library search cleared",
             "Library search typing", "Library search typing cleared",
-            "write a memory", "viewer paging", "Library scroll", "open a large library"
+            "write a memory", "viewer paging", "Library scroll",
+            "move 500 photos to another chapter", "undo the move", "delete 200 photos", "undo the delete",
+            "regroup chapters", "move a face to another person", "undo the face move", "name a face", "undo the naming",
+            "sharing on: first sync", "sharing on: write a memory",
+            "memory by part", "open a large library"
         ].filter { !leftOut.contains($0) }
+            + (measuresFolderImport ? ["folder import", "faces and bursts after folder import"] : [])
         for phase in phases {
             XCTAssertTrue(text.contains("page report (\(phase)):"), "Missing \(phase) report")
         }
@@ -192,12 +238,23 @@ final class MomentsPageProbeUITests: XCTestCase {
             let launchLine = text.split(separator: "\n").map(String.init).first { $0.hasPrefix("page report (open a large library):") }
             XCTAssertNotNil(launchLine)
             XCTAssertFalse(launchLine?.contains("first-content not observed") == true, "The reopened Library never showed its content:\n\(text)")
+            // The store's photos and faces, weighed while the launch reads them.
+            XCTAssertTrue(text.contains("note (open a large library): memory step: store: face rows read"), "The launch did not weigh the store:\n\(text)")
+        }
+        if !skipped.contains("sharing on: first sync") {
+            XCTAssertTrue(text.contains("note (sharing on: first sync): sync pass:"), "The simulated sharing never synced:\n\(text)")
+        }
+        if !skipped.contains("memory by part") {
+            XCTAssertTrue(text.contains("note (memory by part): memory by part: thumbnails in memory"), "Memory by part missing:\n\(text)")
         }
         if !skipped.contains("viewer close") {
             let viewerClose = pageReportLines.first { $0.hasPrefix("page report (viewer close):") }
             XCTAssertNotNil(viewerClose)
-            XCTAssertTrue(viewerClose?.contains("selection-to-shell not observed") == true)
-            XCTAssertTrue(viewerClose?.contains("first-content not observed") == true)
+            // Closing the viewer stays on the same page: no new page shell.
+            // The Library may still mark content during the phase (a store
+            // refresh from background work landing then, as on a 20,000-photo
+            // run), so first-content is reported, not asserted.
+            XCTAssertTrue(viewerClose?.contains("selection-to-shell not observed") == true, "Closing the viewer opened a page:\n\(text)")
         }
         // A phase that did not settle within its limit is a measurement, not
         // a probe failure: the report marks it "(timed out)" and the workflow

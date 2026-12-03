@@ -223,7 +223,8 @@ struct TripCorrectionSnapshot: Codable, Sendable, Equatable {
 /// Builds snapshots from the store as it stands at that moment. One builder
 /// lives for one logged change, so the photos outside any trip (needed for
 /// `home`) are fetched once even when the change touches several trips.
-@MainActor
+/// Works on whatever context it is given, on that context's thread: the
+/// main context, or the edit worker's (`TripEditWorker`).
 final class TripCorrectionSnapshotBuilder {
     private let context: ModelContext
     private let calendar: Calendar
@@ -276,15 +277,15 @@ final class TripCorrectionSnapshotBuilder {
 
     /// A trip by id, wherever it stands right now; nil when it is gone.
     func snapshot(tripID: String) -> TripCorrectionSnapshot? {
-        let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
-        guard let trip = trips.first(where: { (trip: Trip) -> Bool in trip.id == tripID }) else { return nil }
+        let descriptor = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == tripID })
+        guard let trip = (try? context.fetch(descriptor))?.first else { return nil }
         return self.trip(trip)
     }
 
     /// A chapter by id, wherever it stands right now; nil when it is gone.
     func snapshot(chapterID: String) -> TripCorrectionSnapshot? {
-        let groups: [UserGroup] = (try? context.fetch(FetchDescriptor<UserGroup>())) ?? []
-        guard let group = groups.first(where: { (group: UserGroup) -> Bool in group.id == chapterID }) else { return nil }
+        let descriptor = FetchDescriptor<UserGroup>(predicate: #Predicate { $0.id == chapterID })
+        guard let group = (try? context.fetch(descriptor))?.first else { return nil }
         return chapter(group)
     }
 
@@ -454,7 +455,11 @@ final class TripCorrectionSnapshotBuilder {
     /// counts as in no trip, as it shows on the Trips page.
     private func itemsOutsideTrips() -> [MediaItem] {
         if let outsideTrips { return outsideTrips }
-        let all: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
+        // A photo whose trip relation is set is in that trip, so only photos
+        // without one are read; of those, a trip id that still names a trip
+        // keeps a photo in it, as before.
+        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil && $0.trip == nil })
+        let all: [MediaItem] = (try? context.fetch(descriptor)) ?? []
         let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
         let known: Set<String> = Set(trips.map(\.id))
         let outside: [MediaItem] = all.filter { (item: MediaItem) -> Bool in
@@ -558,8 +563,9 @@ final class TripCorrectionSnapshotBuilder {
 // MARK: - Writing entries
 
 /// Makes one entry and hands it to the log. The edit itself never waits.
-@MainActor
+/// Called from the main thread and from the edit worker's.
 enum TripCorrectionRecorder {
+    private static let inFlightLock = NSLock()
     private static var inFlight: [Task<Void, Never>] = []
 
     /// The log in use; tests swap in one over a temporary file.
@@ -578,16 +584,31 @@ enum TripCorrectionRecorder {
 
     static func append(_ entry: TripCorrectionLog.Entry) {
         let log = self.log
-        let task = Task { await log.append(entry) }
+        // Each write waits for the one before, so lines keep the order the
+        // edits were made in, from the main thread and the edit worker alike.
+        inFlightLock.lock()
+        let previous: Task<Void, Never>? = inFlight.last
+        let task = Task {
+            await previous?.value
+            await log.append(entry)
+        }
         inFlight.append(task)
         if inFlight.count > 64 { inFlight.removeFirst(inFlight.count - 64) }
+        inFlightLock.unlock()
     }
 
     /// Waits for the writes started so far; tests call it so the file is whole.
     static func flush() async {
+        let tasks: [Task<Void, Never>] = takeInFlight()
+        for task in tasks { await task.value }
+    }
+
+    private static func takeInFlight() -> [Task<Void, Never>] {
+        inFlightLock.lock()
+        defer { inFlightLock.unlock() }
         let tasks: [Task<Void, Never>] = inFlight
         inFlight = []
-        for task in tasks { await task.value }
+        return tasks
     }
 
     /// An entry for one change. `before` and `after` are built by the caller

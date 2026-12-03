@@ -37,6 +37,12 @@ public struct SearchIndex: Sendable {
 
     public func texts(of id: String) -> [String]? { texts[id] }
 
+    /// The chunk a photo is in; nil when the index does not hold it. A
+    /// change to any photo folds its whole chunk again, so a caller changing
+    /// many photos can take them chunk by chunk, and can tell how many
+    /// chunks a batch of changes will fold.
+    public func chunk(of id: String) -> Int? { chunkOf[id] }
+
     /// Every photo the index holds.
     public var ids: Dictionary<String, [String]>.Keys { texts.keys }
 

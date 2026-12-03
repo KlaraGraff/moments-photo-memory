@@ -127,8 +127,29 @@ final class MapPhotoSourceTests: XCTestCase {
         // up instead of reading them one by one on the main thread.
         store.regularItems[5].latitude = 0.125
         try context.save()
-        XCTAssertFalse(store.photoReplica.isCurrent)
+        XCTAssertFalse(store.photoReplica.photosAreCurrent)
         try await assertSameAsModels(store, "waited for the save", path: .snapshot, waitForCurrent: .seconds(5))
+
+        // Faces waiting to be read (a face scan) do not hold the photos back:
+        // a face's read is held in flight while the map reads.
+        let heldBefore: Int = store.photoReplica.heldReads
+        store.photoReplica.holdsReads = true
+        defer { store.photoReplica.holdsReads = false }
+        context.insert(FaceObservation(
+            id: "face-map",
+            mediaID: models[4].id,
+            rect: (x: 0.1, y: 0.2, w: 0.3, h: 0.3),
+            embedding: Data([1, 2, 3]),
+            cropData: Data([4, 5]),
+            quality: 0.5,
+            personID: nil
+        ))
+        try context.save()
+        let held: Bool = await waitUntil { store.photoReplica.heldReads > heldBefore }
+        XCTAssertTrue(held)
+        XCTAssertFalse(store.photoReplica.isCurrent)
+        XCTAssertTrue(store.photoReplica.photosAreCurrent)
+        try await assertSameAsModels(store, "faces waiting", path: .snapshot)
     }
 
     /// Two live rows with one string id have no record (the replica answers

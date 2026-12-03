@@ -45,26 +45,26 @@ enum MapPhotoSource {
     /// builds again). A photo a batch has removed while the lists still name
     /// it is left out, never read.
     ///
-    /// When the replica is on but behind (a save not read yet, the usual
+    /// When the replica's photos are behind (a save not read yet, the usual
     /// case right after the save that moved the store's revision), it waits
     /// up to `waitForCurrent` for it to catch up, so the whole read stays off
     /// the main thread; after that, each photo from its record when that is
     /// current, else from its model.
     static func facts(from store: LibraryStore, waitForCurrent: Duration = .milliseconds(400)) async -> [MapPhotoFacts]? {
         let replica: PhotoReplica = store.photoReplica
-        if replica.isReady, !replica.isCurrent, waitForCurrent > .zero {
+        if replica.isReady, !replica.photosAreCurrent, waitForCurrent > .zero {
             let clock: ContinuousClock = ContinuousClock()
             let deadline: ContinuousClock.Instant = clock.now.advanced(by: waitForCurrent)
             #if DEBUG
             let waitStarted: CFTimeInterval = CACurrentMediaTime()
             #endif
-            while !replica.isCurrent, clock.now < deadline {
+            while !replica.photosAreCurrent, clock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(20))
                 if Task.isCancelled { return nil }
             }
             #if DEBUG
             // Not main-thread time: how long builds wait, and how often in vain.
-            PageProbe.tally(replica.isCurrent ? "map: waited for replica (caught up)" : "map: waited for replica (timed out)", seconds: CACurrentMediaTime() - waitStarted)
+            PageProbe.tally(replica.photosAreCurrent ? "map: waited for replica (caught up)" : "map: waited for replica (timed out)", seconds: CACurrentMediaTime() - waitStarted)
             #endif
         }
         // Read after any wait, so the lists are the store's latest.
@@ -80,9 +80,11 @@ enum MapPhotoSource {
                 MapPhotoFacts(item: models[index])
             }
         }
+        // The photos' snapshot: the map reads no face, so faces still being
+        // read (a face scan saves them for minutes) do not hold it back.
         // Into a box straight away, so the background task drops the last
         // reference to it (a copy of every record), not the main thread.
-        guard let handOff: SnapshotHandOff = replica.snapshot().map(SnapshotHandOff.init) else {
+        guard let handOff: SnapshotHandOff = replica.photosSnapshot().map(SnapshotHandOff.init) else {
             return await sliced(ids.count, ids: ids, revision: revision, path: .records, store: store) { (index: Int) -> MapPhotoFacts in
                 replica.record(for: ids[index]).map(MapPhotoFacts.init(record:)) ?? MapPhotoFacts(item: models[index])
             }

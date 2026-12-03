@@ -1,22 +1,9 @@
 import Foundation
 import MapKit
 import MomentsCore
-import QuartzCore
 
 /// Pure data preparation for the Places screen. Keeping clustering and selection
 /// decisions here makes them deterministic and testable without rendering a map.
-extension MapPhotoFacts {
-    /// From the photo's model: the fallback while its record waits to be read.
-    init(item: MediaItem) {
-        self.init(id: item.id, date: item.effectiveCaptureDate, latitude: item.latitude, longitude: item.longitude)
-    }
-
-    /// From the photo's record, which any thread can read.
-    init(record: PhotoRecord) {
-        self.init(id: record.id, date: record.effectiveCaptureDate, latitude: record.latitude, longitude: record.longitude)
-    }
-}
-
 struct PlacesViewModel {
     struct SpanThresholds: Equatable, Sendable {
         var city: Double = 2.0
@@ -176,59 +163,5 @@ struct PlacesViewModel {
 
     private func boundedSpan(_ rawSpan: Double) -> Double {
         max(0.03, min(170, rawSpan * 1.45))
-    }
-}
-
-/// Where the map reads its photos from.
-@MainActor
-enum MapPhotoSource {
-    /// What the map reads of every photo, in the store's order (`ids` and
-    /// `models` are the store's two parallel lists), or nil when the task
-    /// was cancelled meanwhile. When every record is current, they come
-    /// from the replica's snapshot, read off the main thread; otherwise each
-    /// photo from its record when that is current, else from its model.
-    /// Either way each photo is read once, and the order is worked out on
-    /// the values, not by reading models in a sort's comparisons.
-    static func facts(ids: [String], models: [MediaItem], replica: PhotoReplica) async -> [MapPhotoFacts]? {
-        // The probe counts the main thread's part only, not the wait.
-        #if DEBUG
-        var started: CFTimeInterval = CACurrentMediaTime()
-        defer { PageProbe.job("map: photo facts", since: started) }
-        #endif
-        // The two lists are kept in step; if they ever are not, the models.
-        guard ids.count == models.count, replica.isReady else { return models.map(MapPhotoFacts.init(item:)) }
-        // Into a box straight away, so the background task drops the last
-        // reference to it (a copy of every record), not the main thread.
-        guard let handOff: SnapshotHandOff = replica.snapshot().map(SnapshotHandOff.init) else {
-            return ids.indices.map { (index: Int) -> MapPhotoFacts in
-                replica.record(for: ids[index]).map(MapPhotoFacts.init(record:)) ?? MapPhotoFacts(item: models[index])
-            }
-        }
-        #if DEBUG
-        PageProbe.job("map: photo facts", since: started)
-        #endif
-        let read: [MapPhotoFacts?] = await Task.detached(priority: .userInitiated) { () -> [MapPhotoFacts?] in
-            guard let snapshot: ReplicaSnapshot = handOff.take() else { return ids.map { (_: String) -> MapPhotoFacts? in nil } }
-            return ids.map { (id: String) -> MapPhotoFacts? in snapshot.tables.record(for: id).map(MapPhotoFacts.init(record:)) }
-        }.value
-        #if DEBUG
-        started = CACurrentMediaTime()
-        #endif
-        guard !Task.isCancelled else { return nil }
-        // A photo the snapshot has no record for (none expected): its model.
-        return read.indices.map { (index: Int) -> MapPhotoFacts in read[index] ?? MapPhotoFacts(item: models[index]) }
-    }
-
-    /// Hands the snapshot to the background task that reads it. Only that
-    /// task touches it after it is handed over.
-    private final class SnapshotHandOff: @unchecked Sendable {
-        private var snapshot: ReplicaSnapshot?
-
-        init(_ snapshot: ReplicaSnapshot) { self.snapshot = snapshot }
-
-        func take() -> ReplicaSnapshot? {
-            defer { snapshot = nil }
-            return snapshot
-        }
     }
 }

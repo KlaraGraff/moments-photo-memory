@@ -59,10 +59,18 @@ final class MapPhotoSourceTests: XCTestCase {
 
     /// The map's stops and footprints from the store's photos both ways: the
     /// models (as the map read them before) and `MapPhotoSource`.
-    private func assertSameAsModels(_ store: LibraryStore, _ label: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+    private func assertSameAsModels(
+        _ store: LibraryStore,
+        _ label: String,
+        path: MapPhotoSource.Path,
+        waitForCurrent: Duration = .zero,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
         let models: [MediaItem] = store.regularItems
         XCTAssertFalse(models.isEmpty, label, file: file, line: line)
-        let read: [MapPhotoFacts]? = await MapPhotoSource.facts(ids: store.regularIDs, models: models, replica: store.photoReplica)
+        let read: [MapPhotoFacts]? = await MapPhotoSource.facts(from: store, waitForCurrent: waitForCurrent)
+        XCTAssertEqual(MapPhotoSource.lastPath, path, label, file: file, line: line)
         let facts: [MapPhotoFacts] = try XCTUnwrap(read, label, file: file, line: line)
         XCTAssertEqual(facts, models.map(MapPhotoFacts.init(item:)), label, file: file, line: line)
         let manual: [String: GeoPoint] = [models[1].id: GeoPoint(latitude: 0.3, longitude: 0.3)]
@@ -97,7 +105,7 @@ final class MapPhotoSourceTests: XCTestCase {
         let ready: Bool = await waitUntil { store.photoReplica.isCurrent }
         XCTAssertTrue(ready)
         XCTAssertNotNil(store.photoReplica.snapshot())
-        try await assertSameAsModels(store, "first read")
+        try await assertSameAsModels(store, "first read", path: .snapshot)
 
         // A moved photo, a corrected date, a place taken away: right after
         // the save (records waiting, models read for those) and once read.
@@ -109,17 +117,38 @@ final class MapPhotoSourceTests: XCTestCase {
         models[9].longitude = nil
         try context.save()
         XCTAssertNil(store.photoReplica.record(for: models[3].id))
-        try await assertSameAsModels(store, "save waiting")
+        try await assertSameAsModels(store, "save waiting", path: .records)
         let caughtUp: Bool = await waitUntil { store.photoReplica.isCurrent }
         XCTAssertTrue(caughtUp)
-        try await assertSameAsModels(store, "save read")
+        try await assertSameAsModels(store, "save read", path: .snapshot)
+
+        // Right after another save, the map waits for the records to catch
+        // up instead of reading them one by one on the main thread.
+        store.regularItems[5].latitude = 0.125
+        try context.save()
+        XCTAssertFalse(store.photoReplica.isCurrent)
+        try await assertSameAsModels(store, "waited for the save", path: .snapshot, waitForCurrent: .seconds(5))
+    }
+
+    /// Two live rows with one string id have no record (the replica answers
+    /// for neither): each is read from its own model, as the map always did.
+    func testTwoRowsWithOneIdAreEachReadFromTheirModel() async throws {
+        let (store, context) = try makeStore()
+        context.insert(MediaItem(id: "photo-001", captureDate: base.addingTimeInterval(-60), latitude: 0.4, longitude: 0.4))
+        try context.save()
+        let ready: Bool = await waitUntil { store.photoReplica.isCurrent && store.regularIDs.filter { $0 == "photo-001" }.count == 2 }
+        XCTAssertTrue(ready)
+        try await assertSameAsModels(store, "duplicate id, snapshot", path: .snapshot)
+        store.regularItems[0].latitude = 0.05
+        try context.save()
+        try await assertSameAsModels(store, "duplicate id, records", path: .records)
     }
 
     func testWithTheReplicaOffTheModelsAreRead() async throws {
         PhotoReplica.isEnabled = false
         let (store, _) = try makeStore()
         XCTAssertFalse(store.photoReplica.isReady)
-        try await assertSameAsModels(store, "replica off")
+        try await assertSameAsModels(store, "replica off", path: .models)
     }
 
     // The map's code before it read records, kept here to compare with.

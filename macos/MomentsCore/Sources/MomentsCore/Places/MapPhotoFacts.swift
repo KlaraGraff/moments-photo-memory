@@ -15,8 +15,8 @@ public struct MapPhotoFacts: Equatable, Sendable {
     public init(id: String, date: Date?, latitude: Double?, longitude: Double?) {
         self.id = id
         self.date = date
-        self.longitude = longitude
         self.latitude = latitude
+        self.longitude = longitude
     }
 }
 

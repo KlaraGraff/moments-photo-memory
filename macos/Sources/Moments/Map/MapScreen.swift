@@ -16,10 +16,10 @@ struct MapScreen: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    // The map's photos and places come from the shared store, which fetches
-    // them once for every page.
-    // Screenshots imported before they were skipped on import stay off the
-    // map: it reads the store's regular photos only.
+    // The map's places come from the shared store, which fetches them once
+    // for every page. Its photos are the store's regular ones, read by
+    // `MapPhotoSource` (screenshots imported before they were skipped on
+    // import stay off the map).
     private var places: [Place] { store.places }
 
     @State private var cameraPosition = MapCameraPosition.camera(
@@ -184,7 +184,7 @@ struct MapScreen: View {
             // The photos as values. From the replica's records when it can
             // answer: no model is read, and the order, pins and footprints
             // are all worked out off the main thread.
-            guard let facts = await MapPhotoSource.facts(ids: store.regularIDs, models: store.regularItems, replica: store.photoReplica) else { return }
+            guard let facts = await MapPhotoSource.facts(from: store) else { return }
             let delta = latitudeDelta
             let model = viewModel
             let entries = NearestPlaceIndex(places: places)

@@ -57,7 +57,7 @@ while [[ $# -gt 0 ]]; do
     --import-count) import_count="$2"; shift 2 ;;
     --app-args) app_args="$2"; shift 2 ;;
     --allow-battery) allow_battery=1; shift ;;
-    -h|--help) sed -n '2,37' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done

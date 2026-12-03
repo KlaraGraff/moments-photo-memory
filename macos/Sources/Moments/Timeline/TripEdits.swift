@@ -299,9 +299,9 @@ enum TripEdits {
         // The entry this undo reverses names the trips or chapters it put back.
         let tripIDs: [String] = undo.trips.keys.sorted()
         let chapterIDs: [String] = undo.groups.keys.sorted()
-        let beforeTrips: [TripCorrectionSnapshot] = tripIDs.compactMap { log.snapshot(tripID: $0) }
-        let beforeChapters: [TripCorrectionSnapshot] = chapterIDs.compactMap { log.snapshot(chapterID: $0) }
-        let beforeSnapshots: [TripCorrectionSnapshot] = beforeTrips + beforeChapters
+        let beforeSnapshots: [TripCorrectionSnapshot] = TripEditTimings.step("undo: snapshots before") {
+            tripIDs.compactMap { log.snapshot(tripID: $0) } + chapterIDs.compactMap { log.snapshot(chapterID: $0) }
+        }
         var tripByID = Dictionary(
             ((try? context.fetch(FetchDescriptor<Trip>())) ?? []).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -329,12 +329,17 @@ enum TripEdits {
                 trip.updatedAt = now
             }
         }
-        for item in ChunkedFetch.items(withIDs: undo.items.keys, context: context) {
-            guard let previous = undo.items[item.id] else { continue }
-            let trip = previous.flatMap { tripByID[$0] }
-            item.trip = trip
-            item.tripID = trip?.id
-            item.updatedAt = now
+        let returning: [MediaItem] = TripEditTimings.step("undo: read photos") {
+            ChunkedFetch.items(withIDs: undo.items.keys, context: context)
+        }
+        TripEditTimings.step("undo: put photos back") {
+            for item in returning {
+                guard let previous = undo.items[item.id] else { continue }
+                let trip = previous.flatMap { tripByID[$0] }
+                item.trip = trip
+                item.tripID = trip?.id
+                item.updatedAt = now
+            }
         }
         if !undo.memoryKeys.isEmpty {
             let memories = (try? context.fetch(FetchDescriptor<CollectionMemory>())) ?? []
@@ -395,17 +400,19 @@ enum TripEdits {
 
         // Trips the change created go last, once their photos have left and
         // that is saved, so deleting them cannot take the photos' trip along.
-        context.saveOrReport()
+        TripEditTimings.step("undo: save") { context.saveOrReport() }
         for (id, state) in undo.trips where state == nil {
             if let trip = tripByID[id] { context.delete(trip) }
         }
         if !undo.newLocks.isEmpty {
-            let kept = TripAssignmentLocks.lockedIDs(defaults: defaults).subtracting(undo.newLocks)
-            defaults.set(Array(kept).sorted(), forKey: TripAssignmentLocks.defaultsKey)
+            TripEditTimings.step("undo: locks") {
+                let kept = TripAssignmentLocks.lockedIDs(defaults: defaults).subtracting(undo.newLocks)
+                defaults.set(Array(kept).sorted(), forKey: TripAssignmentLocks.defaultsKey)
+            }
         }
-        context.saveOrReport()
+        TripEditTimings.step("undo: save again") { context.saveOrReport() }
         if let reverses = undo.correctionEntryIDs.last {
-            let afterTrips: [TripCorrectionSnapshot] = tripIDs.compactMap { log.snapshot(tripID: $0) }
+            let afterTrips: [TripCorrectionSnapshot] = TripEditTimings.step("undo: snapshots after") { tripIDs.compactMap { log.snapshot(tripID: $0) } }
             let afterChapters: [TripCorrectionSnapshot] = chapterIDs.compactMap { log.snapshot(chapterID: $0) }
             let entry = TripCorrectionRecorder.entry(
                 .undo,
@@ -509,20 +516,23 @@ enum TripEdits {
     /// `keepsTarget`: the trip is the other person's, so its dates and name
     /// stay theirs, and Undo leaves them alone too.
     static func add(_ itemIDs: [String], to trip: Trip, session: Session, keepsTarget: Bool = false) {
-        let items = session.items(withIDs: itemIDs)
+        let items = TripEditTimings.step("add: read photos") { session.items(withIDs: itemIDs) }
         guard !items.isEmpty else { return }
         let oldStart = firstDay(of: trip)
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
-        let before = [log.trip(trip)]
+        let before = TripEditTimings.step("add: snapshot before") { [log.trip(trip)] }
         if !keepsTarget { session.record(trip) }
-        session.move(items, to: trip, lock: true)
+        TripEditTimings.step("add: move photos") { session.move(items, to: trip, lock: true) }
         if !keepsTarget {
-            stretchDates(of: trip, toHold: items.compactMap { dayKey($0) }, calendar: session.calendar)
-            rename(trip, start: trip.startDate ?? oldStart, oldStart: oldStart, session: session)
-            session.touch(trip)
+            TripEditTimings.step("add: dates and name") {
+                stretchDates(of: trip, toHold: items.compactMap { dayKey($0) }, calendar: session.calendar)
+                rename(trip, start: trip.startDate ?? oldStart, oldStart: oldStart, session: session)
+                session.touch(trip)
+            }
         }
-        session.save()
-        session.noteCorrection(.addPhotos, before: before, after: [log.trip(trip)], movedPhotoIDs: items.map(\.id).sorted())
+        TripEditTimings.step("add: save") { session.save() }
+        let after = TripEditTimings.step("add: snapshot after") { [log.trip(trip)] }
+        session.noteCorrection(.addPhotos, before: before, after: after, movedPhotoIDs: items.map(\.id).sorted())
     }
 
     /// One day's photos leave the trip; a first or last day also leaves its

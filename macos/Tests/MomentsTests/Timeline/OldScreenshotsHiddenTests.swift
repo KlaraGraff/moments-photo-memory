@@ -30,26 +30,19 @@ final class OldScreenshotsHiddenTests: XCTestCase {
 
     func testChaptersAreBuiltWithoutOldScreenshots() async throws {
         let (context, store, trip) = try makeLibrary()
-        let groups: [UserGroup] = try context.fetch(FetchDescriptor<UserGroup>())
-        let members: [UserGroupItem] = try context.fetch(FetchDescriptor<UserGroupItem>())
-        let memories: [Memory] = try context.fetch(FetchDescriptor<Memory>())
+        let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
+        XCTAssertEqual(rows.trips.map(\.id), [trip.id])
 
         let whole: ChaptersBuildInputs = TripsScreen.buildInputs(
             key: 1,
             store: store,
-            trips: [trip],
-            chapterGroups: groups,
-            groupItems: members,
-            memories: [],
+            rows: rows,
             calendar: Calendar.autoupdatingCurrent
         )
         let sliced: ChaptersBuildInputs? = await TripsScreen.buildInputsSliced(
             key: 2,
             store: store,
-            trips: [trip],
-            chapterGroups: groups,
-            groupItems: members,
-            memories: memories,
+            rows: rows,
             calendar: Calendar.autoupdatingCurrent
         )
 

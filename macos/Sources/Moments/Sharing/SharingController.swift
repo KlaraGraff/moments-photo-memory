@@ -45,6 +45,8 @@ final class SharingController {
     private(set) var sync = CloudSyncEngine.Status()
     private(set) var partnerJoinedAt: Date?
     private(set) var lastError: String?
+    /// The codes of `lastError`, for diagnostics ("CKErrorDomain/9").
+    private(set) var lastErrorCode: String?
     /// The partner opened an invitation link: joining, or why it failed.
     /// Shown on the first screen, where a new library has nothing else.
     private(set) var joining: Joining?
@@ -173,8 +175,45 @@ final class SharingController {
                 phase = .notShared
             }
         } catch {
-            lastError = error.localizedDescription
+            noteFailure(error)
         }
+    }
+
+    /// How sharing and syncing stand, for "Send Diagnostics…": states,
+    /// counts and error codes only.
+    var diagnostics: SyncDiagnostics {
+        let state: SyncDiagnostics.State
+        var sharedChapters: Int?
+        switch phase {
+        case .unavailable: state = .unavailable
+        case .checking: state = .checking
+        case .signedOut: state = .signedOut
+        case .notShared: state = .notShared
+        case .invited:
+            state = .invited
+            sharedChapters = sharedTripIDs.count
+        case .shared(let isOwner):
+            state = isOwner ? .sharedOwner : .sharedPartner
+            if isOwner { sharedChapters = sharedTripIDs.count }
+        }
+        return SyncDiagnostics(
+            state: state,
+            sharedChapters: sharedChapters,
+            partnerJoined: partnerJoinedAt != nil || phase == .shared(isOwner: false),
+            changesWaiting: sync.pendingCount,
+            isSyncing: sync.isSyncing,
+            lastSync: sync.lastSync,
+            lastSyncError: sync.lastErrorCode,
+            lastSharingError: lastErrorCode
+        )
+    }
+
+    /// Shows a failure on the Sharing page and keeps its codes for
+    /// diagnostics. The message is shown, never logged: it can hold names.
+    private func noteFailure(_ error: any Error, file: StaticString = #fileID, line: UInt = #line) {
+        lastError = error.localizedDescription
+        lastErrorCode = DiagnosticSanitizer.errorChain(of: error)
+        MomentsLog.error(.sharing, "sharing-failed", error: error, file: file, line: line)
     }
 
     // MARK: Owner
@@ -184,9 +223,10 @@ final class SharingController {
     func shareForInvitation(tripIDs: Set<String>) async -> CKShare? {
         do {
             lastError = nil
+            lastErrorCode = nil
             return try await makeShare(tripIDs: tripIDs)
         } catch {
-            lastError = error.localizedDescription
+            noteFailure(error)
             return nil
         }
     }
@@ -296,7 +336,7 @@ final class SharingController {
             sharedTripIDs = []
             phase = .notShared
         } catch {
-            lastError = error.localizedDescription
+            noteFailure(error)
         }
     }
 
@@ -357,7 +397,7 @@ final class SharingController {
             scheduleSync(after: 0)
             joining = nil
         } catch {
-            lastError = error.localizedDescription
+            noteFailure(error)
             joining = .failed(error.localizedDescription)
         }
     }
@@ -384,7 +424,7 @@ final class SharingController {
             settings = SyncStateStore.Settings()
             phase = .notShared
         } catch {
-            lastError = error.localizedDescription
+            noteFailure(error)
         }
     }
 
@@ -402,7 +442,7 @@ final class SharingController {
             if wasParticipant { try removeReceivedRecords() }
             try store.reset()
         } catch {
-            lastError = error.localizedDescription
+            noteFailure(error)
         }
         settings = SyncStateStore.Settings()
         sharedTripIDs = []

@@ -297,6 +297,9 @@ private struct SharingLibrarySections: View {
                 Text(syncLine)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
+                if sharing.sync.lastError != nil {
+                    SendDiagnosticsButton(hasStore: true, asLink: true)
+                }
                 if sharing.sync.isSyncing {
                     ProgressView().controlSize(.small)
                 } else if allowSyncNow {
@@ -311,7 +314,13 @@ private struct SharingLibrarySections: View {
     private var errorSection: some View {
         if let error = sharing.lastError {
             Section {
-                Text(error).font(.caption).foregroundStyle(Paper.accent)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(error).font(.caption).foregroundStyle(Paper.accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    SendDiagnosticsButton(hasStore: true, asLink: true)
+                        .font(.caption)
+                }
             }
         }
     }

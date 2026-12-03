@@ -169,6 +169,43 @@ final class SaveProblemsTests: XCTestCase {
         XCTAssertFalse(text.contains("/Volumes"))
     }
 
+    func testTheDiagnosticsShowHowSyncingStandsAsCodesOnly() {
+        let cloudFailure = NSError(domain: "CKErrorDomain", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "Couldn't sync “\(marker)”",
+            "CKPartialErrors": ["record": NSError(domain: "CKErrorDomain", code: 14, userInfo: [NSLocalizedDescriptionKey: marker])],
+        ])
+        let sync = SyncDiagnostics(
+            state: .sharedOwner,
+            sharedChapters: 2,
+            partnerJoined: true,
+            changesWaiting: 3,
+            lastSyncError: DiagnosticSanitizer.errorChain(of: cloudFailure)
+        )
+        let text = DiagnosticsExport.report(context: nil, sync: sync, journal: DiagnosticsJournal()).text
+
+        XCTAssertTrue(text.contains("state: shared (owner side)"), text)
+        XCTAssertTrue(text.contains("shared chapters: 2"), text)
+        XCTAssertTrue(text.contains("changes waiting: 3"), text)
+        XCTAssertTrue(text.contains("last sync error: CKErrorDomain/2 > CKErrorDomain/14"), text)
+        XCTAssertTrue(text.contains("macOS: "), text)
+        XCTAssertFalse(text.contains("ZZSECRET"))
+        XCTAssertFalse(text.contains("湖边"))
+    }
+
+    func testSharingBeforeItIsSetUpReportsItIsStillChecking() {
+        let diagnostics = SharingController().diagnostics
+        XCTAssertEqual(diagnostics.state, .checking)
+        XCTAssertNil(diagnostics.sharedChapters)
+        XCTAssertFalse(diagnostics.partnerJoined)
+        XCTAssertNil(diagnostics.lastSyncError)
+    }
+
+    func testSendDiagnosticsIsOfferedOnlyWithARelayAddress() {
+        // Committed builds carry no address; the unit-test host sets no
+        // testing host either.
+        XCTAssertNil(SendDiagnosticsSheet.endpoint)
+    }
+
     func testTheLoggerUsesTheAppsOwnIdentifier() {
         XCTAssertEqual(MomentsLog.subsystem, "com.momentsphotomemory.Moments")
     }

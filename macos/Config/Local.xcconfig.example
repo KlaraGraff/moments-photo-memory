@@ -11,3 +11,7 @@ CODE_SIGN_IDENTITY = Apple Development
 // to the team and -allowProvisioningUpdates on the command line).
 // MOMENTS_ENTITLEMENTS = Config/Moments.entitlements
 // MOMENTS_HARDENED_RUNTIME = YES
+
+// Host of the feedback relay for "Send Diagnostics…" (a host name only:
+// "//" would start a comment here). Leave unset to offer only "Save as File…".
+// MOMENTS_FEEDBACK_HOST = your-relay.example.workers.dev

@@ -122,6 +122,49 @@ final class MomentsSaveProblemUITests: XCTestCase {
         capture(app, named: "save-problem-02-settings-about")
     }
 
+    /// "Send Diagnostics…" shows the whole report before anything is sent,
+    /// and a failed send keeps it and offers Retry and Save as File. The
+    /// test host ends in .invalid, which never resolves, so nothing leaves
+    /// the runner. Chinese, as the two people use it.
+    func testSendDiagnosticsShowsTheReportFirstAndSurvivesAFailedSend() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+            "-MomentsFeedbackHostForTesting", "diagnostics.invalid",
+        ]
+        app.launch()
+        app.typeKey(",", modifierFlags: .command)
+        let page = element(in: app, identifier: "settings.page")
+        XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
+        let send = element(in: app, identifier: "settings.about-send-diagnostics")
+        for _ in 0..<8 where !(send.exists && send.isHittable) {
+            page.scroll(byDeltaX: 0, deltaY: -400)
+        }
+        XCTAssertTrue(send.waitForExistence(timeout: launchTimeout), "Settings has no Send Diagnostics button")
+        capture(app, named: "send-diagnostics-01-settings")
+        send.click()
+
+        let sheet = element(in: app, identifier: "diagnostics.send-sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "Send Diagnostics did not open")
+        let preview = element(in: app, identifier: "diagnostics.preview")
+        XCTAssertTrue(preview.waitForExistence(timeout: launchTimeout), "No report preview")
+        let text = (preview.value as? String).flatMap { $0.isEmpty ? nil : $0 } ?? preview.label
+        XCTAssertTrue(text.contains("Moments diagnostics"), "Unexpected preview: \(text)")
+        XCTAssertTrue(text.contains("sync:"), "The preview has no sync section: \(text)")
+        XCTAssertTrue(text.contains("state: unavailable"), "An unsigned build cannot reach iCloud: \(text)")
+        XCTAssertTrue(element(in: app, identifier: "diagnostics.save-file").exists, "No Save as File button")
+        capture(app, named: "send-diagnostics-02-preview")
+
+        element(in: app, identifier: "diagnostics.send").click()
+        let failed = element(in: app, identifier: "diagnostics.send-failed")
+        XCTAssertTrue(failed.waitForExistence(timeout: 40), "A send to an unreachable host did not fail")
+        XCTAssertTrue(preview.exists, "The report went away after a failed send")
+        XCTAssertTrue(element(in: app, identifier: "diagnostics.send").exists, "No Retry after a failed send")
+        capture(app, named: "send-diagnostics-03-failed")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(waitForDisappearance(sheet), "Cancel left the sheet open")
+    }
+
     // MARK: Helpers
 
     private func launch(extraArguments: [String]) -> XCUIApplication {

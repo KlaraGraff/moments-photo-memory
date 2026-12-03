@@ -57,10 +57,10 @@ Default quality comes from the author's self-test plus CI. An extra independent 
 |---|---|---|---|
 | `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; prototype build, Node checks, privacy check, whitespace check |
 | `macos.yml` | hosted Mac | ready (non-draft) PRs and `main` that touch `macos/`, the bundled demo seed, or a script or check it runs (its `paths` list) | app build + `MomentsTests`, UI test compile, `MomentsCore` tests, Apple Photos bridge checks, translation check |
-| `ui-tests.yml` | hosted Mac | ready PRs and `main` that touch what the app is built from, the UI tests, their fixtures or core list (its `paths` list; not the package's own tests or the page probe's code) | PRs: the core list in `scripts/ui_core_tests.txt`; `main`: the whole UI suite with synthetic data |
+| `ui-tests.yml` | hosted Mac | ready PRs and `main` that touch what the app is built from, the UI tests, their fixtures or core list (its `paths` list; not the package's own tests) | PRs: the core list in `scripts/ui_core_tests.txt`; `main`: the whole UI suite with synthetic data |
 
 - A new push cancels the older run of the same PR, so each PR head is checked once. On `main` only the newest commit is checked.
-- Each Mac workflow starts only for the files it can be affected by. When a workflow starts depending on a new file outside `macos/` (a script, fixture or check), add that file to its `paths` list in the same change; when unsure whether a file matters, list it.
+- Each Mac workflow starts only for the files it can be affected by. When a workflow starts depending on a new file outside `macos/` (a script, fixture or check), add that file to its `paths` list in the same change; when unsure whether a file matters, list it. GitHub filters on only the first 300 changed files: on a bigger PR that touches `macos/`, check that the Mac runs started.
 - For a quick UI probe, dispatch `ui-tests.yml` by hand with `only_testing` (for example `MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace`). Manual runs are never cancelled.
 - The log API returns only about the last 5,000 lines: look for the `FAILURES-BEGIN`/`FAILURES-END` block, and rerun a single test with `only_testing`. Artifact zips may fail to download.
 - Logic that needs no AppKit, SwiftUI, SwiftData, CoreGraphics or ImageIO belongs in the `MomentsCore` package (`macos/MomentsCore`) with its tests there, so Linux checks it in minutes. Guard any Apple-only API in the package with `#if canImport(...)`.

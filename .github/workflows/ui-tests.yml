@@ -18,20 +18,14 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: &paths
-      # What the app under test is built from, the UI tests, their fixtures
-      # and core list, and this workflow. Left out: the package's own tests
-      # and the page probe's measuring code (PageProbe*.swift is DEBUG-only
-      # and returns at once unless the probe's launch argument is given; the
-      # probe test is skipped by this suite). main still runs the whole suite
-      # after every merge that touches any of these.
+      # What the app under test is built from (every file in its targets),
+      # the UI tests, their fixtures and core list, and this workflow. Left
+      # out: the package's own tests, which the app does not build.
       - 'macos/Sources/**'
-      - '!macos/Sources/Moments/PageProbe.swift'
-      - '!macos/Sources/Moments/PageProbeSync.swift'
       - 'macos/MomentsCore/Package.swift'
       - 'macos/MomentsCore/Package.resolved'
       - 'macos/MomentsCore/Sources/**'
       - 'macos/Tests/MomentsUITests/**'
-      - '!macos/Tests/MomentsUITests/MomentsPageProbeUITests.swift'
       - 'macos/project.yml'
       - 'macos/Config/**'
       - 'demo/sample-data.json'
@@ -40,7 +34,6 @@ on:
       - 'scripts/check_ui_core_tests.py'
       - '.github/workflows/ui-tests.yml'
       - '.github/actions/**'
-      - '!**/*.md'
   push:
     branches: [main]
     paths: *paths

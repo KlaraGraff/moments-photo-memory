@@ -8,12 +8,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths: &paths
-      # Only what this workflow builds or checks: the app, its tests and
-      # package, the demo seed bundled into the app, and the scripts and
-      # checks it runs. A change elsewhere (web prototype, probe tools, Linux
-      # or UI-test workflow, docs) cannot change its result.
+      # Only what this workflow builds or checks: everything under macos/
+      # (even a .md there can land in a bundle), the demo seed bundled into
+      # the app, and the scripts and checks it runs. A change elsewhere (web
+      # prototype, probe tools, Linux or UI-test workflow, docs) cannot
+      # change its result.
       - 'macos/**'
-      - '!macos/**/*.md'
       - 'demo/sample-data.json'
       - 'scripts/check_date_symbols.sh'
       - 'scripts/check_date_operators.sh'
@@ -131,7 +131,8 @@ jobs:
       # operator. This reads the type-checked source instead, on any SDK, for
       # MomentsCore and the app, with and without DEBUG.
       # Each type-check runs on one core and the runner has three, so the
-      # three run side by side; their output is printed one after another.
+      # three run side by side; their output is printed one after another,
+      # each ending with its time and peak memory (time -l).
       - name: Check the source does not compare Dates with >= or <=
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
         run: |
@@ -140,11 +141,11 @@ jobs:
           common=(-sdk "$sdk" -target arm64-apple-macos15.0 -swift-version 5)
           logs="$RUNNER_TEMP/date-operators"
           mkdir -p "$logs"
-          bash scripts/check_date_operators.sh MomentsCore macos/MomentsCore/Sources/MomentsCore "${common[@]}" >"$logs/core.txt" 2>&1 &
+          /usr/bin/time -l bash scripts/check_date_operators.sh MomentsCore macos/MomentsCore/Sources/MomentsCore "${common[@]}" >"$logs/core.txt" 2>&1 &
           core=$!
-          bash scripts/check_date_operators.sh Moments macos/Sources/Moments "${common[@]}" -I "$products" -D DEBUG >"$logs/app-debug.txt" 2>&1 &
+          /usr/bin/time -l bash scripts/check_date_operators.sh Moments macos/Sources/Moments "${common[@]}" -I "$products" -D DEBUG >"$logs/app-debug.txt" 2>&1 &
           app_debug=$!
-          bash scripts/check_date_operators.sh Moments macos/Sources/Moments "${common[@]}" -I "$products" >"$logs/app-release.txt" 2>&1 &
+          /usr/bin/time -l bash scripts/check_date_operators.sh Moments macos/Sources/Moments "${common[@]}" -I "$products" >"$logs/app-release.txt" 2>&1 &
           app_release=$!
           status=0
           for check in core app_debug app_release; do

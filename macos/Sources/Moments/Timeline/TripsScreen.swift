@@ -656,10 +656,10 @@ struct TripsScreen: View {
         isStillWanted: () -> Bool = { () -> Bool in true }
     ) async -> ChaptersBuildInputs? {
         guard store.photoReplica.isReady else { return nil }
-        // The rows were fetched before the photos: a save to them meanwhile
-        // (a trip or chapter deleted) ends the read.
+        // A save to the trips, chapters or memories while the photos are
+        // read ends it: the photos and the rows fetched after them must
+        // describe one library.
         let chaptersAtStart: Int = store.chapterSourcesRevision
-        let rows: ChaptersRows = Self.chaptersRows(context: context, includesMemories: false)
         guard let photos: ChaptersPhotoSource.Photos = await ChaptersPhotoSource.photos(
             from: store,
             priority: priority,
@@ -667,6 +667,9 @@ struct TripsScreen: View {
             isStillWanted: isStillWanted
         ) else { return nil }
         guard !Task.isCancelled, store.chapterSourcesRevision == chaptersAtStart else { return nil }
+        // Fetched after the read, so a read that ends with nil fetched
+        // nothing the caller's own read fetches again.
+        let rows: ChaptersRows = Self.chaptersRows(context: context, includesMemories: false)
         #if DEBUG
         let started: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("chapters: trips and places for replica inputs", since: started) }

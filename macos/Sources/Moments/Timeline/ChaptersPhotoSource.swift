@@ -83,13 +83,23 @@ enum ChaptersPhotoSource {
             guard let snapshot: ReplicaSnapshot = handOff.take() else {
                 return Read(entries: [], missing: Array(ids.indices))
             }
-            return ChaptersPhotoSource.read(ids, from: snapshot.tables)
+            let read: Read = ChaptersPhotoSource.read(ids, from: snapshot.tables)
+            // The usual case, every photo had a record: the lists are put
+            // together here too, so the main thread neither builds nor frees them.
+            guard read.missing.isEmpty else { return read }
+            return Read(entries: [], missing: [], photos: ChaptersPhotoSource.assemble(read.entries, fromModels: 0))
         }.value
         #if DEBUG
         // Not main-thread time: the read itself, off the main thread.
         PageProbe.tally("chapters: photos from replica (off main)", seconds: CACurrentMediaTime() - readStarted)
         #endif
         guard !Task.isCancelled, isStillWanted() else { return nil }
+        if let photos: Photos = read.photos {
+            #if DEBUG
+            lastAnswered = true
+            #endif
+            return photos
+        }
         #if DEBUG
         let started: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("chapters: photos from replica", since: started) }
@@ -111,6 +121,14 @@ enum ChaptersPhotoSource {
             guard let item else { continue }
             entries[index] = Entry(snapshot: TimelineItemSnapshot(item: item), tripRelationID: item.trip?.id)
         }
+        #if DEBUG
+        lastAnswered = true
+        #endif
+        return Self.assemble(entries, fromModels: read.missing.count)
+    }
+
+    /// The build's lists from the entries, in their order. Any thread.
+    nonisolated static func assemble(_ entries: [Entry?], fromModels: Int) -> Photos {
         var snapshots: [TimelineItemSnapshot] = []
         snapshots.reserveCapacity(entries.count)
         var photoIDsByTrip: [String: [String]] = [:]
@@ -119,10 +137,7 @@ enum ChaptersPhotoSource {
             snapshots.append(entry.snapshot)
             if let trip = entry.tripRelationID { photoIDsByTrip[trip, default: []].append(entry.snapshot.id) }
         }
-        #if DEBUG
-        lastAnswered = true
-        #endif
-        return Photos(snapshots: snapshots, photoIDsByTrip: photoIDsByTrip, fromModels: read.missing.count)
+        return Photos(snapshots: snapshots, photoIDsByTrip: photoIDsByTrip, fromModels: fromModels)
     }
 
     /// One photo as the build reads it.
@@ -136,6 +151,8 @@ enum ChaptersPhotoSource {
     struct Read: Sendable {
         let entries: [Entry?]
         let missing: [Int]
+        /// Put together already, when nothing was missing.
+        var photos: Photos? = nil
     }
 
     /// Each id's entry from the replica's tables, in the given order: the

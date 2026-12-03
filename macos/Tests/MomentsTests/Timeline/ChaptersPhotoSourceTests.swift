@@ -237,6 +237,7 @@ final class ChaptersPhotoSourceTests: XCTestCase {
         XCTAssertGreaterThan(asked, 0)
         XCTAssertNotEqual(store.chapterSourcesRevision, before, "the rename was noted by the store")
         XCTAssertNil(inputs, "a trip saved during the read ends it")
+        XCTAssertEqual(ChaptersPhotoSource.lastAnswered, true, "the photos were read; the trips' save ended it")
     }
 
     /// The pre-builder reads the photos from the replica too, and fills the

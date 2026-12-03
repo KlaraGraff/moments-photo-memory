@@ -67,7 +67,7 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
     /// model gives it (the tests hold the two equal).
     init(record: PhotoRecord, memories: [MemoryRecord]) {
         let lines: [MemoryLine] = memories.map { (memory: MemoryRecord) -> MemoryLine in
-            MemoryLine(createdAt: memory.createdAt, text: memory.text, authorRaw: memory.authorRaw, isOwn: memory.isOwn)
+            MemoryLine(id: memory.id, createdAt: memory.createdAt, updatedAt: memory.updatedAt, text: memory.text, authorRaw: memory.authorRaw, isOwn: memory.isOwn)
         }
         self.init(
             id: record.id,
@@ -85,7 +85,9 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
 
     /// What a memory line is built from, from a model or a record alike.
     private struct MemoryLine {
+        let id: String
         let createdAt: Date
+        let updatedAt: Date
         let text: String
         let authorRaw: String
         let isOwn: Bool
@@ -95,14 +97,20 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
     /// been built. Their ids carry the photo's id and their place in the list.
     private static func snippets(for itemID: String, memories: [Memory]) -> [TimelineMemorySnippet] {
         let lines: [MemoryLine] = memories.map { (memory: Memory) -> MemoryLine in
-            MemoryLine(createdAt: memory.createdAt, text: memory.text, authorRaw: memory.authorRaw, isOwn: memory.isOwn)
+            MemoryLine(id: memory.id, createdAt: memory.createdAt, updatedAt: memory.updatedAt, text: memory.text, authorRaw: memory.authorRaw, isOwn: memory.isOwn)
         }
         return snippets(for: itemID, lines: lines)
     }
 
     private static func snippets(for itemID: String, lines: [MemoryLine]) -> [TimelineMemorySnippet] {
+        // Oldest first, then by text; ties (a synced copy with the same
+        // time and words) fall to the last edit and then the id, so the
+        // order never depends on the order the memories were handed in.
         let sorted: [MemoryLine] = lines.sorted { (lhs: MemoryLine, rhs: MemoryLine) -> Bool in
-            (lhs.createdAt, lhs.text) < (rhs.createdAt, rhs.text)
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            if lhs.text != rhs.text { return lhs.text < rhs.text }
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt }
+            return lhs.id < rhs.id
         }
         return sorted.enumerated().map { (index: Int, line: MemoryLine) -> TimelineMemorySnippet in
             TimelineMemorySnippet(

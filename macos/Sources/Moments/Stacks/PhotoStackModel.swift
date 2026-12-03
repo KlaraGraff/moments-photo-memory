@@ -241,6 +241,9 @@ final class PhotoStackModel {
         guard next != index else { return }
         index = next
         generation += 1
+        #if DEBUG
+        PageProbe.event("stacks: generation \(generation)")
+        #endif
     }
 
     nonisolated private static func detect(

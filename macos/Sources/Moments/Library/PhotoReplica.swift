@@ -23,7 +23,7 @@ struct PhotoRecord: Sendable, Equatable {
     let placeRows: [PersistentIdentifier]
     /// The overrides its names were read with, its own and its places', so
     /// a changed or removed one reaches it.
-    let overrideRows: [PersistentIdentifier]
+    let overrideRows: Set<PersistentIdentifier>
 
     /// Each relation is walked once; the names follow the same rules as
     /// `MediaItem.effectivePlaceName`, `displayPlaceName` and `namedPlace`
@@ -46,7 +46,9 @@ struct PhotoRecord: Sendable, Equatable {
         let relationID: String? = item.trip?.id
         tripRelationID = relationID == item.tripID ? nil : relationID
         let overrides: [PlaceOverride] = item.placeOverrides
-        let ownOverrides: [PersistentIdentifier] = overrides.map { (row: PlaceOverride) -> PersistentIdentifier in row.persistentModelID }
+        // A set: a to-many relationship lists its rows in no fixed order,
+        // and two reads of one photo must give equal records.
+        var overrideSet = Set<PersistentIdentifier>(overrides.map { (row: PlaceOverride) -> PersistentIdentifier in row.persistentModelID })
         let local: PlaceOverride? = overrides.first { (row: PlaceOverride) -> Bool in row.accountID == MomentsAccount.localID }
         let typed: String? = local?.nameOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
         let override: String? = typed?.isEmpty == false ? typed : nil
@@ -65,7 +67,8 @@ struct PhotoRecord: Sendable, Equatable {
         displayPlaceName = override ?? placeNames?.displayName
         namedPlace = override ?? placeNames?.resolvedName
         placeRows = placeNames?.rows ?? []
-        overrideRows = ownOverrides + (placeNames?.overrideRows ?? [])
+        overrideSet.formUnion(placeNames?.overrideRows ?? [])
+        overrideRows = overrideSet
     }
 
     /// The day a day memory of this photo is written under.

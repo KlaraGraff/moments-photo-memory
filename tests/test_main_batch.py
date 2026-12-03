@@ -105,8 +105,15 @@ class FakeHub:
         sha = path.split('/')[1]
         c = next(c for c in self.commits if c['sha'] == sha)
         if '/statuses' in path:
-            return [dict(context='batch-checks', state=c['status'], created_at=self.created,
-                         description=c.get('desc', 'Mac batch started: macos.yml'))] if c.get('status') else []
+            if not c.get('status'):
+                return []
+            started = dict(context='batch-checks', state='pending', created_at=self.created,
+                           description=c.get('started', 'Mac batch started: macos.yml'))
+            if c['status'] == 'pending':
+                return [started]
+            # A closed batch: its closing status is newer than the runs.
+            return [dict(context='batch-checks', state=c['status'], created_at='2099-12-31T00:00:00Z',
+                         description=c.get('desc', 'Mac batch (macos.yml) passed')), started]
         return dict(files=[dict(filename=f) for f in c['files']])
 
     def status(self, sha, state, desc, url=None):
@@ -118,7 +125,8 @@ class FakeHub:
             raise subprocess.CalledProcessError(1, 'gh', stderr='HTTP 500')
 
     def batch_runs(self, since, workflows):
-        return [r for r in self.runs if r.get('workflow', 'macos.yml') in workflows]
+        return [r for r in self.runs if r.get('workflow', 'macos.yml') in workflows
+                and r.get('created_at', '2026-12-03T00:00:01Z') >= since]
 
 
 APP = 'macos/Sources/Moments/Models.swift'
@@ -185,7 +193,7 @@ class GateRun(unittest.TestCase):
         self.assertEqual(hub.calls, [])
 
     def test_waits_for_every_workflow_the_batch_started(self):
-        hub = FakeHub([dict(sha='b', files=[APP], status='pending', desc='Mac batch started: macos.yml, ui-tests.yml')],
+        hub = FakeHub([dict(sha='b', files=[APP], status='pending', started='Mac batch started: macos.yml, ui-tests.yml')],
                       runs=[dict(status='completed', conclusion='success', name='macOS', html_url='u')],
                       created='2099-01-01T00:00:00Z')
         self.assertEqual(self.run_gate(hub), 0)

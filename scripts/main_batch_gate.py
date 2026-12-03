@@ -157,16 +157,20 @@ def main(argv=None, hub=None):
     for c in commits:
         mine = [s for s in hub.api(f"commits/{c['sha']}/statuses?per_page=100") if s['context'] == CONTEXT]
         if mine and mine[0]['state'] in ('pending', 'success', 'failure'):
-            marker = (c, mine[0])
+            # Statuses come newest first; the batch started with its newest
+            # pending one, and its runs were created after that (a re-run
+            # keeps its run's creation time).
+            start = next((x for x in mine if x['state'] == 'pending'), mine[0])
+            marker = (c, mine[0], start)
             break
         pending.append(c)
 
     if marker and marker[1]['state'] in ('pending', 'failure'):
-        c, s = marker
-        workflows = started_workflows(s.get('description'))
-        runs = hub.batch_runs(s['created_at'], workflows)
+        c, s, start = marker
+        workflows = started_workflows(start.get('description'))
+        runs = hub.batch_runs(start['created_at'], workflows)
         result = batch_result(runs, workflows) if len(runs) == len(workflows) else None
-        age = (datetime.now(timezone.utc) - datetime.fromisoformat(s['created_at'].replace('Z', '+00:00'))).total_seconds() / 3600
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(start['created_at'].replace('Z', '+00:00'))).total_seconds() / 3600
         if result is None and s['state'] == 'pending' and len(runs) < len(workflows) and age > 0.5:
             result = ('error', f"Mac batch ({', '.join(workflows)}): its runs were not found")
         if result is None:

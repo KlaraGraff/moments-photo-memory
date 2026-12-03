@@ -17,6 +17,8 @@ private enum LibraryScrollTarget {
 @MainActor
 private enum LibraryRegroupProbe {
     static var last: [String: Int] = [:]
+    /// The parts of the last pass that started, finished or not.
+    static var lastStarted: [String: Int] = [:]
 }
 
 #endif
@@ -377,16 +379,27 @@ struct LibraryView: View {
             #if DEBUG
             // After the pause, so the tally is the regroup's own time.
             let started: CFTimeInterval = CACurrentMediaTime()
+            let movedSinceStart: [String] = parts.filter { (part: (String, Int)) -> Bool in
+                LibraryRegroupProbe.lastStarted[part.0] != part.1
+            }.map { (part: (String, Int)) -> String in part.0 }
+            for part in parts { LibraryRegroupProbe.lastStarted[part.0] = part.1 }
+            PageProbe.event("library: regroup starts (" + movedSinceStart.joined(separator: " + ") + ")")
             #endif
             let gridBefore: Int = Self.gridGeneration
             let isFirstGrid: Bool = !hasGrouped
             await regroup()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                #if DEBUG
+                PageProbe.event("library: regroup cancelled")
+                #endif
+                return
+            }
             // Only once the new sections are on screen: a pass overtaken
             // before it showed anything leaves the way back to the next one.
             if Self.gridGeneration != gridBefore { restoreScrollAfterLeavingScope() }
             #if DEBUG
             PageProbe.contentReady(token: probeToken)
+            PageProbe.event(String(format: "library: regroup shown (%.0f ms)", (CACurrentMediaTime() - started) * 1000))
             let previous: [String: Int] = LibraryRegroupProbe.last
             var changed: [String] = []
             for part in parts where previous[part.0] != part.1 {
@@ -802,6 +815,7 @@ struct LibraryView: View {
         ) else { return true }
         #if DEBUG
         step("photo facts")
+        PageProbe.event("library: photo facts ready")
         #endif
         let input: LibraryRegroupEngine.Input = regroupInput(
             facts: facts,

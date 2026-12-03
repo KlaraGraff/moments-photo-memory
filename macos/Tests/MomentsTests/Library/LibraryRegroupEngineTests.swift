@@ -547,14 +547,17 @@ final class LibraryRegroupEngineTests: XCTestCase {
         let unsaved: [String: LibraryPhotoFacts] = try await facts(cache, store, context)
         XCTAssertEqual(unsaved["photo-2"]?.hasWrittenMemory, true)
         XCTAssertEqual(cache.readFromRecordsCount, fromRecords, "read from the model while the edit is not saved")
-        try context.save()
+        try await saveAndWait(context, store)
         ready = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
         XCTAssertTrue(ready, "the replica never read the saved memory")
 
-        // Saved, and read at once: the record is not current yet.
+        // Saved, and read before the replica has read it (its read is held,
+        // so this does not race the replica; the store has applied the save,
+        // so its photo order does not change while the facts are read).
+        store.photoReplica.holdsReads = true
         let moved: Date = base.addingTimeInterval(-40 * day)
         fixture.all[8].captureDate = moved
-        try context.save()
+        try await saveAndWait(context, store)
         XCTAssertFalse(store.hasUnsavedEdits)
         let fresh = LibraryPhotoFactsCache()
         let saved: [String: LibraryPhotoFacts] = try await facts(fresh, store, context)
@@ -563,6 +566,7 @@ final class LibraryRegroupEngineTests: XCTestCase {
         fromRecords = fresh.readFromRecordsCount
 
         // Once the replica has read it, a photo forgotten again comes from its record.
+        store.photoReplica.holdsReads = false
         ready = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
         XCTAssertTrue(ready, "the replica never read the saved date")
         fresh.reset()

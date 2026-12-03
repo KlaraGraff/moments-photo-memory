@@ -207,15 +207,21 @@ final class PhotoReplicaTests: XCTestCase {
     }
 
     /// The search reads its photos from the records once they are in, and
-    /// finds exactly what it found from the models.
+    /// finds exactly what it finds from the models.
     func testTheSearchFindsTheSameFromTheRecords() async throws {
         let context: ModelContext = try makeContext()
         try makeLibrary(context: context, count: 120)
         let store: LibraryStore = makeStore(context: context)
         let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
         XCTAssertTrue(ready)
+        // The same library through a store whose replica is off: the search
+        // reads the models there, as before.
+        PhotoReplica.isEnabled = false
+        let modelStore: LibraryStore = makeStore(context: context)
+        PhotoReplica.isEnabled = true
 
-        for query in ["synthetic", "corner", "harbour", "new name", "2024-05", "May 2024", "theirs", "city", "trip a", "Synthetic Trip B"] {
+        let queries: [String] = ["synthetic", "corner", "harbour", "new name", "2024-05", "May 2024", "theirs", "city", "trip a", "Synthetic Trip B"]
+        for query in queries {
             LibrarySearchIndex.reset()
             let fromRecords: Set<String>? = LibrarySearchIndex.matchingIDs(
                 query: query, store: store, people: [], personIndex: [:], context: context, calendar: calendar
@@ -227,11 +233,29 @@ final class PhotoReplicaTests: XCTestCase {
             let afterRecords: Set<String>? = LibrarySearchIndex.matchingIDs(
                 query: query, store: store, people: [], personIndex: [:], context: context, calendar: calendar
             )
-            let criteria: LibraryFilterCriteria = LibraryFilterCriteria(searchText: query)
-            let old: Set<String> = Set(LibraryFilterEngine.filteredItems(store.items, by: criteria, calendar: calendar).map(\.id))
-            let shown: Set<String> = Set(LibraryFilterEngine.filteredItems(store.items, by: criteria, calendar: calendar, searchMatches: afterRecords).map(\.id))
-            XCTAssertEqual(shown, old, query)
+
+            LibrarySearchIndex.reset()
+            _ = LibrarySearchIndex.matchingIDs(query: query, store: modelStore, people: [], personIndex: [:], context: context, calendar: calendar)
+            #if DEBUG
+            LibrarySearchIndex.finishReading()
+            XCTAssertEqual(LibrarySearchIndex.photosFromReplica, 0, "\(query): no photo read from records with the replica off")
+            #endif
+            let afterModels: Set<String>? = LibrarySearchIndex.matchingIDs(
+                query: query, store: modelStore, people: [], personIndex: [:], context: context, calendar: calendar
+            )
+            XCTAssertEqual(afterRecords, afterModels, "\(query): the same photos from the records as from the models")
             XCTAssertNotNil(fromRecords, query)
+
+            // And what the Library shows matches its own word search, except
+            // where the index also knows a photo's stored chapter (one that
+            // differs from its chapter relation), which that search does not
+            // read: a difference from before the replica.
+            if !query.lowercased().contains("trip") {
+                let criteria: LibraryFilterCriteria = LibraryFilterCriteria(searchText: query)
+                let old: Set<String> = Set(LibraryFilterEngine.filteredItems(store.items, by: criteria, calendar: calendar).map(\.id))
+                let shown: Set<String> = Set(LibraryFilterEngine.filteredItems(store.items, by: criteria, calendar: calendar, searchMatches: afterRecords).map(\.id))
+                XCTAssertEqual(shown, old, query)
+            }
         }
     }
 

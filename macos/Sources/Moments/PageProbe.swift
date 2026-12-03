@@ -499,7 +499,17 @@ enum PageProbe {
         // what writing a memory costs.
         if ran("write a memory"), let photo = newestPhotoWithoutMemory() {
             await waitForPlaceNames()
-            await measure("write a memory", waitsForContent: false) { writeMemory(on: photo) }
+            // Held open 5 s: what a save sets off a moment later (the
+            // Chapters pre-build two seconds after it) belongs to writing a
+            // memory too, and would otherwise fall between two phases.
+            let written: CFTimeInterval = CACurrentMediaTime() + 0.3
+            await measure("write a memory", waitsForContent: false) {
+                writeMemory(on: photo)
+            } until: {
+                CACurrentMediaTime() - written > 5
+            } describe: {
+                "staying on the Library 5 s after the save"
+            }
         }
         // Paging through 20 photos in the large viewer, a turn every quarter
         // second, the way the right arrow turns them. The viewer is opened on

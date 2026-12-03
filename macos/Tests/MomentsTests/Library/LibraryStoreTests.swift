@@ -1590,16 +1590,29 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertTrue(seen, "the store never saw the trip save")
         XCTAssertEqual(store.libraryRowsRevision, revision, "a trip save must not move the Library's row revision")
 
+        let overrides: Int = store.placeOverrideRowsRevision
         context.insert(Memory(id: "memory-rows", text: "Synthetic memory", mediaItem: photo))
         try context.save()
         var moved: Bool = await waitUntil(timeout: 3) { () -> Bool in store.libraryRowsRevision != revision }
         XCTAssertTrue(moved, "a new memory must move the Library's row revision")
+        // The regroup key reads overrides always and memories only under the
+        // memory filter: a memory alone leaves the override revision.
+        XCTAssertEqual(store.placeOverrideRowsRevision, overrides, "a memory must not move the place override revision")
 
         revision = store.libraryRowsRevision
         context.insert(PlaceOverride(mediaID: photo.id, nameOverride: "Synthetic Corner"))
         try context.save()
         moved = await waitUntil(timeout: 3) { () -> Bool in store.libraryRowsRevision != revision }
         XCTAssertTrue(moved, "a place override must move the Library's row revision")
+        XCTAssertNotEqual(store.placeOverrideRowsRevision, overrides, "a place override must move its own revision")
+    }
+
+    // Only the memory filter makes a memory change the Library's grouping.
+    func testOnlyTheMemoryFilterRegroupsOnMemories() {
+        XCTAssertFalse(LibraryView.regroupsOnMemories(memoryFilterRaw: LibraryMemoryFilter.all.rawValue))
+        XCTAssertTrue(LibraryView.regroupsOnMemories(memoryFilterRaw: LibraryMemoryFilter.hasMemory.rawValue))
+        XCTAssertTrue(LibraryView.regroupsOnMemories(memoryFilterRaw: LibraryMemoryFilter.noMemory.rawValue))
+        XCTAssertFalse(LibraryView.regroupsOnMemories(memoryFilterRaw: "unknown"))
     }
 
     // A chapter and its membership move the Chapters revision, and leave the

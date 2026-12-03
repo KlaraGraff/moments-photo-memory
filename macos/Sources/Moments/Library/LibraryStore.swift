@@ -1069,13 +1069,12 @@ final class LibraryStore {
         defer { PageProbe.job(finish ? "store: apply" : "store: apply slice", since: probeStarted) }
         #endif
         guard let context else { return }
-        var touched = Touched()
         // What earlier slices of this batch touched joins this slice's; the
         // last slice rebuilds the lists and bumps `revision` once for all.
-        if let earlier = sliceTouched {
-            touched.merge(earlier)
-            sliceTouched = nil
-        }
+        // Taken over rather than merged into an empty one, so a batch of
+        // many slices does not copy everything before it on every slice.
+        var touched: Touched = sliceTouched ?? Touched()
+        sliceTouched = nil
 
         // A favorite alone changes what the Favorites filter and the sidebar
         // smart groups show, not how a page groups its photos; the batch's

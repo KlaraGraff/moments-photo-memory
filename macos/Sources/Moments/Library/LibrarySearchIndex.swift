@@ -549,7 +549,9 @@ enum LibrarySearchIndex {
         guard state.sliceTask == nil, state.hasWork else { return }
         state.sliceTask = Task { @MainActor [weak state] in
             while !Task.isCancelled {
-                guard let current = state, current.hasWork else { break }
+                // No store (it went away, as between unit tests): nothing
+                // can be read, so the loop ends instead of polling.
+                guard let current = state, current.hasWork, current.store != nil else { break }
                 if current.pending.isEmpty && current.fullReadRequested {
                     let wait: CFTimeInterval = current.lastFullReadEnded + fullReadInterval - CACurrentMediaTime()
                     if wait > 0 {

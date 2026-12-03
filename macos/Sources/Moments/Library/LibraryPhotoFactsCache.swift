@@ -147,6 +147,12 @@ final class LibraryPhotoFactsCache {
         // The last, partial slice; nothing when the loop ended on a yield.
         defer { if readInSlice > 0 { PageProbe.job("photo facts: read slice", since: sliceStarted) } }
         #endif
+        // Like every user of the shared budget, the first slice waits too
+        // when the pass is already spent.
+        await MainThreadTurns.waitForBudget()
+        #if DEBUG
+        sliceStarted = CACurrentMediaTime()
+        #endif
         for photoID in ids {
             if store.isRemovedPendingRebuild(photoID) { continue }
             if let known = byID[photoID] {

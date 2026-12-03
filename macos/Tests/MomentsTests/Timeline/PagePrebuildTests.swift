@@ -140,6 +140,31 @@ final class PagePrebuildTests: XCTestCase {
         XCTAssertEqual(inputs?.sourceTrips.count, 1)
         XCTAssertEqual(inputs?.chapterSources.count, 1)
         XCTAssertEqual(inputs?.key, 2)
+        // The trip's photos are gathered from the photos' side within the
+        // slices; the build must place them in the same trips as the page's
+        // own read, which takes them through the trip.
+        let whole: ChaptersBuildInputs = TripsScreen.buildInputs(
+            key: 3,
+            store: store,
+            rows: rows,
+            calendar: Calendar.autoupdatingCurrent
+        )
+        let sliced: ChaptersBuildInputs = try XCTUnwrap(inputs)
+        XCTAssertEqual(Set(sliced.sourceTrips.first?.itemIDs ?? []), Set(whole.sourceTrips.first?.itemIDs ?? []))
+        let fromSlices: ChaptersBuildResult = await TripsScreen.build(sliced)
+        let fromWhole: ChaptersBuildResult = await TripsScreen.build(whole)
+        let slicedTrips: [String: Set<String>] = Dictionary(
+            uniqueKeysWithValues: fromSlices.document.trips.map { (trip: TimelineTrip) -> (String, Set<String>) in
+                (trip.id, Set(trip.orderedItems.map(\.id)))
+            }
+        )
+        let wholeTrips: [String: Set<String>] = Dictionary(
+            uniqueKeysWithValues: fromWhole.document.trips.map { (trip: TimelineTrip) -> (String, Set<String>) in
+                (trip.id, Set(trip.orderedItems.map(\.id)))
+            }
+        )
+        XCTAssertEqual(slicedTrips, wholeTrips)
+        XCTAssertFalse(slicedTrips.isEmpty)
     }
 
     /// A cancelled read stops at its first slice check and returns nothing, so

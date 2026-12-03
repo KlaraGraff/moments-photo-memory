@@ -651,6 +651,12 @@ struct TripsScreen: View {
         let items: [MediaItem] = store.regularItems
         var sourceItems: [TimelineItemSnapshot] = []
         sourceItems.reserveCapacity(items.count)
+        // Each trip's photos, gathered from the photos' side within the
+        // slices. Reading them through every trip's `items` after the slices
+        // held the main thread for about 450 ms on 50,000 photos. The build
+        // only looks up photos it was given, so the shown photos are all a
+        // trip's list needs.
+        var photoIDsByTrip: [String: [String]] = [:]
         var start = 0
         while start < items.count {
             guard PagePrebuildSliceRule.readIsCurrent(
@@ -663,6 +669,7 @@ struct TripsScreen: View {
             let end = min(items.count, start + PagePrebuildSliceRule.sliceSize)
             for index in start..<end {
                 let item: MediaItem = items[index]
+                if let tripID = item.trip?.id { photoIDsByTrip[tripID, default: []].append(item.id) }
                 sourceItems.append(
                     TimelineItemSnapshot(
                         item: item,
@@ -690,7 +697,7 @@ struct TripsScreen: View {
             TimelineSourceTrip(
                 id: trip.id,
                 name: trip.effectiveName,
-                itemIDs: trip.items.map(\.id),
+                itemIDs: photoIDsByTrip[trip.id] ?? [],
                 startDate: trip.startDate,
                 endDate: trip.endDate
             )

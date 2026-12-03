@@ -3,8 +3,8 @@ name: macOS UI tests
 # UI tests drive the app on a hosted Mac, never on a developer's screen.
 # Synthetic data only: demo seed plus generated fixture photos.
 # Pull requests run the core list in scripts/ui_core_tests.txt; main runs the
-# whole suite. A pull request touching the UI tests or this workflow also runs
-# the whole suite.
+# whole suite. A pull request touching the UI tests (other than the page
+# probe's), the core list or this workflow also runs the whole suite.
 #
 # The page probe (MomentsPageProbeUITests: a first import of a large
 # synthetic library, then every page) is its own job and runs only by hand:
@@ -17,26 +17,33 @@ name: macOS UI tests
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
+    paths: &paths
+      # What the app under test is built from, the UI tests, their fixtures
+      # and core list, and this workflow. Left out: the package's own tests
+      # and the page probe's measuring code (PageProbe*.swift is DEBUG-only
+      # and returns at once unless the probe's launch argument is given; the
+      # probe test is skipped by this suite). main still runs the whole suite
+      # after every merge that touches any of these.
       - 'macos/Sources/**'
-      - 'macos/MomentsCore/**'
+      - '!macos/Sources/Moments/PageProbe.swift'
+      - '!macos/Sources/Moments/PageProbeSync.swift'
+      - 'macos/MomentsCore/Package.swift'
+      - 'macos/MomentsCore/Package.resolved'
+      - 'macos/MomentsCore/Sources/**'
       - 'macos/Tests/MomentsUITests/**'
+      - '!macos/Tests/MomentsUITests/MomentsPageProbeUITests.swift'
       - 'macos/project.yml'
       - 'macos/Config/**'
       - 'demo/sample-data.json'
       - 'scripts/make_synthetic_import_fixtures.swift'
+      - 'scripts/ui_core_tests.txt'
+      - 'scripts/check_ui_core_tests.py'
       - '.github/workflows/ui-tests.yml'
+      - '.github/actions/**'
+      - '!**/*.md'
   push:
     branches: [main]
-    paths:
-      - 'macos/Sources/**'
-      - 'macos/MomentsCore/**'
-      - 'macos/Tests/MomentsUITests/**'
-      - 'macos/project.yml'
-      - 'macos/Config/**'
-      - 'demo/sample-data.json'
-      - 'scripts/make_synthetic_import_fixtures.swift'
-      - '.github/workflows/ui-tests.yml'
+    paths: *paths
   workflow_dispatch:
     inputs:
       suite:
@@ -110,7 +117,7 @@ jobs:
             mode=core
             reason="pull request leaves the UI tests, core list, and workflow unchanged"
             if changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA"); then
-              if printf '%s\n' "$changed" | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
+              if printf '%s\n' "$changed" | grep -v '^macos/Tests/MomentsUITests/MomentsPageProbeUITests\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
                 mode=full
                 reason="pull request changes the UI tests, core list, or workflow"
               fi

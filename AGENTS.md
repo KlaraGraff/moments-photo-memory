@@ -39,7 +39,7 @@ Moments is a private macOS app for two people to organize photos, places and sha
 ## Merging
 
 - The author thread squash-merges its own PR once every check is green on the head commit and its self-test passed, then tells the owner. Use the PR title with its number as the commit title.
-- Before merging confirm that the `macOS` run, and the `macOS UI tests` run when the PR touches the app, finished successfully on the head commit **after** the PR was marked ready. Docs-only PRs need only the Linux checks.
+- Before merging confirm that every workflow whose `paths` list matches the PR's files (see CI) finished successfully on the head commit **after** the PR was marked ready. A workflow whose paths the PR does not touch never starts and is not waited for; one that started and skipped its job is not green.
 - PRs that wait for the owner: anything that is a product decision (see Who decides) and any release step.
 - **Docs-only small edits** (this file, comments, notes): run the privacy and whitespace checks locally, then push straight to `main`; no PR.
 - Red CI: first check whether `main` is red too. If so, fix `main` in its own small PR instead of working around it. Otherwise the author reads the log, fixes and pushes until green.
@@ -56,10 +56,11 @@ Default quality comes from the author's self-test plus CI. An extra independent 
 | Workflow | Runs on | When | What |
 |---|---|---|---|
 | `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; prototype build, Node checks, privacy check, whitespace check |
-| `macos.yml` | hosted Mac | ready (non-draft) PRs and `main`; not for docs-only changes | app build + `MomentsTests`, UI test compile, `MomentsCore` tests, Apple Photos bridge checks, translation check |
-| `ui-tests.yml` | hosted Mac | ready PRs touching the app and `main` | the whole UI suite with synthetic data |
+| `macos.yml` | hosted Mac | ready (non-draft) PRs and `main` that touch `macos/`, the bundled demo seed, or a script or check it runs (its `paths` list) | app build + `MomentsTests`, UI test compile, `MomentsCore` tests, Apple Photos bridge checks, translation check |
+| `ui-tests.yml` | hosted Mac | ready PRs and `main` that touch what the app is built from, the UI tests, their fixtures or core list (its `paths` list; not the package's own tests or the page probe's code) | PRs: the core list in `scripts/ui_core_tests.txt`; `main`: the whole UI suite with synthetic data |
 
 - A new push cancels the older run of the same PR, so each PR head is checked once. On `main` only the newest commit is checked.
+- Each Mac workflow starts only for the files it can be affected by. When a workflow starts depending on a new file outside `macos/` (a script, fixture or check), add that file to its `paths` list in the same change; when unsure whether a file matters, list it.
 - For a quick UI probe, dispatch `ui-tests.yml` by hand with `only_testing` (for example `MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace`). Manual runs are never cancelled.
 - The log API returns only about the last 5,000 lines: look for the `FAILURES-BEGIN`/`FAILURES-END` block, and rerun a single test with `only_testing`. Artifact zips may fail to download.
 - Logic that needs no AppKit, SwiftUI, SwiftData, CoreGraphics or ImageIO belongs in the `MomentsCore` package (`macos/MomentsCore`) with its tests there, so Linux checks it in minutes. Guard any Apple-only API in the package with `#if canImport(...)`.

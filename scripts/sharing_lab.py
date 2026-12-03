@@ -262,9 +262,10 @@ OWNER_TRIPS = [
     {"id": "lab-trip-2", "name": "Lab Trip 2", "photos": 2},
     {"id": "lab-private", "name": "Lab Private", "photos": 2},
 ]
-# Index 10: another week, place and colours than the owner's trips, so her
-# own photos are no copies of his.
-PARTNER_TRIPS = [{"id": "lab-partner-own", "name": "Lab Partner Own", "photos": 2, "index": 10}]
+# Index 11: another week, place and colours than the owner's trips (the
+# app's hue for photo p of trip index i is (5 i + p) mod 12), so her own
+# photos are no copies of his.
+PARTNER_TRIPS = [{"id": "lab-partner-own", "name": "Lab Partner Own", "photos": 2, "index": 11}]
 
 
 class Scenario:
@@ -355,7 +356,7 @@ class Scenario:
         for device in (self.owner, self.partner):
             try:
                 device.send("wipeCloud")
-            except LabError as error:
+            except (LabError, OSError) as error:
                 self.report.notes.append(f"cleanup on {device.name}: {error}")
 
     # Steps

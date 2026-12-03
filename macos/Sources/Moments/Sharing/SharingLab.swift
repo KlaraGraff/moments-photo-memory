@@ -35,10 +35,10 @@ enum SharingLab {
     /// Which CloudKit environment this build's signature points at:
     /// "development", "production", or "none" for an unsigned build.
     static var cloudEnvironment: String {
-        cloudEnvironment { (key: String) -> Any? in
+        Self.cloudEnvironment(entitlement: { (key: String) -> Any? in
             guard let task = SecTaskCreateFromSelf(nil) else { return nil }
             return SecTaskCopyValueForEntitlement(task, key as CFString, nil)
-        }
+        })
     }
 
     static func cloudEnvironment(entitlement: (String) -> Any?) -> String {

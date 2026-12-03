@@ -418,6 +418,14 @@ class RunTests(unittest.TestCase):
         self.assertIn('<redacted> is not a participant', accept['detail'])
 
 
+class SeedTests(unittest.TestCase):
+    def test_the_partners_photos_take_colours_none_of_the_owners_have(self):
+        def hues(trips):
+            # SharingLab.swift seed: hue (5 * trip index + photo) mod 12.
+            return {(5 * t.get('index', i) + p) % 12 for i, t in enumerate(trips) for p in range(t['photos'])}
+        self.assertFalse(hues(lab.OWNER_TRIPS) & hues(lab.PARTNER_TRIPS))
+
+
 class RedactorTests(unittest.TestCase):
     def test_a_phone_number_is_found_however_it_is_written(self):
         redactor = lab.Redactor('+86 138 0013 8000')

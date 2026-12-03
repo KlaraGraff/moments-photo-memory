@@ -148,7 +148,7 @@ final class SharingLabRemoteTests: XCTestCase {
 
     func testTheEnvironmentIsReadFromTheEntitlements() {
         func environment(_ values: [String: Any]) -> String {
-            SharingLab.cloudEnvironment { (key: String) -> Any? in values[key] }
+            SharingLab.cloudEnvironment(entitlement: { (key: String) -> Any? in values[key] })
         }
         let containers: [String] = ["iCloud.com.momentsphotomemory.Moments"]
         XCTAssertEqual(environment([:]), "none")
@@ -184,19 +184,28 @@ final class SharingLabRemoteTests: XCTestCase {
         XCTAssertNotNil(SharingLab.refusal(environment: "production", isVirtualMachine: false))
     }
 
-    /// The partner's own trip takes another week, place and colours than
-    /// the owner's first trip, so her photos are no copies of his.
+    /// The partner's own trip (index 11) takes another week, place and
+    /// colours than the owner's trips, so her photos are no copies of his.
     func testATripIndexMovesTheSeededPhotos() async throws {
         let remote: SharingLabRemote = try makeRemote()
-        _ = try await run(remote, "seed", ["trips": #"[{"id":"a","name":"A","photos":1},{"id":"b","name":"B","photos":1,"index":10}]"#])
+        let trips: String = #"[{"id":"a","name":"A","photos":3},{"id":"b","name":"B","photos":1,"index":11}]"#
+        _ = try await run(remote, "seed", ["trips": trips])
         let context = ModelContext(try XCTUnwrap(container))
         let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
         let a: MediaItem = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.id == "a-p0" })
         let b: MediaItem = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.id == "b-p0" })
         let aDate: Date = try XCTUnwrap(a.captureDate)
         let bDate: Date = try XCTUnwrap(b.captureDate)
-        XCTAssertEqual(bDate.timeIntervalSince(aDate), 10 * 7 * 86_400, accuracy: 1)
+        XCTAssertEqual(bDate.timeIntervalSince(aDate), 11 * 7 * 86_400, accuracy: 1)
         XCTAssertNotEqual(a.latitude, b.latitude)
+        let original: (MediaItem) throws -> Data = { (item: MediaItem) throws -> Data in
+            let bookmark: Data = try XCTUnwrap(item.originalBookmarkData)
+            return try Data(contentsOf: OriginalMediaBookmark.resolve(bookmark).url)
+        }
+        let partnerPhoto: Data = try original(b)
+        for item in items where item.id.hasPrefix("a-") {
+            XCTAssertNotEqual(try original(item), partnerPhoto, item.id)
+        }
     }
 
     /// The owner's Mac reads the share again when a fetch brings the share

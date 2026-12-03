@@ -307,9 +307,10 @@ final class SharingController {
         do {
             found = try await existingShare(in: cloud.privateCloudDatabase, zoneID: zoneID)
         } catch {
-            // Offline or busy: keep what was known, and let the engine
-            // start; it syncs once the network is back.
-            guard settings.role == .owner else { return }
+            // Offline or busy: keep what was known (at launch, from the
+            // saved settings), and let the engine start; it syncs once the
+            // network is back.
+            guard settings.role == .owner, phase == .checking else { return }
             phase = settings.partnerAccountID == nil ? .invited : .shared(isOwner: true)
             return
         }

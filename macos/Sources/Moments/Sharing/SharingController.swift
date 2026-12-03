@@ -533,3 +533,106 @@ extension CloudSyncEngine {
         try? stopAndForget()
     }
 }
+
+#if DEBUG
+/// The sharing lab's way in (SharingLab.swift, docs/sharing-lab.md): the
+/// steps a person takes through the system sharing panel and an invitation
+/// link, done in code, so a script can run them on two test accounts.
+extension SharingController {
+    /// Adds the partner to the share by the email address or phone number
+    /// their Apple Account signs in with, as the sharing panel does, and
+    /// returns the link to send.
+    func labInvite(account: String, tripIDs: Set<String>) async throws -> URL {
+        guard let cloud else { throw SharingError.notReady }
+        var share = try await makeShare(tripIDs: tripIDs)
+        let isEmail = account.contains("@")
+        let wanted = isEmail ? account.lowercased() : Self.labDigits(account)
+        let alreadyIn = share.participants.contains { participant in
+            guard participant.role != .owner, let lookup = participant.userIdentity.lookupInfo else { return false }
+            return isEmail
+                ? lookup.emailAddress?.lowercased() == wanted
+                : lookup.phoneNumber.map(Self.labDigits) == wanted
+        }
+        if !alreadyIn {
+            let participant: CKShare.Participant
+            if isEmail {
+                participant = try await cloud.shareParticipant(forEmailAddress: account)
+            } else {
+                participant = try await cloud.shareParticipant(forPhoneNumber: account)
+            }
+            participant.permission = .readWrite
+            share.addParticipant(participant)
+            let saved = try await cloud.privateCloudDatabase.modifyRecords(saving: [share], deleting: [])
+            switch saved.saveResults[share.recordID] {
+            case .success(let record)?:
+                if let savedShare = record as? CKShare { share = savedShare }
+            case .failure(let error)?:
+                throw error
+            case nil:
+                throw SharingError.notReady
+            }
+        }
+        guard let url = share.url else { throw SharingError.notReady }
+        return url
+    }
+
+    nonisolated private static func labDigits(_ phone: String) -> String {
+        String(phone.filter(\.isNumber))
+    }
+
+    /// Opens an invitation link in code ("in-process" acceptance, which
+    /// CloudKit supports), then joins as when the link is clicked.
+    func labAccept(url: URL) async throws {
+        guard let cloud else { throw SharingError.notReady }
+        let metadata: CKShare.Metadata = try await withCheckedThrowingContinuation { continuation in
+            cloud.fetchShareMetadata(with: url) { metadata, error in
+                if let metadata {
+                    continuation.resume(returning: metadata)
+                } else {
+                    continuation.resume(throwing: error ?? SharingError.notReady)
+                }
+            }
+        }
+        await accept(metadata)
+        if case .failed(let message)? = joining {
+            throw SharingLabError.refused(message ?? "joining failed")
+        }
+    }
+
+    /// Reads the account and the share again (so the owner sees the partner
+    /// join), then reconciles and syncs at once and waits for it.
+    func labSyncNow() async {
+        await refresh()
+        scheduleSync(after: 0)
+        await pendingReconcile?.value
+    }
+
+    /// Ends whatever an earlier lab run left in iCloud: this account's
+    /// shared zone, and any share it joined.
+    func labWipeCloud() async throws {
+        switch phase {
+        case .invited, .shared(isOwner: true):
+            await stopSharing()
+        case .shared(isOwner: false):
+            await leave()
+        default:
+            break
+        }
+        guard let cloud else { throw SharingError.notReady }
+        let ownZone = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
+        do {
+            _ = try await cloud.privateCloudDatabase.deleteRecordZone(withID: ownZone)
+        } catch let error as CKError where error.code == .zoneNotFound || error.code == .unknownItem {
+            // Nothing left from before.
+        }
+        for zone in try await cloud.sharedCloudDatabase.allRecordZones() where zone.zoneID.zoneName == Self.zoneName {
+            let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zone.zoneID)
+            do {
+                _ = try await cloud.sharedCloudDatabase.deleteRecord(withID: shareID)
+            } catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound {
+                // Already left.
+            }
+        }
+    }
+}
+#endif

@@ -156,8 +156,9 @@ struct MomentsApp: App {
             #endif
             LibraryDecisions.shared.configure(container: container, importingFrom: importsDecisions ? .standard : nil)
             #if DEBUG
-            // The on-disk UI-test store holds only what the test imports.
-            if Self.uiTestStoreDirectory == nil {
+            // The on-disk UI-test store holds only what the test imports;
+            // a sharing-lab library holds only what the lab seeds.
+            if Self.uiTestStoreDirectory == nil && !SharingLab.isEnabled {
                 try? DemoSeeder.seedIfNeeded(context: container.mainContext)
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPeople") {
                     try? DemoSeeder.seedPeopleForUITests(context: container.mainContext)
@@ -286,6 +287,7 @@ struct MomentsApp: App {
                         #if DEBUG
                         PageProbe.attach(container: modelContainer, selection: selection, people: peopleController, stacks: stackAnalyzer, importer: importController)
                         StressLibrary.startIfRequested(container: modelContainer)
+                        SharingLabRemote.startIfRequested(sharing: sharing, container: modelContainer)
                         #endif
                     }
                     // Map and Chapters only read the stacks, so new results

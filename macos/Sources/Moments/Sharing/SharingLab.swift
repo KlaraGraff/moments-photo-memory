@@ -1,0 +1,372 @@
+#if DEBUG
+import CloudKit
+import CoreGraphics
+import Foundation
+import ImageIO
+import MomentsCore
+import Security
+import SwiftData
+import UniformTypeIdentifiers
+
+/// The sharing lab (docs/sharing-lab.md): a debug build started with
+/// `-MomentsSharingLab <folder>` takes commands from a script through that
+/// folder (`SharingLabMailbox`), so two Macs signed in to two test Apple
+/// accounts run the whole sharing flow with nobody at either one. Only debug
+/// builds have it, and only a development-signed build (CloudKit's
+/// development environment) lets it touch iCloud, so it can never reach the
+/// real shared trips in the production environment.
+enum SharingLab {
+    static let argument = "-MomentsSharingLab"
+
+    /// The mailbox folder from the launch arguments, if this is a lab run.
+    static var folder: URL? {
+        folder(arguments: ProcessInfo.processInfo.arguments)
+    }
+
+    static func folder(arguments: [String]) -> URL? {
+        guard let index = arguments.firstIndex(of: argument), index + 1 < arguments.count else { return nil }
+        let path = arguments[index + 1]
+        guard path.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    static var isEnabled: Bool { folder != nil }
+
+    /// Which CloudKit environment this build's signature points at:
+    /// "development", "production", or "none" for an unsigned build.
+    static var cloudEnvironment: String {
+        if let explicit = entitlement("com.apple.developer.icloud-container-environment") as? String {
+            return explicit.lowercased()
+        }
+        guard entitlement("com.apple.developer.icloud-container-identifiers") != nil else { return "none" }
+        // A development-signed build without the key uses development.
+        return (entitlement("com.apple.developer.aps-environment") as? String)?.lowercased() == "production"
+            ? "production" : "development"
+    }
+
+    private static func entitlement(_ key: String) -> Any? {
+        guard let task = SecTaskCreateFromSelf(nil) else { return nil }
+        return SecTaskCopyValueForEntitlement(task, key as CFString, nil)
+    }
+}
+
+/// Carries out the lab's commands on this Mac, as a person would through
+/// the Sharing page and the Library: the same `SharingController`, the same
+/// store, the same sync engine. Writes go through the main context like the
+/// app's own, so the controller sees them as edits and syncs them.
+@MainActor
+final class SharingLabRemote {
+    private static var current: SharingLabRemote?
+
+    private let mailbox: SharingLabMailbox
+    private let sharing: SharingController
+    private let container: ModelContainer
+    /// Where seeded photos' files go: on the lab Mac, next to (not inside)
+    /// the app's library folder; a temporary folder in tests.
+    private let originals: URL
+    private var loop: Task<Void, Never>?
+
+    static func startIfRequested(sharing: SharingController, container: ModelContainer) {
+        guard current == nil, let folder = SharingLab.folder else { return }
+        let originals = URL.applicationSupportDirectory.appending(path: "Moments Sharing Lab/originals", directoryHint: .isDirectory)
+        let remote = SharingLabRemote(mailbox: SharingLabMailbox(folder: folder), sharing: sharing, container: container, originals: originals)
+        current = remote
+        remote.start()
+    }
+
+    init(mailbox: SharingLabMailbox, sharing: SharingController, container: ModelContainer, originals: URL) {
+        self.mailbox = mailbox
+        self.sharing = sharing
+        self.container = container
+        self.originals = originals
+    }
+
+    private func start() {
+        loop = Task { [weak self] in
+            // iCloud answers the controller's first look within moments;
+            // the script waits for hello before its first command.
+            try? await Task.sleep(for: .seconds(1))
+            if let self { try? self.mailbox.sayHello(self.status()) }
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.mailbox.process { (command: SharingLabCommand) -> [String: SharingLabValue] in
+                    try await self.perform(command)
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+            }
+        }
+    }
+
+    func perform(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
+        switch command.op {
+        case "ping":
+            return status()
+        case "seed":
+            return try seed(command)
+        case "snapshot":
+            return snapshot()
+        case "writeMemory":
+            try writeMemory(photoID: command.argument("photo"), text: command.argument("text"))
+            return snapshot()
+        case "renameTrip":
+            try renameTrip(command.argument("trip"), to: command.argument("name"))
+            return snapshot()
+        case "shareTrip", "unshareTrip":
+            try requireDevelopment()
+            let tripID = try command.argument("trip")
+            sharing.setTrip(tripID, shared: command.op == "shareTrip")
+            return status()
+        case "invite":
+            try requireDevelopment()
+            let list = try command.argument("trips")
+            let trips = Set(list.split(separator: ",").map { (part: Substring) -> String in String(part) })
+            let url = try await sharing.labInvite(account: command.argument("account"), tripIDs: trips)
+            var result = status()
+            result["url"] = .string(url.absoluteString)
+            return result
+        case "accept":
+            try requireDevelopment()
+            let link = try command.argument("url")
+            guard let url = URL(string: link) else { throw SharingLabError.refused("not a link") }
+            try await sharing.labAccept(url: url)
+            return status()
+        case "sync":
+            try requireDevelopment()
+            await sharing.labSyncNow()
+            return status()
+        case "stopSharing":
+            try requireDevelopment()
+            await sharing.stopSharing()
+            return status()
+        case "leave":
+            try requireDevelopment()
+            await sharing.leave()
+            return status()
+        case "wipeCloud":
+            try requireDevelopment()
+            try await sharing.labWipeCloud()
+            return status()
+        default:
+            throw SharingLabError.unknownOperation(command.op)
+        }
+    }
+
+    private func requireDevelopment() throws {
+        let environment = SharingLab.cloudEnvironment
+        guard environment == "development" else {
+            throw SharingLabError.refused("the lab only uses CloudKit's development environment; this build uses \(environment)")
+        }
+    }
+
+    // MARK: Reading
+
+    func status() -> [String: SharingLabValue] {
+        let sync = sharing.sync
+        return [
+            "phase": .string(Self.phaseName(sharing.phase)),
+            "environment": .string(SharingLab.cloudEnvironment),
+            "bundle": .optional(Bundle.main.bundleIdentifier),
+            "version": .optional(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String),
+            "sharedTrips": .array(sharing.sharedTripIDs.sorted().map { .string($0) }),
+            "joining": .optional(sharing.joining.map { (joining: SharingController.Joining) -> String in Self.joiningName(joining) }),
+            "lastError": .optional(sharing.lastError),
+            "sync": .object([
+                "pending": .int(sync.pendingCount),
+                "syncing": .bool(sync.isSyncing),
+                "lastSync": .optional(sync.lastSync.map { ISO8601DateFormatter().string(from: $0) }),
+                "lastError": .optional(sync.lastError),
+            ]),
+        ]
+    }
+
+    /// What this Mac shows: trips with their photos (whose they are, which
+    /// have a preview) and every photo memory with whose it is. The lab's
+    /// texts are synthetic, so they are reported as they are.
+    func snapshot() -> [String: SharingLabValue] {
+        let context = ModelContext(container)
+        let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        let previews = SharedPreviewFiles.standard
+        let shared = SyncModelCoding.sharedSourceRaw
+        let tripValues: [SharingLabValue] = trips.sorted { $0.id < $1.id }.map { (trip: Trip) -> SharingLabValue in
+            let items = trip.items.filter { $0.deletedAt == nil }
+            let fromPartner = items.filter { $0.sourceRaw == shared }
+            let withPreview = fromPartner.filter { (item: MediaItem) -> Bool in
+                guard let previews else { return false }
+                return FileManager.default.fileExists(atPath: previews.url(mediaID: item.id).path)
+            }
+            return .object([
+                "id": .string(trip.id),
+                "name": .string(trip.effectiveName),
+                "photos": .array(items.map(\.id).sorted().map { .string($0) }),
+                "fromPartner": .int(fromPartner.count),
+                "partnerPreviews": .int(withPreview.count),
+                "shared": .bool(sharing.isShared(tripID: trip.id)),
+            ])
+        }
+        let memories: [Memory] = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
+        let memoryValues: [SharingLabValue] = memories.sorted { $0.id < $1.id }.map { (memory: Memory) -> SharingLabValue in
+            let author = memory.authorAccountID
+            return .object([
+                "id": .string(memory.id),
+                "photo": .optional(memory.mediaItem?.id ?? memory.mediaID),
+                "text": .string(memory.text),
+                "mine": .bool(author == nil || author == MomentsAccount.localID),
+            ])
+        }
+        var result = status()
+        result["trips"] = .array(tripValues)
+        result["memories"] = .array(memoryValues)
+        return result
+    }
+
+    static func phaseName(_ phase: SharingController.Phase) -> String {
+        switch phase {
+        case .unavailable: "unavailable"
+        case .checking: "checking"
+        case .signedOut: "signedOut"
+        case .notShared: "notShared"
+        case .invited: "invited"
+        case .shared(let isOwner): isOwner ? "sharedOwner" : "sharedPartner"
+        }
+    }
+
+    static func joiningName(_ joining: SharingController.Joining) -> String {
+        switch joining {
+        case .inProgress: "inProgress"
+        case .failed(let message): "failed: \(message ?? "")"
+        }
+    }
+
+    // MARK: Writing
+
+    struct SeedTrip: Decodable {
+        var id: String
+        var name: String
+        var photos: Int
+    }
+
+    /// Trips of synthetic photos (coloured gradients, coordinates near 0,0)
+    /// with real JPEG files behind them, so sharing makes and uploads real
+    /// previews. A trip that is already here is left as it is.
+    private func seed(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let raw = try command.argument("trips")
+        let trips = try JSONDecoder().decode([SeedTrip].self, from: Data(raw.utf8))
+        let context = container.mainContext
+        let existing = Set(((try? context.fetch(FetchDescriptor<Trip>())) ?? []).map(\.id))
+        let folder = originals
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let zone = TimeZone(identifier: "UTC") ?? .gmt
+        let base = Date(timeIntervalSince1970: 1_714_550_400) // 2024-05-01 08:00 UTC
+        for (tripIndex, spec) in trips.enumerated() where !existing.contains(spec.id) {
+            let start = base.addingTimeInterval(Double(tripIndex) * 7 * 86_400)
+            let trip = Trip(
+                id: spec.id,
+                name: spec.name,
+                startDate: start,
+                endDate: start.addingTimeInterval(Double(max(spec.photos, 1)) * 3_600),
+                updatedBy: MomentsAccount.localID,
+                overrideName: spec.name,
+                confirmedAt: .now
+            )
+            context.insert(trip)
+            var items: [MediaItem] = []
+            for index in 0..<spec.photos {
+                let id = "\(spec.id)-p\(index)"
+                let file = folder.appending(path: "\(id).jpg")
+                try Self.writeImage(to: file, hue: Double((tripIndex * 5 + index) % 12) / 12)
+                let date = start.addingTimeInterval(Double(index) * 3_600)
+                let item = MediaItem(
+                    id: id,
+                    captureDate: date,
+                    latitude: 0.01 * Double(tripIndex + 1),
+                    longitude: 0.001 * Double(index + 1),
+                    kind: .photo,
+                    width: 1_200,
+                    height: 800,
+                    source: .file,
+                    title: "Lab photo \(index + 1)",
+                    tripID: spec.id,
+                    updatedBy: MomentsAccount.localID,
+                    originalBookmarkData: Data((OriginalMediaBookmark.pathFallbackPrefix + file.path).utf8),
+                    originalFileName: file.lastPathComponent,
+                    localDayKey: ImportOrganizer.localDayKey(for: date, in: zone),
+                    importedAt: .now,
+                    timeZoneIdentifier: zone.identifier
+                )
+                context.insert(item)
+                items.append(item)
+            }
+            trip.items.append(contentsOf: items)
+        }
+        try context.save()
+        return snapshot()
+    }
+
+    private func writeMemory(photoID: String, text: String) throws {
+        let context = container.mainContext
+        let id = photoID
+        guard let item = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id })).first else {
+            throw SharingLabError.notFound("photo \(photoID)")
+        }
+        guard NoteApplier.writeOwnWords(text, on: item, context: context) != nil else {
+            throw SharingLabError.refused("empty memory")
+        }
+        try context.save()
+    }
+
+    private func renameTrip(_ tripID: String, to name: String) throws {
+        let context = container.mainContext
+        let id = tripID
+        guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first else {
+            throw SharingLabError.notFound("trip \(tripID)")
+        }
+        trip.overrideName = name
+        trip.updatedAt = .now
+        trip.updatedBy = MomentsAccount.localID
+        try context.save()
+    }
+
+    /// A diagonal two-colour gradient: different for every photo, so each
+    /// preview is a real image of its own.
+    static func writeImage(to url: URL, hue: Double) throws {
+        let width = 1_200
+        let height = 800
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                  data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { throw SharingLabError.refused("no drawing context") }
+        let colors = [Self.color(hue: hue, brightness: 0.95), Self.color(hue: hue + 0.15, brightness: 0.55)] as CFArray
+        guard let gradient = CGGradient(colorsSpace: space, colors: colors, locations: [0, 1]) else {
+            throw SharingLabError.refused("no gradient")
+        }
+        context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: width, y: height), options: [])
+        guard let image = context.makeImage(),
+              let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw SharingLabError.refused("no image")
+        }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw SharingLabError.refused("image not written") }
+    }
+
+    private static func color(hue: Double, brightness: Double) -> CGColor {
+        let h = (hue.truncatingRemainder(dividingBy: 1) + 1).truncatingRemainder(dividingBy: 1) * 6
+        let sector = Int(h)
+        let f = h - Double(sector)
+        let s = 0.6
+        let p = brightness * (1 - s)
+        let q = brightness * (1 - s * f)
+        let t = brightness * (1 - s * (1 - f))
+        let (r, g, b): (Double, Double, Double)
+        switch sector {
+        case 0: (r, g, b) = (brightness, t, p)
+        case 1: (r, g, b) = (q, brightness, p)
+        case 2: (r, g, b) = (p, brightness, t)
+        case 3: (r, g, b) = (p, q, brightness)
+        case 4: (r, g, b) = (t, p, brightness)
+        default: (r, g, b) = (brightness, p, q)
+        }
+        return CGColor(srgbRed: r, green: g, blue: b, alpha: 1)
+    }
+}
+#endif

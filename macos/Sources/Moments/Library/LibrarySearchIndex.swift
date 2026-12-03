@@ -542,8 +542,9 @@ enum LibrarySearchIndex {
         return state
     }
 
-    /// Reads the slices in the background of the main thread: one slice,
-    /// then a pause so input and drawing go first.
+    /// Reads the slices in the background of the main thread: one slice
+    /// within the budget the main thread's other jobs left in this pass
+    /// (`MainThreadTurns`), then the next one in a later pass.
     private static func scheduleSlices(_ state: State) {
         guard state.sliceTask == nil, state.hasWork else { return }
         state.sliceTask = Task { @MainActor [weak state] in
@@ -557,8 +558,13 @@ enum LibrarySearchIndex {
                     }
                     current.queueFullRead()
                 }
-                current.readPending(budget: sliceBudget)
-                try? await Task.sleep(for: .milliseconds(25))
+                // What is left of the main thread's shared budget, never more
+                // than this index's own slice.
+                let left: Double = await MainThreadTurns.waitForBudget()
+                guard let reader = state, reader.hasWork, !Task.isCancelled else { break }
+                reader.readPending(budget: min(sliceBudget, left))
+                // The next slice starts in a later pass.
+                try? await Task.sleep(for: .milliseconds(1))
             }
             state?.sliceTask = nil
         }

@@ -667,6 +667,9 @@ struct TripsScreen: View {
         var photoIDsByTrip: [String: [String]] = [:]
         var start = 0
         while start < items.count {
+            // The main thread's shared budget: each slice, the first too,
+            // waits for a later pass once the current one is used up.
+            await MainThreadTurns.waitForBudget()
             guard PagePrebuildSliceRule.readIsCurrent(
                 startedAtPhotoPlaceRevision: revisionAtStart,
                 photoPlaceRevision: store.photoPlaceRevision,
@@ -687,10 +690,6 @@ struct TripsScreen: View {
                 )
             }
             start = end
-            // A real pause, not `Task.yield()`: on the main actor a yield can
-            // resume at once, before the run loop draws or takes a click, so
-            // the slices ran back to back as one long stall.
-            try? await Task.sleep(for: .milliseconds(PagePrebuildSliceRule.pauseMilliseconds))
             guard PagePrebuildSliceRule.readIsCurrent(
                 startedAtPhotoPlaceRevision: revisionAtStart,
                 photoPlaceRevision: store.photoPlaceRevision,
@@ -700,6 +699,15 @@ struct TripsScreen: View {
             ) else { return nil }
             guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
         }
+        // The trips and chapters below are read in a pass with budget too.
+        await MainThreadTurns.waitForBudget()
+        guard PagePrebuildSliceRule.readIsCurrent(
+            startedAtPhotoPlaceRevision: revisionAtStart,
+            photoPlaceRevision: store.photoPlaceRevision,
+            startedAtVisibleGeneration: nil,
+            visibleGeneration: nil,
+            isCancelled: Task.isCancelled
+        ) else { return nil }
         guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
         let sourceTrips: [TimelineSourceTrip] = rows.trips.map { (trip: Trip) -> TimelineSourceTrip in
             TimelineSourceTrip(

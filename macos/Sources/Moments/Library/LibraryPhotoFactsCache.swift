@@ -159,12 +159,14 @@ final class LibraryPhotoFactsCache {
             result.append(facts)
             readCount += 1
             readInSlice += 1
-            if readInSlice >= Self.sliceSize {
+            // Ends the slice when the pass's shared budget is used up (asked
+            // every 32 rows), or at `sliceSize` rows at the most.
+            if readInSlice >= Self.sliceSize || (readInSlice % 32 == 0 && MainThreadTurns.mustWait) {
                 readInSlice = 0
                 #if DEBUG
                 PageProbe.job("photo facts: read slice", since: sliceStarted)
                 #endif
-                await Task.yield()
+                await MainThreadTurns.waitForBudget()
                 #if DEBUG
                 sliceStarted = CACurrentMediaTime()
                 #endif

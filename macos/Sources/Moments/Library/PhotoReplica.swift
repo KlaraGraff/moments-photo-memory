@@ -661,6 +661,9 @@ final class PhotoReplica {
             // The tables as they are now, to tell which records the read
             // changes (no other read changes them while this one runs).
             let previous = HandOff<ReplicaTables>(isReady ? tables : nil)
+            #if DEBUG
+            PageProbe.event("replica: full read starts")
+            #endif
             reading = Task { @MainActor [weak self] in
                 let started: CFTimeInterval = CACurrentMediaTime()
                 let read: ReplicaFullRead = await Task.detached(priority: .utility) { () -> ReplicaFullRead in
@@ -957,6 +960,7 @@ final class PhotoReplica {
         fullReads += 1
         rowsRead += read.rows
         PageProbe.tally("replica: full read (off main)", seconds: readSeconds)
+        PageProbe.event(String(format: "replica: full read in (%.0f ms)", readSeconds * 1000))
         PageProbe.job("replica: swap in everything", since: probeStarted)
         #endif
         noteApplied()

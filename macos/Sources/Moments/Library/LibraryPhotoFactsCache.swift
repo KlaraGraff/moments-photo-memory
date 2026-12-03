@@ -148,16 +148,23 @@ final class LibraryPhotoFactsCache {
         defer { if readInSlice > 0 { PageProbe.job("photo facts: read slice", since: sliceStarted) } }
         #endif
         // Like every user of the shared budget, the first slice waits too
-        // when the pass is already spent.
-        await MainThreadTurns.waitForBudget()
-        #if DEBUG
-        sliceStarted = CACurrentMediaTime()
-        #endif
+        // when the pass is already spent, but only once a photo has to be
+        // read: a regroup whose facts are all known never waits.
+        var waitedForFirstRead = false
         for photoID in ids {
             if store.isRemovedPendingRebuild(photoID) { continue }
             if let known = byID[photoID] {
                 result.append(known)
                 continue
+            }
+            if !waitedForFirstRead {
+                waitedForFirstRead = true
+                await MainThreadTurns.waitForBudget()
+                #if DEBUG
+                sliceStarted = CACurrentMediaTime()
+                #endif
+                if Task.isCancelled { return nil }
+                if store.isRemovedPendingRebuild(photoID) { continue }
             }
             guard let item = store.liveItem(id: photoID) else { continue }
             let facts = LibraryPhotoFacts(item: item, monthFormatter: monthFormatter)

@@ -18,14 +18,166 @@ private final class HandOff<Value>: @unchecked Sendable {
     func release() { value = nil }
 }
 
+/// Saves to the replica's container, noted on the thread that made them as
+/// `ModelContext.didSave` is posted, before that save returns. The main
+/// thread takes them out before it answers anything, so it never waits for
+/// the main queue to reach another observer before it knows of a save.
+private final class SaveInbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [SavedChanges] = []
+
+    func post(_ changes: SavedChanges) {
+        lock.lock()
+        pending.append(changes)
+        lock.unlock()
+    }
+
+    func takeAll() -> [SavedChanges] {
+        lock.lock()
+        defer {
+            pending = []
+            lock.unlock()
+        }
+        return pending
+    }
+
+    var isEmpty: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending.isEmpty
+    }
+}
+
+/// A dictionary kept in 64 smaller ones, chosen by the key's hash. A copy
+/// shares them all, and a change then copies only the one it lands in: when
+/// a page holds a snapshot of 50,000 records, a save of one photo copies
+/// some 800 of them on the main thread, not all 50,000. Each shard keeps
+/// its values in one dense array, so a large value takes no room in the
+/// hash table's empty slots (a dictionary keeps a value's room in every
+/// slot, used or not). Lookups cost one more hash.
+struct ShardedTable<Key: Hashable & Sendable, Value: Sendable>: Sendable, Sequence {
+    fileprivate struct Shard: Sendable {
+        /// Where each key's value is in `values` (and the key in `keys`).
+        var slots: [Key: Int] = [:]
+        var keys: [Key] = []
+        var values: [Value] = []
+    }
+
+    struct Iterator: IteratorProtocol {
+        fileprivate let shards: [Shard]
+        fileprivate var shard: Int = 0
+        fileprivate var slot: Int = 0
+
+        fileprivate init(_ shards: [Shard]) { self.shards = shards }
+
+        mutating func next() -> (key: Key, value: Value)? {
+            while shard < shards.count {
+                if slot < shards[shard].keys.count {
+                    defer { slot += 1 }
+                    return (shards[shard].keys[slot], shards[shard].values[slot])
+                }
+                shard += 1
+                slot = 0
+            }
+            return nil
+        }
+    }
+
+    private static var shardCount: Int { 64 }
+    private var shards: [Shard] = Array(repeating: Shard(), count: 64)
+    private(set) var count: Int = 0
+
+    // `hashValue` is the same for a key for as long as the app runs, which
+    // is as long as a table lives.
+    private static func shard(of key: Key) -> Int {
+        Int(UInt(bitPattern: key.hashValue) % UInt(shardCount))
+    }
+
+    var isEmpty: Bool { count == 0 }
+
+    subscript(key: Key) -> Value? {
+        get {
+            let shard: Int = Self.shard(of: key)
+            guard let slot = shards[shard].slots[key] else { return nil }
+            return shards[shard].values[slot]
+        }
+        set {
+            guard let newValue else {
+                removeValue(forKey: key)
+                return
+            }
+            let shard: Int = Self.shard(of: key)
+            if let slot = shards[shard].slots[key] {
+                shards[shard].values[slot] = newValue
+            } else {
+                insert(newValue, for: key, in: shard)
+            }
+        }
+    }
+
+    /// Changes the value at `key` in place, starting from `defaultValue`
+    /// when there is none.
+    mutating func update(_ key: Key, default defaultValue: @autoclosure () -> Value, _ change: (inout Value) -> Void) {
+        let shard: Int = Self.shard(of: key)
+        if let slot = shards[shard].slots[key] {
+            change(&shards[shard].values[slot])
+        } else {
+            var value: Value = defaultValue()
+            change(&value)
+            insert(value, for: key, in: shard)
+        }
+    }
+
+    @discardableResult
+    mutating func removeValue(forKey key: Key) -> Value? {
+        let shard: Int = Self.shard(of: key)
+        guard let slot = shards[shard].slots.removeValue(forKey: key) else { return nil }
+        let removed: Value = shards[shard].values[slot]
+        let last: Int = shards[shard].values.count - 1
+        if slot != last {
+            // The last value moves into the hole.
+            let moved: Key = shards[shard].keys[last]
+            shards[shard].keys[slot] = moved
+            shards[shard].values[slot] = shards[shard].values[last]
+            shards[shard].slots[moved] = slot
+        }
+        shards[shard].keys.removeLast()
+        shards[shard].values.removeLast()
+        count -= 1
+        return removed
+    }
+
+    private mutating func insert(_ value: Value, for key: Key, in shard: Int) {
+        shards[shard].slots[key] = shards[shard].values.count
+        shards[shard].keys.append(key)
+        shards[shard].values.append(value)
+        count += 1
+    }
+
+    /// Room for about `capacity` values in the shards' arrays, so a full
+    /// read does not grow them as it goes (the small key maps still grow).
+    mutating func reserveCapacity(_ capacity: Int) {
+        let each: Int = capacity / Self.shardCount + capacity / (Self.shardCount * 8) + 1
+        for index in shards.indices {
+            shards[index].keys.reserveCapacity(each)
+            shards[index].values.reserveCapacity(each)
+        }
+    }
+
+    func makeIterator() -> Iterator { Iterator(shards) }
+}
+
 /// The replica's tables and the lookups built from them: made in the
 /// background by a full read, kept up to date on the main thread after it,
 /// and handed to pages as a `ReplicaSnapshot` to build from off the main
 /// thread. A value: a copy is never changed by later saves.
 struct ReplicaTables: Sendable {
+    // The tables as large as the library are kept in shards, so a save
+    // while a page holds a snapshot copies a small part of them.
+
     /// Every photo row's record, deleted ones included.
-    fileprivate(set) var recordByRow: [PersistentIdentifier: PhotoRecord] = [:]
-    fileprivate(set) var rowsByID: [String: Set<PersistentIdentifier>] = [:]
+    fileprivate(set) var recordByRow = ShardedTable<PersistentIdentifier, PhotoRecord>()
+    fileprivate(set) var rowsByID = ShardedTable<String, Set<PersistentIdentifier>>()
     /// The photos under each place (and its children), by the place's row.
     fileprivate(set) var photosByPlaceRow: [PersistentIdentifier: Set<PersistentIdentifier>] = [:]
     /// The photos each override, favorite or memory row was read into.
@@ -34,7 +186,7 @@ struct ReplicaTables: Sendable {
     fileprivate(set) var memoryByRow: [PersistentIdentifier: MemoryRecord] = [:]
     fileprivate(set) var memoryRowsByPhotoRow: [PersistentIdentifier: Set<PersistentIdentifier>] = [:]
     /// Every face row's record.
-    fileprivate(set) var faceByRow: [PersistentIdentifier: FaceRecord] = [:]
+    fileprivate(set) var faceByRow = ShardedTable<PersistentIdentifier, FaceRecord>()
 
     /// The record of the one live photo with this string id. Nil when none
     /// is live, or when two live rows share the id: then which one the
@@ -81,7 +233,7 @@ struct ReplicaTables: Sendable {
             unlink(old, at: row)
         }
         recordByRow[row] = record
-        rowsByID[record.id, default: []].insert(row)
+        rowsByID.update(record.id, default: []) { (rows: inout Set<PersistentIdentifier>) in _ = rows.insert(row) }
         for place in record.placeRows { photosByPlaceRow[place, default: []].insert(row) }
         for related in record.relatedRows { photosByRelatedRow[related, default: []].insert(row) }
     }
@@ -116,6 +268,13 @@ struct ReplicaTables: Sendable {
     private static func take<Key: Hashable>(_ row: PersistentIdentifier, from key: Key, in map: inout [Key: Set<PersistentIdentifier>]) {
         map[key]?.remove(row)
         if map[key]?.isEmpty == true { map[key] = nil }
+    }
+
+    private static func take<Key: Hashable & Sendable>(_ row: PersistentIdentifier, from key: Key, in map: inout ShardedTable<Key, Set<PersistentIdentifier>>) {
+        // Taken out first, so the set is not shared while it changes.
+        guard var rows = map.removeValue(forKey: key) else { return }
+        rows.remove(row)
+        if !rows.isEmpty { map[key] = rows }
     }
 }
 
@@ -175,9 +334,10 @@ private struct ReplicaRowsRead: Sendable {
 /// It only ever answers for what it knows to be current: while a photo
 /// waits to be read again, or anything waits that it cannot place yet,
 /// `record(for:)` says nil and `snapshot()` says nil, and the caller reads
-/// the models, as before. It follows saved state: an edit not saved yet, or
-/// another context's save in the moment before its notification arrives,
-/// shows in the model first and in the record once the save is noted and read.
+/// the models, as before. It follows saved state: an edit not saved yet
+/// shows in the model first. A save is noted while it is being made, on
+/// whichever thread makes it, so from the moment it returns the rows it
+/// wrote are not answered until they are read again.
 ///
 /// One owner: the pages only read it. A page that needs a field it does not
 /// have asks for the field to be added here, so the records stay one
@@ -218,6 +378,8 @@ final class PhotoReplica {
     private(set) var isReady = false
 
     @ObservationIgnored private var container: ModelContainer?
+    @ObservationIgnored private let inbox = SaveInbox()
+    @ObservationIgnored private var observer: NSObjectProtocol?
     @ObservationIgnored private var tables = ReplicaTables()
     /// Photos (by row) to read again, and new rows to read.
     @ObservationIgnored private var dirtyRows: Set<PersistentIdentifier> = []
@@ -266,6 +428,8 @@ final class PhotoReplica {
     /// For tests and the probe.
     @ObservationIgnored private(set) var fullReads = 0
     @ObservationIgnored private(set) var rowsRead = 0
+    /// Main-thread time the last read of changed rows took to swap in.
+    @ObservationIgnored private(set) var lastSwapInSeconds: Double = 0
     /// Tests hold a finished read here, before it is swapped in, to save
     /// something while it is in flight.
     @ObservationIgnored var holdsReads = false
@@ -282,6 +446,7 @@ final class PhotoReplica {
 
     /// The photo's record, or nil when it is not known to be current.
     func record(for id: String) -> PhotoRecord? {
+        takeSaves()
         guard isReady, !everythingUncertain, unplacedRows.isEmpty, !dirtyIDs.contains(id) else { return nil }
         return tables.record(for: id)
     }
@@ -289,24 +454,26 @@ final class PhotoReplica {
     /// True while every record the replica holds is current: nothing waits
     /// and no read is in flight (a read in flight may bring a new row).
     var isCurrent: Bool {
-        isReady && reading == nil && !everythingUncertain && !needsFullRead && unplacedRows.isEmpty && relatedToLocate.isEmpty
+        takeSaves()
+        return isReady && reading == nil && !everythingUncertain && !needsFullRead && unplacedRows.isEmpty && relatedToLocate.isEmpty
             && dirtyRows.isEmpty && dirtyIDs.isEmpty && dirtyMemoryRows.isEmpty && dirtyFaceRows.isEmpty
     }
 
     /// Every table as it is now, or nil unless every record is current.
     /// A value: later saves do not change it, so a page can build from it
     /// off the main thread. Build from it and let it go there, once built:
-    /// while a page still holds it, the next change copies the tables it
-    /// patches on the main thread (about 35 ms for every table at 50,000
-    /// photos, once per snapshot held), and the last copy let go is freed
-    /// on the thread that lets it go.
+    /// while a page still holds it, a change copies what it patches on the
+    /// main thread (one shard of a library-sized table, a whole smaller
+    /// table), and the last copy let go is freed on the thread that lets it
+    /// go.
     func snapshot() -> ReplicaSnapshot? {
         guard isCurrent else { return nil }
         return ReplicaSnapshot(generation: generation, tables: tables)
     }
 
     /// What changed since `generation`, or nil when that is no longer known
-    /// (then anything may have changed).
+    /// (then anything may have changed). Only what was read: a save still
+    /// waiting to be read is not in it, so a page also asks `isCurrent`.
     func changes(since from: Int) -> ReplicaChanges? {
         if from == generation { return ReplicaChanges() }
         guard from >= logStart, from < generation else { return nil }
@@ -321,19 +488,48 @@ final class PhotoReplica {
         changes(since: from)?.photoIDs
     }
 
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
     // MARK: Following saves
 
     func start(container: ModelContainer) {
         guard Self.isEnabled, self.container == nil else { return }
         self.container = container
+        // Every context in the process posts this (each test builds its own
+        // container); only saves to this container count. `queue: nil` runs
+        // it on the saving thread, inside the save.
+        let inbox: SaveInbox = inbox
+        observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] notification in
+            let saved: ModelContext? = notification.object as? ModelContext
+            if let saved, saved.container !== container { return }
+            var changes: SavedChanges = LibraryStore.changes(in: notification.userInfo)
+            // No context to tell which store it saved to: anything may have changed.
+            if saved == nil { changes.isKnown = false }
+            inbox.post(changes)
+            guard let replica = self else { return }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { replica.takeSaves() }
+            } else {
+                Task { @MainActor in replica.takeSaves() }
+            }
+        }
         needsFullRead = true
         noteUncertain()
         oldestChangeAt = CACurrentMediaTime()
         schedule()
     }
 
-    /// One save to this store's container, as the store read it: the rows
-    /// the store lists, and the memories among the search's rows.
+    /// The saves noted since the last call, in the order they were made.
+    private func takeSaves() {
+        guard container != nil, !inbox.isEmpty else { return }
+        for changes in inbox.takeAll() { noteSave(changes) }
+    }
+
+    /// One save to this container, as `LibraryStore.changes(in:)` reads it:
+    /// the rows the store lists, and the memories among the search's rows.
+    /// (Tests call it to note a save by hand.)
     func noteSave(_ changes: SavedChanges) {
         guard container != nil else { return }
         guard changes.isKnown else {
@@ -820,6 +1016,7 @@ final class PhotoReplica {
         }
         #if DEBUG
         rowsRead += read.found.count + read.memoriesFound.count + read.facesFound.count
+        lastSwapInSeconds = CACurrentMediaTime() - probeStarted
         PageProbe.job("replica: swap in changed photos", since: probeStarted)
         #endif
         noteApplied()

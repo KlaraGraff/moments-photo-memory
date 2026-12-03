@@ -538,6 +538,119 @@ final class PhotoReplicaTests: XCTestCase {
     }
 
     #if DEBUG
+    /// From the moment a save returns, the photos it wrote are not answered
+    /// until they are read again, whichever thread saved them.
+    func testASaveIsNotAnsweredFromTheMomentItReturns() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertNotNil(replica.record(for: photos[2].id))
+        XCTAssertNotNil(replica.record(for: photos[3].id))
+
+        replica.holdsReads = true
+        let first: Date = base.addingTimeInterval(86_400 * 6)
+        photos[2].userCorrectedCaptureDateUTC = first
+        try context.save()
+        XCTAssertNil(replica.record(for: photos[2].id), "a save on the main thread is noted inside the save")
+
+        let container: ModelContainer = context.container
+        let id: String = photos[3].id
+        let second: Date = base.addingTimeInterval(-86_400 * 6)
+        try await Task.detached { () throws -> Void in
+            let background: ModelContext = ModelContext(container)
+            let descriptor: FetchDescriptor<MediaItem> = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id })
+            guard let photo = try background.fetch(descriptor).first else { return }
+            photo.userCorrectedCaptureDateUTC = second
+            try background.save()
+        }.value
+        XCTAssertNil(replica.record(for: id), "a save on another thread is noted before it returns")
+        replica.holdsReads = false
+
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.record(for: photos[2].id)?.effectiveCaptureDate == first
+                && replica.record(for: id)?.effectiveCaptureDate == second
+        }
+        XCTAssertTrue(ready, "both saves must reach the records")
+    }
+
+    /// A save on another thread is read without anything asking the
+    /// replica first: the note it posts reaches the main thread on its own.
+    func testABackgroundSaveIsReadWithoutBeingAsked() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        let ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let rowsBefore: Int = replica.rowsRead
+        let generationBefore: Int = replica.generation
+
+        let container: ModelContainer = context.container
+        let id: String = photos[4].id
+        try await Task.detached { () throws -> Void in
+            let background: ModelContext = ModelContext(container)
+            let descriptor: FetchDescriptor<MediaItem> = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id })
+            guard let photo = try background.fetch(descriptor).first else { return }
+            photo.title = "Synthetic title from another thread"
+            try background.save()
+        }.value
+        // Only counters are watched: every answering call takes the notes itself.
+        let read: Bool = await waitUntil { () -> Bool in replica.generation != generationBefore }
+        XCTAssertTrue(read, "the save was never read")
+        XCTAssertGreaterThan(replica.rowsRead, rowsBefore)
+        XCTAssertEqual(replica.record(for: id)?.title, "Synthetic title from another thread")
+    }
+
+    /// Saves to another container (each test, and each window's preview,
+    /// can make one) are not noted: nothing is read and nothing waits.
+    func testSavesToAnotherContainerAreNotNoted() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        let ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let rowsBefore: Int = replica.rowsRead
+        let fullReadsBefore: Int = replica.fullReads
+
+        let other: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        other.mainContext.insert(MediaItem(id: photos[5].id, captureDate: base))
+        try other.mainContext.save()
+        try await Task.detached { () throws -> Void in
+            let background: ModelContext = ModelContext(other)
+            background.insert(MediaItem(id: "photo-elsewhere", captureDate: Date(timeIntervalSince1970: 0)))
+            try background.save()
+        }.value
+        XCTAssertTrue(replica.isCurrent, "a save to another container left something waiting")
+        XCTAssertNotNil(replica.record(for: photos[5].id))
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(replica.isCurrent)
+        XCTAssertEqual(replica.rowsRead, rowsBefore)
+        XCTAssertEqual(replica.fullReads, fullReadsBefore)
+    }
+
+    /// A save notification with no context cannot say which store it saved
+    /// to: everything is read again, and nothing is answered meanwhile.
+    func testASaveWithNoContextReadsEverythingAgain() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let fullReadsBefore: Int = replica.fullReads
+
+        NotificationCenter.default.post(name: ModelContext.didSave, object: nil, userInfo: nil)
+        XCTAssertNil(replica.record(for: photos[1].id), "nothing is answered until everything is read again")
+        ready = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertGreaterThan(replica.fullReads, fullReadsBefore)
+        XCTAssertNotNil(replica.record(for: photos[1].id))
+    }
+
     /// A favorite changed on its own (as sync does, without touching the
     /// photo): the photo is not answered while the save waits to be read,
     /// and then answers with the new value.
@@ -766,4 +879,76 @@ final class PhotoReplicaTests: XCTestCase {
         assertRecordsMatchModels(store, "after saves during the first read")
     }
     #endif
+}
+
+final class ShardedTableTests: XCTestCase {
+    /// It answers as a dictionary would, and a copy keeps what it had.
+    func testItAnswersAsADictionaryAndCopiesStayApart() {
+        var table = ShardedTable<String, Int>()
+        var expected: [String: Int] = [:]
+        for index in 0..<2_000 {
+            table["key-\(index)"] = index
+            expected["key-\(index)"] = index
+        }
+        let copy: ShardedTable<String, Int> = table
+        for index in stride(from: 0, to: 2_000, by: 3) {
+            table["key-\(index)"] = nil
+            expected["key-\(index)"] = nil
+        }
+        table["key-1"] = 100
+        expected["key-1"] = 100
+        XCTAssertNil(table.removeValue(forKey: "missing"))
+        XCTAssertEqual(table.removeValue(forKey: "key-2"), 2)
+        expected["key-2"] = nil
+        table.update("key-new", default: 7) { (value: inout Int) in value += 1 }
+        table.update("key-4", default: 0) { (value: inout Int) in value += 1 }
+        expected["key-new"] = 8
+        expected["key-4"] = 5
+
+        XCTAssertEqual(table.count, expected.count)
+        var seen: [String: Int] = [:]
+        for (key, value) in table { seen[key] = value }
+        XCTAssertEqual(seen, expected)
+        // Looked up, not only walked: a value moved into a removed one's
+        // place must still be found by its key.
+        for index in 0..<2_000 {
+            let key: String = "key-\(index)"
+            XCTAssertEqual(table[key], expected[key], key)
+        }
+        XCTAssertEqual(table["key-new"], 8)
+
+        // Removing every key in turn removes keys that were just moved.
+        var shrinking: ShardedTable<String, Int> = table
+        var left: [String: Int] = expected
+        for key in expected.keys.sorted() {
+            XCTAssertEqual(shrinking.removeValue(forKey: key), left.removeValue(forKey: key), key)
+            if let other = left.keys.first { XCTAssertEqual(shrinking[other], left[other], other) }
+        }
+        XCTAssertTrue(shrinking.isEmpty)
+        XCTAssertEqual(table.count, expected.count, "a copy changed after it was made is not this table")
+        XCTAssertEqual(table["key-1"], 100)
+
+        XCTAssertEqual(copy.count, 2_000)
+        for index in 0..<2_000 { XCTAssertEqual(copy["key-\(index)"], index) }
+        XCTAssertNil(copy["key-new"])
+    }
+
+    func testAnEmptyTableAndOneMadeRoomFor() {
+        var table = ShardedTable<Int, String>()
+        XCTAssertTrue(table.isEmpty)
+        XCTAssertEqual(table.count, 0)
+        XCTAssertEqual(Array(table).count, 0)
+        XCTAssertNil(table[3])
+        XCTAssertNil(table.removeValue(forKey: 3))
+        table[3] = nil
+        XCTAssertEqual(table.count, 0)
+
+        table.reserveCapacity(10_000)
+        XCTAssertTrue(table.isEmpty)
+        for key in 0..<10_000 { table[key] = "value-\(key)" }
+        XCTAssertEqual(table.count, 10_000)
+        XCTAssertFalse(table.isEmpty)
+        XCTAssertEqual(Set(table.map { (entry: (key: Int, value: String)) -> Int in entry.key }), Set(0..<10_000))
+        XCTAssertEqual(table[9_999], "value-9999")
+    }
 }

@@ -196,6 +196,33 @@ final class FaceFactsWalkTests: XCTestCase {
         XCTAssertEqual(rejected["g2"], "ben,carl")
     }
 
+    func testRejectionsKeptBesideTheFactsAreFoundOnceApplied() async throws {
+        let (context, store) = try makeLibrary()
+        let people: [Person] = [Person(id: "anna", name: "Anna"), Person(id: "ben", name: "Ben")]
+        for person in people { context.insert(person) }
+        try context.save()
+        PeopleStoreActions.merge(sourceID: "anna", into: "ben", people: people, observations: store.faces(mergingFrom: "anna"), context: context)
+        try context.save()
+        let revision: Int = store.photoFaceRevision
+        let applied: Bool = await waitUntil(timeout: 3) { store.photoFaceRevision > revision }
+        XCTAssertTrue(applied, "the store never applied the merge")
+        assertWalksMatch(store)
+        // b1, x1 and g2 only say they are not Ben: found from the kept rejections.
+        XCTAssertEqual(store.faces(mergingFrom: "ben").map(\.id), ["a1", "a2", "a3", "a4", "b1", "b2", "g2", "x1"])
+        XCTAssertTrue(store.faces(mergingFrom: "anna").isEmpty)
+    }
+
+    func testAWalkWhileAFullFetchWaitsReadsTheModels() throws {
+        let (context, store) = try makeLibrary()
+        let face: FaceObservation = try XCTUnwrap(store.face(id: "x1"))
+        face.personID = "anna"
+        // A save that cannot say what it touched: a full fetch is coming.
+        store.scheduleRefresh()
+        XCTAssertEqual(store.shownPhotoIDs { (face: FaceFacts) -> Bool in face.personID == "anna" }, ["p1", "p2", "p6"])
+        assertWalksMatch(store)
+        withExtendedLifetime(context) {}
+    }
+
     func testRestoringAnIgnoredGroupReleasesOnlyItsFaces() throws {
         let (context, store) = try makeLibrary()
         let hidden: Person = Person(id: "ignored", name: nil, hidden: true)

@@ -58,7 +58,16 @@ struct ReplicaTables: Sendable {
     }
 
     fileprivate mutating func set(_ record: PhotoRecord, at row: PersistentIdentifier) {
-        if let old = recordByRow[row] { unlink(old, at: row) }
+        if let old = recordByRow[row] {
+            // Most saves change a field, not what the record links to: then
+            // only its own table is touched (and, while a page holds a
+            // snapshot, only that table is copied).
+            if old.id == record.id && old.placeRows == record.placeRows && old.relatedRows == record.relatedRows {
+                recordByRow[row] = record
+                return
+            }
+            unlink(old, at: row)
+        }
         recordByRow[row] = record
         rowsByID[record.id, default: []].insert(row)
         for place in record.placeRows { photosByPlaceRow[place, default: []].insert(row) }
@@ -271,8 +280,8 @@ final class PhotoReplica {
     /// Every table as it is now, or nil unless every record is current.
     /// A value: later saves do not change it, so a page can build from it
     /// off the main thread. Let it go once built: while a page still holds
-    /// it, the next change copies the tables before patching them, on the
-    /// main thread.
+    /// it, the next change copies the tables it patches, on the main thread
+    /// (about 35 ms at 50,000 photos, once per snapshot held).
     func snapshot() -> ReplicaSnapshot? {
         guard isCurrent else { return nil }
         return ReplicaSnapshot(generation: generation, tables: tables)

@@ -81,6 +81,14 @@ final class PhotoReplicaTimingTests: XCTestCase {
         XCTAssertFalse(store.photoReplica.isReady, "the old way runs without the replica")
         let photos: Int = store.itemIDs.count
 
+        // The Library's grouping facts, before the search loads the models'
+        // relations.
+        let factsFirst: Double = timeFacts(store: store, fromRecords: false)
+        var factsAgain: [Double] = []
+        for _ in 0..<3 { factsAgain.append(timeFacts(store: store, fromRecords: false)) }
+        lines.append(String(format: "old: Library grouping facts for every photo from its model on the main thread, first time | %.0f (%.1f µs a photo)", factsFirst, factsFirst * 1_000 / Double(max(photos, 1))))
+        lines.append(String(format: "old: the same again, relations loaded (median of 3) | %.0f (%@)", Self.median(factsAgain), Self.list(factsAgain)))
+
         let first: Double = timeSearchRead(store: store, context: context)
         var again: [Double] = []
         for _ in 0..<3 { again.append(timeSearchRead(store: store, context: context)) }
@@ -142,6 +150,13 @@ final class PhotoReplicaTimingTests: XCTestCase {
         for _ in 0..<3 { again.append(timeSearchRead(store: store, context: context)) }
         lines.append(String(format: "new: search reads every photo from the records on the main thread, first time | %.0f (%.1f µs a photo)", first, first * 1_000 / Double(max(photos, 1))))
         lines.append(String(format: "new: the same again (median of 3) | %.0f (%@)", Self.median(again), Self.list(again)))
+
+        // The Library's grouping facts from the records.
+        let factsFirst: Double = timeFacts(store: store, fromRecords: true)
+        var factsAgain: [Double] = []
+        for _ in 0..<3 { factsAgain.append(timeFacts(store: store, fromRecords: true)) }
+        lines.append(String(format: "new: Library grouping facts for every photo from the records on the main thread, first time | %.0f (%.1f µs a photo)", factsFirst, factsFirst * 1_000 / Double(max(photos, 1))))
+        lines.append(String(format: "new: the same again (median of 3) | %.0f (%@)", Self.median(factsAgain), Self.list(factsAgain)))
 
         // Answered before the saves below change anything.
         var matches: [String: Set<String>] = [:]
@@ -313,6 +328,30 @@ final class PhotoReplicaTimingTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Milliseconds the main thread spends making the Library's grouping
+    /// facts for every live photo, from its model or from its record (the
+    /// two ways `LibraryPhotoFactsCache` reads a photo).
+    private func timeFacts(store: LibraryStore, fromRecords: Bool) -> Double {
+        let formatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
+        let replica: PhotoReplica = store.photoReplica
+        var made = 0
+        let started: CFTimeInterval = CACurrentMediaTime()
+        for item in store.items {
+            let facts: LibraryPhotoFacts?
+            if fromRecords {
+                facts = replica.record(for: item.id).map { (record: PhotoRecord) -> LibraryPhotoFacts in
+                    LibraryPhotoFacts(record: record, monthFormatter: formatter)
+                }
+            } else {
+                facts = LibraryPhotoFacts(item: item, monthFormatter: formatter)
+            }
+            if facts != nil { made += 1 }
+        }
+        let seconds: Double = CACurrentMediaTime() - started
+        XCTAssertEqual(made, store.items.count, "facts for every photo")
+        return seconds * 1_000
+    }
 
     /// Milliseconds the main thread spends reading every photo into a new
     /// search index (the work the index does in 25 ms slices).

@@ -151,7 +151,7 @@ enum LibraryFilterOptionsCache {
     private static func buildSources(into sources: inout Sources, store: LibraryStore, trips: [Trip]) {
         sourceBuildCount += 1
         let replica: PhotoReplica = store.photoReplica
-        let fromRecords: Bool = replica.isReady && !store.hasUnsavedEdits
+        let fromRecords: Bool = replica.answersRecords && !store.hasUnsavedEdits
         var tripNames: [String: String] = [:]
         var placesByID: [String: Place] = [:]
         if fromRecords {
@@ -204,7 +204,7 @@ enum LibraryFilterOptionsCache {
         defer { PageProbe.job("filter options: photo days", since: probeStarted) }
         #endif
         let replica: PhotoReplica = store.photoReplica
-        let fromRecords: Bool = replica.isReady && !unsaved
+        let fromRecords: Bool = replica.answersRecords && !unsaved
         var dates = Set<Date>()
         for photoID in store.regularIDs {
             if store.isRemovedPendingRebuild(photoID) { continue }

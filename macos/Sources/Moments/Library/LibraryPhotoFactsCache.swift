@@ -162,7 +162,7 @@ final class LibraryPhotoFactsCache {
         favoritesMatter: Bool
     ) -> (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]) {
         forgetStale(store: store, memories: memories, overrides: overrides, favoritesMatter: favoritesMatter)
-        let fromRecords: Bool = store.photoReplica.isReady && !store.hasUnsavedEdits
+        let fromRecords: Bool = store.photoReplica.answersRecords && !store.hasUnsavedEdits
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("photo facts: read at once", since: probeStarted) }
@@ -187,7 +187,7 @@ final class LibraryPhotoFactsCache {
         var readInSlice = 0
         let replica: PhotoReplica = store.photoReplica
         // Asked again after each yield: an edit may have been made meanwhile.
-        var fromRecords: Bool = replica.isReady && !store.hasUnsavedEdits
+        var fromRecords: Bool = replica.answersRecords && !store.hasUnsavedEdits
         #if DEBUG
         var sliceStarted: CFTimeInterval = CACurrentMediaTime()
         // The last, partial slice; nothing when the loop ended on a yield.
@@ -212,7 +212,7 @@ final class LibraryPhotoFactsCache {
                 sliceStarted = CACurrentMediaTime()
                 #endif
                 if Task.isCancelled { return nil }
-                fromRecords = replica.isReady && !store.hasUnsavedEdits
+                fromRecords = replica.answersRecords && !store.hasUnsavedEdits
             }
         }
         return result
@@ -231,11 +231,23 @@ final class LibraryPhotoFactsCache {
         if fromRecords, let record = replica.record(for: photoID) {
             facts = LibraryPhotoFacts(record: record, monthFormatter: monthFormatter)
             readFromRecordsCount += 1
+            #if DEBUG
+            PageProbe.tally("photo facts: from a record")
+            #endif
         } else {
             facts = LibraryPhotoFacts(item: item, monthFormatter: monthFormatter)
             #if DEBUG
-            // Counted (not timed) in the probe: how often the model was read.
-            if replica.isReady { PageProbe.tally(fromRecords ? "photo facts: record not current" : "photo facts: unsaved edit, model read") }
+            // Counted (not timed) in the probe: how often the model was
+            // read, and why.
+            if !replica.isReady {
+                PageProbe.tally("photo facts: model read, replica not read yet")
+            } else if store.hasUnsavedEdits {
+                PageProbe.tally("photo facts: model read, unsaved edit")
+            } else if fromRecords {
+                PageProbe.tally("photo facts: model read, its record waits")
+            } else {
+                PageProbe.tally("photo facts: model read, replica waits")
+            }
             #endif
         }
         byID[photoID] = facts

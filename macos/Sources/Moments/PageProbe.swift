@@ -687,6 +687,8 @@ enum PageProbe {
     private static var syncGeneration = 0
     private static var syncPassPending = false
     private static var syncPassesDone = 0
+    /// Synced rows saved since the last pass took them.
+    private static var syncChanges = SyncLocalChanges()
 
     /// Sharing on, without iCloud (`PageProbeSync`): the twenty chapters
     /// with the most photos shared, the first sync, then a memory written on
@@ -714,9 +716,13 @@ enum PageProbe {
         let observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { (notification: Notification) in
             // Faces, scan records and the like never leave this Mac.
             guard SyncSaveFilter.touchesSyncedRecords(notification.userInfo) else { return }
+            let changes: SyncLocalChanges = SyncSaveFilter.changes(in: notification.userInfo)
             let source: ObjectIdentifier? = notification.object.map { (object: Any) -> ObjectIdentifier in ObjectIdentifier(object as AnyObject) }
             guard source != syncContext else { return }
-            MainActor.assumeIsolated { PageProbe.scheduleSyncPass(after: 2) }
+            MainActor.assumeIsolated {
+                PageProbe.syncChanges.merge(changes)
+                PageProbe.scheduleSyncPass(after: 2)
+            }
         }
         await measure("sharing on: first sync", timeout: 600, waitsForContent: false) {
             scheduleSyncPass(after: 0)
@@ -753,7 +759,9 @@ enum PageProbe {
             let previous: Task<Void, Never>? = PageProbe.syncRunning
             let run = Task { @MainActor in
                 await previous?.value
-                let pass: PageProbeSync.Pass = await sync.pass()
+                let changes: SyncLocalChanges = PageProbe.syncChanges
+                PageProbe.syncChanges = SyncLocalChanges()
+                let pass: PageProbeSync.Pass = await sync.pass(changes: changes)
                 PageProbe.syncPassFinished(pass)
             }
             PageProbe.syncRunning = run
@@ -765,10 +773,16 @@ enum PageProbe {
     private static func syncPassFinished(_ pass: PageProbeSync.Pass) {
         syncPassesDone += 1
         tally("sync pass (off main)", seconds: pass.seconds)
+        tally("sync pass: read library", seconds: pass.readSeconds)
+        tally("sync pass: shared set", seconds: pass.scopeSeconds)
+        tally("sync pass: compare", seconds: pass.compareSeconds)
+        tally("sync pass: fetch and send", seconds: pass.sendSeconds)
         let megabyte: Double = 1_048_576
+        let readKind: String = pass.readWhole ? "read whole" : "\(pass.rowsReread) rows read again"
         note(String(
-            format: "sync pass: %d records read, %d shared, %d sent, %.2f s (CPU %.2f s), memory %.0f MB to %.0f MB (%+.0f, with the stand-in server's copies)",
-            pass.records, pass.shared, pass.sent, pass.seconds, pass.cpuSeconds,
+            format: "sync pass: %d records (%@), %d shared, %d sent, %.2f s (CPU %.2f s; read %.2f, shared set %.2f, compare %.2f, fetch and send %.2f), memory %.0f MB to %.0f MB (%+.0f, with the stand-in server's copies)",
+            pass.records, readKind, pass.shared, pass.sent, pass.seconds, pass.cpuSeconds,
+            pass.readSeconds, pass.scopeSeconds, pass.compareSeconds, pass.sendSeconds,
             Double(pass.footprintBefore) / megabyte, Double(pass.footprintAfter) / megabyte,
             (Double(pass.footprintAfter) - Double(pass.footprintBefore)) / megabyte
         ))

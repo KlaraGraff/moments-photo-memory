@@ -126,7 +126,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Re-reads the shared set and the local library, makes previews for
     /// shared photos that have none yet, queues the differences and asks the
     /// engine to send. Called a moment after local saves settle.
-    func reconcile(sharingScope: SharingScope?) async {
+    ///
+    /// `localChanges` names the rows the saves since the last call changed,
+    /// so only those are read again; the rest of the library comes from the
+    /// copy the store keeps (`SyncLibrarySnapshot`).
+    func reconcile(sharingScope: SharingScope?, localChanges: SyncLocalChanges = SyncLocalChanges()) async {
+        // Noted before anything waits, so a reconcile that a newer one
+        // overtakes still passes its changes on.
+        store.noteLocalChanges(localChanges)
         reconciles += 1
         let this = reconciles
         do {
@@ -187,16 +194,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Previews for shared photos whose original is on this Mac (a photo
     /// that arrived from the other person already has its preview).
     private func producePreviews(for keys: Set<SyncRecordKey>) async -> Int {
-        let mediaIDs = Set(keys.filter { $0.type == .mediaItem }.map(\.id))
-        guard !mediaIDs.isEmpty else { return 0 }
+        // Only photos without a preview file are read from the library: once
+        // the shared photos have previews, a reconcile reads none.
+        let missing = Set(keys.lazy.filter { $0.type == .mediaItem }.map(\.id))
+            .filter { !FileManager.default.fileExists(atPath: previews.url(mediaID: $0).path) }
+        guard !missing.isEmpty else { return 0 }
         let shared = SyncModelCoding.sharedSourceRaw
-        let items = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw != shared }))) ?? []
-        let sources: [SharedPreviewProducer.Source] = items
-            .filter { mediaIDs.contains($0.id) }
-            .filter { !FileManager.default.fileExists(atPath: previews.url(mediaID: $0.id).path) }
+        let sources: [SharedPreviewProducer.Source] = ChunkedFetch.items(withIDs: missing, context: context)
+            .filter { $0.sourceRaw != shared }
             .map { SharedPreviewProducer.Source(mediaID: $0.id, photosLocalIdentifier: $0.photosLocalIdentifier, bookmark: $0.originalBookmarkData) }
         guard !sources.isEmpty else { return 0 }
-        return await SharedPreviewProducer.produce(sources, into: previews)
+        let made = await SharedPreviewProducer.produce(sources, into: previews)
+        store.refreshPreviews(mediaIDs: Set(sources.map(\.mediaID)))
+        return made
     }
 
     func syncNow() async {

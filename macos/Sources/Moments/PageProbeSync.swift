@@ -21,6 +21,17 @@ actor PageProbeSync {
         let records: Int
         let shared: Int
         let sent: Int
+        /// Where the time went: reading the library as records, working
+        /// out the shared set, comparing with the server's copy, and the
+        /// send (with the fetch before it).
+        let readSeconds: Double
+        let scopeSeconds: Double
+        let compareSeconds: Double
+        let sendSeconds: Double
+        /// Whether the library was read whole, and how many rows were read
+        /// again otherwise.
+        let readWhole: Bool
+        let rowsReread: Int
         let footprintBefore: UInt64
         let footprintAfter: UInt64
     }
@@ -61,21 +72,29 @@ actor PageProbeSync {
         self.scope = scope
     }
 
-    /// One reconcile and send, as after a save.
-    func pass() -> Pass {
+    /// One reconcile and send, as after a save. `changes` are the synced
+    /// rows saved since the last pass, as `SharingController` hands them to
+    /// `CloudSyncEngine.reconcile`.
+    func pass(changes: SyncLocalChanges) -> Pass {
         let started: Double = ProcessInfo.processInfo.systemUptime
         let cpuStarted: UInt64 = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         let before: UInt64 = Self.footprint()
+        let wholeBefore: Int = store.snapshot.wholeReads
+        let rowsBefore: Int = store.snapshot.rowsReread
+        store.noteLocalChanges(changes)
         var records: [SyncRecord] = (try? store.allRecords()) ?? []
         if coordinator.putBackMoves(in: records) {
             try? store.save()
             records = (try? store.allRecords()) ?? []
         }
+        let read: Double = ProcessInfo.processInfo.systemUptime
         let keys: Set<SyncRecordKey> = SharingScopeResolver.includedKeys(scope: scope, records: records)
         coordinator.updateSharedKeys(keys)
+        let scoped: Double = ProcessInfo.processInfo.systemUptime
         coordinator.reconcile(localRecords: records)
         try? store.save()
         try? coordinator.flush()
+        let compared: Double = ProcessInfo.processInfo.systemUptime
         let queued: Int = coordinator.pending.count
         driver.sync()
         // One send stops after 50 batches; the app keeps sending until the
@@ -97,6 +116,12 @@ actor PageProbeSync {
             records: records.count,
             shared: keys.count,
             sent: sent,
+            readSeconds: read - started,
+            scopeSeconds: scoped - read,
+            compareSeconds: compared - scoped,
+            sendSeconds: ProcessInfo.processInfo.systemUptime - compared,
+            readWhole: store.snapshot.wholeReads > wholeBefore,
+            rowsReread: store.snapshot.rowsReread - rowsBefore,
             footprintBefore: before,
             footprintAfter: Self.footprint()
         )

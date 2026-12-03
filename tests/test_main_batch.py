@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from datetime import datetime, timedelta, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('main_batch_gate', ROOT / 'scripts' / 'main_batch_gate.py')
@@ -132,6 +133,10 @@ class FakeHub:
 APP = 'macos/Sources/Moments/Models.swift'
 
 
+def minutes_ago(n):
+    return (datetime.now(timezone.utc) - timedelta(minutes=n)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
 class GateRun(unittest.TestCase):
     def run_gate(self, hub, *args):
         return gate.main(list(args), hub=hub)
@@ -194,8 +199,9 @@ class GateRun(unittest.TestCase):
 
     def test_waits_for_every_workflow_the_batch_started(self):
         hub = FakeHub([dict(sha='b', files=[APP], status='pending', started='Mac batch started: macos.yml, ui-tests.yml')],
-                      runs=[dict(status='completed', conclusion='success', name='macOS', html_url='u')],
-                      created='2099-01-01T00:00:00Z')
+                      runs=[dict(status='completed', conclusion='success', name='macOS', html_url='u',
+                                 created_at=minutes_ago(5))],
+                      created=minutes_ago(10))
         self.assertEqual(self.run_gate(hub), 0)
         self.assertEqual(hub.calls, [])
 

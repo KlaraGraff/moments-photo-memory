@@ -17,8 +17,10 @@ enum EventSuggestions {
         calendar: Calendar = .current,
         now: Date = .now
     ) -> Int {
-        let items = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
-        let daily = items.filter { $0.tripID == nil && $0.trip == nil && !$0.isScreenshot }
+        // Only daily life is read: photos in a trip are most of a big library.
+        let daily = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate {
+            $0.deletedAt == nil && $0.tripID == nil && $0.trip == nil && $0.isScreenshot == false
+        }))) ?? []
         let photos = daily.compactMap { item -> BigDayFinder.Photo? in
             guard let key = item.localDayKey, let date = item.effectiveCaptureDate else { return nil }
             return BigDayFinder.Photo(dayKey: key, date: date)

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import QuartzCore
 
 /// The Library's place and trip filter options. The grid and the filter
 /// chips need the same options from the same photos, so they share one
@@ -29,7 +30,7 @@ enum LibraryFilterOptionsCache {
     /// override name and per place, how many photos are listed that way. A
     /// place rename only changes the names read from the places, so the
     /// options can be rebuilt from this without touching the photos.
-    private struct Sources {
+    fileprivate struct Sources {
         var tripNames: [String: String] = [:]
         var overrideCounts: [String: Int] = [:]
         var placeCounts: [PersistentIdentifier: (place: Place, count: Int)] = [:]
@@ -42,8 +43,12 @@ enum LibraryFilterOptionsCache {
         lastOptions = nil
         lastSourceKey = nil
         lastSources = nil
+        lastPhotoDays = nil
         buildCount = 0
         sourceBuildCount = 0
+        #if DEBUG
+        recordSourceCount = 0
+        #endif
     }
 
     /// The key both callers use: the store's revision plus each trip's id and names.
@@ -72,6 +77,17 @@ enum LibraryFilterOptionsCache {
         return hasher.finalize()
     }
 
+    /// As `options(for:key:sourceKey:)` for the store's Library photos (no
+    /// screenshots), read from their records in the photo replica where it
+    /// has them current, so no model is faulted in; from their models
+    /// otherwise. `trips` names each photo's chapter, as the photo's own
+    /// chapter does.
+    static func options(store: LibraryStore, trips: [Trip], key: Int, sourceKey: Int) -> LibraryFilterOptionSet {
+        options(key: key, sourceKey: sourceKey) { (sources: inout Sources) -> Void in
+            buildSources(into: &sources, store: store, trips: trips)
+        }
+    }
+
     /// The cached options when `key` matches the last build; otherwise builds,
     /// keeps and returns them.
     static func options(for items: [MediaItem], key: Int) -> LibraryFilterOptionSet {
@@ -82,13 +98,26 @@ enum LibraryFilterOptionsCache {
     /// the sources when `sourceKey` says only place names can have changed;
     /// then the photos are not read again.
     static func options(for items: [MediaItem], key: Int, sourceKey: Int) -> LibraryFilterOptionSet {
+        options(key: key, sourceKey: sourceKey) { (sources: inout Sources) -> Void in
+            sourceBuildCount += 1
+            for item in items { sources.add(item) }
+        }
+    }
+
+    private static func options(key: Int, sourceKey: Int, build: (inout Sources) -> Void) -> LibraryFilterOptionSet {
         if let lastOptions, lastKey == key { return lastOptions }
         var sources: Sources
         if let lastSources, lastSourceKey == sourceKey {
             sources = lastSources
         } else {
             sources = Sources()
-            buildSources(into: &sources, from: items)
+            #if DEBUG
+            let probeStarted: CFTimeInterval = CACurrentMediaTime()
+            #endif
+            build(&sources)
+            #if DEBUG
+            PageProbe.job("filter options: read photos", since: probeStarted)
+            #endif
             lastSourceKey = sourceKey
             lastSources = sources
         }
@@ -115,29 +144,118 @@ enum LibraryFilterOptionsCache {
         )
     }
 
-    /// One pass over the photos, once per change. Each photo is counted under
-    /// its trimmed per-photo name, else under its place (the place's own name
-    /// is resolved later, once per place).
-    private static func buildSources(into sources: inout Sources, from items: [MediaItem]) {
+    /// One pass over the store's photos, once per change. A photo's record
+    /// is used only while it is current and the main context holds no
+    /// unsaved edit (a record holds saved values), and only when its place
+    /// and chapter are known here; otherwise its model is read.
+    private static func buildSources(into sources: inout Sources, store: LibraryStore, trips: [Trip]) {
         sourceBuildCount += 1
-        for item in items {
-            if let tripID = item.tripID {
-                if sources.tripNames[tripID] == nil {
-                    sources.tripNames[tripID] = item.trip?.effectiveName ?? tripID
+        let replica: PhotoReplica = store.photoReplica
+        let fromRecords: Bool = replica.isReady && !store.hasUnsavedEdits
+        var tripNames: [String: String] = [:]
+        var placesByID: [String: Place] = [:]
+        if fromRecords {
+            tripNames.reserveCapacity(trips.count)
+            for trip in trips where tripNames[trip.id] == nil { tripNames[trip.id] = trip.effectiveName }
+            placesByID.reserveCapacity(store.places.count)
+            for place in store.places where placesByID[place.id] == nil { placesByID[place.id] = place }
+        }
+        for photoID in store.regularIDs {
+            if store.isRemovedPendingRebuild(photoID) { continue }
+            if fromRecords, let record = replica.record(for: photoID) {
+                // The chapter's name as the photo's own chapter gives it.
+                let tripName: String?? = record.tripRelationID.map { (id: String) -> String? in tripNames[id] }
+                let place: Place?? = record.placeID.map { (id: String) -> Place? in placesByID[id] }
+                if tripName != .some(nil), place != .some(nil) {
+                    sources.add(
+                        tripID: record.tripID,
+                        tripName: tripName ?? nil,
+                        overrideName: record.placeOverrideName,
+                        place: place ?? nil
+                    )
+                    #if DEBUG
+                    recordSourceCount += 1
+                    #endif
+                    continue
                 }
             }
-            if let override = item.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !override.isEmpty {
-                sources.overrideCounts[override, default: 0] += 1
+            guard let item = store.liveItem(id: photoID) else { continue }
+            sources.add(item)
+        }
+    }
+
+    private static var lastPhotoDays: (store: ObjectIdentifier, revision: Int, zone: String, days: Set<Date>)?
+
+    /// The days the Library's photos were taken on (start of day, current
+    /// calendar), for the dots in the date picker. Each date is read from
+    /// the photo's record where the replica has it current, else from its
+    /// model; kept until the store's photos move, unless an edit is still
+    /// unsaved (then it is read again each time, from the models).
+    static func photoDays(store: LibraryStore) -> Set<Date> {
+        let id = ObjectIdentifier(store)
+        let calendar: Calendar = .current
+        let zone: String = calendar.timeZone.identifier
+        let unsaved: Bool = store.hasUnsavedEdits
+        if !unsaved, let last = lastPhotoDays, last.store == id, last.revision == store.photoFaceRevision, last.zone == zone {
+            return last.days
+        }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("filter options: photo days", since: probeStarted) }
+        #endif
+        let replica: PhotoReplica = store.photoReplica
+        let fromRecords: Bool = replica.isReady && !unsaved
+        var dates = Set<Date>()
+        for photoID in store.regularIDs {
+            if store.isRemovedPendingRebuild(photoID) { continue }
+            let date: Date?
+            if fromRecords, let record = replica.record(for: photoID) {
+                date = record.effectiveCaptureDate
+            } else if let item = store.liveItem(id: photoID) {
+                date = item.effectiveCaptureDate
+            } else {
                 continue
             }
-            guard let place = item.place else { continue }
-            let id = place.persistentModelID
-            if let entry = sources.placeCounts[id] {
-                sources.placeCounts[id] = (place: entry.place, count: entry.count + 1)
-            } else {
-                sources.placeCounts[id] = (place: place, count: 1)
-            }
+            if let date { dates.insert(date) }
+        }
+        // Many photos share a moment (bursts, imports); the day is worked
+        // out once per distinct date.
+        var days = Set<Date>()
+        for date in dates { days.insert(calendar.startOfDay(for: date)) }
+        if !unsaved { lastPhotoDays = (store: id, revision: store.photoFaceRevision, zone: zone, days: days) }
+        return days
+    }
+
+    #if DEBUG
+    /// Photos counted from their records; for tests.
+    static var recordSourceCount = 0
+    #endif
+}
+
+private extension LibraryFilterOptionsCache.Sources {
+    /// Counts one photo, read from its model.
+    mutating func add(_ item: MediaItem) {
+        add(tripID: item.tripID, tripName: item.trip?.effectiveName, overrideName: item.placeOverrideName, place: item.place)
+    }
+
+    /// Counts one photo under its trimmed per-photo name, else under its
+    /// place (the place's own name is resolved later, once per place).
+    /// `tripName` is the name of the chapter the photo's chapter
+    /// relationship points at.
+    mutating func add(tripID: String?, tripName: String?, overrideName: String?, place: Place?) {
+        if let tripID, tripNames[tripID] == nil {
+            tripNames[tripID] = tripName ?? tripID
+        }
+        if let override = overrideName?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
+            overrideCounts[override, default: 0] += 1
+            return
+        }
+        guard let place else { return }
+        let id = place.persistentModelID
+        if let entry = placeCounts[id] {
+            placeCounts[id] = (place: entry.place, count: entry.count + 1)
+        } else {
+            placeCounts[id] = (place: place, count: 1)
         }
     }
 }

@@ -278,4 +278,62 @@ final class LibraryFilterOptionsCacheTests: XCTestCase {
         XCTAssertEqual(LibraryFilterOptionsCache.sourceBuildCount, 2)
         XCTAssertEqual(LibraryFilterOptionsCache.buildCount, 2)
     }
+
+    // MARK: From the photo replica's records
+
+    private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    private func modelPhotoDays(_ items: [MediaItem]) -> Set<Date> {
+        let calendar: Calendar = .current
+        return Set(items.compactMap { (item: MediaItem) -> Date? in item.effectiveCaptureDate.map(calendar.startOfDay(for:)) })
+    }
+
+    /// With the replica current, the menus and the date picker's days come
+    /// from the photos' records and equal what the models give; with an
+    /// edit not saved yet they come from the models and show it.
+    func testOptionsAndDaysFromRecordsEqualTheModels() async throws {
+        let wasEnabled: Bool = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasEnabled }
+        let context = try makeContext()
+        let items: [MediaItem] = try makeFixture(in: context)
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        for (index, item) in items.enumerated() where index % 7 != 3 {
+            item.captureDate = base.addingTimeInterval(Double(index) * 37_000)
+        }
+        // A chapter renamed on this Mac: its photos list the new name.
+        let trips: [Trip] = try context.fetch(FetchDescriptor<Trip>(sortBy: [SortDescriptor(\.id)]))
+        trips.first?.overrideName = "Synthetic Renamed Trip"
+        try context.save()
+        let store = LibraryStore()
+        store.start(context: context)
+        let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent && store.regularIDs.count == items.count }
+        XCTAssertTrue(ready, "the replica never became current")
+
+        let fromRecords: LibraryFilterOptionSet = LibraryFilterOptionsCache.options(store: store, trips: trips, key: 1, sourceKey: 1)
+        XCTAssertEqual(LibraryFilterOptionsCache.recordSourceCount, items.count, "every photo came from its record")
+        XCTAssertEqual(fromRecords, referenceOptions(for: store.regularItems))
+        XCTAssertTrue(fromRecords.tripNames.values.contains("Synthetic Renamed Trip"))
+        XCTAssertEqual(LibraryFilterOptionsCache.photoDays(store: store), modelPhotoDays(store.regularItems))
+
+        // Not saved: every photo from its model, the edit included.
+        let moved: MediaItem = store.regularItems[0]
+        moved.captureDate = base.addingTimeInterval(-90 * 86_400)
+        context.insert(PlaceOverride(mediaID: moved.id, nameOverride: "Unsaved Own Name", mediaItem: moved))
+        XCTAssertTrue(store.hasUnsavedEdits)
+        LibraryFilterOptionsCache.resetForTests()
+        let unsaved: LibraryFilterOptionSet = LibraryFilterOptionsCache.options(store: store, trips: trips, key: 2, sourceKey: 2)
+        XCTAssertEqual(LibraryFilterOptionsCache.recordSourceCount, 0, "an unsaved edit sends every read to the models")
+        XCTAssertEqual(unsaved, referenceOptions(for: store.regularItems))
+        XCTAssertTrue(unsaved.places.map(\.name).contains("Unsaved Own Name"))
+        XCTAssertEqual(LibraryFilterOptionsCache.photoDays(store: store), modelPhotoDays(store.regularItems))
+        try context.save()
+    }
 }

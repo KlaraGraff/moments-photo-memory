@@ -676,13 +676,20 @@ struct LibraryView: View {
         // The page's first grid is built at once on the main thread, as the
         // window opens: a grid that turns up later, after the window has
         // given the keyboard to the sidebar, never keeps it after a click,
-        // so Delete, Esc and the arrows would go nowhere. The photo facts for
-        // the background passes are read just after (`warmPhotoFacts`).
+        // so Delete, Esc and the arrows would go nowhere. It is built from the
+        // same photo facts as the background passes, read at once
+        // (`regroupFirstGridFromFacts`), from the photo replica's records when
+        // it is current; only filters those facts do not cover read every
+        // photo's model (`regroupOnMainThread`).
         if hasGrouped,
            await regroupOffMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches) {
             return
         }
         guard !Task.isCancelled else { return }
+        if !hasGrouped,
+           regroupFirstGridFromFacts(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches) {
+            return
+        }
         regroupOnMainThread(key: key, baseKey: baseKey, photoFaceRevision: photoFaceRevision, personIndex: personIndex, searchMatches: searchMatches)
     }
 
@@ -803,21 +810,14 @@ struct LibraryView: View {
         #if DEBUG
         step("photo facts")
         #endif
-        var tripNames: [String: String] = [:]
-        tripNames.reserveCapacity(allTrips.count)
-        for trip in allTrips where tripNames[trip.id] == nil { tripNames[trip.id] = trip.effectiveName }
-        let input = LibraryRegroupEngine.Input(
-            items: facts.regular,
-            screenshots: facts.screenshots,
-            scopeIDs: scopeIDs,
+        let input: LibraryRegroupEngine.Input = regroupInput(
+            facts: facts,
             criteria: currentCriteria,
+            scopeIDs: scopeIDs,
             editingItemID: editingItemID,
-            personIDsByMediaID: personIndex,
+            personIndex: personIndex,
             searchMatches: searchMatches,
-            places: LibraryPhotoFactsCache.shared.places,
-            tripNames: tripNames,
-            stackIndex: stackIndex,
-            calendar: .current
+            stackIndex: stackIndex
         )
         #if DEBUG
         step("background input")
@@ -859,6 +859,53 @@ struct LibraryView: View {
             guard !namesRemovedPhoto else { return true }
         }
 
+        let result: LibraryRegroupResult = makeResult(output, personIndex: personIndex, baseKey: baseKey, photoFaceRevision: photoFaceRevision)
+        show(result)
+        Self.lastRegroup = (key: key, result: result)
+        #if DEBUG
+        step("show")
+        #endif
+        return true
+    }
+
+    /// The input of the facts pass: the facts, the filters and what the
+    /// main actor holds (scope, the photo being edited, chapter names,
+    /// places).
+    private func regroupInput(
+        facts: (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]),
+        criteria currentCriteria: LibraryFilterCriteria,
+        scopeIDs: Set<String>?,
+        editingItemID: String?,
+        personIndex: [String: Set<String>],
+        searchMatches: Set<String>?,
+        stackIndex: PhotoStackIndex
+    ) -> LibraryRegroupEngine.Input {
+        var tripNames: [String: String] = [:]
+        tripNames.reserveCapacity(allTrips.count)
+        for trip in allTrips where tripNames[trip.id] == nil { tripNames[trip.id] = trip.effectiveName }
+        return LibraryRegroupEngine.Input(
+            items: facts.regular,
+            screenshots: facts.screenshots,
+            scopeIDs: scopeIDs,
+            criteria: currentCriteria,
+            editingItemID: editingItemID,
+            personIDsByMediaID: personIndex,
+            searchMatches: searchMatches,
+            places: LibraryPhotoFactsCache.shared.places,
+            tripNames: tripNames,
+            stackIndex: stackIndex,
+            calendar: .current
+        )
+    }
+
+    /// A finished facts pass as the page shows it: only the photos the grid
+    /// shows are looked up, by id, in the store.
+    private func makeResult(
+        _ output: LibraryRegroupEngine.Output,
+        personIndex: [String: Set<String>],
+        baseKey: Int,
+        photoFaceRevision: Int
+    ) -> LibraryRegroupResult {
         var itemByID: [String: MediaItem] = [:]
         itemByID.reserveCapacity(output.visibleIDs.count)
         for id in output.visibleIDs {
@@ -869,7 +916,7 @@ struct LibraryView: View {
         for section in output.sections {
             sectionItemsByID[section.id] = section.itemIDs.compactMap { itemByID[$0] }
         }
-        let result = LibraryRegroupResult(
+        return LibraryRegroupResult(
             personIndex: personIndex,
             itemByID: itemByID,
             sections: output.sections,
@@ -887,6 +934,62 @@ struct LibraryView: View {
             photoFaceRevision: photoFaceRevision,
             stackGeneration: stacks.generation
         )
+    }
+
+    /// The first grid from each photo's facts, at once on the main thread
+    /// (see `regroup`). The facts come from the photo replica's records
+    /// when it is current, so the photos' models are not read; they stay
+    /// for the background passes after it. False when the filters ask for
+    /// something only the model pass knows (`LibraryRegroupEngine.canRun`).
+    private func regroupFirstGridFromFacts(
+        key: Int,
+        baseKey: Int,
+        photoFaceRevision: Int,
+        personIndex: [String: Set<String>],
+        searchMatches: Set<String>?
+    ) -> Bool {
+        let currentCriteria: LibraryFilterCriteria = criteria
+        guard LibraryRegroupEngine.canRun(criteria: currentCriteria, searchMatches: searchMatches) else { return false }
+        #if DEBUG
+        var stepStarted: CFTimeInterval = CACurrentMediaTime()
+        let step: (String) -> Void = { (name: String) -> Void in
+            PageProbe.tally("regroup step: first grid " + name, seconds: CACurrentMediaTime() - stepStarted)
+            stepStarted = CACurrentMediaTime()
+        }
+        #endif
+        let stackIndex = stacks.update(
+            items: allItems,
+            decisions: stackRecords,
+            photosKey: stackPhotosKey,
+            photoCount: stackPhotoCount,
+            storePhotos: store.liveStackPhotos
+        )
+        #if DEBUG
+        step("stacks update")
+        #endif
+        let facts = LibraryPhotoFactsCache.shared.factsNow(
+            store: store,
+            memories: memoryRecords,
+            overrides: placeOverrides,
+            favoritesMatter: currentCriteria.favoritesOnly
+        )
+        #if DEBUG
+        step("photo facts")
+        #endif
+        let input: LibraryRegroupEngine.Input = regroupInput(
+            facts: facts,
+            criteria: currentCriteria,
+            scopeIDs: selection.libraryScope?.itemIDs,
+            editingItemID: state.focusedMemoryItemID,
+            personIndex: personIndex,
+            searchMatches: searchMatches,
+            stackIndex: stackIndex
+        )
+        guard let output = LibraryRegroupEngine.run(input) else { return false }
+        #if DEBUG
+        step("pass")
+        #endif
+        let result: LibraryRegroupResult = makeResult(output, personIndex: personIndex, baseKey: baseKey, photoFaceRevision: photoFaceRevision)
         show(result)
         Self.lastRegroup = (key: key, result: result)
         #if DEBUG

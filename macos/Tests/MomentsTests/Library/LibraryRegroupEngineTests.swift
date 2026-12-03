@@ -162,6 +162,31 @@ final class LibraryRegroupEngineTests: XCTestCase {
         XCTAssertEqual(output.unfolded, oldSections, "sections differ", file: file, line: line)
         XCTAssertEqual(output.sections, oldFolded.sections, "folded sections differ", file: file, line: line)
         XCTAssertEqual(output.stackCounts, oldFolded.stackCounts, "stack counts differ", file: file, line: line)
+
+        // What the other pages narrow to (`LibraryFilterPublisher`): the
+        // store's photos, screenshots included, through the published pass.
+        if scope == nil {
+            let published: [MediaItem] = LibraryFilterEngine.publishedItems(
+                fixture.all,
+                by: criteria,
+                personIDsByMediaID: fixture.personIDsByMediaID,
+                searchMatches: searchMatches
+            )
+            let publishedInput = LibraryRegroupEngine.Input(
+                items: input.items,
+                screenshots: [],
+                scopeIDs: nil,
+                criteria: criteria,
+                editingItemID: nil,
+                personIDsByMediaID: input.personIDsByMediaID,
+                searchMatches: searchMatches,
+                places: input.places,
+                tripNames: [:],
+                stackIndex: .empty,
+                calendar: .current
+            )
+            XCTAssertEqual(LibraryRegroupEngine.publishedIDs(publishedInput), Set(published.map(\.id)), "other pages' ids differ", file: file, line: line)
+        }
     }
 
     // MARK: Same result as the main-thread pass
@@ -433,6 +458,46 @@ final class LibraryRegroupEngineTests: XCTestCase {
         for item in fixture.all {
             XCTAssertEqual(fromRecords[item.id], LibraryPhotoFacts(item: item, monthFormatter: formatter), item.id)
         }
+    }
+
+    /// The first grid's read, at once: the same facts as the sliced read,
+    /// every photo from its record while the replica is current, and from
+    /// the models while an edit is not saved.
+    func testFactsReadAtOnceAreTheSlicedReadsFacts() async throws {
+        let wasEnabled: Bool = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasEnabled }
+        let context: ModelContext = try makeContext()
+        let fixture: Fixture = try makeFixture(context: context)
+        let store: LibraryStore = startStore(context)
+        let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never became current")
+        let memories: [Memory] = try context.fetch(FetchDescriptor<Memory>())
+        let overrides: [Moments.PlaceOverride] = try context.fetch(FetchDescriptor<Moments.PlaceOverride>())
+
+        let atOnce = LibraryPhotoFactsCache()
+        let now = atOnce.factsNow(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
+        XCTAssertEqual(atOnce.readFromRecordsCount, fixture.all.count, "every photo came from its record")
+        XCTAssertEqual(now.regular.map(\.id), store.regularIDs)
+        XCTAssertEqual(now.screenshots.map(\.id), store.screenshotIDs)
+        let sliced: [String: LibraryPhotoFacts] = try await facts(LibraryPhotoFactsCache(), store, context)
+        for facts in now.regular + now.screenshots {
+            XCTAssertEqual(facts, sliced[facts.id], facts.id)
+        }
+        // Kept: the background pass after the first grid reads nothing.
+        let readBefore: Int = atOnce.readCount
+        _ = try await facts(atOnce, store, context)
+        XCTAssertEqual(atOnce.readCount, readBefore)
+
+        // Not saved: read from the models, and the edit shows.
+        let redated: MediaItem = fixture.regular[3]
+        redated.captureDate = base.addingTimeInterval(-500 * day)
+        XCTAssertTrue(store.hasUnsavedEdits)
+        let fresh = LibraryPhotoFactsCache()
+        let unsaved = fresh.factsNow(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
+        XCTAssertEqual(fresh.readFromRecordsCount, 0, "an unsaved edit sends every read to the models")
+        XCTAssertEqual(unsaved.regular.first { (facts: LibraryPhotoFacts) -> Bool in facts.id == redated.id }?.captureDate, redated.effectiveCaptureDate)
+        try context.save()
     }
 
     /// An edit not saved yet shows in the model, not in the record: the

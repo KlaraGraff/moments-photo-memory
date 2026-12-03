@@ -151,6 +151,36 @@ final class LibraryPhotoFactsCache {
         for photoID in old.keys where new[photoID] == nil { byID[photoID] = nil }
     }
 
+    /// The same as `facts`, read at once without a yield: for the Library's
+    /// first grid, which is built while the window opens. With the photo
+    /// replica current most photos come from records, so no model is
+    /// faulted in; the facts read stay for the background passes after it.
+    func factsNow(
+        store: LibraryStore,
+        memories: [Memory],
+        overrides: [PlaceOverride],
+        favoritesMatter: Bool
+    ) -> (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]) {
+        forgetStale(store: store, memories: memories, overrides: overrides, favoritesMatter: favoritesMatter)
+        let fromRecords: Bool = store.photoReplica.isReady && !store.hasUnsavedEdits
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("photo facts: read at once", since: probeStarted) }
+        #endif
+        let regular: [LibraryPhotoFacts] = readNow(store.regularIDs, store: store, fromRecords: fromRecords)
+        let screenshots: [LibraryPhotoFacts] = readNow(store.screenshotIDs, store: store, fromRecords: fromRecords)
+        return (regular, screenshots)
+    }
+
+    private func readNow(_ ids: [String], store: LibraryStore, fromRecords: Bool) -> [LibraryPhotoFacts] {
+        var result: [LibraryPhotoFacts] = []
+        result.reserveCapacity(ids.count)
+        for photoID in ids {
+            if let facts = factsOf(photoID, store: store, fromRecords: fromRecords) { result.append(facts) }
+        }
+        return result
+    }
+
     private func read(_ ids: [String], store: LibraryStore) async -> [LibraryPhotoFacts]? {
         var result: [LibraryPhotoFacts] = []
         result.reserveCapacity(ids.count)
@@ -164,26 +194,12 @@ final class LibraryPhotoFactsCache {
         defer { if readInSlice > 0 { PageProbe.job("photo facts: read slice", since: sliceStarted) } }
         #endif
         for photoID in ids {
-            if store.isRemovedPendingRebuild(photoID) { continue }
-            if let known = byID[photoID] {
+            if let known = byID[photoID], !store.isRemovedPendingRebuild(photoID) {
                 result.append(known)
                 continue
             }
-            guard let item = store.liveItem(id: photoID) else { continue }
-            let facts: LibraryPhotoFacts
-            if fromRecords, let record = replica.record(for: photoID) {
-                facts = LibraryPhotoFacts(record: record, monthFormatter: monthFormatter)
-                readFromRecordsCount += 1
-            } else {
-                facts = LibraryPhotoFacts(item: item, monthFormatter: monthFormatter)
-                #if DEBUG
-                // Counted (not timed) in the probe: how often the model was read.
-                if replica.isReady { PageProbe.tally(fromRecords ? "photo facts: record not current" : "photo facts: unsaved edit, model read") }
-                #endif
-            }
-            byID[photoID] = facts
+            guard let facts = factsOf(photoID, store: store, fromRecords: fromRecords) else { continue }
             result.append(facts)
-            readCount += 1
             readInSlice += 1
             if readInSlice >= Self.sliceSize {
                 readInSlice = 0
@@ -200,6 +216,31 @@ final class LibraryPhotoFactsCache {
             }
         }
         return result
+    }
+
+    /// One photo's facts: the ones kept, else read from its record when
+    /// `fromRecords` and the replica has it current, else from its model.
+    /// Nil for a photo a batch removed or that is no longer live; it is
+    /// never read.
+    private func factsOf(_ photoID: String, store: LibraryStore, fromRecords: Bool) -> LibraryPhotoFacts? {
+        if store.isRemovedPendingRebuild(photoID) { return nil }
+        if let known = byID[photoID] { return known }
+        guard let item = store.liveItem(id: photoID) else { return nil }
+        let replica: PhotoReplica = store.photoReplica
+        let facts: LibraryPhotoFacts
+        if fromRecords, let record = replica.record(for: photoID) {
+            facts = LibraryPhotoFacts(record: record, monthFormatter: monthFormatter)
+            readFromRecordsCount += 1
+        } else {
+            facts = LibraryPhotoFacts(item: item, monthFormatter: monthFormatter)
+            #if DEBUG
+            // Counted (not timed) in the probe: how often the model was read.
+            if replica.isReady { PageProbe.tally(fromRecords ? "photo facts: record not current" : "photo facts: unsaved edit, model read") }
+            #endif
+        }
+        byID[photoID] = facts
+        readCount += 1
+        return facts
     }
 
     /// One number per photo for the memories on it, so a change to any of

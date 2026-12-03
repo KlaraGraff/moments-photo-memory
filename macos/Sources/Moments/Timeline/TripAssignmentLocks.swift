@@ -16,6 +16,12 @@ enum TripAssignmentLocks {
         defaults.set(Array(ids).sorted(), forKey: defaultsKey)
     }
 
+    /// Replaces the whole set in one write; a bulk edit locks its photos
+    /// with this rather than `lock` once a photo.
+    static func setLocked(_ ids: Set<String>, defaults: any DecisionStore = TripAssignmentLocks.store) {
+        defaults.set(Array(ids).sorted(), forKey: defaultsKey)
+    }
+
     static func isLocked(_ itemID: String, defaults: any DecisionStore = TripAssignmentLocks.store) -> Bool {
         lockedIDs(defaults: defaults).contains(itemID)
     }

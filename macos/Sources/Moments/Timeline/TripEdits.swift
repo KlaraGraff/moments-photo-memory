@@ -206,6 +206,25 @@ enum TripEdits {
             }
         }
 
+        /// `move(_:to:lock:)` for many photos at once: the locks are read
+        /// and written once, not once a photo.
+        func move(_ items: [MediaItem], to trip: Trip?, lock: Bool) {
+            guard lock else {
+                for item in items { move(item, to: trip) }
+                return
+            }
+            var locked = TripAssignmentLocks.lockedIDs(defaults: defaults)
+            var added = false
+            for item in items {
+                move(item, to: trip)
+                if locked.insert(item.id).inserted {
+                    undo.newLocks.insert(item.id)
+                    added = true
+                }
+            }
+            if added { TripAssignmentLocks.setLocked(locked, defaults: defaults) }
+        }
+
         func rekey(_ memory: CollectionMemory, to key: String) {
             if undo.memoryKeys[memory.id] == nil { undo.memoryKeys[memory.id] = memory.scopeKey }
             memory.scopeKey = key
@@ -254,6 +273,19 @@ enum TripEdits {
             (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.isScreenshot == false }))) ?? []
         }
         var allTrips: [Trip] { (try? context.fetch(FetchDescriptor<Trip>())) ?? [] }
+
+        /// The photos of `allItems` with these ids, read by id rather than
+        /// the whole table.
+        func items<S: Sequence>(withIDs ids: S) -> [MediaItem] where S.Element == String {
+            ChunkedFetch.items(withIDs: ids, context: context).filter { (item: MediaItem) -> Bool in !item.isScreenshot }
+        }
+
+        /// The photos of `allItems` whose trip id is `tripID`, unsaved moves
+        /// included (a fetch matches the context's pending changes).
+        func items(inTrip tripID: String) -> [MediaItem] {
+            let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.tripID == tripID && $0.isScreenshot == false })
+            return (try? context.fetch(descriptor)) ?? []
+        }
     }
 
     /// Puts back the dates, names, photos and memories one change touched.
@@ -477,14 +509,13 @@ enum TripEdits {
     /// stay theirs, and Undo leaves them alone too.
     @MainActor
     static func add(_ itemIDs: [String], to trip: Trip, session: Session, keepsTarget: Bool = false) {
-        let wanted = Set(itemIDs)
-        let items = session.allItems.filter { wanted.contains($0.id) }
+        let items = session.items(withIDs: itemIDs)
         guard !items.isEmpty else { return }
         let oldStart = firstDay(of: trip)
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
         let before = [log.trip(trip)]
         if !keepsTarget { session.record(trip) }
-        for item in items { session.move(item, to: trip, lock: true) }
+        session.move(items, to: trip, lock: true)
         if !keepsTarget {
             stretchDates(of: trip, toHold: items.compactMap { dayKey($0) }, calendar: session.calendar)
             rename(trip, start: trip.startDate ?? oldStart, oldStart: oldStart, session: session)
@@ -507,7 +538,7 @@ enum TripEdits {
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
         let before = [log.trip(trip)]
         if !keepsTarget { session.record(trip) }
-        for item in leaving { session.move(item, to: nil, lock: true) }
+        session.move(leaving, to: nil, lock: true)
         let gone = Set(leaving.map(\.id))
         let remaining = trip.items.filter { $0.tripID == trip.id && !gone.contains($0.id) }.compactMap { dayKey($0) }
         if !keepsTarget, let first = remaining.min(), let last = remaining.max() {
@@ -550,7 +581,7 @@ enum TripEdits {
         let part = Trip(name: "", startDate: cut, endDate: oldEnd, updatedAt: session.now, updatedBy: MomentsAccount.localID)
         session.context.insert(part)
         session.created(part)
-        for item in later { session.move(item, to: part, lock: true) }
+        session.move(later, to: part, lock: true)
         if let last = earlier.compactMap { dayKey($0) }.max(), let day = dayStart(last, calendar: calendar) {
             trip.endDate = endOfDay(day, calendar: calendar)
         }
@@ -586,7 +617,7 @@ enum TripEdits {
         if !keepsTarget { session.record(trip) }
         session.record(other)
         let moving = other.items
-        for item in moving { session.move(item, to: trip, lock: true) }
+        session.move(moving, to: trip, lock: true)
         let memories = (try? session.context.fetch(FetchDescriptor<CollectionMemory>())) ?? []
         for memory in memories where memory.scope == .trip && memory.scopeKey == other.id {
             session.rekey(memory, to: trip.id)
@@ -627,7 +658,7 @@ enum TripEdits {
         let own = Trip(name: "", startDate: start, endDate: endOfDay(end, calendar: calendar), updatedAt: session.now, updatedBy: MomentsAccount.localID)
         session.context.insert(own)
         session.created(own)
-        for item in items { session.move(item, to: own, lock: true) }
+        session.move(items, to: own, lock: true)
         own.name = defaultName(items: items, start: start, calendar: calendar)
             ?? TripNaming.name(cities: [], countries: [], start: start, index: 1, calendar: calendar)
         session.save()
@@ -674,7 +705,7 @@ enum TripEdits {
     private static func rename(_ trip: Trip, start: Date?, oldStart: Date?, session: Session) {
         guard trip.overrideName == nil, let start else { return }
         // By id, not `trip.items`: the moves above are not saved yet.
-        let items = session.allItems.filter { $0.tripID == trip.id }
+        let items = session.items(inTrip: trip.id)
         if let name = defaultName(items: items, start: start, calendar: session.calendar) {
             trip.name = name
             return
@@ -802,11 +833,12 @@ extension TripEdits {
     static func add(_ itemIDs: [String], to group: UserGroup, session: Session) {
         let wanted = Set(itemIDs)
         let rows = memberships(of: group, context: session.context)
+        let rowByMediaID = Dictionary(rows.map { ($0.mediaID, $0) }, uniquingKeysWith: { first, _ in first })
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
         let before = [log.chapter(group)]
         session.record(group)
         for id in wanted {
-            if let row = rows.first(where: { $0.mediaID == id }) {
+            if let row = rowByMediaID[id] {
                 guard row.excluded else { continue }
                 session.record(row)
                 row.excluded = false
@@ -816,7 +848,7 @@ extension TripEdits {
                 session.created(membership)
             }
         }
-        let keys = session.allItems.filter { wanted.contains($0.id) }.compactMap { dayKey($0) }
+        let keys = session.items(withIDs: wanted).compactMap { dayKey($0) }
         stretchChapter(group, toHold: keys, calendar: session.calendar)
         group.updatedAt = session.now
         session.save()

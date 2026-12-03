@@ -239,6 +239,51 @@ final class TripCorrectionLogTests: XCTestCase {
         XCTAssertEqual(snapshot.medianPhotosPerPhotoDay, 1)
     }
 
+    /// Home is the busiest city among photos in no trip: a photo whose trip
+    /// is gone counts, a photo in a trip or in Recently Deleted does not.
+    func testHomeCountsOnlyPhotosOutsideTrips() throws {
+        let context = try makeContext()
+        let paris = Place(id: "paris", name: "Paris", kind: .city, latitude: 48.86, longitude: 2.35)
+        let berlin = Place(id: "berlin", name: "Berlin", kind: .city, latitude: 52.52, longitude: 13.40)
+        let rome = Place(id: "rome", name: "Rome", kind: .city, latitude: 41.90, longitude: 12.50)
+        for place in [paris, berlin, rome] { context.insert(place) }
+        let trip = Trip(id: "t", name: "Trip", startDate: localDay(10, hour: 0), endDate: localDay(12, hour: 23))
+        let other = Trip(id: "o", name: "Other", startDate: localDay(20, hour: 0), endDate: localDay(21, hour: 23))
+        context.insert(trip)
+        context.insert(other)
+        photo("in-trip", on: localDay(10), trip: trip, in: context)
+        for index in 0..<2 { photo("paris-\(index)", on: localDay(14), trip: nil, in: context).place = paris }
+        photo("berlin-free", on: localDay(15), trip: nil, in: context).place = berlin
+        for index in 0..<2 {
+            let orphan = MediaItem(id: "berlin-gone-\(index)", captureDate: localDay(16), title: "orphan", tripID: "gone", trip: nil)
+            orphan.place = berlin
+            context.insert(orphan)
+        }
+        for index in 0..<5 { photo("rome-trip-\(index)", on: localDay(20), trip: other, in: context).place = rome }
+        for index in 0..<4 {
+            let deleted = photo("rome-deleted-\(index)", on: localDay(17), trip: nil, in: context)
+            deleted.place = rome
+            deleted.deletedAt = localDay(18)
+        }
+        try context.save()
+
+        let snapshot: TripCorrectionSnapshot = TripCorrectionSnapshotBuilder(context: context).trip(trip)
+        XCTAssertEqual(snapshot.homeLatitude, 52.52)
+        XCTAssertEqual(snapshot.homeLongitude, 13.4)
+    }
+
+    /// A trip or chapter is found by id, and a missing id gives nothing.
+    func testSnapshotsFindTripsAndChaptersById() throws {
+        let context = try makeContext()
+        context.insert(Trip(id: "a", name: "A"))
+        context.insert(Trip(id: "b", name: "B"))
+        try context.save()
+        let builder = TripCorrectionSnapshotBuilder(context: context)
+        XCTAssertEqual(builder.snapshot(tripID: "b")?.name, "B")
+        XCTAssertNil(builder.snapshot(tripID: "missing"))
+        XCTAssertNil(builder.snapshot(chapterID: "missing"))
+    }
+
     func testUndoWritesAnEntryPointingAtTheOneItReverses() async throws {
         let context = try makeContext()
         let trip = Trip(id: "t", name: "Trip", startDate: day(10, hour: 0), endDate: day(12, hour: 23))

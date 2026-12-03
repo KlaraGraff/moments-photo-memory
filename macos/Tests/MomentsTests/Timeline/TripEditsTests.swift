@@ -283,6 +283,83 @@ final class TripEditsTests: XCTestCase {
         XCTAssertEqual(trip.startDate, day(8, hour: 0))
     }
 
+    /// Many photos added at once are all locked; Undo takes off only the
+    /// locks this edit added.
+    func testAddingManyPhotosLocksEachAndUndoKeepsOlderLocks() throws {
+        let context = try makeContext()
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        let other = Trip(id: "o", name: "o", startDate: day(14, hour: 0), endDate: day(15, hour: 23))
+        context.insert(trip)
+        context.insert(other)
+        photo("a", on: day(10), trip: trip, in: context)
+        let ids: [String] = (0..<30).map { (index: Int) -> String in "m\(index)" }
+        for id in ids { photo(id, on: day(14), trip: other, in: context) }
+        photo("shot", on: day(14), trip: other, in: context).isScreenshot = true
+        try context.save()
+        TripAssignmentLocks.lock("m0", defaults: defaults)
+
+        let edit = session(context)
+        TripEdits.add(ids + ["shot", "missing"], to: trip, session: edit)
+        for id in ids {
+            XCTAssertEqual(try tripID(of: id, in: context), "t")
+            XCTAssertEqual(try relatedTripID(of: id, in: context), "t")
+        }
+        XCTAssertEqual(try tripID(of: "shot", in: context), "o", "an old screenshot is not moved")
+        XCTAssertEqual(TripAssignmentLocks.lockedIDs(defaults: defaults), Set(ids))
+        XCTAssertEqual(edit.undo.newLocks, Set(ids.dropFirst()))
+        XCTAssertEqual(trip.endDate, TripEdits.endOfDay(day(14, hour: 0), calendar: utc))
+
+        TripEdits.undo(edit.undo, context: context, defaults: defaults)
+        for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "o") }
+        XCTAssertEqual(TripAssignmentLocks.lockedIDs(defaults: defaults), ["m0"])
+    }
+
+    /// The name follows the photos the trip holds after the edit, before it
+    /// is saved: photos that joined count, photos that left do not.
+    func testTheNameFollowsUnsavedMoves() throws {
+        let context = try makeContext()
+        let lisbon = Place(id: "lisbon", name: "Lisbon", kind: .city, latitude: 38.72, longitude: -9.14)
+        let porto = Place(id: "porto", name: "Porto", kind: .city, latitude: 41.15, longitude: -8.61)
+        let faro = Place(id: "faro", name: "Faro", kind: .city, latitude: 37.02, longitude: -7.93)
+        for place in [lisbon, porto, faro] { context.insert(place) }
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(12, hour: 23))
+        let other = Trip(id: "o", name: "o", startDate: day(11, hour: 0), endDate: day(11, hour: 23))
+        context.insert(trip)
+        context.insert(other)
+        photo("a", on: day(10), trip: trip, in: context).place = lisbon
+        photo("c", on: day(12), trip: trip, in: context).place = faro
+        photo("b", on: day(11), trip: other, in: context).place = porto
+        try context.save()
+
+        TripEdits.add(["b"], to: trip, session: session(context))
+        XCTAssertTrue(trip.name.contains("Lisbon"), trip.name)
+        XCTAssertTrue(trip.name.contains("Porto"), trip.name)
+        XCTAssertTrue(trip.name.contains("Faro"), trip.name)
+
+        TripEdits.removeDay("2026-08-12", from: trip, session: session(context))
+        XCTAssertTrue(trip.name.contains("Lisbon"), trip.name)
+        XCTAssertTrue(trip.name.contains("Porto"), trip.name)
+        XCTAssertFalse(trip.name.contains("Faro"), trip.name)
+    }
+
+    /// A chapter (not a trip) takes many photos at once; ones taken out by
+    /// hand come back when added again.
+    func testAddingManyPhotosToAChapter() throws {
+        let context = try makeContext()
+        for index in 0..<20 { photo("p\(index)", on: day(10 + index % 3), trip: nil, in: context) }
+        try context.save()
+        let group = TripEdits.createChapter(named: "Chapter", type: .celebration, symbol: nil, start: day(10), end: day(10), session: session(context))
+        XCTAssertEqual(TripEdits.memberIDs(of: group, context: context).count, 7)
+        TripEdits.removeDay("2026-08-10", from: group, session: session(context))
+        XCTAssertTrue(TripEdits.memberIDs(of: group, context: context).isEmpty)
+
+        let all: [String] = (0..<20).map { (index: Int) -> String in "p\(index)" }
+        TripEdits.add(all, to: group, session: session(context))
+        XCTAssertEqual(TripEdits.memberIDs(of: group, context: context), Set(all))
+        XCTAssertEqual(TripEdits.memberships(of: group, context: context).count, 20, "an excluded row is reused, not doubled")
+        XCTAssertEqual(group.chapterInfo.endDate, TripEdits.endOfDay(day(12, hour: 0), calendar: utc))
+    }
+
     func testCreatingATripGathersFreePhotosAndUndoRemovesIt() throws {
         let context = try makeContext()
         let other = Trip(id: "o", name: "Other", startDate: day(12), endDate: day(12))

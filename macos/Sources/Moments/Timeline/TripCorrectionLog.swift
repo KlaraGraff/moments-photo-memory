@@ -276,15 +276,15 @@ final class TripCorrectionSnapshotBuilder {
 
     /// A trip by id, wherever it stands right now; nil when it is gone.
     func snapshot(tripID: String) -> TripCorrectionSnapshot? {
-        let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
-        guard let trip = trips.first(where: { (trip: Trip) -> Bool in trip.id == tripID }) else { return nil }
+        let descriptor = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == tripID })
+        guard let trip = (try? context.fetch(descriptor))?.first else { return nil }
         return self.trip(trip)
     }
 
     /// A chapter by id, wherever it stands right now; nil when it is gone.
     func snapshot(chapterID: String) -> TripCorrectionSnapshot? {
-        let groups: [UserGroup] = (try? context.fetch(FetchDescriptor<UserGroup>())) ?? []
-        guard let group = groups.first(where: { (group: UserGroup) -> Bool in group.id == chapterID }) else { return nil }
+        let descriptor = FetchDescriptor<UserGroup>(predicate: #Predicate { $0.id == chapterID })
+        guard let group = (try? context.fetch(descriptor))?.first else { return nil }
         return chapter(group)
     }
 
@@ -454,7 +454,11 @@ final class TripCorrectionSnapshotBuilder {
     /// counts as in no trip, as it shows on the Trips page.
     private func itemsOutsideTrips() -> [MediaItem] {
         if let outsideTrips { return outsideTrips }
-        let all: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
+        // A photo whose trip relation is set is in that trip, so only photos
+        // without one are read; of those, a trip id that still names a trip
+        // keeps a photo in it, as before.
+        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil && $0.trip == nil })
+        let all: [MediaItem] = (try? context.fetch(descriptor)) ?? []
         let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
         let known: Set<String> = Set(trips.map(\.id))
         let outside: [MediaItem] = all.filter { (item: MediaItem) -> Bool in

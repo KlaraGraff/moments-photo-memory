@@ -458,10 +458,23 @@ final class PhotoReplica {
         return tables.record(for: id)
     }
 
+    /// The record of this photo row, under the same rule as
+    /// `record(for:)`. For a caller holding the model: when two rows share
+    /// a string id (possible through sync, and briefly while a new row
+    /// waits to be read), this is the record of the row it holds.
+    func record(at row: PersistentIdentifier) -> PhotoRecord? {
+        guard answersRecords, let record = tables.recordByRow[row], !record.isDeleted, !dirtyIDs.contains(record.id) else {
+            return nil
+        }
+        return record
+    }
+
     /// Whether `record(for:)` answers for the photos not waiting to be read
     /// themselves: false while it answers none (before the first read, or
     /// while a memory, favorite or override waits that any photo could be
-    /// under). A caller reading many photos asks this once, not each photo.
+    /// under). A caller reading many photos can ask this first to skip
+    /// asking photo by photo while it is false; `record(for:)` still asks
+    /// it for every photo, as a save can be noted between two photos.
     var answersRecords: Bool {
         takeSaves()
         return isReady && !everythingUncertain && !readLocatesRows && unplacedRows.isEmpty && relatedToLocate.isEmpty

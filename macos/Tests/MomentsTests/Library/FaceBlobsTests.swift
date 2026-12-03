@@ -23,8 +23,11 @@ final class FaceBlobsTests: XCTestCase {
         let names: Set<String> = Set(entity.attributes.map(\.name))
         XCTAssertTrue(names.contains("embedding"))
         XCTAssertTrue(names.contains("cropData"))
+        let listed: Set<PartialKeyPath<FaceObservation>> = Set(FaceBlobs.listedProperties)
+        XCTAssertFalse(listed.contains(\FaceObservation.embedding))
+        XCTAssertFalse(listed.contains(\FaceObservation.cropData))
         XCTAssertEqual(
-            FaceBlobs.listedProperties.count, names.count - 2,
+            listed.count, names.count - 2,
             "A new face field the store or a view reads belongs in FaceBlobs.listedProperties"
         )
     }
@@ -85,6 +88,53 @@ final class FaceBlobsTests: XCTestCase {
         XCTAssertEqual(face.personID, "ben")
         XCTAssertEqual(face.mediaID, "ben-photo-3")
         XCTAssertEqual(face.assignmentSource, "user")
+    }
+
+    /// A face the store holds, edited and saved on the main context, keeps
+    /// the crop and embedding it was read without; a face saved after the
+    /// store started arrives with its fields and its blobs read by id.
+    func testSavingAStoreFaceKeepsItsBlobsAndNewFacesArrive() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        context.insert(Person(id: "anna", name: "Anna"))
+        context.insert(MediaItem(id: "p1"))
+        context.insert(Self.face(id: "f1", photo: "p1", personID: nil, vector: [0.5, 0.25], crop: Data([9, 8, 7])))
+        try context.save()
+        let store = LibraryStore()
+        store.start(context: context)
+
+        let face: FaceObservation = try XCTUnwrap(store.face(id: "f1"))
+        face.personID = "anna"
+        face.assignmentSource = "user"
+        face.confirmed = true
+        try context.save()
+        // Let the store take the save in, refetching the face as it does.
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(FaceBlobs.crop(of: "f1", container: container), Data([9, 8, 7]))
+        XCTAssertEqual(FaceBlobs.embeddings(of: ["f1"], container: container)["f1"].flatMap(FaceBlobs.vector), [0.5, 0.25])
+        XCTAssertEqual(store.face(id: "f1")?.personID, "anna")
+
+        let other = ModelContext(container)
+        other.insert(MediaItem(id: "p2"))
+        other.insert(Self.face(id: "f2", photo: "p2", personID: "anna", vector: [1, 0], crop: Data([4])))
+        try other.save()
+        let came: Bool = await waitUntil(timeout: 3) { store.face(id: "f2") != nil }
+        XCTAssertTrue(came)
+        let arrived: FaceObservation = try XCTUnwrap(store.face(id: "f2"))
+        XCTAssertEqual(arrived.mediaID, "p2")
+        XCTAssertEqual(arrived.personID, "anna")
+        XCTAssertEqual(FaceBlobs.crop(of: "f2", container: container), Data([4]))
+        XCTAssertEqual(store.likelyPeople(for: [arrived], among: ["anna"])["f2"], [])
+    }
+
+    private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) async -> Bool {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
     }
 
     private static func face(id: String, photo: String, personID: String?, vector: [Float], crop: Data) -> FaceObservation {

@@ -862,7 +862,11 @@ enum PageProbe {
         var best: (id: String, name: String, photoIDs: Set<String>)?
         for person in people {
             let personID: String? = person.id
-            let faces = (try? context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID == personID }))) ?? []
+            // Only the photo id: the store's faces are read without their
+            // crops, and a whole read here would load them again.
+            var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID == personID })
+            descriptor.propertiesToFetch = [\.mediaID]
+            let faces: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
             var ids = Set<String>()
             for face in faces where !excluded.contains(face.mediaID) { ids.insert(face.mediaID) }
             if ids.count > (best?.photoIDs.count ?? 0) {

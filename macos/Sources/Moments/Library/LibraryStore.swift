@@ -410,15 +410,25 @@ final class LibraryStore {
     /// The people `face` most looks like, closest first, leaving out the
     /// person it is now and anyone it was said not to be.
     func likelyPeople(for face: FaceObservation, among personIDs: Set<String>, limit: Int = 3) -> [String] {
-        guard let container = context?.container,
-              let data = FaceBlobs.embeddings(of: [face.id], container: container)[face.id],
-              let embedding = FaceBlobs.vector(data) else { return [] }
+        likelyPeople(for: [face], among: personIDs, limit: limit)[face.id] ?? []
+    }
+
+    /// `likelyPeople(for:among:limit:)` for several faces, their embeddings
+    /// read in one batch. Face ID → people, closest first.
+    func likelyPeople(for faces: [FaceObservation], among personIDs: Set<String>, limit: Int = 3) -> [String: [String]] {
+        guard !faces.isEmpty, let container = context?.container else { return [:] }
+        let stored: [String: Data] = FaceBlobs.embeddings(of: faces.map(\.id), container: container)
         let centres: [String: [Double]] = personFaceIndex().centres.filter { (entry: (key: String, value: [Double])) -> Bool in
             personIDs.contains(entry.key)
         }
-        var excluded: Set<String> = face.rejectedPersonIDSet
-        if let current = face.personID { excluded.insert(current) }
-        return FaceSuggestions.closest(to: embedding, centres: centres, excluding: excluded, limit: limit)
+        var result: [String: [String]] = [:]
+        for face in faces {
+            guard let embedding = stored[face.id].flatMap(FaceBlobs.vector) else { result[face.id] = []; continue }
+            var excluded: Set<String> = face.rejectedPersonIDSet
+            if let current = face.personID { excluded.insert(current) }
+            result[face.id] = FaceSuggestions.closest(to: embedding, centres: centres, excluding: excluded, limit: limit)
+        }
+        return result
     }
 
     /// How many times the whole library was fetched again from scratch. Only
@@ -1643,7 +1653,8 @@ final class LibraryStore {
         let rowStarted: CFTimeInterval = CACurrentMediaTime()
         #endif
         for chunk in Array(wantedPIDs).chunked(every: Self.fetchChunkSize) {
-            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            descriptor.propertiesToFetch = FaceBlobs.listedProperties
             guard let found: [FaceObservation] = try? context.fetch(descriptor), !found.isEmpty else { continue }
             for model in found where wantedPIDs.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model
@@ -1666,7 +1677,8 @@ final class LibraryStore {
             #if DEBUG
             stringIDFetches += 1
             #endif
-            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.id) })
+            var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.id) })
+            descriptor.propertiesToFetch = FaceBlobs.listedProperties
             let found: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
             for model in found where unresolved.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model

@@ -465,10 +465,7 @@ struct PhotoInfoPanel: View {
         }
         let named: [Person] = namedPeople
         let ids: Set<String> = Set(named.map { (person: Person) -> String in person.id })
-        var likely: [String: [String]] = [:]
-        for face in shown {
-            likely[face.id] = store.likelyPeople(for: face, among: ids)
-        }
+        let likely: [String: [String]] = store.likelyPeople(for: shown, among: ids)
         let counts: [String: Int] = store.personFaceIndex().photoCounts
         faceMenuOrder = FaceMenuOrder(
             revision: store.photoFaceRevision,

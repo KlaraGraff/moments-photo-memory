@@ -26,14 +26,37 @@ import XCTest
 //    on" rule extended to photos that arrived together), photos whose
 //    chapter is gone are organized again, dates follow the photos, and a
 //    suggestion that this device saw lose all its photos is removed. A
-//    chapter anyone touched (named, confirmed, edited by hand) is never
-//    changed or removed.
-// 4. Faces: a face record's ID comes from the photo's identity and the
+//    chapter anyone touched (named, confirmed, edited by hand, or holding
+//    a photo placed by hand) is never regrouped or removed; its dates
+//    only ever widen to cover its photos.
+// 4. A chapter this device touched since its last sync comes back when
+//    the other device's tidy removed it meanwhile (a zone deletion beats
+//    any edit, so without this a rename racing a cleanup is lost).
+// 5. Faces: a face record's ID comes from the photo's identity and the
 //    face's position, and a scan that finds the same face again lands on
 //    the same record.
 //
-// Every test assumes the plan's premise (stage 0, item 0-1): the same
-// photo has the same ID on both devices. All records are synthetic.
+// What the model takes for granted, and the app must make true before
+// the iPhone stage (each is a requirement, not today's behaviour):
+// - The same photo has the same ID on both devices (plan, stage 0, item
+//   0-1), and the import looks photos up by that ID. Today it looks them
+//   up by `photosLocalIdentifier`, which differs per device.
+// - A device fetches before it organizes; nothing in the app enforces
+//   that yet.
+// - The tidy writes only what changed. Today's `TripRegrouping` renames
+//   (with localized names) and restamps every chapter it keeps, and runs
+//   once per rules version; run after every sync as it is, two devices
+//   would keep overwriting each other.
+// - Both devices group with the same rules version and settings (home,
+//   known places); otherwise their regroups disagree. The tidy should
+//   wait while the two run different rules versions.
+// - A photo placed by hand is marked in synced data (here `updatedBy` on
+//   the photo). Today the lock (`TripAssignmentLocks`) and the chosen
+//   cover stay on the Mac, so the other device would regroup the photo.
+// - The chapters a device saw holding photos are saved across launches.
+// - Grouping here is by time only; the real segmenter also uses places.
+//
+// All records are synthetic.
 
 /// One of his devices: one library, one link to his own zone, and the
 /// organizing rules above.
@@ -229,15 +252,37 @@ final class OrganizingDevice {
 
     // MARK: Sync and tidy
 
-    /// Rule 1 and 3: fetch, send, tidy what the sync changed, send again.
-    func syncAndTidy(at now: Double) {
+    /// Rules 1, 3 and 4: fetch, send, tidy what the sync changed, send
+    /// again. `sendFirst` sends before fetching, as after a local edit.
+    func syncAndTidy(at now: Double, sendFirst: Bool = false) {
         seenWithPhotos.formUnion(tripsWithPhotos)
+        let editedTouched: [SyncRecord] = touchedEditsNotInZone
+        if sendFirst { driver.send() }
         driver.fetch()
         seenWithPhotos.formUnion(tripsWithPhotos)
         driver.send()
+        bringBack(editedTouched)
         seenWithPhotos.formUnion(tripsWithPhotos)
         tidy(at: now)
         driver.send()
+    }
+
+    /// Touched chapters this device changed since the zone last confirmed
+    /// them.
+    private var touchedEditsNotInZone: [SyncRecord] {
+        trips.filter { (trip: SyncRecord) -> Bool in
+            guard !Self.isUntouched(trip) else { return false }
+            guard let base = coordinator.state.base(for: trip.key) else { return true }
+            return SyncCoordinator.comparable(base).digest != SyncCoordinator.comparable(trip).digest
+        }
+    }
+
+    /// Rule 4: such a chapter that the zone deleted meanwhile is saved
+    /// again as a new record.
+    private func bringBack(_ edited: [SyncRecord]) {
+        for trip in edited where local.record(for: trip.key) == nil {
+            write(trip)
+        }
     }
 
     /// Rule 3. Only with the whole zone here: a chapter whose photos are
@@ -255,7 +300,14 @@ final class OrganizingDevice {
         }
         if !lost.isEmpty { organize(lost, joiningExisting: true, at: now) }
 
-        let untouched: Set<String> = Set(trips.filter(Self.isUntouched).map(\.id))
+        // A chapter holding a photo placed by hand counts as touched.
+        var handPlaced = Set<String>()
+        for photo in photos where photo.string("updatedBy") != nil {
+            if let tripID = photo.string("tripID") { handPlaced.insert(tripID) }
+        }
+        let untouched: Set<String> = Set(trips.filter { (trip: SyncRecord) -> Bool in
+            Self.isUntouched(trip) && !handPlaced.contains(trip.id)
+        }.map(\.id))
         let tripIDs: Set<String> = Set(trips.map(\.id))
 
         // Photos in an untouched suggestion are grouped again by the
@@ -296,6 +348,16 @@ final class OrganizingDevice {
             } else {
                 write(Self.suggestion(tripID, start: times.min()!, end: times.max()!, at: now))
             }
+        }
+
+        // A touched chapter only ever widens to cover its photos.
+        let members: [String: Set<String>] = chapters
+        for trip in trips where !untouched.contains(trip.id) {
+            let times: [Double] = (members[trip.id] ?? []).compactMap { (id: String) -> Double? in
+                local.record(for: SyncRecordKey(.mediaItem, id))?.date("captureDate")?.timeIntervalSince(SyncFixtures.t0)
+            }
+            guard let first = times.min(), let last = times.max() else { continue }
+            widen(trip, start: first, end: last, at: now)
         }
 
         // A suggestion this device saw holding photos and now empty goes.
@@ -626,14 +688,23 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
     }
 
     func testAChapterMadeByHandStaysWhenItEmpties() {
-        mac.makeChapter("trip-hand", name: "Made by hand", from: 86_400, to: 86_400 + 4 * Self.hour, at: 5)
-        mac.syncAndTidy(at: 6)
-        phone.syncAndTidy(at: 7)
+        mac.makeChapter("trip-hand", name: "Made by hand", from: 86_400, to: 86_400 + Self.hour, at: 5)
+        mac.importPhotos(Self.day(1, ["m1", "m2"]), at: 6)
+        XCTAssertEqual(mac.chapters, ["trip-hand": ["m1", "m2"]])
+        mac.syncAndTidy(at: 7)
+        phone.syncAndTidy(at: 8)
+
+        // The phone moves both photos out into another chapter made by
+        // hand; both devices saw the first one holding photos.
+        phone.makeChapter("trip-other", name: "Other", from: 86_400, to: 86_400 + Self.hour, at: 20)
+        phone.moveByHand("m1", to: "trip-other", at: 21)
+        phone.moveByHand("m2", to: "trip-other", at: 21)
         settle(from: 30)
 
-        XCTAssertNotNil(mac.trip("trip-hand"))
+        XCTAssertEqual(mac.chapters["trip-hand"], [])
         XCTAssertNotNil(phone.trip("trip-hand"))
         XCTAssertNotNil(inZone(.trip, "trip-hand"))
+        assertSameLibrary()
     }
 
     /// Both devices widened the same chapter while offline: the later write
@@ -728,6 +799,104 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
         assertSameLibrary()
         assertTidy(mac)
         assertTidy(phone)
+    }
+
+    /// The phone's tidy removes a suggestion it saw emptied while the Mac,
+    /// offline, renames it. The rename brings the chapter back, whether the
+    /// Mac fetches the deletion first or its save finds the chapter gone.
+    func testARenameRacingTheOtherDevicesCleanupKeepsTheChapter() {
+        for sendFirst in [false, true] {
+            zone = InMemorySyncServer()
+            mac = try! OrganizingDevice(server: zone)
+            phone = try! OrganizingDevice(server: zone)
+            mac.importPhotos(Self.day(1, ["m1", "m2"]), at: 10)
+            let chapter: String = mac.chapter(of: "m1")!
+            mac.syncAndTidy(at: 11)
+            phone.syncAndTidy(at: 12)
+
+            phone.makeChapter("trip-hand", name: "Made by hand", from: 86_400, to: 86_400 + Self.hour, at: 20)
+            phone.moveByHand("m1", to: "trip-hand", at: 20)
+            phone.moveByHand("m2", to: "trip-hand", at: 20)
+            zone.isReachable = false
+            mac.rename(chapter, to: "Named offline", at: 21)
+            zone.isReachable = true
+            phone.syncAndTidy(at: 22)
+            XCTAssertNil(inZone(.trip, chapter), "the phone's tidy removed it")
+
+            mac.syncAndTidy(at: 23, sendFirst: sendFirst)
+            settle(from: 30)
+
+            XCTAssertEqual(mac.trip(chapter)?.string("overrideName"), "Named offline", "send first: \(sendFirst)")
+            XCTAssertEqual(phone.trip(chapter)?.string("overrideName"), "Named offline", "send first: \(sendFirst)")
+            XCTAssertNotNil(inZone(.trip, chapter))
+            XCTAssertEqual(mac.chapter(of: "m1"), "trip-hand")
+            assertSameLibrary()
+        }
+    }
+
+    /// A photo placed by hand into a suggestion makes it touched: the
+    /// other device's tidy neither moves the photo back nor regroups the
+    /// chapter, and the chapter's dates widen to cover it.
+    func testAPhotoPlacedByHandIsNotRegroupedByTheOtherDevice() {
+        mac.importPhotos(Self.day(1, ["m1", "m2"]), at: 10)
+        mac.importPhotos(Self.day(3, ["m3", "m4"]), at: 10)
+        let first: String = mac.chapter(of: "m1")!
+        let second: String = mac.chapter(of: "m3")!
+        XCTAssertNotEqual(first, second)
+        mac.syncAndTidy(at: 11)
+        phone.syncAndTidy(at: 12)
+
+        mac.moveByHand("m3", to: first, at: 20)
+        settle(from: 30)
+
+        XCTAssertEqual(mac.chapter(of: "m3"), first)
+        XCTAssertEqual(mac.chapters[first], ["m1", "m2", "m3"])
+        XCTAssertEqual(mac.chapters[second], ["m4"])
+        assertSameLibrary()
+        assertTidy(mac)
+        assertTidy(phone)
+    }
+
+    /// Both devices widened a named chapter while offline; the later write
+    /// wins each date, and the tidy widens it again to cover every photo.
+    func testANamedChaptersDatesCoverEveryPhotoAfterBothWidenedIt() {
+        mac.importPhotos(["m1": 86_400 + 2 * Self.hour], at: 10)
+        let chapter: String = mac.chapter(of: "m1")!
+        mac.rename(chapter, to: "Named", at: 11)
+        mac.syncAndTidy(at: 12)
+        phone.syncAndTidy(at: 13)
+
+        zone.isReachable = false
+        phone.importPhotos(["m2": 86_400 + 5 * Self.hour], at: 20)
+        mac.importPhotos(["m3": 86_400 + 4 * Self.hour], at: 21)
+        zone.isReachable = true
+        settle(from: 30)
+
+        XCTAssertEqual(mac.chapters, [chapter: ["m1", "m2", "m3"]])
+        XCTAssertEqual(mac.trip(chapter)?.string("overrideName"), "Named")
+        assertSameLibrary()
+        assertTidy(mac)
+        assertTidy(phone)
+    }
+
+    /// Once both devices agree, a tidy writes nothing, so syncing never
+    /// turns into the two devices answering each other forever.
+    func testATidyWithNothingNewWritesNothing() {
+        zone.isReachable = false
+        let all: [String: Double] = Self.day(1, ["m1", "m2", "m3", "m4", "m5"])
+        let early: [String: Double] = all.filter { (entry: (key: String, value: Double)) -> Bool in ["m1", "m2", "m3"].contains(entry.key) }
+        phone.importPhotos(all, at: 10)
+        mac.importPhotos(early, at: 20)
+        mac.importPhotos(Self.day(4, ["m6"]), at: 20)
+        zone.isReachable = true
+        settle(from: 30)
+
+        let before: [SyncRecordKey: SyncRecord] = mac.local.records
+        mac.tidy(at: 1_000)
+        phone.tidy(at: 1_001)
+        XCTAssertTrue(mac.nothingQueued)
+        XCTAssertTrue(phone.nothingQueued)
+        XCTAssertEqual(mac.local.records, before)
     }
 
     // MARK: Found while modelling
@@ -866,9 +1035,15 @@ enum FaceRecordRules {
 
     private static func later(_ a: FaceRecord, _ b: FaceRecord) -> FaceRecord {
         if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt ? a : b }
-        let aKey: String = (a.personID ?? "") + (a.confirmed ? "1" : "0")
-        let bKey: String = (b.personID ?? "") + (b.confirmed ? "1" : "0")
+        // Ties fall to the content, the same way whichever comes first.
+        let aKey: String = contentKey(a)
+        let bKey: String = contentKey(b)
         return aKey >= bKey ? a : b
+    }
+
+    private static func contentKey(_ face: FaceRecord) -> String {
+        [face.personID ?? "", face.confirmed ? "1" : "0", String(face.box.x), String(face.box.y), String(face.box.width), String(face.box.height)]
+            .joined(separator: "\u{0}")
     }
 }
 

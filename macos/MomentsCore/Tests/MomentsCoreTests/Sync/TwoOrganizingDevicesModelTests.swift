@@ -382,6 +382,11 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
         zone = nil
     }
 
+    /// The zone's copy of a record, by its Moments ID.
+    private func inZone(_ type: SyncRecordType, _ id: String) -> SyncRecord? {
+        zone.record(type: type, recordName: SyncRecordName.make(type: type, id: id))
+    }
+
     /// A day of five photos, an hour apart, starting `day` days after t0.
     private static func day(_ day: Int, _ ids: [String]) -> [String: Double] {
         var result: [String: Double] = [:]
@@ -416,7 +421,11 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
         }
         // The zone holds the same chapters.
         for trip in mac.trips {
-            XCTAssertNotNil(zone.record(type: .trip, recordName: trip.id), "chapter \(trip.id) is not in the zone", file: file, line: line)
+            XCTAssertNotNil(inZone(.trip, trip.id), "chapter \(trip.id) is not in the zone", file: file, line: line)
+        }
+        // And every photo in the same chapter there.
+        for (photoID, tripID) in mac.placement {
+            XCTAssertEqual(inZone(.mediaItem, photoID)?.string("tripID"), tripID, "photo \(photoID) differs in the zone", file: file, line: line)
         }
     }
 
@@ -539,7 +548,7 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
         settle(from: 30)
 
         XCTAssertEqual(mac.chapters, [phoneChapter: ["m1", "m2", "m3", "m4", "m5"]])
-        XCTAssertNil(zone.record(type: .trip, recordName: macChapter), "the empty suggestion is gone from the zone")
+        XCTAssertNil(inZone(.trip, macChapter), "the empty suggestion is gone from the zone")
         assertSameLibrary()
         assertTidy(mac)
         assertTidy(phone)
@@ -612,7 +621,7 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
         settle(from: 30)
 
         XCTAssertEqual(mac.trip(named)?.string("overrideName"), "Named offline")
-        XCTAssertNotNil(zone.record(type: .trip, recordName: named))
+        XCTAssertNotNil(inZone(.trip, named))
         assertSameLibrary()
     }
 
@@ -624,7 +633,7 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
 
         XCTAssertNotNil(mac.trip("trip-hand"))
         XCTAssertNotNil(phone.trip("trip-hand"))
-        XCTAssertNotNil(zone.record(type: .trip, recordName: "trip-hand"))
+        XCTAssertNotNil(inZone(.trip, "trip-hand"))
     }
 
     /// Both devices widened the same chapter while offline: the later write
@@ -667,12 +676,12 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
             photosOnTheWay.append(photo)
         }
         mac.driver.send()
-        XCTAssertNotNil(zone.record(type: .trip, recordName: chapter))
-        XCTAssertNil(zone.record(type: .mediaItem, recordName: "m1"))
+        XCTAssertNotNil(inZone(.trip, chapter))
+        XCTAssertNil(inZone(.mediaItem, "m1"))
 
         phone.syncAndTidy(at: 20)
         XCTAssertNotNil(phone.trip(chapter), "the phone keeps the empty suggestion")
-        XCTAssertNotNil(zone.record(type: .trip, recordName: chapter))
+        XCTAssertNotNil(inZone(.trip, chapter))
 
         for photo in photosOnTheWay { mac.coordinator.localRecordChanged(photo.key) }
         settle(from: 30)
@@ -710,7 +719,7 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
         XCTAssertEqual(mac.chapter(of: "m3"), chapter)
         zone.isReachable = true
         phone.syncAndTidy(at: 22)
-        XCTAssertNil(zone.record(type: .trip, recordName: chapter))
+        XCTAssertNil(inZone(.trip, chapter))
         settle(from: 30)
 
         XCTAssertNotNil(mac.chapter(of: "m3"))

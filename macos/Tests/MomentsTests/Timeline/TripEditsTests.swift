@@ -374,7 +374,8 @@ final class TripEditsTests: XCTestCase {
         for id in ids { photo(id, on: day(14), trip: other, in: context) }
         try context.save()
 
-        let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container) { (session: TripEdits.Session) -> Void in
+        let defaults: UserDefaults = self.defaults
+        let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
             guard let target = session.trip(id: "t") else { return }
             TripEdits.add(ids, to: target, session: session)
         }
@@ -383,10 +384,58 @@ final class TripEditsTests: XCTestCase {
         XCTAssertTrue(moved, "the main context sees the worker's save")
         for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "t") }
 
-        await BackgroundTripEdits.undo(undo, container: container)
+        XCTAssertEqual(TripAssignmentLocks.lockedIDs(defaults: defaults), Set(ids))
+        await BackgroundTripEdits.undo(undo, container: container, defaults: defaults)
+        XCTAssertTrue(TripAssignmentLocks.lockedIDs(defaults: defaults).isEmpty)
         let back: Bool = await eventually { (try? self.tripID(of: "w0", in: context)) == "o" }
         XCTAssertTrue(back, "Undo on the worker reaches the main context")
         for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "o") }
+    }
+
+    /// Edits queued one after another without waiting run in that order,
+    /// and the page's own edits wait for them; an edit whose trip is gone
+    /// changes nothing.
+    func testWorkerEditsRunInTheOrderAsked() async throws {
+        let context = try makeContext()
+        let container: ModelContainer = try XCTUnwrap(self.container)
+        let first = Trip(id: "first", name: "first", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        let second = Trip(id: "second", name: "second", startDate: day(20, hour: 0), endDate: day(21, hour: 23))
+        context.insert(first)
+        context.insert(second)
+        let ids: [String] = (0..<6).map { (index: Int) -> String in "q\(index)" }
+        for id in ids { photo(id, on: day(14), trip: nil, in: context) }
+        try context.save()
+
+        let defaults: UserDefaults = self.defaults
+        let toFirst = Task { @MainActor () -> TripEdits.Undo in
+            await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+                guard let trip = session.trip(id: "first") else { return }
+                TripEdits.add(ids, to: trip, session: session)
+            }
+        }
+        let toSecond = Task { @MainActor () -> TripEdits.Undo in
+            await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+                guard let trip = session.trip(id: "second") else { return }
+                TripEdits.add(ids, to: trip, session: session)
+            }
+        }
+        var ranWhenIdle = false
+        await Task.yield()
+        BackgroundTripEdits.whenIdle { ranWhenIdle = true }
+        let firstUndo: TripEdits.Undo = await toFirst.value
+        let secondUndo: TripEdits.Undo = await toSecond.value
+        XCTAssertTrue(ranWhenIdle)
+        XCTAssertTrue(BackgroundTripEdits.isIdle)
+        XCTAssertEqual(firstUndo.items["q0"], .some(nil), "the first edit found the photos in no trip")
+        XCTAssertEqual(secondUndo.items["q0"], .some("first"), "the second edit found them in the first trip")
+        let landed: Bool = await eventually { (try? self.tripID(of: "q0", in: context)) == "second" }
+        XCTAssertTrue(landed)
+
+        let none: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+            guard let trip = session.trip(id: "gone") else { return }
+            TripEdits.add(ids, to: trip, session: session)
+        }
+        XCTAssertTrue(none.isEmpty)
     }
 
     /// Waits up to two seconds for `condition`, letting the main run loop

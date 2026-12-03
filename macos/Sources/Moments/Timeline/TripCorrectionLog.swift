@@ -584,8 +584,14 @@ enum TripCorrectionRecorder {
 
     static func append(_ entry: TripCorrectionLog.Entry) {
         let log = self.log
-        let task = Task { await log.append(entry) }
+        // Each write waits for the one before, so lines keep the order the
+        // edits were made in, from the main thread and the edit worker alike.
         inFlightLock.lock()
+        let previous: Task<Void, Never>? = inFlight.last
+        let task = Task {
+            await previous?.value
+            await log.append(entry)
+        }
         inFlight.append(task)
         if inFlight.count > 64 { inFlight.removeFirst(inFlight.count - 64) }
         inFlightLock.unlock()

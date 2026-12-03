@@ -590,9 +590,11 @@ enum PageProbe {
     /// the move undone; 200 photos deleted as the Delete key deletes them,
     /// and the delete undone; then the chapters found again, as a change to
     /// the known places sets off. The photos are picked before each phase.
-    /// The bulk move's Undo and whether the edit worker finished it.
+    /// The bulk move's Undo, and the last bulk phase the edit worker
+    /// finished (by number, so a phase that timed out cannot end the next).
     private static var bulkMoveUndo: TripEdits.Undo?
-    private static var bulkMoveDone = false
+    private static var bulkPhasesStarted = 0
+    private static var bulkPhaseFinished = 0
 
     private static func bulkEdits(context: ModelContext) async {
         let allTrips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
@@ -612,7 +614,8 @@ enum PageProbe {
                 // the main thread has settled after its save.
                 let targetID: String = target.id
                 let ids: [String] = moving
-                bulkMoveDone = false
+                bulkPhasesStarted += 1
+                let movePhase: Int = bulkPhasesStarted
                 await measure("move 500 photos to another chapter", waitsForContent: false) {
                     Task { @MainActor in
                         let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container) { (session: TripEdits.Session) -> Void in
@@ -620,26 +623,30 @@ enum PageProbe {
                             TripEdits.add(ids, to: trip, session: session)
                         }
                         PageProbe.bulkMoveUndo = undo
-                        PageProbe.bulkMoveDone = true
+                        PageProbe.bulkPhaseFinished = max(PageProbe.bulkPhaseFinished, movePhase)
                     }
                 } until: {
-                    bulkMoveDone
+                    bulkPhaseFinished >= movePhase
                 } describe: {
                     "moving on the edit worker"
                 }
                 let undo: TripEdits.Undo = bulkMoveUndo ?? TripEdits.Undo()
-                bulkMoveDone = false
+                if bulkMoveUndo == nil { note("the move had not finished: undo has nothing to put back") }
+                bulkPhasesStarted += 1
+                let undoPhase: Int = bulkPhasesStarted
                 await measure("undo the move", waitsForContent: false) {
                     Task { @MainActor in
                         await BackgroundTripEdits.undo(undo, container: container)
-                        PageProbe.bulkMoveDone = true
+                        PageProbe.bulkPhaseFinished = max(PageProbe.bulkPhaseFinished, undoPhase)
                     }
                 } until: {
-                    bulkMoveDone
+                    bulkPhaseFinished >= undoPhase
                 } describe: {
                     "undoing on the edit worker"
                 }
                 bulkMoveUndo = nil
+            } else {
+                note("no store: the bulk move was not measured")
             }
         }
         let deleting: [String] = newestPhotoIDs(limit: 200)

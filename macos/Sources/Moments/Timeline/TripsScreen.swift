@@ -910,6 +910,7 @@ struct TripsScreen: View {
                 }
             },
             split: { day, trip in
+                guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { actions.split(day, trip) } }
                 // The other person's trip is theirs to split.
                 guard !isReceivedNow(trip) else { return }
                 let session = TripEdits.Session(context: modelContext)
@@ -954,6 +955,7 @@ struct TripsScreen: View {
                 }
             },
             rename: { target, name in
+                guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { actions.rename(target, name) } }
                 switch target {
                 case let .trip(trip): TripRenaming.rename(trip, to: name, context: modelContext)
                 case let .group(group):
@@ -998,6 +1000,8 @@ struct TripsScreen: View {
 
     /// Her photos join the trip the other person shared, with Undo.
     private func joinOwnPhotos(_ suggestion: JoinSuggestion) {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { joinOwnPhotos(suggestion) } }
         guard let trip = tripByID[suggestion.tripID] else { return }
         let session = TripEdits.Session(context: modelContext)
         let joined = SharedTripJoining.join(suggestion, into: trip, session: session)
@@ -1022,7 +1026,9 @@ struct TripsScreen: View {
         }
     }
 
-    private func edit(_ message: String, judgeUndo: ChapterJudgeUndo? = nil, _ change: (TripEdits.Session) -> Void) {
+    private func edit(_ message: String, judgeUndo: ChapterJudgeUndo? = nil, _ change: @escaping (TripEdits.Session) -> Void) {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { edit(message, judgeUndo: judgeUndo, change) } }
         let session = TripEdits.Session(context: modelContext)
         change(session)
         guard !session.undo.isEmpty else { return }
@@ -1038,6 +1044,10 @@ struct TripsScreen: View {
         // The worker reads the store: whatever this context still holds
         // goes there first.
         if modelContext.hasChanges { modelContext.saveOrReport() }
+        // The note and ⌘Z of the edit before would undo the wrong one while
+        // this one runs: they go, and this edit's own come when it is saved.
+        undoManager?.removeAllActions(withTarget: selection)
+        notice = nil
         let container: ModelContainer = modelContext.container
         let token = UUID()
         workingToken = token
@@ -1066,6 +1076,8 @@ struct TripsScreen: View {
     }
 
     private func changeDates(_ target: ChapterTarget, start: Date, end: Date) {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { changeDates(target, start: start, end: end) } }
         // The other person's trip keeps the dates they gave it.
         if case let .trip(trip) = target, isReceivedNow(trip) { return }
         let session = TripEdits.Session(context: modelContext)
@@ -1094,6 +1106,8 @@ struct TripsScreen: View {
     }
 
     private func createChapter(named name: String, type: ChapterType, symbol: String?, start: Date, end: Date) {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { createChapter(named: name, type: type, symbol: symbol, start: start, end: end) } }
         guard type == .trip else {
             let session = TripEdits.Session(context: modelContext)
             let group = TripEdits.createChapter(named: name, type: type, symbol: symbol, start: start, end: end, session: session)
@@ -1108,6 +1122,8 @@ struct TripsScreen: View {
     }
 
     private func createTrip(named name: String, start: Date, end: Date) {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { createTrip(named: name, start: start, end: end) } }
         let session = TripEdits.Session(context: modelContext)
         let created = TripEdits.create(named: name, start: start, end: end, session: session)
         var notice = TripNotice(
@@ -1130,6 +1146,8 @@ struct TripsScreen: View {
     }
 
     private func adopt(_ notice: TripNotice) {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { adopt(notice) } }
         guard let offer = notice.offer, let trip = tripByID[offer.tripID] else { return }
         let session = TripEdits.Session(context: modelContext, continuing: notice.undo)
         TripEdits.add(offer.itemIDs, to: trip, session: session)
@@ -1262,6 +1280,8 @@ struct TripsScreen: View {
     /// One that is open, or waits behind another change's Undo, is left for
     /// the next look.
     private func settleOrdinaryDays() {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { settleOrdinaryDays() } }
         let candidates = ChapterJudgeStore.book().removals(among: trips.map(\.id))
         guard !candidates.isEmpty else {
             judgeBook = ChapterJudgeStore.book()
@@ -1304,6 +1324,11 @@ struct TripsScreen: View {
     /// meanwhile needs no answer.
     @discardableResult
     private func setKind(_ tripID: String, _ kind: ChapterKind) -> Bool {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else {
+            BackgroundTripEdits.whenIdle { _ = setKind(tripID, kind) }
+            return true
+        }
         guard let trip = tripByID[tripID], !trip.isDeleted,
               let evidence = ChapterJudgeEvidence.evidence(of: trip, places: placeBook, found: foundPlaces) else { return true }
         // Only the person who shared a trip takes it away.
@@ -1461,6 +1486,8 @@ struct TripsScreen: View {
     /// a trip, now and later. One trip: each such stay becomes a trip over
     /// its days, with the trips made from it merged in. Undo takes it back.
     private func answerLongStays(_ answer: LongStayAnswer) {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { answerLongStays(answer) } }
         guard answer == .trip else {
             let before = KnownPlaceStore.change(context: nil) { $0.longStaysThatLookLikeTravel = .stay }
             placeBook = KnownPlaceStore.book()
@@ -1561,6 +1588,8 @@ struct TripsScreen: View {
     /// visits to its place can be remembered as no trip. One Undo puts it
     /// all back.
     private func markNotTrip(_ request: NotTripRequest, as choice: NotTripChoice, remember: Bool) {
+        // Waits for edits still running on the edit worker.
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { markNotTrip(request, as: choice, remember: remember) } }
         let trip = request.trip
         let name = trip.effectiveName
         let dates = trip.items.compactMap(\.effectiveCaptureDate)

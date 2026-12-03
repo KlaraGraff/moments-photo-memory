@@ -75,7 +75,7 @@ enum TripEdits {
 
     // MARK: Undo
 
-    struct TripState {
+    struct TripState: Sendable {
         let name: String
         let overrideName: String?
         let startDate: Date?
@@ -100,7 +100,7 @@ enum TripEdits {
     }
 
     /// Everything one change touched, as it was before.
-    struct Undo {
+    struct Undo: Sendable {
         /// `nil` for a trip the change created.
         fileprivate(set) var trips: [String: TripState?] = [:]
         /// Each moved photo and the trip it was in.
@@ -118,7 +118,7 @@ enum TripEdits {
         var isEmpty: Bool { trips.isEmpty && items.isEmpty && memoryKeys.isEmpty && groups.isEmpty && memberships.isEmpty }
     }
 
-    struct GroupState {
+    struct GroupState: Sendable {
         let name: String
         let rulesData: Data
         let kindRaw: String
@@ -134,7 +134,7 @@ enum TripEdits {
         }
     }
 
-    struct MembershipState {
+    struct MembershipState: Sendable {
         let groupID: String
         let mediaID: String
         let excluded: Bool
@@ -235,7 +235,13 @@ enum TripEdits {
             trip.updatedBy = MomentsAccount.localID
         }
 
-        func save() { context.saveOrReport() }
+        /// A save failed in this session (`TripEditWorker` then makes the
+        /// change on the main context instead).
+        private(set) var saveFailed = false
+
+        func save() {
+            if !context.saveOrReport() { saveFailed = true }
+        }
 
         // MARK: Correction log
 

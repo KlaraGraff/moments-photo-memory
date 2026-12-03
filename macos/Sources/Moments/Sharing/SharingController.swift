@@ -130,9 +130,9 @@ final class SharingController {
         modelContainer = container
         Self.current = self
         #if DEBUG
-        if let full = Self.uiTestStorageFull {
-            phase = .shared(isOwner: full == .own)
-            sync = CloudSyncEngine.Status(pendingCount: 3, storageFull: full)
+        if Self.uiTestStorageFull {
+            phase = .shared(isOwner: true)
+            sync = CloudSyncEngine.Status(pendingCount: 3, storageFull: true)
             return
         }
         #endif
@@ -152,12 +152,8 @@ final class SharingController {
 
     #if DEBUG
     /// UI tests: the Sharing page as if iCloud refused saves for lack of
-    /// storage (`own` or `sharer`). Nothing talks to iCloud.
-    static let uiTestStorageFull: SyncFullStorage? = {
-        let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-MomentsUITestStorageFull"), index + 1 < arguments.count else { return nil }
-        return SyncFullStorage(rawValue: arguments[index + 1])
-    }()
+    /// storage. Nothing talks to iCloud.
+    static let uiTestStorageFull = ProcessInfo.processInfo.arguments.contains("-MomentsUITestStorageFull")
     #endif
 
     /// Reads the iCloud account and the share, and starts syncing if there is

@@ -3,8 +3,8 @@ import XCTest
 @testable import MomentsCore
 
 /// iCloud storage runs out (CloudKit `quotaExceeded`): nothing is lost,
-/// changes wait in the queue, the message says whose storage is full, and
-/// the changes go out by themselves once there is room.
+/// changes wait in the queue, and they go out by themselves once there is
+/// room.
 final class StorageFullSyncTests: XCTestCase {
     private var server: InMemorySyncServer!
     private var owner: SimulatedDevice!
@@ -38,7 +38,7 @@ final class StorageFullSyncTests: XCTestCase {
         owner.driver.send(now: minutes(1))
 
         XCTAssertEqual(owner.coordinator.pending.count, 2, "a refused change must stay in the queue")
-        XCTAssertEqual(owner.driver.storageHold.full, .own)
+        XCTAssertTrue(owner.driver.storageHold.isFull)
         partner.driver.fetch()
         XCTAssertEqual(partner.text(of: "mem1"), "his words")
 
@@ -46,23 +46,23 @@ final class StorageFullSyncTests: XCTestCase {
         server.isStorageFull = false
         owner.driver.send(now: minutes(5))
         XCTAssertEqual(owner.coordinator.pending.count, 2)
-        XCTAssertEqual(owner.driver.storageHold.full, .own, "the message stays until a save goes through")
+        XCTAssertTrue(owner.driver.storageHold.isFull, "the message stays until a save goes through")
 
         // The try comes by itself.
         owner.driver.send(now: minutes(11))
         XCTAssertTrue(owner.coordinator.pending.isEmpty)
-        XCTAssertNil(owner.driver.storageHold.full)
+        XCTAssertFalse(owner.driver.storageHold.isFull)
         partner.driver.fetch()
         XCTAssertEqual(partner.text(of: "mem1"), "new words")
         XCTAssertEqual(partner.text(of: "mem2"), "a second memory")
     }
 
-    func testThePartnerWritingIntoAFullShareIsToldItIsTheSharersStorage() {
+    func testThePartnerWritingIntoAFullShareWaitsAndSendsLater() {
         server.isStorageFull = true
         partner.edit(SyncFixtures.memory("her-mem", media: "m1", text: "her words", at: 20))
         partner.driver.send(now: minutes(1))
 
-        XCTAssertEqual(partner.driver.storageHold.full, .sharer, "the shared zone uses the owner's storage")
+        XCTAssertTrue(partner.driver.storageHold.isFull, "the shared zone uses the owner's storage")
         XCTAssertEqual(partner.coordinator.pending.count, 1)
 
         server.isStorageFull = false
@@ -81,7 +81,7 @@ final class StorageFullSyncTests: XCTestCase {
         owner.driver.tryNow()
         owner.driver.send(now: minutes(2))
         XCTAssertTrue(owner.coordinator.pending.isEmpty)
-        XCTAssertNil(owner.driver.storageHold.full)
+        XCTAssertFalse(owner.driver.storageHold.isFull)
     }
 
     func testAnEditWhileFullIsKeptAndTheLatestWordsAreSent() {
@@ -106,7 +106,19 @@ final class StorageFullSyncTests: XCTestCase {
         XCTAssertTrue(owner.coordinator.pending.isEmpty)
         partner.driver.fetch()
         XCTAssertNil(partner.text(of: "mem1"))
-        XCTAssertNil(owner.driver.storageHold.full, "a delete is not refused, so nothing is held")
+        XCTAssertFalse(owner.driver.storageHold.isFull, "a delete is not refused, so nothing is held")
+    }
+
+    func testTheMessageGoesWhenNothingIsLeftToSend() {
+        server.isStorageFull = true
+        owner.edit(SyncFixtures.memory("mem2", media: "m1", text: "never sent", at: 10))
+        owner.driver.send(now: minutes(1))
+        XCTAssertTrue(owner.driver.storageHold.isFull)
+        // Deleted before it ever reached the server: the queue is empty.
+        owner.delete(SyncRecordKey(.memory, "mem2"))
+        owner.driver.send(now: minutes(2))
+        XCTAssertTrue(owner.coordinator.pending.isEmpty)
+        XCTAssertFalse(owner.driver.storageHold.isFull)
     }
 
     // MARK: The hold on its own
@@ -116,7 +128,7 @@ final class StorageFullSyncTests: XCTestCase {
         var now: Date = start
         var waits: [TimeInterval] = []
         for _ in 0..<5 {
-            hold.refused(scope: .privateDatabase, now: now)
+            hold.refused(now: now)
             let due: Date = try XCTUnwrap(hold.retryAt)
             waits.append(due.timeIntervalSince(now))
             XCTAssertTrue(hold.holds(now: due.addingTimeInterval(-1)))
@@ -129,29 +141,29 @@ final class StorageFullSyncTests: XCTestCase {
     func testOneRefusedBatchCountsAsOneTry() {
         var hold = SyncStorageHold()
         for second in 0..<300 {
-            hold.refused(scope: .sharedDatabase, now: start.addingTimeInterval(Double(second) / 100))
+            hold.refused(now: start.addingTimeInterval(Double(second) / 100))
         }
         XCTAssertEqual(hold.retryAt, start.addingTimeInterval(600))
-        XCTAssertEqual(hold.full, .sharer)
+        XCTAssertTrue(hold.isFull)
     }
 
     func testASaveThatGoesThroughStartsOver() {
         var hold = SyncStorageHold()
-        hold.refused(scope: .privateDatabase, now: start)
+        hold.refused(now: start)
         hold.tryNow()
-        hold.refused(scope: .privateDatabase, now: minutes(1))
+        hold.refused(now: minutes(1))
         hold.saved()
-        XCTAssertNil(hold.full)
+        XCTAssertFalse(hold.isFull)
         XCTAssertFalse(hold.holds(now: minutes(2)))
-        hold.refused(scope: .privateDatabase, now: minutes(3))
+        hold.refused(now: minutes(3))
         XCTAssertEqual(hold.retryAt, minutes(13), "after room was found, the first wait is short again")
     }
 
     func testTryNowKeepsTheMessageUntilASaveGoesThrough() {
         var hold = SyncStorageHold()
-        hold.refused(scope: .privateDatabase, now: start)
+        hold.refused(now: start)
         hold.tryNow()
         XCTAssertFalse(hold.holds(now: start))
-        XCTAssertEqual(hold.full, .own)
+        XCTAssertTrue(hold.isFull)
     }
 }

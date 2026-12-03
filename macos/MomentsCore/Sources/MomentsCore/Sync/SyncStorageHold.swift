@@ -1,25 +1,11 @@
 import Foundation
 
-/// Whose iCloud storage ran out when CloudKit refused a save with
-/// `quotaExceeded`.
+/// Holds sending back while iCloud storage is full (CloudKit refused a save
+/// with `quotaExceeded`), and says when to try again.
 ///
-/// The shared zone lives in the owner's private database, so everything in
-/// it counts against the owner's storage, whoever wrote it. On the owner's
-/// Mac a refusal means their own iCloud is full; on the partner's Mac (the
-/// shared database) it means the owner's is.
-public enum SyncFullStorage: String, Sendable, Equatable {
-    /// This person's own iCloud.
-    case own
-    /// The iCloud of the person who shared the trips.
-    case sharer
-
-    public init(scope: SyncDatabaseScope) {
-        self = scope == .privateDatabase ? .own : .sharer
-    }
-}
-
-/// Holds sending back while iCloud storage is full, and says when to try
-/// again.
+/// The shared zone counts against the owner's storage, whoever wrote to it;
+/// the two people are expected to share one Family Sharing plan, so the app
+/// says only that iCloud is full.
 ///
 /// A change CloudKit refused for lack of space stays in the pending queue:
 /// nothing on this device is lost, and it goes out once there is room. Until
@@ -31,8 +17,9 @@ public struct SyncStorageHold: Equatable, Sendable {
     /// The waits before the first, second and later tries.
     public static let retryDelays: [TimeInterval] = [10 * 60, 30 * 60, 60 * 60]
 
-    /// Whose storage is full; nil while saves go through.
-    public private(set) var full: SyncFullStorage?
+    /// Whether iCloud refused saves for lack of space and no save has gone
+    /// through since.
+    public private(set) var isFull = false
     /// When to send again; nil when nothing is held back.
     public private(set) var retryAt: Date?
     private var refusals = 0
@@ -41,15 +28,15 @@ public struct SyncStorageHold: Equatable, Sendable {
 
     /// Whether sending waits for now.
     public func holds(now: Date) -> Bool {
-        guard full != nil, let retryAt else { return false }
+        guard isFull, let retryAt else { return false }
         return now < retryAt
     }
 
-    /// CloudKit refused a save because `scope`'s storage is full. Every
-    /// record of one send fails together; only the first refusal of a try
-    /// sets the next wait.
-    public mutating func refused(scope: SyncDatabaseScope, now: Date) {
-        full = SyncFullStorage(scope: scope)
+    /// CloudKit refused a save because iCloud storage is full. Every record
+    /// of one send fails together; only the first refusal of a try sets the
+    /// next wait.
+    public mutating func refused(now: Date) {
+        isFull = true
         if holds(now: now) { return }
         let delays = Self.retryDelays
         retryAt = now.addingTimeInterval(delays[min(refusals, delays.count - 1)])

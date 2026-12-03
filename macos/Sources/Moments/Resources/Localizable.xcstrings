@@ -26541,46 +26541,24 @@
         }
       }
     },
-    "Your iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space." : {
+    "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dein iCloud-Speicher ist voll. Änderungen bleiben auf diesem Mac und werden von selbst hochgeladen, sobald wieder Platz ist."
+            "value" : "Der iCloud-Speicher ist voll. Änderungen bleiben auf diesem Mac und werden von selbst hochgeladen, sobald wieder Platz ist."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space."
+            "value" : "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "你的 iCloud 空间已满。改动先存在这台 Mac 上，腾出空间后会自动补传。"
-          }
-        }
-      }
-    },
-    "%@'s iCloud storage is full, and shared trips are stored there (with Family Sharing, that is the storage you share). Changes are kept on this Mac and upload by themselves once there is space." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der iCloud-Speicher von %@ ist voll, und geteilte Reisen liegen dort (bei der Familienfreigabe ist das euer gemeinsamer Speicher). Änderungen bleiben auf diesem Mac und werden von selbst hochgeladen, sobald wieder Platz ist."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@'s iCloud storage is full, and shared trips are stored there (with Family Sharing, that is the storage you share). Changes are kept on this Mac and upload by themselves once there is space."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 的 iCloud 空间已满，共享的旅行存在那里（在同一个家庭组的话，就是你们共用的空间）。改动先存在这台 Mac 上，有空间后会自动补传。"
+            "value" : "iCloud 空间已满。改动先存在这台 Mac 上，有空间后会自动补传。"
           }
         }
       }

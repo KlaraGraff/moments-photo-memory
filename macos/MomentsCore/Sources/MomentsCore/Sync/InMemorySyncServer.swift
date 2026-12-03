@@ -142,16 +142,25 @@ public final class InMemorySyncDriver {
     public func send(now: Date = Date()) -> [SyncMergeResult] {
         var merges: [SyncMergeResult] = []
         var rounds = 0
+        defer {
+            // Nothing is left to send: nothing waits for space.
+            if coordinator.pending.isEmpty { storageHold.saved() }
+        }
         while !coordinator.pending.isEmpty && rounds < 50 && !storageHold.holds(now: now) {
             rounds += 1
             let batch = coordinator.outgoingBatch()
             if batch.isEmpty { break }
+            // As in the app: room again only when a save went through and
+            // none of the batch was refused for space.
+            var saved = false
+            var refused = false
+            defer { if saved && !refused { storageHold.saved() } }
             for outgoing in batch {
                 switch outgoing {
                 case .save(let record, let name, let fields, let change):
                     switch server.save(transport(record, name), recordName: name, systemFields: fields) {
                     case .saved(let stored, let systemFields)?:
-                        storageHold.saved()
+                        saved = true
                         coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: systemFields)
                     case .conflict(let current, let systemFields)?:
                         if let merge = coordinator.saveConflicted(change, serverRecord: current, recordName: name, systemFields: systemFields) {
@@ -162,7 +171,8 @@ public final class InMemorySyncDriver {
                     case .storageFull?:
                         // The change stays queued; the rest of the batch is
                         // refused the same way.
-                        storageHold.refused(scope: coordinator.database, now: now)
+                        storageHold.refused(now: now)
+                        refused = true
                     case nil:
                         return merges
                     }

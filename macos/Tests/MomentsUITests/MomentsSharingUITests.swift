@@ -1,7 +1,7 @@
 import XCTest
 
-/// The Sharing page when iCloud storage is full says whose storage it is and
-/// that the changes wait on this Mac. Nothing talks to iCloud: the app is
+/// The Sharing page when iCloud storage is full says so, and that the
+/// changes wait on this Mac. Nothing talks to iCloud: the app is
 /// started as if CloudKit had refused saves for lack of space.
 final class MomentsSharingUITests: XCTestCase {
     private let launchTimeout: TimeInterval = 30
@@ -11,29 +11,22 @@ final class MomentsSharingUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testOwnFullICloudIsNamedAndChangesWaitOnThisMac() {
-        let app = launch(storageFull: "own")
-        let line = syncLine(in: app, containing: "你的 iCloud 空间已满")
-        XCTAssertTrue(line.label.contains("自动补传") || (line.value as? String ?? "").contains("自动补传"), "The line does not say the changes upload later")
-        capture(app, named: "sharing-storage-full-01-own-evidence")
-        app.terminate()
-    }
-
-    func testTheSharersFullICloudIsNamedOnThePartnersMac() {
-        let app = launch(storageFull: "sharer")
-        let line = syncLine(in: app, containing: "对方 的 iCloud 空间已满")
-        XCTAssertTrue(line.label.contains("共享的旅行存在那里") || (line.value as? String ?? "").contains("共享的旅行存在那里"), "The line does not say the share uses the other person's storage")
-        capture(app, named: "sharing-storage-full-02-sharer-evidence")
+    func testAFullICloudSaysChangesWaitOnThisMac() {
+        let app = launch()
+        let line = syncLine(in: app, containing: "iCloud 空间已满")
+        let text: String = line.label + " " + (line.value as? String ?? "")
+        XCTAssertTrue(text.contains("自动补传"), "The line does not say the changes upload later: \(text)")
+        capture(app, named: "sharing-storage-full-evidence")
         app.terminate()
     }
 
     // MARK: Helpers
 
-    private func launch(storageFull: String) -> XCUIApplication {
+    private func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITesting", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
-            "-MomentsUITestStorageFull", storageFull
+            "-MomentsUITestStorageFull"
         ]
         app.launch()
         app.activate()

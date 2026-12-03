@@ -292,7 +292,7 @@ private struct SharingLibrarySections: View {
         Section(String(localized: "Sync")) {
             HStack(spacing: 8) {
                 Circle()
-                    .fill(sharing.sync.lastError == nil && sharing.sync.storageFull == nil ? Paper.positive : Paper.accent)
+                    .fill(sharing.sync.lastError == nil && !sharing.sync.storageFull ? Paper.positive : Paper.accent)
                     .frame(width: 7, height: 7)
                 Text(syncLine)
                     .fixedSize(horizontal: false, vertical: true)
@@ -379,13 +379,8 @@ private struct SharingLibrarySections: View {
     }
 
     private var syncLine: String {
-        switch sharing.sync.storageFull {
-        case .own?:
-            return String(localized: "Your iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
-        case .sharer?:
-            return String(localized: "\(partnerName)'s iCloud storage is full, and shared trips are stored there (with Family Sharing, that is the storage you share). Changes are kept on this Mac and upload by themselves once there is space.")
-        case nil:
-            break
+        if sharing.sync.storageFull {
+            return String(localized: "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
         }
         if let error = sharing.sync.lastError { return error }
         if sharing.sync.pendingCount > 0 {

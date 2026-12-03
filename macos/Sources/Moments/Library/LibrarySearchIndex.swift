@@ -223,12 +223,24 @@ enum LibrarySearchIndex {
             for id in ids where pendingSet.insert(id).inserted { pending.append(id) }
         }
 
-        /// Every photo the store lists, to be read again.
+        /// Every photo the store lists, to be read again: chunk by chunk of
+        /// the index, so each slice folds few chunks and each chunk is
+        /// folded about once however many of its photos changed; photos not
+        /// in the index yet come last, in the store's order.
         func queueFullRead() {
             guard let store else { return }
             fullReadRequested = false
             fullReadInProgress = true
-            enqueue(store.items.map(\.id))
+            let ids: [String] = store.itemIDs
+            var keyed: [(chunk: Int, position: Int)] = []
+            keyed.reserveCapacity(ids.count)
+            for (position, id) in ids.enumerated() {
+                keyed.append((chunk: index.chunk(of: id) ?? Int.max, position: position))
+            }
+            keyed.sort { (a: (chunk: Int, position: Int), b: (chunk: Int, position: Int)) -> Bool in
+                a.chunk != b.chunk ? a.chunk < b.chunk : a.position < b.position
+            }
+            enqueue(keyed.lazy.map { (entry: (chunk: Int, position: Int)) -> String in ids[entry.position] })
         }
 
         /// Takes out photos the store no longer lists and queues the new
@@ -260,8 +272,13 @@ enum LibrarySearchIndex {
             }
         }
 
-        /// Reads queued photos until `budget` seconds have passed, and
-        /// updates their entries.
+        /// What folding one chunk of the index again has cost lately, in
+        /// seconds; a slice counts it ahead for each chunk its changes fold.
+        var foldSecondsPerChunk: CFTimeInterval = 0.002
+
+        /// Reads queued photos until `budget` seconds have passed, counting
+        /// the chunks of the index the changes will fold, and updates their
+        /// entries.
         func readPending(budget: CFTimeInterval) {
             guard !pending.isEmpty, let store else { return }
             let started: CFTimeInterval = CACurrentMediaTime()
@@ -271,6 +288,10 @@ enum LibrarySearchIndex {
             var changes: [String: [String]?] = [:]
             var taken = 0
             var fromModels = 0
+            // A changed photo folds its whole chunk again after the loop,
+            // which can cost far more than reading it: counted ahead.
+            var foldedChunks: Set<Int> = []
+            var added = 0
             let replica: PhotoReplica = store.photoReplica
             for id in pending {
                 taken += 1
@@ -279,6 +300,7 @@ enum LibrarySearchIndex {
                     fields[id] = nil
                     unfile(id)
                     changes[id] = .some(nil)
+                    if let chunk = index.chunk(of: id) { foldedChunks.insert(chunk) }
                     continue
                 }
                 // The photo's copy when it is current: no model is read.
@@ -290,16 +312,35 @@ enum LibrarySearchIndex {
                     fromModels += 1
                 }
                 photosRead += 1
-                changes[id] = entry(for: id)
-                // Checked every few photos; reading one is microseconds.
-                if taken % 32 == 0 && CACurrentMediaTime() - started >= budget * 0.6 { break }
+                let texts: [String] = entry(for: id)
+                changes[id] = texts
+                var foldsMore = false
+                if let old = index.texts(of: id) {
+                    if old != texts, let chunk = index.chunk(of: id) { foldsMore = foldedChunks.insert(chunk).inserted }
+                } else {
+                    added += 1
+                    foldsMore = added % index.chunkSize == 1
+                }
+                // Checked every few photos (reading one is microseconds), and
+                // whenever a change folds one more chunk.
+                if taken % 32 == 0 || foldsMore {
+                    let folds: Int = foldedChunks.count + (added + index.chunkSize - 1) / index.chunkSize
+                    let elapsed: CFTimeInterval = CACurrentMediaTime() - started
+                    if elapsed >= budget * 0.6 || elapsed + Double(folds) * foldSecondsPerChunk >= budget { break }
+                }
             }
             pending.removeFirst(taken)
             #if DEBUG
             // Which way this slice read its photos, as counts in the report.
             PageProbe.tally(fromModels == 0 ? "search: slice read from the replica only" : "search: slice read models")
             #endif
+            let folds: Int = foldedChunks.count + (added + index.chunkSize - 1) / index.chunkSize
+            let updateStarted: CFTimeInterval = CACurrentMediaTime()
             entriesChanged += index.update(changes)
+            if folds > 0 {
+                let perChunk: CFTimeInterval = (CACurrentMediaTime() - updateStarted) / Double(folds)
+                foldSecondsPerChunk = max(0.0002, foldSecondsPerChunk * 0.7 + perChunk * 0.3)
+            }
             if pending.isEmpty {
                 // A full read waits `fullReadInterval` after any read ends.
                 fullReadInProgress = false

@@ -184,7 +184,7 @@ enum LibraryFilterOptionsCache {
         }
     }
 
-    private static var lastPhotoDays: (store: ObjectIdentifier, revision: Int, zone: String, days: Set<Date>)?
+    private static var lastPhotoDays: (store: Int, revision: Int, zone: String, days: Set<Date>)?
 
     /// The days the Library's photos were taken on (start of day, current
     /// calendar), for the dots in the date picker. Each date is read from
@@ -192,7 +192,8 @@ enum LibraryFilterOptionsCache {
     /// model; kept until the store's photos move, unless an edit is still
     /// unsaved (then it is read again each time, from the models).
     static func photoDays(store: LibraryStore) -> Set<Date> {
-        let id = ObjectIdentifier(store)
+        // The store's serial, not its address: a new store can reuse a freed one's.
+        let id: Int = store.serial
         let calendar: Calendar = .current
         let zone: String = calendar.timeZone.identifier
         let unsaved: Bool = store.hasUnsavedEdits

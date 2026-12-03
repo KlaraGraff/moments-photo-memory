@@ -156,14 +156,16 @@ final class LibraryPhotoFactsCache {
     }
 
     /// The same as `facts`, read at once without a yield: for the Library's
-    /// first grid, which is built while the window opens. Only when the
-    /// photo replica answers (so the photos come from records and no model
-    /// is faulted in) or at most `modelReadLimit` photos are not kept yet;
-    /// nil otherwise, before anything is read. A facts read from the models
-    /// reads more of each photo (its memories, favorites and corrections)
-    /// than the grid's own pass on the models, so right after launch, before
-    /// the replica's first read, the page keeps that pass. What is read
-    /// stays for the background passes after it.
+    /// first grid, which is built while the window opens. Only when at most
+    /// `modelReadLimit` photos need their model read (neither kept nor
+    /// answered by the photo replica's records), and never while an edit is
+    /// unsaved (kept facts may not show it; the grid's own pass on the
+    /// models does); nil otherwise, before anything is read. A facts read
+    /// from the models reads more of each photo (its memories, favorites and
+    /// corrections) than the grid's own pass on the models, so right after
+    /// launch, before the replica's first read, or while many new photos
+    /// wait to be read into it, the page keeps that pass. What is read stays
+    /// for the background passes after it.
     func factsNow(
         store: LibraryStore,
         memories: [Memory],
@@ -171,13 +173,17 @@ final class LibraryPhotoFactsCache {
         favoritesMatter: Bool,
         modelReadLimit: Int = 2_000
     ) -> (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts])? {
+        if store.hasUnsavedEdits { return nil }
         forgetStale(store: store, memories: memories, overrides: overrides, favoritesMatter: favoritesMatter)
-        let fromRecords: Bool = store.photoReplica.answersRecords && !store.hasUnsavedEdits
-        if !fromRecords {
-            var unknown = 0
-            for photoID in store.regularIDs where byID[photoID] == nil { unknown += 1 }
-            for photoID in store.screenshotIDs where byID[photoID] == nil { unknown += 1 }
-            if unknown > modelReadLimit { return nil }
+        let replica: PhotoReplica = store.photoReplica
+        let fromRecords: Bool = replica.answersRecords
+        var modelReads = 0
+        for ids in [store.regularIDs, store.screenshotIDs] {
+            for photoID in ids where byID[photoID] == nil {
+                if fromRecords, let item = store.liveItem(id: photoID), replica.record(at: item.persistentModelID) != nil { continue }
+                modelReads += 1
+                if modelReads > modelReadLimit { return nil }
+            }
         }
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()

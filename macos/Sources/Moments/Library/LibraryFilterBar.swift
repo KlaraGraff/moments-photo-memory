@@ -552,7 +552,9 @@ struct LibraryFilterPublisher: View {
                         context: modelContext
                     )
                     let currentCriteria: LibraryFilterCriteria = criteria
-                    if LibraryRegroupEngine.canRun(criteria: currentCriteria, searchMatches: searchMatches) {
+                    // Kept facts may not show an edit not saved yet; the
+                    // models do, so while one waits the models are read.
+                    if LibraryRegroupEngine.canRun(criteria: currentCriteria, searchMatches: searchMatches), !store.hasUnsavedEdits {
                         // Each photo's facts, kept across pages and read from
                         // the photo replica's records where it has them; the
                         // filters then run off the main thread.
@@ -562,6 +564,8 @@ struct LibraryFilterPublisher: View {
                             overrides: placeOverrides,
                             favoritesMatter: currentCriteria.favoritesOnly
                         ) else { return }
+                        // An edit made during the read: the next key change
+                        // (its save) runs this again.
                         let input = LibraryRegroupEngine.Input(
                             items: facts.regular,
                             screenshots: [],

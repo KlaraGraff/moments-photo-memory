@@ -947,7 +947,7 @@ struct LibraryView: View {
             favoritesMatter: currentCriteria.favoritesOnly
         ) else {
             #if DEBUG
-            PageProbe.tally("regroup step: first grid on the models (replica not answering)")
+            PageProbe.tally("regroup step: first grid on the models (unsaved edit, or too many photos without a record)")
             #endif
             return false
         }

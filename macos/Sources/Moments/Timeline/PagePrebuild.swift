@@ -106,16 +106,34 @@ final class PagePrebuilder {
             tally("prebuild chapters skipped (cached)")
             return true
         }
-        let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
         let cancelsAtStart: Int = cancelCount
-        guard let inputs: ChaptersBuildInputs = await TripsScreen.buildInputsSliced(
+        let inputs: ChaptersBuildInputs
+        // From the photo replica's records when it can answer: no photo is
+        // read on the main thread. It may wait for the replica longer than
+        // the page would, as nobody waits for a pre-build.
+        if let fromReplica: ChaptersBuildInputs = await TripsScreen.buildInputsFromReplica(
             key: key,
             store: store,
-            rows: rows,
-            calendar: Calendar.autoupdatingCurrent
-        ) else {
-            // The library moved under the read; no photo is touched further.
-            return false
+            context: context,
+            calendar: Calendar.autoupdatingCurrent,
+            priority: .utility,
+            waitForCurrent: .seconds(3),
+            isStillWanted: { () -> Bool in cancelsAtStart == self.cancelCount }
+        ) {
+            inputs = fromReplica
+        } else {
+            guard cancelsAtStart == cancelCount, !Task.isCancelled else { return false }
+            let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
+            guard let sliced: ChaptersBuildInputs = await TripsScreen.buildInputsSliced(
+                key: key,
+                store: store,
+                rows: rows,
+                calendar: Calendar.autoupdatingCurrent
+            ) else {
+                // The library moved under the read; no photo is touched further.
+                return false
+            }
+            inputs = sliced
         }
         // The page opened and called `cancel()` while the photos were sliced:
         // it builds itself now, so this one must not start beside it.

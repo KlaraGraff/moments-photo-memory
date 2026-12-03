@@ -165,8 +165,10 @@ struct TripsScreen: View {
         let memories: [Memory]
     }
 
+    /// `includesMemories: false` leaves the memories out (empty): a build
+    /// from the photo replica takes each photo's memories from its records.
     @MainActor
-    static func chaptersRows(context: ModelContext) -> ChaptersRows {
+    static func chaptersRows(context: ModelContext, includesMemories: Bool = true) -> ChaptersRows {
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("chapters: rows", since: probeStarted) }
@@ -185,7 +187,7 @@ struct TripsScreen: View {
         )) ?? [])
         // Oldest `updatedAt` first, as the page's `@Query` holds them, for
         // the build's memory lines.
-        let fetched: [Memory] = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
+        let fetched: [Memory] = includesMemories ? ((try? context.fetch(FetchDescriptor<Memory>())) ?? []) : []
         let memories: [Memory] = fetched.sorted { (first: Memory, second: Memory) -> Bool in
             first.updatedAt < second.updatedAt
         }
@@ -636,6 +638,58 @@ struct TripsScreen: View {
         )
     }
 
+    /// The same inputs as `buildInputs`, with the photos and their memories
+    /// read from the photo replica's records off the main thread
+    /// (`ChaptersPhotoSource`): the main thread reads the trips, chapter
+    /// groups and their members (a few rows each) and no photo model or
+    /// memory. Nil when the replica cannot answer, when the trips or chapters
+    /// changed during the read, or when `isStillWanted` says no; the caller
+    /// then reads the models, as before.
+    @MainActor
+    static func buildInputsFromReplica(
+        key: Int,
+        store: LibraryStore,
+        context: ModelContext,
+        calendar: Calendar,
+        priority: TaskPriority = .userInitiated,
+        waitForCurrent: Duration = .milliseconds(400),
+        isStillWanted: () -> Bool = { () -> Bool in true }
+    ) async -> ChaptersBuildInputs? {
+        guard store.photoReplica.isReady else { return nil }
+        // The rows were fetched before the photos: a save to them meanwhile
+        // (a trip or chapter deleted) ends the read.
+        let chaptersAtStart: Int = store.chapterSourcesRevision
+        let rows: ChaptersRows = Self.chaptersRows(context: context, includesMemories: false)
+        guard let photos: ChaptersPhotoSource.Photos = await ChaptersPhotoSource.photos(
+            from: store,
+            priority: priority,
+            waitForCurrent: waitForCurrent,
+            isStillWanted: isStillWanted
+        ) else { return nil }
+        guard !Task.isCancelled, store.chapterSourcesRevision == chaptersAtStart else { return nil }
+        #if DEBUG
+        let started: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("chapters: trips and places for replica inputs", since: started) }
+        #endif
+        let sourceTrips: [TimelineSourceTrip] = rows.trips.map { (trip: Trip) -> TimelineSourceTrip in
+            TimelineSourceTrip(
+                id: trip.id,
+                name: trip.effectiveName,
+                itemIDs: photos.photoIDsByTrip[trip.id] ?? [],
+                startDate: trip.startDate,
+                endDate: trip.endDate
+            )
+        }
+        return ChaptersBuildInputs(
+            key: key,
+            sourceItems: photos.snapshots,
+            sourceTrips: sourceTrips,
+            chapterSources: Self.chapterSources(groups: rows.chapterGroups, members: rows.chapterMembers),
+            placeIndex: NearestPlaceIndex(places: store.places),
+            calendar: calendar
+        )
+    }
+
     /// The same inputs as `buildInputs`, made for an app-level pre-build: the
     /// snapshots are taken in slices with a yield between them, so a 20 000
     /// photo library never means one long main-actor pass. A photo is only
@@ -765,27 +819,50 @@ struct TripsScreen: View {
             #endif
             return
         }
-        let libraryItemByID = store.itemsByID
-        // Everything the build reads stays on the main actor and becomes one
-        // inputs value; the build below sees plain values only.
-        let inputs = Self.buildInputs(
-            key: cacheKey,
-            store: store,
-            rows: Self.chaptersRows(context: modelContext),
-            calendar: Calendar.autoupdatingCurrent
-        )
+        var key: Int = cacheKey
+        let libraryItemByID: [String: MediaItem]
         let built: ChaptersBuildResult
         if let joined = await PagePrebuilder.shared.joinChapters(key: cacheKey) {
+            // A pre-build for this key was running: its result, without
+            // reading anything here.
+            libraryItemByID = store.itemsByID
             built = joined
         } else {
             PagePrebuilder.shared.cancel()
-            built = await Self.build(inputs)
+            if let inputs = await Self.buildInputsFromReplica(
+                key: cacheKey,
+                store: store,
+                context: modelContext,
+                calendar: Calendar.autoupdatingCurrent
+            ) {
+                // The photos from the replica's records, read off the main
+                // thread; the models for showing them are the store's now.
+                libraryItemByID = store.itemsByID
+                built = await Self.build(inputs)
+            } else {
+                // The replica could not answer: everything the build reads
+                // stays on the main actor and becomes one inputs value, as
+                // before. The key is taken again, as the read above may
+                // have waited while the library moved.
+                #if DEBUG
+                PageProbe.tally("chapters: inputs from models")
+                #endif
+                key = buildCacheKey
+                libraryItemByID = store.itemsByID
+                let inputs = Self.buildInputs(
+                    key: key,
+                    store: store,
+                    rows: Self.chaptersRows(context: modelContext),
+                    calendar: Calendar.autoupdatingCurrent
+                )
+                built = await Self.build(inputs)
+            }
         }
         document = built.document
         chapterDocs = built.chapterDocs
         itemByID = libraryItemByID
-        documentKey = cacheKey
-        Self.storeBuild(built, key: cacheKey)
+        documentKey = key
+        Self.storeBuild(built, key: key)
     }
 
     /// The chapters that are not trips, as plain values: their ids, names,

@@ -465,13 +465,20 @@ final class TripCorrectionSnapshotBuilder {
         // keeps a photo in it, as before. The date is the corrected one when
         // there is one.
         let far: Date = .distantPast
-        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { (item: MediaItem) -> Bool in
-            item.deletedAt == nil && item.trip == nil && (
-                (item.userCorrectedCaptureDateUTC == nil && (item.captureDate ?? far) >= from && (item.captureDate ?? far) <= to)
-                    || ((item.userCorrectedCaptureDateUTC ?? far) >= from && (item.userCorrectedCaptureDateUTC ?? far) <= to)
-            )
-        })
-        let window: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+        // Two reads, each a simple condition (one long one is too much for
+        // the type checker): camera dates where nothing was corrected, and
+        // corrected dates.
+        let byCamera: Predicate<MediaItem> = #Predicate<MediaItem> { (item: MediaItem) -> Bool in
+            item.deletedAt == nil && item.trip == nil && item.userCorrectedCaptureDateUTC == nil
+                && (item.captureDate ?? far) >= from && (item.captureDate ?? far) <= to
+        }
+        let byCorrection: Predicate<MediaItem> = #Predicate<MediaItem> { (item: MediaItem) -> Bool in
+            item.deletedAt == nil && item.trip == nil
+                && (item.userCorrectedCaptureDateUTC ?? far) >= from && (item.userCorrectedCaptureDateUTC ?? far) <= to
+        }
+        let camera: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: byCamera))) ?? []
+        let corrected: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: byCorrection))) ?? []
+        let window: [MediaItem] = camera + corrected
         let known: Set<String> = knownTripIDs()
         let outside: [MediaItem] = window.filter { (item: MediaItem) -> Bool in
             guard item.deletedAt == nil else { return false }

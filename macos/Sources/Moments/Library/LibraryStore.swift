@@ -933,6 +933,9 @@ final class LibraryStore {
             var insertedAt = 0
             var updatedAt = 0
             var size: Int = Self.sliceSizer.first
+            // The pass may already be spent by other jobs: the first slice
+            // waits for budget like every later one.
+            var left: Double = await MainThreadTurns.waitForBudget()
             if !deleted.isEmpty {
                 // A full fetch since has applied these already.
                 if Task.isCancelled { return }
@@ -941,13 +944,15 @@ final class LibraryStore {
                 slice.isKnown = true
                 let isLast: Bool = inserted.isEmpty && updated.isEmpty
                 self.apply(slice, finish: isLast)
-                if !isLast { try? await Task.sleep(for: .milliseconds(10)) }
+                if !isLast { left = await Self.nextPass() }
             }
             while insertedAt < inserted.count || updatedAt < updated.count {
                 if Task.isCancelled { return }
                 var slice = SavedChanges()
                 slice.isKnown = true
-                let rows: Int = max(Self.sliceSizer.minimum, size)
+                // Sized for the slice budget, and cut down to what the main
+                // thread's other jobs left of this pass.
+                let rows: Int = Self.sliceSizer.rows(size, left: left)
                 let fromInserted: Int = min(rows, inserted.count - insertedAt)
                 if fromInserted > 0 {
                     slice.inserted = Array(inserted[insertedAt..<(insertedAt + fromInserted)])
@@ -963,14 +968,25 @@ final class LibraryStore {
                 let started: CFTimeInterval = CACurrentMediaTime()
                 self.apply(current, finish: isLastSlice)
                 guard !isLastSlice else { break }
-                size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started)
+                // A slice cut down to the pass's remainder can only shrink the
+                // size (rows got costlier), never grow it.
+                size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started, plannedSize: size)
                 // Let the run loop draw a frame between slices.
-                try? await Task.sleep(for: .milliseconds(10))
+                left = await Self.nextPass()
             }
             guard !Task.isCancelled else { return }
             self.sliceTask = nil
             if self.pendingChanges != nil { self.applyPending() }
         }
+    }
+
+    /// Waits for a later pass of the run loop, so a frame is drawn between
+    /// two slices, then for budget the main thread's other jobs left in it
+    /// (`MainThreadTurns`). Returns the seconds left. In unit tests, where
+    /// the budget is not started, a 1 ms sleep and a yield.
+    private static func nextPass() async -> Double {
+        try? await Task.sleep(for: .milliseconds(1))
+        return await MainThreadTurns.waitForBudget()
     }
 
     /// `ids` with the photos ahead of every other row, each group in its
@@ -1053,13 +1069,12 @@ final class LibraryStore {
         defer { PageProbe.job(finish ? "store: apply" : "store: apply slice", since: probeStarted) }
         #endif
         guard let context else { return }
-        var touched = Touched()
         // What earlier slices of this batch touched joins this slice's; the
         // last slice rebuilds the lists and bumps `revision` once for all.
-        if let earlier = sliceTouched {
-            touched.merge(earlier)
-            sliceTouched = nil
-        }
+        // Taken over rather than merged into an empty one, so a batch of
+        // many slices does not copy everything before it on every slice.
+        var touched: Touched = sliceTouched ?? Touched()
+        sliceTouched = nil
 
         // A favorite alone changes what the Favorites filter and the sidebar
         // smart groups show, not how a page groups its photos; the batch's

@@ -208,18 +208,21 @@ enum TripEdits {
         /// `move(_:to:lock:)` for many photos at once: the locks are read
         /// and written once, not once a photo.
         func move(_ items: [MediaItem], to trip: Trip?, lock: Bool) {
-            guard lock else {
-                for item in items { move(item, to: trip) }
-                return
+            for item in items where undo.items[item.id] == nil {
+                undo.items[item.id] = .some(item.trip?.id ?? item.tripID)
             }
+            TripEdits.relink(items, to: trip)
+            for item in items {
+                item.tripID = trip?.id
+                item.updatedAt = now
+                item.updatedBy = MomentsAccount.localID
+            }
+            guard lock else { return }
             var locked = TripAssignmentLocks.lockedIDs(defaults: defaults)
             var added = false
-            for item in items {
-                move(item, to: trip)
-                if locked.insert(item.id).inserted {
-                    undo.newLocks.insert(item.id)
-                    added = true
-                }
+            for item in items where locked.insert(item.id).inserted {
+                undo.newLocks.insert(item.id)
+                added = true
             }
             if added { TripAssignmentLocks.setLocked(locked, defaults: defaults) }
         }
@@ -294,6 +297,33 @@ enum TripEdits {
     }
 
     /// Puts back the dates, names, photos and memories one change touched.
+    /// Points the photos' trip relation at `trip` (nil: no trip), a trip's
+    /// list at a time: each trip they leave drops them in one change and
+    /// `trip` takes them in one, instead of one list change a photo, which
+    /// reads the whole list of a big trip each time. `tripID` is the
+    /// caller's to set.
+    static func relink(_ items: [MediaItem], to trip: Trip?) {
+        let moving = items.filter { (item: MediaItem) -> Bool in item.trip?.persistentModelID != trip?.persistentModelID }
+        guard !moving.isEmpty else { return }
+        var leaving: [PersistentIdentifier: (trip: Trip, ids: Set<PersistentIdentifier>)] = [:]
+        for item in moving {
+            guard let old = item.trip else { continue }
+            leaving[old.persistentModelID, default: (old, [])].ids.insert(item.persistentModelID)
+        }
+        for (_, entry) in leaving {
+            entry.trip.items.removeAll { (item: MediaItem) -> Bool in entry.ids.contains(item.persistentModelID) }
+        }
+        guard let trip else {
+            // Dropped from their old lists; the relation itself says so too.
+            for item in moving where item.trip != nil { item.trip = nil }
+            return
+        }
+        trip.items.append(contentsOf: moving)
+        // The list and the relation are one in the store; this makes sure
+        // in memory too, should a photo still name another trip.
+        for item in moving where item.trip?.persistentModelID != trip.persistentModelID { item.trip = trip }
+    }
+
     static func undo(_ undo: Undo, context: ModelContext, defaults: any DecisionStore = TripAssignmentLocks.store, now: Date = .now) {
         let log = TripCorrectionSnapshotBuilder(context: context)
         // The entry this undo reverses names the trips or chapters it put back.
@@ -333,13 +363,17 @@ enum TripEdits {
             ChunkedFetch.items(withIDs: undo.items.keys, context: context)
         }
         TripEditTimings.step("undo: put photos back") {
+            // Grouped by the trip each goes back to, so each trip's photos
+            // are relinked at once (`relink`).
+            var back: [String: [MediaItem]] = [:]
             for item in returning {
                 guard let previous = undo.items[item.id] else { continue }
                 let trip = previous.flatMap { tripByID[$0] }
-                item.trip = trip
+                back[trip?.id ?? "", default: []].append(item)
                 item.tripID = trip?.id
                 item.updatedAt = now
             }
+            for (id, items) in back { relink(items, to: id.isEmpty ? nil : tripByID[id]) }
         }
         if !undo.memoryKeys.isEmpty {
             let memories = (try? context.fetch(FetchDescriptor<CollectionMemory>())) ?? []

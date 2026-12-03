@@ -344,6 +344,45 @@ final class TripEditsTests: XCTestCase {
 
     /// A chapter (not a trip) takes many photos at once; ones taken out by
     /// hand come back when added again.
+    /// Photos from two trips and from no trip move into a third, each trip's
+    /// list changed at once; the lists and the relation agree, before and
+    /// after Undo.
+    func testMovingFromSeveralTripsKeepsListsAndRelationsTogether() throws {
+        let context = try makeContext()
+        let first = Trip(id: "first", name: "first", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        let second = Trip(id: "second", name: "second", startDate: day(14, hour: 0), endDate: day(15, hour: 23))
+        let target = Trip(id: "target", name: "target", startDate: day(20, hour: 0), endDate: day(21, hour: 23))
+        context.insert(first)
+        context.insert(second)
+        context.insert(target)
+        for index in 0..<4 { photo("f\(index)", on: day(10), trip: first, in: context) }
+        for index in 0..<4 { photo("s\(index)", on: day(14), trip: second, in: context) }
+        photo("free", on: day(12), trip: nil, in: context)
+        photo("t0", on: day(20), trip: target, in: context)
+        try context.save()
+
+        let moving: [String] = ["f0", "f1", "s0", "free", "t0"]
+        let edit = session(context)
+        TripEdits.add(moving, to: target, session: edit)
+        func members(_ trip: Trip) -> Set<String> { Set(trip.items.map(\.id)) }
+        XCTAssertEqual(members(first), ["f2", "f3"])
+        XCTAssertEqual(members(second), ["s1", "s2", "s3"])
+        XCTAssertEqual(members(target), ["f0", "f1", "s0", "free", "t0"])
+        for id in moving {
+            XCTAssertEqual(try tripID(of: id, in: context), "target")
+            XCTAssertEqual(try relatedTripID(of: id, in: context), "target")
+        }
+
+        TripEdits.undo(edit.undo, context: context, defaults: defaults)
+        XCTAssertEqual(members(first), ["f0", "f1", "f2", "f3"])
+        XCTAssertEqual(members(second), ["s0", "s1", "s2", "s3"])
+        XCTAssertEqual(members(target), ["t0"])
+        XCTAssertNil(try relatedTripID(of: "free", in: context))
+        XCTAssertNil(try tripID(of: "free", in: context))
+        XCTAssertEqual(try relatedTripID(of: "s0", in: context), "second")
+        XCTAssertEqual(try tripID(of: "f1", in: context), "first")
+    }
+
     func testAddingManyPhotosToAChapter() throws {
         let context = try makeContext()
         for index in 0..<20 { photo("p\(index)", on: day(10 + index % 3), trip: nil, in: context) }

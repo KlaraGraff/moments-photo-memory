@@ -228,7 +228,9 @@ struct TripCorrectionSnapshot: Codable, Sendable, Equatable {
 final class TripCorrectionSnapshotBuilder {
     private let context: ModelContext
     private let calendar: Calendar
-    private var outsideTrips: [MediaItem]?
+    /// Photos outside trips, by date window (`itemsOutsideTrips`).
+    private var outsideTrips: [String: [MediaItem]] = [:]
+    private var tripIDs: Set<String>?
 
     init(context: ModelContext, calendar: Calendar = .current) {
         self.context = context
@@ -426,7 +428,7 @@ final class TripCorrectionSnapshotBuilder {
         guard let start, let end else { return nil }
         let from: Date = calendar.date(byAdding: .day, value: -180, to: start) ?? start
         let to: Date = calendar.date(byAdding: .day, value: 180, to: end) ?? end
-        let candidates: [MediaItem] = self.itemsOutsideTrips().filter { (item: MediaItem) -> Bool in
+        let candidates: [MediaItem] = self.itemsOutsideTrips(from: from, to: to).filter { (item: MediaItem) -> Bool in
             guard let date = item.effectiveCaptureDate else { return false }
             return date.isOnOrAfter(from) && date.isOnOrBefore(to)
         }
@@ -453,22 +455,39 @@ final class TripCorrectionSnapshotBuilder {
 
     /// Photos in no trip. A photo pointing at a trip that no longer exists
     /// counts as in no trip, as it shows on the Trips page.
-    private func itemsOutsideTrips() -> [MediaItem] {
-        if let outsideTrips { return outsideTrips }
+    /// Photos in no trip taken from `from` to `to`: only that window is
+    /// read, not every photo outside trips (most of a big library).
+    private func itemsOutsideTrips(from: Date, to: Date) -> [MediaItem] {
+        let key = "\(from.timeIntervalSinceReferenceDate)-\(to.timeIntervalSinceReferenceDate)"
+        if let cached = outsideTrips[key] { return cached }
         // A photo whose trip relation is set is in that trip, so only photos
         // without one are read; of those, a trip id that still names a trip
-        // keeps a photo in it, as before.
-        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.deletedAt == nil && $0.trip == nil })
-        let all: [MediaItem] = (try? context.fetch(descriptor)) ?? []
-        let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
-        let known: Set<String> = Set(trips.map(\.id))
-        let outside: [MediaItem] = all.filter { (item: MediaItem) -> Bool in
+        // keeps a photo in it, as before. The date is the corrected one when
+        // there is one.
+        let far: Date = .distantPast
+        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { (item: MediaItem) -> Bool in
+            item.deletedAt == nil && item.trip == nil && (
+                (item.userCorrectedCaptureDateUTC == nil && (item.captureDate ?? far) >= from && (item.captureDate ?? far) <= to)
+                    || ((item.userCorrectedCaptureDateUTC ?? far) >= from && (item.userCorrectedCaptureDateUTC ?? far) <= to)
+            )
+        })
+        let window: [MediaItem] = (try? context.fetch(descriptor)) ?? []
+        let known: Set<String> = knownTripIDs()
+        let outside: [MediaItem] = window.filter { (item: MediaItem) -> Bool in
             guard item.deletedAt == nil else { return false }
             guard let tripID: String = item.trip?.id ?? item.tripID else { return true }
             return !known.contains(tripID)
         }
-        outsideTrips = outside
+        outsideTrips[key] = outside
         return outside
+    }
+
+    private func knownTripIDs() -> Set<String> {
+        if let tripIDs { return tripIDs }
+        let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        let ids: Set<String> = Set(trips.map(\.id))
+        tripIDs = ids
+        return ids
     }
 
     private func distances(of items: [MediaItem], home: (Double, Double)?) -> [Double] {

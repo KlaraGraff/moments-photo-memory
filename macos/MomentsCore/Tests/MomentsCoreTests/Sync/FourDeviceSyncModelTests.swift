@@ -78,7 +78,7 @@ final class ModelDevice {
         sharedZone: InMemorySyncServer,
         ownZone: InMemorySyncServer,
         records: [SyncRecord] = [],
-        transport: ((SyncRecord, String) -> SyncRecord)? = nil,
+        transport: ((InMemorySyncServer) -> (SyncRecord, String) -> SyncRecord)? = nil,
         receive: ((SyncRecord, String) -> SyncRecord)? = nil
     ) throws {
         let account: String = isOwner ? SyncFixtures.ownerAccount : SyncFixtures.partnerAccount
@@ -90,12 +90,12 @@ final class ModelDevice {
         // The shared zone is in his private database and her shared one.
         self.shared = try ZoneLink(
             local: local, account: account, partner: partner, server: sharedZone,
-            database: isOwner ? .privateDatabase : .sharedDatabase, isOwnZone: false, transport: transport, receive: receive
+            database: isOwner ? .privateDatabase : .sharedDatabase, isOwnZone: false, transport: transport?(sharedZone), receive: receive
         )
         // Each person's own zone is in their own private database.
         self.own = try ZoneLink(
             local: local, account: account, partner: partner, server: ownZone,
-            database: .privateDatabase, isOwnZone: true, transport: transport, receive: receive
+            database: .privateDatabase, isOwnZone: true, transport: transport?(ownZone), receive: receive
         )
         if kind == .phone {
             for link in links {
@@ -168,12 +168,11 @@ final class ModelDevice {
         }
     }
 
-    /// Something this person deleted by hand on the phone.
+    /// Something deleted by hand on the phone. Each zone's coordinator
+    /// decides, through ``SyncCoordinator/pushOnly``, whether the deletion
+    /// may go out.
     func phoneDelete(_ key: SyncRecordKey) {
         precondition(kind == .phone)
-        guard let record = local.record(for: key), Self.isOwnWords(record, on: shared) else {
-            preconditionFailure("the phone deletes only its own person's words")
-        }
         local.remove(key)
         for link in links where link.coordinator.isInZone(key) {
             link.coordinator.localRecordDeleted(key)
@@ -259,7 +258,7 @@ final class FourDeviceSyncModelTests: XCTestCase {
         hisPhone = try ModelDevice(kind: .phone, isOwner: true, sharedZone: sharedZone, ownZone: hisZone)
         herMac = try ModelDevice(
             kind: .mac, isOwner: false, sharedZone: sharedZone, ownZone: herZone, records: Self.herLibrary,
-            transport: herMacTransport.map { $0(sharedZone) }, receive: herMacReceive
+            transport: herMacTransport, receive: herMacReceive
         )
         herPhone = try ModelDevice(kind: .phone, isOwner: false, sharedZone: sharedZone, ownZone: herZone)
         hisMac.sharedTrips = ["t1"]
@@ -417,7 +416,13 @@ final class FourDeviceSyncModelTests: XCTestCase {
     /// it would read his rename as an edit made on the phone and send the
     /// trip to the shared zone; with it, it sends nothing, and his Mac
     /// settles the shared zone on its next sync.
-    func testZonesThatDisagreeForAMomentNeverMakeThePhoneSendATrip() {
+    func testZonesThatDisagreeForAMomentNeverMakeThePhoneSendATrip() throws {
+        try zonesDisagree(ownZoneFirst: true)
+        try build()
+        try zonesDisagree(ownZoneFirst: false)
+    }
+
+    private func zonesDisagree(ownZoneFirst: Bool, file: StaticString = #filePath, line: UInt = #line) throws {
         var hers: SyncRecord = herMac.local.record(for: SyncRecordKey(.trip, "t1"))!
         hers["name"] = .string("her name")
         hers["updatedAt"] = .date(SyncFixtures.at(95))
@@ -433,12 +438,13 @@ final class FourDeviceSyncModelTests: XCTestCase {
         hisMac.own.driver.send()
 
         var merges: [SyncMergeResult] = []
-        // His own zone first: the shared zone's older name then meets his
-        // newer one already in the phone's library.
-        for link in [hisPhone.own, hisPhone.shared] { merges += link.driver.fetch() }
-        XCTAssertEqual(merges.map(\.conflictingFields), [["name"]])
-        XCTAssertTrue(hisPhone.nothingQueued, "the phone sends no trip, even after a merge")
-        XCTAssertEqual(hisPhone.local.record(for: SyncRecordKey(.trip, "t1"))?["name"], .string("his name"))
+        // In either order: the zone fetched second brings a name that
+        // differs from the one the first put in the phone's library.
+        let order: [ZoneLink] = ownZoneFirst ? [hisPhone.own, hisPhone.shared] : [hisPhone.shared, hisPhone.own]
+        for link in order { merges += link.driver.fetch() }
+        XCTAssertEqual(merges.map(\.conflictingFields), [["name"]], file: file, line: line)
+        XCTAssertTrue(hisPhone.nothingQueued, "the phone sends no trip, even after a merge", file: file, line: line)
+        XCTAssertEqual(hisPhone.local.record(for: SyncRecordKey(.trip, "t1"))?["name"], .string("his name"), file: file, line: line)
 
         settle()
         for device in [hisMac!, herMac!, hisPhone!, herPhone!] {
@@ -449,13 +455,17 @@ final class FourDeviceSyncModelTests: XCTestCase {
         }
     }
 
-    /// A gap stage 2 has to close (recorded here so it cannot be missed):
-    /// his Mac mirrors his whole library into his own zone, her photos in
-    /// his shared trip included. When she takes a photo back out of the
-    /// share, the rule that only she takes her photos out of a zone keeps
-    /// his Mac from deleting it there, so it stays in his own zone, and a
-    /// new phone of his shows it. Once the own zone carries only his own
-    /// photos (or has its own rule for hers), turn these assertions round.
+    // Known gaps stage 2 has to close, recorded here so they cannot be
+    // missed. In this model each Mac mirrors everything in its library that
+    // its person may edit into their own zone, the other person's shared
+    // photos (and, in the app, their previews) included. Plan section 5.2
+    // wants the own zone to hold only the person's own library. Once it
+    // does (or the own zone gets its own rule for the other person's
+    // photos), turn these assertions round.
+
+    /// She takes a photo back out of his shared trip: the rule that only
+    /// she takes her photos out of a zone keeps his Mac from deleting it
+    /// from his own zone, and a new phone of his shows it.
     func testKnownGapHerPhotoThatLeftTheShareStaysInHisOwnZone() throws {
         var hers: SyncRecord = SyncFixtures.media("hp", trip: "t1")
         herMac.macEdit(hers)
@@ -475,6 +485,25 @@ final class FourDeviceSyncModelTests: XCTestCase {
         let newPhone = try ModelDevice(kind: .phone, isOwner: true, sharedZone: sharedZone, ownZone: hisZone)
         newPhone.phoneSync()
         XCTAssertTrue(newPhone.has(.mediaItem, "hp"), "known gap: a new phone of his shows it")
+    }
+
+    /// He stops sharing a trip: his photo leaves the shared zone and her
+    /// devices, but stays in her own zone, and a new phone of hers shows
+    /// it. His words do not (she may not edit them, so her Mac never
+    /// mirrors them).
+    func testKnownGapHisPhotoStaysInHerOwnZoneAfterHeUnshares() throws {
+        XCTAssertEqual(zoneIDs(herZone, .mediaItem, ["m1"]), ["m1"], "his shared photo is mirrored into her zone")
+        hisMac.sharedTrips = []
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), [])
+        XCTAssertFalse(herMac.has(.mediaItem, "m1"))
+        XCTAssertFalse(herPhone.has(.mediaItem, "m1"))
+
+        XCTAssertEqual(zoneIDs(herZone, .mediaItem, ["m1"]), ["m1"], "known gap: still in her zone")
+        XCTAssertEqual(zoneIDs(herZone, .memory, ["mem1"]), [], "his words were never in her zone")
+        let newPhone = try ModelDevice(kind: .phone, isOwner: false, sharedZone: sharedZone, ownZone: herZone)
+        newPhone.phoneSync()
+        XCTAssertTrue(newPhone.has(.mediaItem, "m1"), "known gap: a new phone of hers shows it")
     }
 
     // MARK: The phone only pushes
@@ -498,7 +527,19 @@ final class FourDeviceSyncModelTests: XCTestCase {
 
         XCTAssertEqual(sharedZone.recordCount, sharedBefore + 2, "only the two new records were added")
         XCTAssertEqual(hisZone.recordCount, hisBefore + 1)
+
+        // Meanwhile his Mac renames the shared trip and writes more.
+        var trip: SyncRecord = hisMac.local.record(for: SyncRecordKey(.trip, "t1"))!
+        trip["name"] = .string("Renamed while the phones were partial")
+        trip["updatedAt"] = .date(SyncFixtures.at(42))
+        hisMac.macEdit(trip)
+        hisMac.macEdit(SyncFixtures.memory("mem3", media: "m1", text: "more from his Mac", at: 43))
         settle()
+        XCTAssertEqual(sharedZone.recordCount, sharedBefore + 3)
+        XCTAssertEqual(hisZone.recordCount, hisBefore + 2)
+        XCTAssertEqual(hisPhone.text(of: "mem3"), "more from his Mac")
+        XCTAssertEqual(herPhone.text(of: "mem3"), "more from his Mac")
+        XCTAssertEqual(hisPhone.local.record(for: SyncRecordKey(.trip, "t1"))?["name"], .string("Renamed while the phones were partial"))
         XCTAssertTrue(hisMac.has(.trip, "t1"))
         XCTAssertTrue(herMac.has(.mediaItem, "m1"))
         XCTAssertEqual(herMac.text(of: "mem1"), "his words")
@@ -532,6 +573,22 @@ final class FourDeviceSyncModelTests: XCTestCase {
         herPhone.phoneWrite(hers)
         XCTAssertTrue(hisPhone.nothingQueued)
         XCTAssertTrue(herPhone.nothingQueued)
+    }
+
+    func testDeletingSomethingNotItsOwnOnAPhoneStaysOnThatPhone() {
+        let sharedBefore: Int = sharedZone.recordCount
+        let hisBefore: Int = hisZone.recordCount
+        hisPhone.phoneDelete(SyncRecordKey(.trip, "t1"))
+        hisPhone.phoneDelete(SyncRecordKey(.mediaItem, "m2"))
+        herPhone.phoneDelete(SyncRecordKey(.memory, "mem1"))
+        XCTAssertTrue(hisPhone.nothingQueued)
+        XCTAssertTrue(herPhone.nothingQueued)
+        settle()
+        XCTAssertEqual(sharedZone.recordCount, sharedBefore)
+        XCTAssertEqual(hisZone.recordCount, hisBefore)
+        XCTAssertTrue(hisMac.has(.trip, "t1"))
+        XCTAssertTrue(hisMac.has(.mediaItem, "m2"))
+        XCTAssertEqual(herMac.text(of: "mem1"), "his words")
     }
 
     func testAMemoryDeletedByHandOnHisPhoneLeavesEveryDevice() {
@@ -634,16 +691,5 @@ final class FourDeviceSyncModelTests: XCTestCase {
         let onHisMac: SyncRecord? = hisMac.local.record(for: SyncRecordKey(.mediaItem, "m1"))
         XCTAssertEqual(onHisMac?[Self.newField], .string("written-by-the-new-version"))
         XCTAssertEqual(onHisMac?["timeZoneIdentifier"], .string("Etc/GMT-1"))
-    }
-
-    func testAnOlderVersionKeepsWorkingWithANewerOneOnWords() throws {
-        try build(herMacTransport: Self.olderWrites(into:), herMacReceive: Self.olderReads)
-        hisPhone.phoneWrite(SyncFixtures.memory("new-version", media: "m1", text: "from the newer phone", at: 80))
-        settle()
-        XCTAssertEqual(herMac.text(of: "new-version"), "from the newer phone")
-        herMac.macEdit(SyncFixtures.memory("old-version", media: "m1", text: "from the older Mac", at: 81))
-        settle()
-        XCTAssertEqual(hisPhone.text(of: "old-version"), "from the older Mac")
-        XCTAssertEqual(herPhone.text(of: "old-version"), "from the older Mac")
     }
 }

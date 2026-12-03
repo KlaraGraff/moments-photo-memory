@@ -151,17 +151,19 @@ jobs:
           python3 tests/check-apple-bridge.py
       # The planned iPhone app shares MomentsCore, so its tests also run on
       # an iPhone simulator, but only when the package (or this workflow)
-      # changed: on a pull request against its base, on main against the
-      # previous commit. Manual runs always test it.
+      # changed: on a pull request against main as merged (the checkout is
+      # the merge commit, its first parent is main), on main against the
+      # previous push. Manual runs always test it. A main run cancelled by a
+      # newer push is not made up for; the pull request's own run covered
+      # that change before it merged.
       - name: Did MomentsCore change
         id: core-ios-changed
         env:
           EVENT: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
           base=""
-          if [ "$EVENT" = pull_request ]; then base="$PR_BASE"; elif [ "$EVENT" = push ]; then base="$PUSH_BEFORE"; fi
+          if [ "$EVENT" = pull_request ]; then base="$(git rev-parse HEAD^1)"; elif [ "$EVENT" = push ]; then base="$PUSH_BEFORE"; fi
           changed=true
           if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null \
             && git diff --quiet "$base" HEAD -- macos/MomentsCore .github/workflows/macos.yml; then
@@ -187,14 +189,23 @@ jobs:
         id: core-ios-test
         if: steps.core-ios-changed.outputs.changed == 'true'
         working-directory: macos/MomentsCore
+        # Explicit, so the pipe below fails when xcodebuild fails: a step
+        # without a shell runs `bash -e`, without pipefail.
+        shell: bash
         run: |
-          # The newest iOS runtime on this runner (18 or later), first iPhone.
-          udid="$(xcrun simctl list devices available -j | python3 -c '
-          import json, re, sys
+          set -o pipefail
+          # The newest iOS runtime on this runner that the selected Xcode's
+          # SDK can run (18 or later), first iPhone.
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          udid="$(xcrun simctl list devices available -j | SDK="$sdk" python3 -c '
+          import json, os, re, sys
+          sdk = tuple(int(part) for part in os.environ["SDK"].split(".")[:2])
           found = []
           for runtime, devices in json.load(sys.stdin)["devices"].items():
               match = re.search(r"iOS-(\d+)-(\d+)", runtime)
               if not match or int(match.group(1)) < 18:
+                  continue
+              if (int(match.group(1)), int(match.group(2))) > sdk:
                   continue
               for device in devices:
                   if device["name"].startswith("iPhone"):
@@ -213,7 +224,7 @@ jobs:
           if grep -qx ' *MomentsCore-Package' "$RUNNER_TEMP/core-schemes.txt"; then scheme=MomentsCore-Package; fi
           # Only the summary lines, failures and errors: the full log of 700
           # tests would push the end of the job log out of reach. pipefail
-          # (the default shell's) keeps xcodebuild's exit status.
+          # keeps xcodebuild's exit status.
           xcodebuild test -scheme "$scheme" -destination "id=$udid" \
             -derivedDataPath "$RUNNER_TEMP/core-ios-derived" CODE_SIGNING_ALLOWED=NO \
             | grep -E "^Test Suite '(All tests|MomentsCoreTests.xctest)'|Executed [0-9]+ test|error:|failed \(|\*\* TEST"

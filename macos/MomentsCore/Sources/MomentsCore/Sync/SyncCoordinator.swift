@@ -60,10 +60,12 @@ public final class SyncCoordinator {
     /// is.
     public var waitedForWholeZone = false
     /// For a device that only pushes (the planned iPhone app; iOS plan,
-    /// section 5.3): the records it may send. Anything else it receives and
-    /// keeps but never queues, even when this device's copy differs from the
-    /// zone's (it came in through the device's other zone, say). Such a
-    /// device never calls ``reconcile(localRecords:)`` or
+    /// section 5.3): the records it may send or delete. Anything else it
+    /// receives and keeps but never queues, even when this device's copy
+    /// differs from the zone's (it came in through the device's other zone,
+    /// say); a deletion of it stays on this device. Words a conflict keeps
+    /// as an earlier version go out when the record they come from may.
+    /// Such a device never calls ``reconcile(localRecords:)`` or
     /// ``updateSharedKeys(_:)``. Nil, as on the Mac: whatever the person may
     /// edit is sent.
     public var pushOnly: ((SyncRecord) -> Bool)?
@@ -463,6 +465,7 @@ public final class SyncCoordinator {
     /// This device deleted a record it had synced.
     public func localRecordDeleted(_ key: SyncRecordKey) {
         deferred.remove(key)
+        if let pushOnly, let base = state.base(for: key), !pushOnly(base) { return }
         if keepsTripInZone(key) { return }
         if let base = state.base(for: key), isOthersPhoto(key) || wentWithOthersPhoto(base, isHere: { local.record(for: $0) != nil }) {
             if !leftTheShareHere(base) { letGo(key) }
@@ -915,6 +918,10 @@ public final class SyncCoordinator {
         if let mine = mineToMergeHere {
             let result = merged(base: base, local: mine, server: server)
             local.apply(result.merged)
+            // Losing words stay on this device, unsent like the record.
+            for revision in result.keptRevisions where local.record(for: revision.key) == nil {
+                local.apply(revision)
+            }
             return result
         }
         if pending.hasPendingSave(key), let mine = local.record(for: key) {

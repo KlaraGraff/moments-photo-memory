@@ -19,6 +19,7 @@ final class MapPhotoSourceTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        MapPhotoSource.sliceSize = 2_000
         PhotoReplica.isEnabled = wasEnabled
         container = nil
     }
@@ -142,6 +143,21 @@ final class MapPhotoSourceTests: XCTestCase {
         store.regularItems[0].latitude = 0.05
         try context.save()
         try await assertSameAsModels(store, "duplicate id, records", path: .records)
+    }
+
+    /// Read in many small slices, with a yield between: the same facts, in
+    /// the same order, on both main-thread paths.
+    func testSlicedReadsGiveTheSameFacts() async throws {
+        MapPhotoSource.sliceSize = 7
+        let (store, context) = try makeStore()
+        let ready: Bool = await waitUntil { store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+        store.regularItems[2].latitude = 0.33
+        try context.save()
+        try await assertSameAsModels(store, "sliced, records", path: .records)
+        PhotoReplica.isEnabled = false
+        let (offStore, _) = try makeStore()
+        try await assertSameAsModels(offStore, "sliced, models", path: .models)
     }
 
     func testWithTheReplicaOffTheModelsAreRead() async throws {

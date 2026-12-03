@@ -31,8 +31,9 @@ enum MapPhotoSource {
         case models
     }
 
-    /// Photos read on the main thread between two yields.
-    static let sliceSize = 2_000
+    /// Photos read on the main thread between two yields. (A variable so
+    /// tests can make it small.)
+    static var sliceSize = 2_000
 
     #if DEBUG
     /// The way the last call read its facts.
@@ -54,10 +55,17 @@ enum MapPhotoSource {
         if replica.isReady, !replica.isCurrent, waitForCurrent > .zero {
             let clock: ContinuousClock = ContinuousClock()
             let deadline: ContinuousClock.Instant = clock.now.advanced(by: waitForCurrent)
+            #if DEBUG
+            let waitStarted: CFTimeInterval = CACurrentMediaTime()
+            #endif
             while !replica.isCurrent, clock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(20))
                 if Task.isCancelled { return nil }
             }
+            #if DEBUG
+            // Not main-thread time: how long builds wait, and how often in vain.
+            PageProbe.tally(replica.isCurrent ? "map: waited for replica (caught up)" : "map: waited for replica (timed out)", seconds: CACurrentMediaTime() - waitStarted)
+            #endif
         }
         // Read after any wait, so the lists are the store's latest.
         let ids: [String] = store.regularIDs

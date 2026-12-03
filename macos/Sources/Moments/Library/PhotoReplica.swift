@@ -570,7 +570,7 @@ final class PhotoReplica {
             )
             do {
                 for row in try context.fetch(descriptor) {
-                    if let mediaID = row.mediaID ?? row.mediaItem?.id { named.append(mediaID) }
+                    if let mediaID = row.mediaItem?.id ?? row.mediaID { named.append(mediaID) }
                     if let place = row.place { overridePlaces.append(place.persistentModelID) }
                 }
             } catch {

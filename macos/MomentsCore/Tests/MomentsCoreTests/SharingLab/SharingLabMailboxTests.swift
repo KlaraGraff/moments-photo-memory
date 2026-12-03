@@ -63,6 +63,22 @@ final class SharingLabMailboxTests: XCTestCase {
         XCTAssertEqual(mailbox.waiting().map(\.op), ["ping"])
     }
 
+    /// The answer goes under the command file's own name, and that file is
+    /// removed, whatever id the command carries: a wrong id is neither run
+    /// again nor written somewhere else.
+    func testTheFileNameIsTheCommandsID() async throws {
+        try write("0003.json", #"{"id":"../elsewhere","op":"ping","args":{}}"#)
+        let mailbox = SharingLabMailbox(folder: folder)
+        let count: Int = await mailbox.process { (_: SharingLabCommand) -> [String: SharingLabValue] in [:] }
+        XCTAssertEqual(count, 1)
+        let answer: SharingLabAnswer = try readAnswer("0003")
+        XCTAssertEqual(answer.id, "0003")
+        XCTAssertTrue(mailbox.waiting().isEmpty)
+        let outbox: [String] = try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "outbox").path)
+        XCTAssertEqual(outbox, ["0003.json"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.deletingLastPathComponent().appending(path: "elsewhere.json").path))
+    }
+
     func testValuesRoundTripThroughJSON() throws {
         let value: SharingLabValue = .object([
             "trips": .array([.object(["name": .string("Lab"), "photos": .int(3), "shared": .bool(true)])]),

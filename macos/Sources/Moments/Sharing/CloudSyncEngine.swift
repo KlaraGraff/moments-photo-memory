@@ -40,6 +40,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// that brought deletions (the partner's Mac then takes her own things
     /// out of the zone).
     private var onFetchSettled: (@Sendable () -> Void)?
+    /// Called after every fetch that brought the whole zone, with whether it
+    /// brought this zone's share record (on the owner's Mac: the partner
+    /// joined or left).
+    private var onFetchCompleted: (@Sendable (_ broughtShare: Bool) -> Void)?
+    private var fetchBroughtShare = false
     private var fetchedSinceStart = false
     private var fetchBroughtDeletions = false
     /// The zone could not be fetched in full during the current fetch.
@@ -102,6 +107,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func setFetchSettledHandler(_ handler: @escaping @Sendable () -> Void) {
         onFetchSettled = handler
+    }
+
+    func setFetchCompletedHandler(_ handler: @escaping @Sendable (_ broughtShare: Bool) -> Void) {
+        onFetchCompleted = handler
+    }
+
+    /// Whether a fetched change is this zone's share record. Its
+    /// participants change when the partner joins or leaves.
+    static func isShare(recordType: CKRecord.RecordType, zoneID: CKRecordZone.ID, of ours: CKRecordZone.ID) -> Bool {
+        recordType == CKRecord.SystemType.share && zoneID == ours
     }
 
     /// Creates the engine from its saved state. The owner also makes sure the
@@ -262,6 +277,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             var arrivals: [SyncArrival] = []
             for modification in changes.modifications {
                 let ckRecord = modification.record
+                if Self.isShare(recordType: ckRecord.recordType, zoneID: ckRecord.recordID.zoneID, of: zoneID) {
+                    fetchBroughtShare = true
+                }
                 guard ckRecord.recordID.zoneID == zoneID,
                       let record = CloudKitRecordCoding.syncRecord(from: ckRecord, storeAsset: { url in
                           storePreview(at: url, of: ckRecord)
@@ -274,6 +292,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 )
             }
             for deletion in changes.deletions where deletion.recordID.zoneID == zoneID {
+                if Self.isShare(recordType: deletion.recordType, zoneID: deletion.recordID.zoneID, of: zoneID) {
+                    fetchBroughtShare = true
+                }
                 guard let type = SyncRecordType(rawValue: deletion.recordType) else { continue }
                 coordinator.fetchedDeletion(type: type, recordName: deletion.recordID.recordName)
                 fetchBroughtDeletions = true
@@ -360,6 +381,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 fetchBroughtDeletions = false
                 coordinator.waitedForWholeZone = false
                 onFetchSettled?()
+            }
+            if !zoneFetchFailed {
+                onFetchCompleted?(fetchBroughtShare)
+                fetchBroughtShare = false
             }
             // The first download is done; from now on new words are news.
             announcesArrivals = true

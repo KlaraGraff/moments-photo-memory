@@ -10,11 +10,11 @@ import UniformTypeIdentifiers
 
 /// The sharing lab (docs/sharing-lab.md): a debug build started with
 /// `-MomentsSharingLab <folder>` takes commands from a script through that
-/// folder (`SharingLabMailbox`), so two Macs signed in to two test Apple
-/// accounts run the whole sharing flow with nobody at either one. Only debug
-/// builds have it, and only a development-signed build (CloudKit's
-/// development environment) lets it touch iCloud, so it can never reach the
-/// real shared trips in the production environment.
+/// folder (`SharingLabMailbox`), so two virtual Macs, each signed in to one
+/// Apple Account, run the whole sharing flow with nobody at either one. Only
+/// debug builds have it; it starts only inside a virtual Mac and never in a
+/// build signed for CloudKit's production environment, and only a
+/// development-signed build lets it touch iCloud.
 enum SharingLab {
     static let argument = "-MomentsSharingLab"
 
@@ -35,18 +35,39 @@ enum SharingLab {
     /// Which CloudKit environment this build's signature points at:
     /// "development", "production", or "none" for an unsigned build.
     static var cloudEnvironment: String {
-        if let explicit = entitlement("com.apple.developer.icloud-container-environment") as? String {
-            return explicit.lowercased()
+        cloudEnvironment { (key: String) -> Any? in
+            guard let task = SecTaskCreateFromSelf(nil) else { return nil }
+            return SecTaskCopyValueForEntitlement(task, key as CFString, nil)
+        }
+    }
+
+    static func cloudEnvironment(entitlement: (String) -> Any?) -> String {
+        let explicit = entitlement("com.apple.developer.icloud-container-environment")
+        if let value = (explicit as? String) ?? (explicit as? [String])?.first {
+            return value.lowercased()
         }
         guard entitlement("com.apple.developer.icloud-container-identifiers") != nil else { return "none" }
-        // A development-signed build without the key uses development.
+        // Without the key, a development-signed build uses development and
+        // a distribution-signed one (production push) uses production.
         return (entitlement("com.apple.developer.aps-environment") as? String)?.lowercased() == "production"
             ? "production" : "development"
     }
 
-    private static func entitlement(_ key: String) -> Any? {
-        guard let task = SecTaskCreateFromSelf(nil) else { return nil }
-        return SecTaskCopyValueForEntitlement(task, key as CFString, nil)
+    /// Whether this Mac is a virtual machine.
+    static var isVirtualMachine: Bool {
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.hv_vmm_present", &value, &size, nil, 0) == 0 && value == 1
+    }
+
+    /// Why the lab must not start here, or nil. It writes synthetic trips
+    /// into the library, and a debug build shares the release build's
+    /// library folder, so it runs only inside a virtual Mac, and never in a
+    /// build that reaches the production environment.
+    static func refusal(environment: String, isVirtualMachine: Bool) -> String? {
+        if environment == "production" { return "this build uses CloudKit's production environment" }
+        if !isVirtualMachine { return "the lab runs only inside a virtual Mac" }
+        return nil
     }
 }
 
@@ -64,21 +85,44 @@ final class SharingLabRemote {
     /// Where seeded photos' files go: on the lab Mac, next to (not inside)
     /// the app's library folder; a temporary folder in tests.
     private let originals: URL
+    /// Where the partner's previews are; a temporary folder in tests.
+    private let previews: SharedPreviewFiles?
+    /// The CloudKit environment of this build; tests set it.
+    private let environment: () -> String
     private var loop: Task<Void, Never>?
 
     static func startIfRequested(sharing: SharingController, container: ModelContainer) {
         guard current == nil, let folder = SharingLab.folder else { return }
+        let mailbox = SharingLabMailbox(folder: folder)
+        if let why = SharingLab.refusal(environment: SharingLab.cloudEnvironment, isVirtualMachine: SharingLab.isVirtualMachine) {
+            // The script reads this instead of waiting for a hello.
+            try? mailbox.sayHello(["refused": .string(why)])
+            FileHandle.standardError.write(Data("Sharing lab not started: \(why)\n".utf8))
+            return
+        }
         let originals = URL.applicationSupportDirectory.appending(path: "Moments Sharing Lab/originals", directoryHint: .isDirectory)
-        let remote = SharingLabRemote(mailbox: SharingLabMailbox(folder: folder), sharing: sharing, container: container, originals: originals)
+        let remote = SharingLabRemote(
+            mailbox: mailbox, sharing: sharing, container: container, originals: originals,
+            previews: SharedPreviewFiles.standard, environment: { SharingLab.cloudEnvironment }
+        )
         current = remote
         remote.start()
     }
 
-    init(mailbox: SharingLabMailbox, sharing: SharingController, container: ModelContainer, originals: URL) {
+    init(
+        mailbox: SharingLabMailbox,
+        sharing: SharingController,
+        container: ModelContainer,
+        originals: URL,
+        previews: SharedPreviewFiles?,
+        environment: @escaping () -> String
+    ) {
         self.mailbox = mailbox
         self.sharing = sharing
         self.container = container
         self.originals = originals
+        self.previews = previews
+        self.environment = environment
     }
 
     private func start() {
@@ -114,7 +158,12 @@ final class SharingLabRemote {
         case "shareTrip", "unshareTrip":
             try requireDevelopment()
             let tripID = try command.argument("trip")
-            sharing.setTrip(tripID, shared: command.op == "shareTrip")
+            let wanted = command.op == "shareTrip"
+            sharing.setTrip(tripID, shared: wanted)
+            // Only the owner shares trips; anywhere else nothing changes.
+            guard sharing.isShared(tripID: tripID) == wanted else {
+                throw SharingLabError.refused("\(command.op) changed nothing (phase \(Self.phaseName(sharing.phase)))")
+            }
             return status()
         case "invite":
             try requireDevelopment()
@@ -152,9 +201,9 @@ final class SharingLabRemote {
     }
 
     private func requireDevelopment() throws {
-        let environment = SharingLab.cloudEnvironment
-        guard environment == "development" else {
-            throw SharingLabError.refused("the lab only uses CloudKit's development environment; this build uses \(environment)")
+        let current = self.environment()
+        guard current == "development" else {
+            throw SharingLabError.refused("the lab only uses CloudKit's development environment; this build uses \(current)")
         }
     }
 
@@ -164,7 +213,7 @@ final class SharingLabRemote {
         let sync = sharing.sync
         return [
             "phase": .string(Self.phaseName(sharing.phase)),
-            "environment": .string(SharingLab.cloudEnvironment),
+            "environment": .string(self.environment()),
             "bundle": .optional(Bundle.main.bundleIdentifier),
             "version": .optional(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String),
             "sharedTrips": .array(sharing.sharedTripIDs.sorted().map { .string($0) }),
@@ -185,7 +234,7 @@ final class SharingLabRemote {
     func snapshot() -> [String: SharingLabValue] {
         let context = ModelContext(container)
         let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
-        let previews = SharedPreviewFiles.standard
+        let previews = self.previews
         let shared = SyncModelCoding.sharedSourceRaw
         let tripValues: [SharingLabValue] = trips.sorted { $0.id < $1.id }.map { (trip: Trip) -> SharingLabValue in
             let items = trip.items.filter { $0.deletedAt == nil }
@@ -243,6 +292,10 @@ final class SharingLabRemote {
         var id: String
         var name: String
         var photos: Int
+        /// Where the trip sits among all the lab's trips: its week, place
+        /// and colours. Each Mac's trips take different places, so the
+        /// partner's own photos never look like copies of the owner's.
+        var index: Int?
     }
 
     /// Trips of synthetic photos (coloured gradients, coordinates near 0,0)
@@ -257,7 +310,8 @@ final class SharingLabRemote {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let zone = TimeZone(identifier: "UTC") ?? .gmt
         let base = Date(timeIntervalSince1970: 1_714_550_400) // 2024-05-01 08:00 UTC
-        for (tripIndex, spec) in trips.enumerated() where !existing.contains(spec.id) {
+        for (position, spec) in trips.enumerated() where !existing.contains(spec.id) {
+            let tripIndex = spec.index ?? position
             let start = base.addingTimeInterval(Double(tripIndex) * 7 * 86_400)
             let trip = Trip(
                 id: spec.id,

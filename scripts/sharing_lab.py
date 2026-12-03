@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Sharing lab: Moments' whole two-person sharing flow, run by a script.
 
-Two macOS virtual machines on the owner's Mac each sign in to one test Apple
-Account. Both run a development-signed debug build of Moments started with
+Two macOS virtual machines on the owner's Mac each sign in to one Apple
+Account used for testing. Both run a development-signed debug build of Moments started with
 `-MomentsSharingLab <folder>`, which takes commands through that folder
 (see macos/Sources/Moments/Sharing/SharingLab.swift). This script builds the
 app, starts the machines without a window, runs the scenario (invite, accept,
@@ -10,8 +10,9 @@ share a trip, write memories, rename, unshare, leave, stop) and writes a
 report. See docs/sharing-lab.md for the one-time setup.
 
 Everything stays on the Mac: synthetic photos, CloudKit's development
-environment, results in a local folder. The test accounts' sign-in names live
-only in the local config file, never in the repository.
+environment, results in a local folder. The partner account's sign-in name
+lives only in the local config file, never in the repository, and is
+replaced by <redacted> in every file the lab writes.
 
 Only the Python standard library is used, so the scenario logic is tested on
 Linux (tests/test_sharing_lab.py) with fake apps behind the same mailbox.
@@ -22,8 +23,10 @@ import argparse
 import datetime as _dt
 import json
 import os
+import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -84,26 +87,43 @@ class Device:
     def hello_file(self) -> Path:
         return self.folder / "hello.json"
 
-    def reset(self) -> None:
-        """Empties the mailbox before the app starts."""
+    def clear(self) -> None:
+        """Empties the inbox and outbox; an app already listening goes on."""
         for sub in (self.inbox, self.outbox):
             if sub.exists():
                 shutil.rmtree(sub)
             sub.mkdir(parents=True)
+        self.sequence = 0
+
+    def reset(self) -> None:
+        """Empties the whole mailbox before the app starts."""
+        self.clear()
         if self.hello_file.exists():
             self.hello_file.unlink()
-        self.sequence = 0
+
+    def read_hello(self) -> dict | None:
+        """The app's hello, if it has said one. An app that will not run
+        the lab (not in a virtual Mac, or a production build) says why."""
+        if not self.hello_file.exists():
+            return None
+        try:
+            hello = json.loads(self.hello_file.read_text())
+        except json.JSONDecodeError:
+            return None
+        if hello.get("refused"):
+            raise LabError(f"{self.name}: the app will not run the lab: {hello['refused']}")
+        return hello
 
     def wait_hello(self, timeout: float) -> dict:
         deadline = self.clock() + timeout
         while self.clock() < deadline:
-            if self.hello_file.exists():
-                try:
-                    return json.loads(self.hello_file.read_text())
-                except json.JSONDecodeError:
-                    pass
+            hello = self.read_hello()
+            if hello is not None:
+                return hello
             self.sleep(self.poll)
-        raise LabError(f"{self.name}: the app did not start listening within {timeout:.0f} s")
+        raise LabError(f"{self.name}: the app did not start listening within {timeout:.0f} s. If this keeps "
+                       "happening, a permission prompt may be waiting inside the machine: run again with "
+                       "--window to see it.")
 
     def send(self, op: str, **args: str) -> dict:
         """Sends one command and waits for its answer. A refused command
@@ -137,6 +157,39 @@ class Device:
 def _redact(args: dict) -> dict:
     """The partner's account name stays out of reports."""
     return {k: ("<redacted>" if k == "account" else v) for k, v in args.items()}
+
+
+class Redactor:
+    """Takes a sign-in name (email address or phone number) out of text:
+    as written, in any letter case, and a phone number's digits with any
+    spacing (the full number, and its last ten digits without the country
+    code). Apple's error messages and the app's log may quote it."""
+
+    def __init__(self, *secrets: str):
+        patterns: set[str] = set()
+        for secret in secrets:
+            value = (secret or "").strip()
+            if len(value) < 3:
+                continue
+            patterns.add(re.escape(value))
+            digits = "".join(ch for ch in value if ch.isdigit())
+            if "@" not in value and len(digits) >= 6:
+                for run_ in {digits, digits[-10:]}:
+                    patterns.add(r"[\s\-().+]*".join(run_))
+        ordered = sorted(patterns, key=len, reverse=True)
+        self.pattern = re.compile("|".join(ordered), re.IGNORECASE) if ordered else None
+
+    def text(self, value: str) -> str:
+        return self.pattern.sub("<redacted>", value) if self.pattern else value
+
+    def folder(self, folder: Path) -> None:
+        """Rewrites every file under `folder` without the name."""
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                text = path.read_bytes().decode("utf-8", errors="replace")
+                cleaned = self.text(text)
+                if cleaned != text:
+                    path.write_text(cleaned)
 
 
 # MARK: Reading a snapshot
@@ -209,7 +262,9 @@ OWNER_TRIPS = [
     {"id": "lab-trip-2", "name": "Lab Trip 2", "photos": 2},
     {"id": "lab-private", "name": "Lab Private", "photos": 2},
 ]
-PARTNER_TRIPS = [{"id": "lab-partner-own", "name": "Lab Partner Own", "photos": 2}]
+# Index 10: another week, place and colours than the owner's trips, so her
+# own photos are no copies of his.
+PARTNER_TRIPS = [{"id": "lab-partner-own", "name": "Lab Partner Own", "photos": 2, "index": 10}]
 
 
 class Scenario:
@@ -288,7 +343,7 @@ class Scenario:
             try:
                 step.detail = action() or ""
                 step.status = "passed"
-            except LabError as error:
+            except (LabError, OSError) as error:
                 step.status = "failed"
                 step.detail = str(error)
                 failed = True
@@ -313,11 +368,13 @@ class Scenario:
             while status.get("phase") in {"checking", None} and self.clock() < deadline:
                 self.sleep(self.poll)
                 status = device.send("ping")
+            if status.get("phase") in {"checking", None}:
+                raise LabError(f"{device.name}: still checking iCloud after 120 s (error {status.get('lastError')})")
             if status.get("environment") != "development":
                 raise LabError(f"{device.name}: the build uses CloudKit environment {status.get('environment')!r}, "
                                "not development; build it with sharing_lab.py build")
             if status.get("phase") in {"unavailable", "signedOut"}:
-                raise LabError(f"{device.name}: phase {status.get('phase')}: the test account is not signed in to "
+                raise LabError(f"{device.name}: phase {status.get('phase')}: the account is not signed in to "
                                "iCloud, or the build has no iCloud entitlement")
             out.append(f"{device.name} {status.get('phase')}")
         return ", ".join(out)
@@ -352,7 +409,12 @@ class Scenario:
         return ""
 
     def step_joined(self) -> str:
-        self.wait_phase(self.owner, {"sharedOwner"}, sync_both=True)
+        # The lab syncs as the Sync now button does and never relaunches, so
+        # this passes only if the owner's Mac shows her joining by itself.
+        try:
+            self.wait_phase(self.owner, {"sharedOwner"}, sync_both=True)
+        except LabError as error:
+            raise LabError(f"{error}; the owner's Mac did not show her joining without a relaunch") from error
         return ""
 
     def step_arrived(self) -> str:
@@ -386,13 +448,17 @@ class Scenario:
         return ""
 
     def step_share_more(self) -> str:
-        self.owner.send("shareTrip", trip="lab-trip-2")
+        result = self.owner.send("shareTrip", trip="lab-trip-2")
+        if "lab-trip-2" not in result.get("sharedTrips", []):
+            raise LabError(f"owner: Lab Trip 2 is not in the shared trips after sharing it (phase {result.get('phase')})")
         self.wait_for(self.partner, "showing Lab Trip 2",
                       lambda s: len((trip(s, "lab-trip-2") or {}).get("photos", [])) == 2)
         return ""
 
     def step_unshare(self) -> str:
-        self.owner.send("unshareTrip", trip="lab-trip-2")
+        result = self.owner.send("unshareTrip", trip="lab-trip-2")
+        if "lab-trip-2" in result.get("sharedTrips", []):
+            raise LabError("owner: Lab Trip 2 is still in the shared trips after unsharing it")
         self.wait_for(self.partner, "without Lab Trip 2", lambda s: trip(s, "lab-trip-2") is None)
         return ""
 
@@ -482,16 +548,31 @@ class Lab:
         return False
 
     def start(self, role: str, *, window: bool = False) -> None:
-        if self.running(role):
-            return
-        self.mailbox(role).mkdir(parents=True, exist_ok=True)
-        cmd = ["tart", "run", self.vm(role), f"--dir=lab:{self.mailbox(role)}"]
-        if not window:
-            cmd.insert(3, "--no-graphics")
-        log = (self.root / "logs" / f"tart-{role}.log")
-        log.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.Popen(cmd, stdout=log.open("a"), stderr=subprocess.STDOUT, start_new_session=True)
-        self.ip(role, wait=180)
+        """Starts the machine (without a window unless asked) and waits
+        until it takes SSH connections."""
+        if not self.running(role):
+            self.mailbox(role).mkdir(parents=True, exist_ok=True)
+            cmd = ["tart", "run", self.vm(role), f"--dir=lab:{self.mailbox(role)}"]
+            if not window:
+                cmd.insert(3, "--no-graphics")
+            log = (self.root / "logs" / f"tart-{role}.log")
+            log.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.Popen(cmd, stdout=log.open("a"), stderr=subprocess.STDOUT, start_new_session=True)
+        self.wait_ssh(role)
+
+    def wait_ssh(self, role: str, timeout: float = 180.0) -> None:
+        """A fresh machine has an address before its SSH server listens."""
+        deadline = time.monotonic() + timeout
+        address = self.ip(role, wait=int(timeout))
+        while True:
+            try:
+                with socket.create_connection((address, 22), timeout=5):
+                    return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise LabError(f"{role}: {self.vm(role)} takes no SSH connections after {timeout:.0f} s "
+                                   "(is Remote Login on in the image?)")
+                time.sleep(2)
 
     def stop(self, role: str) -> None:
         if self.running(role):
@@ -533,7 +614,7 @@ class Lab:
 
     def deploy(self, role: str) -> None:
         if not self.app.exists():
-            raise SystemExit(f"No build at {self.app}. Run: sharing_lab.py build")
+            raise LabError(f"No build at {self.app}. Run: sharing_lab.py build")
         target = f"{self.config.get('vm_user', 'admin')}@{self.ip(role)}:Applications/"
         self.ssh(role, "mkdir -p ~/Applications && rm -rf ~/Applications/Moments.app")
         run(["rsync", "-a", "-e", " ".join(shlex.quote(p) for p in self.ssh_base(role)[:-1]), str(self.app), target])
@@ -596,7 +677,7 @@ def cmd_init(args) -> None:
         print(f"{path} exists; left as it is")
         return
     path.write_text(json.dumps(CONFIG_TEMPLATE, indent=2) + "\n")
-    print(f"Wrote {path}. Fill in partner.account: the email or phone number the partner's test Apple Account signs in with.")
+    print(f"Wrote {path}. Fill in partner.account: the email or phone number the partner's Apple Account signs in with.")
 
 
 def cmd_create(args) -> None:
@@ -611,11 +692,13 @@ def cmd_create(args) -> None:
         lab.tart("clone", lab.config["image"], name)
         lab.tart("set", name, "--cpu", str(lab.config.get("cpu", 4)), "--memory", str(lab.config.get("memory_mb", 6144)))
         print(f"{name} created")
-    print("Next: sharing_lab.py signin owner (and partner): sign in to the test Apple Account in the window.")
+    print("Next: sharing_lab.py signin owner (and partner): sign in to the Apple Account in the window.")
 
 
 def cmd_signin(args) -> None:
     lab = Lab.load(args.root)
+    # A machine running without a window cannot show one: restart it.
+    lab.stop(args.role)
     lab.start(args.role, window=True)
     lab.authorize(args.role)
     print(f"{lab.vm(args.role)} is open in a window. In it: System Settings › Sign in, with the {args.role}'s test "
@@ -626,9 +709,14 @@ def cmd_signin(args) -> None:
 def cmd_udid(args) -> None:
     lab = Lab.load(args.root)
     for role in ("owner", "partner"):
-        lab.start(role)
-        lab.authorize(role)
-        print(f"{role}: {lab.udid(role)}")
+        was_running = lab.running(role)
+        try:
+            lab.start(role)
+            lab.authorize(role)
+            print(f"{role}: {lab.udid(role)}")
+        finally:
+            if not was_running:
+                lab.stop(role)
 
 
 def cmd_build(args) -> None:
@@ -657,47 +745,95 @@ def cmd_run(args) -> int:
     lab = Lab.load(args.root)
     if not args.no_build:
         cmd_build(args)
-    for role in ("owner", "partner"):
-        lab.start(role)
-        lab.authorize(role)
-        lab.reset_app(role)
-        lab.deploy(role)
     return run_scenario(lab, args, launch=True)
 
 
-def run_scenario(lab: Lab, args, *, launch: bool) -> int:
-    started = time.monotonic()
-    owner = Device("owner", lab.mailbox("owner"))
-    partner = Device("partner", lab.mailbox("partner"))
-    for role, device in (("owner", owner), ("partner", partner)):
-        device.reset()
-        if launch:
+ROLES = ("owner", "partner")
+SETUP_TITLE = "Machines up, app deployed and listening / 虚拟机启动、App 部署并开始听命令"
+
+
+def prepare(lab, devices: dict[str, Device], *, launch: bool, window: bool = False) -> str:
+    """Gets both apps listening. With `launch`, each machine is started,
+    the app reset, deployed and launched with an empty mailbox; without it,
+    the apps already running are asked for a ping (their hello stays)."""
+    hellos = {}
+    if launch:
+        for role in ROLES:
+            lab.start(role, window=window)
+            lab.authorize(role)
+            lab.reset_app(role)
+            lab.deploy(role)
+            devices[role].reset()
             lab.launch(role)
-    for device in (owner, partner):
-        device.wait_hello(timeout=180)
-    scenario = Scenario(owner, partner, lab.config["partner"]["account"], wait_timeout=args.wait)
-    report = scenario.run()
+        for role in ROLES:
+            hellos[role] = devices[role].wait_hello(timeout=180)
+    else:
+        for role in ROLES:
+            devices[role].read_hello()  # raises if the app refused the lab
+            devices[role].clear()
+            hellos[role] = devices[role].send("ping")
+    return ", ".join(f"{role} {hellos[role].get('phase')}" for role in ROLES)
+
+
+def write_results(lab, report: Report, devices: dict[str, Device], redactor: Redactor, *,
+                  log_minutes: int | None) -> Path:
+    """The report, the transcript and (after a launch) each app's log, with
+    the partner's sign-in name taken out of all of them, also copied to
+    `results_copy` when set."""
     out = lab.root / "results" / report.run_id
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
-    (out / "transcript.json").write_text(json.dumps({"owner": owner.transcript, "partner": partner.transcript},
+    (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
                                                     indent=2, ensure_ascii=False) + "\n")
-    if launch:
-        minutes = int((time.monotonic() - started) / 60) + 5
-        for role in ("owner", "partner"):
+    if log_minutes is not None:
+        for role in ROLES:
             try:
-                lab.collect_logs(role, out, minutes)
-            except (subprocess.SubprocessError, OSError) as error:
+                lab.collect_logs(role, out, log_minutes)
+            except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 (out / f"{role}-app.log").write_text(f"log collection failed: {error}\n")
+    redactor.folder(out)
     copy_to = lab.config.get("results_copy")
     if copy_to:
-        target = Path(copy_to).expanduser() / report.run_id
-        shutil.copytree(out, target, dirs_exist_ok=True)
-    if launch and not args.keep_running:
-        for role in ("owner", "partner"):
-            lab.stop(role)
-    print(report.to_markdown())
+        shutil.copytree(out, Path(copy_to).expanduser() / report.run_id, dirs_exist_ok=True)
+    return out
+
+
+def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: float = 3.0) -> int:
+    """Gets the apps listening, runs the scenario and writes the report.
+    Whatever fails, a report is written and (after a launch) the machines
+    are stopped, so nothing runs on all night."""
+    started = time.monotonic()
+    account = lab.config["partner"]["account"]
+    redactor = Redactor(account)
+    devices = {role: Device(role, lab.mailbox(role), poll=poll) for role in ROLES}
+    scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll)
+    report = scenario.report
+    setup = Step(name="setup", title=SETUP_TITLE)
+    report.steps.append(setup)
+    out = None
+    try:
+        try:
+            setup.detail = prepare(lab, devices, launch=launch, window=getattr(args, "window", False))
+            setup.status = "passed"
+        except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
+            setup.status = "failed"
+            setup.detail = str(error)
+        setup.seconds = time.monotonic() - started
+        if setup.status == "passed":
+            scenario.run()
+    finally:
+        minutes = int((time.monotonic() - started) / 60) + 5
+        try:
+            out = write_results(lab, report, devices, redactor, log_minutes=minutes if launch else None)
+        finally:
+            if launch and not getattr(args, "keep_running", False):
+                for role in ROLES:
+                    try:
+                        lab.stop(role)
+                    except (subprocess.SubprocessError, OSError, SystemExit) as error:
+                        print(f"stopping {role}: {error}", file=sys.stderr)
+    print(redactor.text(report.to_markdown()))
     print(f"Report: {out}")
     return 0 if report.passed else 1
 
@@ -721,6 +857,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--wait", type=float, default=300.0, help="seconds each step waits for the other Mac")
         p.add_argument("--no-build", action="store_true")
         p.add_argument("--keep-running", action="store_true")
+        p.add_argument("--window", action="store_true",
+                       help="start the machines in windows (to answer a prompt inside one)")
         p.set_defaults(func=func)
     sub.add_parser("stop", help="stop both virtual Macs").set_defaults(func=cmd_stop)
     args = parser.parse_args(argv)

@@ -309,9 +309,12 @@ final class SharingController {
         } catch {
             // Offline or busy: keep what was known, and let the engine
             // start; it syncs once the network is back.
+            guard settings.role == .owner else { return }
             phase = settings.partnerAccountID == nil ? .invited : .shared(isOwner: true)
             return
         }
+        // Sharing may have been stopped while the share was read.
+        guard settings.role == .owner else { return }
         guard let share = found else {
             // The zone and share are gone (stopped on his other Mac).
             await shareEnded()
@@ -329,6 +332,19 @@ final class SharingController {
             }
         } else {
             phase = .invited
+        }
+    }
+
+    /// After each fetch the owner's Mac reads the share again when it may
+    /// have changed: the share record came down (the partner joined or
+    /// left), or she has not joined yet. Without this the owner saw her join
+    /// or leave only at the next launch.
+    private func fetchCompleted(broughtShare: Bool) async {
+        guard settings.role == .owner, broughtShare || phase == .invited else { return }
+        do {
+            try await refreshOwnerShare()
+        } catch {
+            lastError = error.localizedDescription
         }
     }
 
@@ -459,11 +475,15 @@ final class SharingController {
         let settled: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.scheduleSync(after: 2) }
         }
+        let completed: @Sendable (Bool) -> Void = { [weak self] broughtShare in
+            Task { @MainActor in await self?.fetchCompleted(broughtShare: broughtShare) }
+        }
         Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
             await engine.setArrivalsHandler(arrivals)
             await engine.setFetchSettledHandler(settled)
+            await engine.setFetchCompletedHandler(completed)
             await engine.start()
         }
         observeSaves()
@@ -599,12 +619,20 @@ extension SharingController {
         }
     }
 
-    /// Reads the account and the share again (so the owner sees the partner
-    /// join), then reconciles and syncs at once and waits for it.
+    /// What the Sharing page's Sync now button does (reconcile and sync at
+    /// once), waiting until it is done. It reads nothing else again: what
+    /// the person would only see after a relaunch, the lab does not see
+    /// either.
     func labSyncNow() async {
-        await refresh()
         scheduleSync(after: 0)
-        await pendingReconcile?.value
+        // A save meanwhile replaces this pass with a later one: wait for
+        // whichever is the last, then for the sync it started.
+        var waited: Task<Void, Never>?
+        while let pass = pendingReconcile, pass != waited {
+            waited = pass
+            await pass.value
+        }
+        await runningSync?.value
     }
 
     /// Ends whatever an earlier lab run left in iCloud: this account's

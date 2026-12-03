@@ -136,6 +136,8 @@ public struct SharingLabMailbox: Sendable {
 
     /// The commands waiting, oldest first. A file that is not (yet) a whole
     /// command is left for the next look: the script may still be writing it.
+    /// A command's id is its file's name, whatever the file says, so the
+    /// answer goes under that name and that file is the one removed.
     public func waiting() -> [SharingLabCommand] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: inbox.path)) ?? []
         return names
@@ -144,7 +146,7 @@ public struct SharingLabMailbox: Sendable {
             .compactMap { name in
                 guard let data = try? Data(contentsOf: inbox.appending(path: name)),
                       var command = try? JSONDecoder().decode(SharingLabCommand.self, from: data) else { return nil }
-                if command.id.isEmpty { command.id = String(name.dropLast(5)) }
+                command.id = String(name.dropLast(5))
                 return command
             }
     }

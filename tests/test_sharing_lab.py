@@ -2,8 +2,12 @@
 apps that answer through the same folders as the real one and share a fake
 cloud. No Mac, no iCloud: this checks the script's own logic on Linux."""
 from pathlib import Path
+from types import SimpleNamespace
+import contextlib
 import importlib.util
+import io
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -74,7 +78,8 @@ class FakeApp(threading.Thread):
             time.sleep(0.005)
 
     def status(self):
-        return {'phase': self.phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
+        phase = 'checking' if 'stuck-checking' in self.faults else self.phase
+        return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
                 'sync': {'pending': 0, 'syncing': False}, 'lastError': None}
 
     def snapshot(self):
@@ -109,7 +114,8 @@ class FakeApp(threading.Thread):
             self.trips[args['trip']]['name'] = args['name']
             return self.snapshot()
         if op in ('shareTrip', 'unshareTrip'):
-            (self.shared.add if op == 'shareTrip' else self.shared.discard)(args['trip'])
+            if 'share-noop' not in self.faults:
+                (self.shared.add if op == 'shareTrip' else self.shared.discard)(args['trip'])
             return self.status()
         if op == 'invite':
             with c.lock:
@@ -120,6 +126,9 @@ class FakeApp(threading.Thread):
             result['url'] = 'https://www.icloud.com/share/fake'
             return result
         if op == 'accept':
+            if 'refuse-accept-quoting-the-account' in self.faults:
+                # Apple's errors may quote the address, in any case.
+                raise RuntimeError(f'refused: {self.account.upper()} is not a participant')
             with c.lock:
                 if c.invited != self.account or 'refuse-accept' in self.faults:
                     raise RuntimeError('refused: not invited')
@@ -207,8 +216,9 @@ class ScenarioTests(unittest.TestCase):
             devices.append(device)
         return devices
 
-    def scenario(self, owner, partner):
-        return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', wait_timeout=2, poll=0.01)
+    def scenario(self, owner, partner, **kwargs):
+        return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', wait_timeout=2, poll=0.01,
+                            **kwargs)
 
     def test_the_whole_flow_passes(self):
         owner, partner = self.start()
@@ -241,12 +251,184 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed.name, 'accept')
         self.assertIn('refused: not invited', failed.detail)
 
+    def test_an_app_still_checking_icloud_fails_the_first_step(self):
+        owner, partner = self.start(owner_faults={'stuck-checking'})
+        ticks = iter(range(0, 100000, 10))
+        report = self.scenario(owner, partner, clock=lambda: next(ticks), sleep=lambda _: None).run()
+        self.assertEqual(report.steps[0].status, 'failed')
+        self.assertIn('still checking iCloud', report.steps[0].detail)
+
+    def test_sharing_a_trip_that_changes_nothing_fails_at_once(self):
+        owner, partner = self.start(owner_faults={'share-noop'})
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'share-more')
+        self.assertIn('not in the shared trips', failed.detail)
+
     def test_the_partners_account_stays_out_of_the_transcript(self):
         owner, partner = self.start()
         self.scenario(owner, partner).run()
         text = json.dumps(owner.transcript)
         self.assertNotIn('partner@example.invalid', text)
         self.assertIn('<redacted>', text)
+
+
+class FakeLab:
+    """Stands in for the machines: `launch` starts a fake app on the
+    mailbox, and any step can be made to fail."""
+
+    def __init__(self, root, account='partner@example.invalid', faults=None, fail=None, results_copy=''):
+        self.root = Path(root)
+        self.config = {'partner': {'account': account}, 'results_copy': results_copy}
+        self.cloud = FakeCloud()
+        self.faults = faults or {}
+        self.fail = fail or {}
+        self.apps = []
+        self.calls = []
+
+    def mailbox(self, role):
+        return self.root / 'mailbox' / role
+
+    def _step(self, name, role):
+        self.calls.append((name, role))
+        if self.fail.get(name) == role:
+            raise subprocess.CalledProcessError(255, ['ssh', name])
+
+    def start(self, role, window=False):
+        self._step('start', role)
+
+    def authorize(self, role):
+        self._step('authorize', role)
+
+    def reset_app(self, role):
+        self._step('reset_app', role)
+
+    def deploy(self, role):
+        self._step('deploy', role)
+
+    def launch(self, role):
+        self._step('launch', role)
+        self.start_app(role)
+
+    def start_app(self, role):
+        app = FakeApp(self.mailbox(role), role, self.cloud, account=self.config['partner']['account'],
+                      faults=self.faults.get(role, ()))
+        app.start()
+        self.apps.append(app)
+        return app
+
+    def collect_logs(self, role, folder, minutes):
+        self._step('collect_logs', role)
+        account = self.config['partner']['account']
+        (folder / f'{role}-app.log').write_text(f'Moments: sharing with {account.upper()}\n')
+
+    def stop(self, role):
+        self._step('stop', role)
+
+
+class RunTests(unittest.TestCase):
+    """`run` and `scenario` end to end with fake machines: a report is
+    always written, the machines are always stopped, and the partner's
+    sign-in name is in no file and not on the screen."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.args = SimpleNamespace(wait=2.0, keep_running=False, window=False)
+        self.lab = None
+
+    def tearDown(self):
+        for app in self.lab.apps if self.lab else []:
+            app.stopped.set()
+            app.join(timeout=2)
+        self.temp.cleanup()
+
+    def run_lab(self, *, launch=True):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = lab.run_scenario(self.lab, self.args, launch=launch, poll=0.005, step_poll=0.01)
+        return code, out.getvalue()
+
+    def report(self):
+        [folder] = (self.root / 'results').iterdir()
+        return folder, json.loads((folder / 'report.json').read_text())
+
+    def test_a_run_passes_and_stops_both_machines(self):
+        self.lab = FakeLab(self.root)
+        code, printed = self.run_lab()
+        folder, report = self.report()
+        self.assertEqual(code, 0, printed)
+        self.assertTrue(report['passed'])
+        self.assertEqual(report['steps'][0]['name'], 'setup')
+        self.assertEqual({f.name for f in folder.iterdir()},
+                         {'report.json', 'summary.md', 'transcript.json', 'owner-app.log', 'partner-app.log'})
+        self.assertIn(('stop', 'owner'), self.lab.calls)
+        self.assertIn(('stop', 'partner'), self.lab.calls)
+
+    def test_scenario_mode_uses_the_apps_already_listening(self):
+        self.lab = FakeLab(self.root)
+        for role in ('owner', 'partner'):
+            self.lab.start_app(role)
+            lab.Device(role, self.lab.mailbox(role), poll=0.005).wait_hello(timeout=5)
+        code, printed = self.run_lab(launch=False)
+        _, report = self.report()
+        self.assertEqual(code, 0, printed)
+        self.assertTrue(report['passed'])
+        self.assertNotIn('launch', [name for name, _ in self.lab.calls])
+        self.assertNotIn('stop', [name for name, _ in self.lab.calls])
+
+    def test_a_failed_deploy_still_writes_a_report_and_stops_the_machines(self):
+        self.lab = FakeLab(self.root, fail={'deploy': 'partner'})
+        code, printed = self.run_lab()
+        _, report = self.report()
+        self.assertEqual(code, 1)
+        self.assertFalse(report['passed'])
+        self.assertEqual(report['steps'][0]['status'], 'failed')
+        self.assertIn('deploy', report['steps'][0]['detail'])
+        self.assertEqual(len(report['steps']), 1)
+        self.assertIn(('stop', 'owner'), self.lab.calls)
+        self.assertIn(('stop', 'partner'), self.lab.calls)
+        self.assertIn('FAILED', printed)
+
+    def test_an_app_that_refuses_the_lab_fails_setup_with_its_reason(self):
+        self.lab = FakeLab(self.root)
+        mailbox = self.lab.mailbox('owner')
+        mailbox.mkdir(parents=True)
+        (mailbox / 'hello.json').write_text(json.dumps({'refused': 'the lab runs only inside a virtual Mac'}))
+        code, _ = self.run_lab(launch=False)
+        _, report = self.report()
+        self.assertEqual(code, 1)
+        self.assertIn('only inside a virtual Mac', report['steps'][0]['detail'])
+
+    def test_the_partners_account_is_in_no_file_and_not_printed(self):
+        copy = self.root / 'copy'
+        self.lab = FakeLab(self.root / 'lab', faults={'partner': {'refuse-accept-quoting-the-account'}},
+                           results_copy=str(copy))
+        self.root = self.root / 'lab'
+        code, printed = self.run_lab()
+        self.assertEqual(code, 1)
+        account = 'partner@example.invalid'
+        files = [p for p in list((self.root / 'results').rglob('*')) + list(copy.rglob('*')) if p.is_file()]
+        self.assertEqual(len(files), 10)
+        for path in files:
+            self.assertNotIn(account, path.read_text().lower(), path)
+        self.assertNotIn(account, printed.lower())
+        _, report = self.report()
+        accept = next(s for s in report['steps'] if s['name'] == 'accept')
+        self.assertIn('<redacted> is not a participant', accept['detail'])
+
+
+class RedactorTests(unittest.TestCase):
+    def test_a_phone_number_is_found_however_it_is_written(self):
+        redactor = lab.Redactor('+86 138 0013 8000')
+        for text in ('+86 138 0013 8000', '+8613800138000', '8613800138000', '(138) 0013-8000', '+86-138-0013-8000'):
+            self.assertNotIn('0013', redactor.text(f'no such user {text} here'), text)
+        self.assertEqual(redactor.text('photo 42 of 2024'), 'photo 42 of 2024')
+
+    def test_an_email_address_in_any_case(self):
+        redactor = lab.Redactor('Partner@Example.invalid')
+        self.assertEqual(redactor.text('PARTNER@EXAMPLE.INVALID and partner@example.invalid'),
+                         '<redacted> and <redacted>')
 
 
 class DeviceTests(unittest.TestCase):

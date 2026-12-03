@@ -1,3 +1,4 @@
+import CloudKit
 import Foundation
 import ImageIO
 import MomentsCore
@@ -8,8 +9,7 @@ import XCTest
 /// The sharing lab's commands on this Mac, without iCloud: seeding synthetic
 /// trips with real image files, writing a memory, renaming a trip, reading
 /// the snapshot, and refusing every iCloud step in a build that is not
-/// development-signed (unit tests are unsigned). In-memory store and a
-/// temporary folder only.
+/// development-signed. In-memory store and a temporary folder only.
 @MainActor
 final class SharingLabRemoteTests: XCTestCase {
     /// Held for the whole test: a ModelContext whose container is released crashes.
@@ -23,7 +23,7 @@ final class SharingLabRemoteTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeRemote() throws -> SharingLabRemote {
+    private func makeRemote(environment: String = "none") throws -> SharingLabRemote {
         let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container
         let folder: URL = FileManager.default.temporaryDirectory.appending(path: "lab-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -32,7 +32,9 @@ final class SharingLabRemoteTests: XCTestCase {
             mailbox: SharingLabMailbox(folder: folder.appending(path: "mailbox")),
             sharing: SharingController(),
             container: container,
-            originals: folder.appending(path: "originals")
+            originals: folder.appending(path: "originals"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
+            environment: { () -> String in environment }
         )
     }
 
@@ -111,21 +113,100 @@ final class SharingLabRemoteTests: XCTestCase {
         }
     }
 
-    /// Unit tests are unsigned: the lab must refuse every step that would
-    /// reach iCloud, so it can never run against the production environment.
+    /// Every step that would reach iCloud is refused unless the build is
+    /// signed for the development environment, so the lab never reaches the
+    /// production data.
     func testICloudStepsAreRefusedOutsideTheDevelopmentEnvironment() async throws {
-        let remote: SharingLabRemote = try makeRemote()
-        XCTAssertEqual(SharingLab.cloudEnvironment, "none")
-        for op in ["invite", "accept", "sync", "shareTrip", "stopSharing", "leave", "wipeCloud"] {
-            do {
-                _ = try await run(remote, op, ["account": "x", "trips": "t", "url": "https://example.invalid", "trip": "t"])
-                XCTFail("\(op) should be refused")
-            } catch let error as SharingLabError {
-                guard case .refused = error else { return XCTFail("\(op): \(error)") }
+        for environment in ["none", "production"] {
+            let remote: SharingLabRemote = try makeRemote(environment: environment)
+            for op in ["invite", "accept", "sync", "shareTrip", "unshareTrip", "stopSharing", "leave", "wipeCloud"] {
+                do {
+                    _ = try await run(remote, op, ["account": "x", "trips": "t", "url": "https://example.invalid", "trip": "t"])
+                    XCTFail("\(op) should be refused in \(environment)")
+                } catch let error as SharingLabError {
+                    guard case .refused(let why) = error else { return XCTFail("\(op): \(error)") }
+                    XCTAssertTrue(why.contains(environment), why)
+                }
             }
+            let status: [String: SharingLabValue] = try await run(remote, "ping")
+            XCTAssertEqual(status["environment"], .string(environment))
         }
-        let status: [String: SharingLabValue] = try await run(remote, "ping")
-        XCTAssertEqual(status["environment"], .string("none"))
+    }
+
+    /// Sharing a trip changes nothing on a Mac that does not own the share;
+    /// the lab says so at once instead of the script waiting it out.
+    func testSharingATripThatChangesNothingIsAnError() async throws {
+        let remote: SharingLabRemote = try makeRemote(environment: "development")
+        do {
+            _ = try await run(remote, "shareTrip", ["trip": "lab-trip-1"])
+            XCTFail("expected an error")
+        } catch let error as SharingLabError {
+            guard case .refused(let why) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(why.contains("changed nothing"), why)
+        }
+    }
+
+    func testTheEnvironmentIsReadFromTheEntitlements() {
+        func environment(_ values: [String: Any]) -> String {
+            SharingLab.cloudEnvironment { (key: String) -> Any? in values[key] }
+        }
+        let containers: [String] = ["iCloud.com.momentsphotomemory.Moments"]
+        XCTAssertEqual(environment([:]), "none")
+        XCTAssertEqual(environment(["com.apple.developer.aps-environment": "development"]), "none")
+        XCTAssertEqual(environment(["com.apple.developer.icloud-container-identifiers": containers]), "development")
+        XCTAssertEqual(environment([
+            "com.apple.developer.icloud-container-identifiers": containers,
+            "com.apple.developer.aps-environment": "development",
+        ]), "development")
+        XCTAssertEqual(environment([
+            "com.apple.developer.icloud-container-identifiers": containers,
+            "com.apple.developer.aps-environment": "production",
+        ]), "production")
+        // The explicit key wins (Developer ID builds carry it).
+        XCTAssertEqual(environment([
+            "com.apple.developer.icloud-container-identifiers": containers,
+            "com.apple.developer.aps-environment": "development",
+            "com.apple.developer.icloud-container-environment": "Production",
+        ]), "production")
+        XCTAssertEqual(environment([
+            "com.apple.developer.icloud-container-identifiers": containers,
+            "com.apple.developer.icloud-container-environment": ["Development"],
+        ]), "development")
+    }
+
+    /// The lab writes synthetic trips into the library, so it starts only
+    /// in a virtual Mac and never in a production-signed build.
+    func testTheLabStartsOnlyInAVirtualMacOutsideProduction() {
+        XCTAssertNil(SharingLab.refusal(environment: "development", isVirtualMachine: true))
+        XCTAssertNil(SharingLab.refusal(environment: "none", isVirtualMachine: true))
+        XCTAssertNotNil(SharingLab.refusal(environment: "development", isVirtualMachine: false))
+        XCTAssertNotNil(SharingLab.refusal(environment: "production", isVirtualMachine: true))
+        XCTAssertNotNil(SharingLab.refusal(environment: "production", isVirtualMachine: false))
+    }
+
+    /// The partner's own trip takes another week, place and colours than
+    /// the owner's first trip, so her photos are no copies of his.
+    func testATripIndexMovesTheSeededPhotos() async throws {
+        let remote: SharingLabRemote = try makeRemote()
+        _ = try await run(remote, "seed", ["trips": #"[{"id":"a","name":"A","photos":1},{"id":"b","name":"B","photos":1,"index":10}]"#])
+        let context = ModelContext(try XCTUnwrap(container))
+        let items: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>())
+        let a: MediaItem = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.id == "a-p0" })
+        let b: MediaItem = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.id == "b-p0" })
+        let aDate: Date = try XCTUnwrap(a.captureDate)
+        let bDate: Date = try XCTUnwrap(b.captureDate)
+        XCTAssertEqual(bDate.timeIntervalSince(aDate), 10 * 7 * 86_400, accuracy: 1)
+        XCTAssertNotEqual(a.latitude, b.latitude)
+    }
+
+    /// The owner's Mac reads the share again when a fetch brings the share
+    /// record of its own zone.
+    func testOnlyTheZonesShareRecordCountsAsTheShare() {
+        let ours = CKRecordZone.ID(zoneName: SharingController.zoneName, ownerName: CKCurrentUserDefaultName)
+        let other = CKRecordZone.ID(zoneName: "elsewhere", ownerName: CKCurrentUserDefaultName)
+        XCTAssertTrue(CloudSyncEngine.isShare(recordType: CKRecord.SystemType.share, zoneID: ours, of: ours))
+        XCTAssertFalse(CloudSyncEngine.isShare(recordType: CKRecord.SystemType.share, zoneID: other, of: ours))
+        XCTAssertFalse(CloudSyncEngine.isShare(recordType: "Trip", zoneID: ours, of: ours))
     }
 
     func testTheFolderComesFromAnAbsolutePathArgument() {

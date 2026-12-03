@@ -138,7 +138,8 @@ final class MapPhotoSourceTimingTests: XCTestCase {
             last = now
         }
         await watcher.value
-        let facts: [MapPhotoFacts] = try XCTUnwrap(await task.value)
+        let read: [MapPhotoFacts]? = await task.value
+        let facts: [MapPhotoFacts] = try XCTUnwrap(read)
         let path: MapPhotoSource.Path? = MapPhotoSource.lastPath
         if let expect { XCTAssertEqual(path, expect) }
         let ordered: [MapPhotoFacts] = MapPhotoStops.ordered(facts, visibleIDs: nil)

@@ -305,9 +305,10 @@ enum LibrarySearchIndex {
                     if let chunk = index.chunk(of: id) { foldedChunks.insert(chunk) }
                     continue
                 }
-                // The photo's copy when it is current: no model is read.
-                if let record = replica.record(for: id) {
-                    fields[id] = LibrarySearchIndex.fields(of: record, calendar: calendar)
+                // The photo's copy when it and the place table are current:
+                // no model is read.
+                if let record = replica.record(for: id), let names = replica.placeNames(of: record) {
+                    fields[id] = LibrarySearchIndex.fields(of: record, names: names, calendar: calendar)
                     photosFromReplica += 1
                 } else {
                     fields[id] = LibrarySearchIndex.fields(of: item, calendar: calendar)
@@ -542,13 +543,16 @@ enum LibrarySearchIndex {
         return state
     }
 
-    /// Reads the slices in the background of the main thread: one slice,
-    /// then a pause so input and drawing go first.
+    /// Reads the slices in the background of the main thread: one slice
+    /// within the budget the main thread's other jobs left in this pass
+    /// (`MainThreadTurns`), then the next one in a later pass.
     private static func scheduleSlices(_ state: State) {
         guard state.sliceTask == nil, state.hasWork else { return }
         state.sliceTask = Task { @MainActor [weak state] in
             while !Task.isCancelled {
-                guard let current = state, current.hasWork else { break }
+                // No store (it went away, as between unit tests): nothing
+                // can be read, so the loop ends instead of polling.
+                guard let current = state, current.hasWork, current.store != nil else { break }
                 if current.pending.isEmpty && current.fullReadRequested {
                     let wait: CFTimeInterval = current.lastFullReadEnded + fullReadInterval - CACurrentMediaTime()
                     if wait > 0 {
@@ -557,8 +561,13 @@ enum LibrarySearchIndex {
                     }
                     current.queueFullRead()
                 }
-                current.readPending(budget: sliceBudget)
-                try? await Task.sleep(for: .milliseconds(25))
+                // What is left of the main thread's shared budget, never more
+                // than this index's own slice.
+                let left: Double = await MainThreadTurns.waitForBudget()
+                guard let reader = state, reader.hasWork, !Task.isCancelled else { break }
+                reader.readPending(budget: min(sliceBudget, left))
+                // The next slice starts in a later pass.
+                try? await Task.sleep(for: .milliseconds(1))
             }
             state?.sliceTask = nil
         }
@@ -588,10 +597,11 @@ enum LibrarySearchIndex {
         return keys
     }
 
-    /// The same fields from the photo's replica record, which holds the same
-    /// values read off the main thread (the tests compare the two).
-    private static func fields(of record: PhotoRecord, calendar: Calendar) -> Fields {
-        var texts: [String] = [record.effectivePlaceName, record.displayPlaceName].compactMap { $0 }
+    /// The same fields from the photo's replica record and its place names
+    /// from the place table, which hold the same values read off the main
+    /// thread (the tests compare the two).
+    private static func fields(of record: PhotoRecord, names: PhotoPlaceNames, calendar: Calendar) -> Fields {
+        var texts: [String] = [names.effective, names.display].compactMap { $0 }
         texts += LibraryFilterEngine.dateWords(of: record.effectiveCaptureDate, calendar: calendar)
         var tripIDs: [String] = []
         if let tripID = record.tripID { tripIDs.append(tripID) }
@@ -600,14 +610,14 @@ enum LibrarySearchIndex {
             texts: texts,
             dayKey: record.dayKey,
             tripIDs: tripIDs,
-            placeNames: [record.namedPlace, record.effectivePlaceName, record.displayPlaceName].compactMap { $0 }
+            placeNames: [names.named, names.effective, names.display].compactMap { $0 }
         )
     }
 
     #if DEBUG
     /// Both ways of reading one photo, for the tests that hold them equal.
-    static func fieldsMatch(_ item: MediaItem, _ record: PhotoRecord, calendar: Calendar) -> Bool {
-        fields(of: item, calendar: calendar) == fields(of: record, calendar: calendar)
+    static func fieldsMatch(_ item: MediaItem, _ record: PhotoRecord, names: PhotoPlaceNames, calendar: Calendar) -> Bool {
+        fields(of: item, calendar: calendar) == fields(of: record, names: names, calendar: calendar)
     }
 
     static var photosFromReplica: Int { state?.photosFromReplica ?? 0 }

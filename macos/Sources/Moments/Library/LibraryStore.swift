@@ -623,6 +623,13 @@ final class LibraryStore {
     /// so only saves to this store's own container count.
     private func received(_ changes: SavedChanges, from savedContext: ModelContext?) {
         guard let context, let container else { return }
+        #if DEBUG
+        if savedContext == nil || savedContext?.container === container {
+            let names: String = changes.touchedEntities.sorted().joined(separator: ",")
+            let count: Int = changes.inserted.count + changes.updated.count + changes.deleted.count
+            PageProbe.event("store: save seen, \(count) listed rows, \(changes.isKnown ? "" : "unknown, ")[\(names)]")
+        }
+        #endif
         // The sidebar reads groups, memberships, memories, tags and overrides
         // it is not told about by its own revisions, so any save that touched
         // one of them (or could not say what it touched) moves theirs.
@@ -927,6 +934,9 @@ final class LibraryStore {
         let inserted: [PersistentIdentifier] = Self.photosFirst(changes.inserted.filter { !removed.contains($0) })
         let updated: [PersistentIdentifier] = Self.photosFirst(changes.updated.filter { !removed.contains($0) })
         guard !deleted.isEmpty || !inserted.isEmpty || !updated.isEmpty else { return }
+        #if DEBUG
+        PageProbe.event("store: slices begin, \(deleted.count + inserted.count + updated.count) rows")
+        #endif
 
         sliceTask = Task { [weak self] in
             guard let self else { return }
@@ -968,6 +978,9 @@ final class LibraryStore {
                 try? await Task.sleep(for: .milliseconds(10))
             }
             guard !Task.isCancelled else { return }
+            #if DEBUG
+            PageProbe.event("store: slices end")
+            #endif
             self.sliceTask = nil
             if self.pendingChanges != nil { self.applyPending() }
         }
@@ -2128,6 +2141,9 @@ final class LibraryStore {
             if previous == nil || photosMoved || placesMoved { photoPlaceRevision &+= 1 }
             applied = next
             revision &+= 1
+            #if DEBUG
+            PageProbe.event("store: revision \(revision) (photos \(photosMoved ? "moved" : "same"), faces \(facesMoved ? "moved" : "same"), places \(placesMoved ? "moved" : "same"))")
+            #endif
         }
         // Kept beside `applied`: a batch that only moved `updatedAt` records
         // its measures without a bump, and the next batch must compare

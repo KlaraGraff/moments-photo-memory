@@ -106,6 +106,9 @@ final class PagePrebuilder {
             tally("prebuild chapters skipped (cached)")
             return true
         }
+        #if DEBUG
+        PageProbe.event("prebuild chapters: reading inputs")
+        #endif
         let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
         let cancelsAtStart: Int = cancelCount
         guard let inputs: ChaptersBuildInputs = await TripsScreen.buildInputsSliced(
@@ -161,6 +164,7 @@ final class PagePrebuilder {
     private func tally(_ name: String, seconds: Double = 0) {
         #if DEBUG
         PageProbe.tally(name, seconds: seconds)
+        PageProbe.event(name)
         #endif
     }
 }

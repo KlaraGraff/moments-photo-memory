@@ -81,6 +81,14 @@ final class PhotoReplicaTimingTests: XCTestCase {
         XCTAssertFalse(store.photoReplica.isReady, "the old way runs without the replica")
         let photos: Int = store.itemIDs.count
 
+        // The Library's grouping facts, before the search loads the models'
+        // relations.
+        let factsFirst: Double = timeFacts(store: store, fromRecords: false)
+        var factsAgain: [Double] = []
+        for _ in 0..<3 { factsAgain.append(timeFacts(store: store, fromRecords: false)) }
+        lines.append(String(format: "old: Library grouping facts for every photo from its model on the main thread, first time | %.0f (%.1f µs a photo)", factsFirst, factsFirst * 1_000 / Double(max(photos, 1))))
+        lines.append(String(format: "old: the same again, relations loaded (median of 3) | %.0f (%@)", Self.median(factsAgain), Self.list(factsAgain)))
+
         let first: Double = timeSearchRead(store: store, context: context)
         var again: [Double] = []
         for _ in 0..<3 { again.append(timeSearchRead(store: store, context: context)) }
@@ -124,11 +132,11 @@ final class PhotoReplicaTimingTests: XCTestCase {
         var mismatches: [String] = []
         var missing = 0
         for photo in store.items {
-            guard let record = replica.record(for: photo.id) else {
+            guard let record = replica.record(for: photo.id), let names = replica.placeNames(of: record) else {
                 missing += 1
                 continue
             }
-            if !LibrarySearchIndex.fieldsMatch(photo, record, calendar: Self.calendar) { mismatches.append(photo.id) }
+            if !LibrarySearchIndex.fieldsMatch(photo, record, names: names, calendar: Self.calendar) { mismatches.append(photo.id) }
         }
         XCTAssertEqual(missing, 0, "every live photo has a current record")
         XCTAssertEqual(mismatches.count, 0, "records give the search what the models give: \(mismatches.prefix(5))")
@@ -142,6 +150,13 @@ final class PhotoReplicaTimingTests: XCTestCase {
         for _ in 0..<3 { again.append(timeSearchRead(store: store, context: context)) }
         lines.append(String(format: "new: search reads every photo from the records on the main thread, first time | %.0f (%.1f µs a photo)", first, first * 1_000 / Double(max(photos, 1))))
         lines.append(String(format: "new: the same again (median of 3) | %.0f (%@)", Self.median(again), Self.list(again)))
+
+        // The Library's grouping facts from the records.
+        let factsFirst: Double = timeFacts(store: store, fromRecords: true)
+        var factsAgain: [Double] = []
+        for _ in 0..<3 { factsAgain.append(timeFacts(store: store, fromRecords: true)) }
+        lines.append(String(format: "new: Library grouping facts for every photo from the records on the main thread, first time | %.0f (%.1f µs a photo)", factsFirst, factsFirst * 1_000 / Double(max(photos, 1))))
+        lines.append(String(format: "new: the same again (median of 3) | %.0f (%@)", Self.median(factsAgain), Self.list(factsAgain)))
 
         // Answered before the saves below change anything.
         var matches: [String: Set<String>] = [:]
@@ -185,7 +200,9 @@ final class PhotoReplicaTimingTests: XCTestCase {
         let own: Double = held - after
         lines.append(String(format: "memory: what the replica's records hold (in use while it is kept, less after it is let go) | %.1f MB (%.0f bytes a photo)", own, own * 1_048_576 / Double(max(photos, 1))))
         lines.append(String(format: "memory: in use above before it, at its read's peak | +%.0f MB; once read | +%.0f MB; after it is let go | %+.0f MB", peak - before, held - before, after - before))
-        lines.append(String(format: "memory: process footprint once read, above before it | +%.0f MB", footprintHeld - footprintBefore))
+        // The footprint counts pages the system has not taken back yet, so it
+        // can fall while the replica reads (the store's own pages go).
+        lines.append(String(format: "memory: process footprint once read, above before it | %+.0f MB", footprintHeld - footprintBefore))
     }
 
     /// From a save to the records being current again.
@@ -282,20 +299,47 @@ final class PhotoReplicaTimingTests: XCTestCase {
             var renames: [Double] = []
             var gaps: [Double] = []
             for round in 0..<3 {
-                // Read again even where no record changes (a city's name
-                // shows only for photos without a named spot or area).
+                // The place table is read again; no photo is.
                 let from: Int = replica.rowsRead
-                place.name = "Synthetic Renamed \(kind.rawValue) \(round)"
+                let wanted: String = "Synthetic Renamed \(kind.rawValue) \(round)"
+                let placeID: String = place.id
+                place.name = wanted
                 try context.save()
                 let wait: Wait = await waitTicking(timeout: 300) { () -> Bool in
-                    replica.rowsRead != from && replica.isCurrent
+                    replica.isCurrent && replica.places()?[placeID]?.name == wanted
                 }
-                XCTAssertTrue(wait.met, "a renamed place reached the records")
+                XCTAssertTrue(wait.met, "a renamed place reached the place table")
+                XCTAssertEqual(replica.rowsRead, from, "no photo was read again")
                 renames.append(wait.seconds * 1_000)
                 gaps.append(wait.longestGap * 1_000)
             }
-            let label: String = "save to records: a \(kind.rawValue) with \(biggest.photos) photos under it renamed (median of 3)"
+            let label: String = "save to tables: a \(kind.rawValue) with \(biggest.photos) photos under it renamed (median of 3)"
             lines.append(String(format: "%@ | %.0f (%@; longest main gap %.0f)", label, Self.median(renames), Self.list(renames), gaps.max() ?? 0))
+        }
+
+        // The small tables: how big they are, and a chapter renamed (the
+        // whole chapter table read again).
+        let placeCount: Int = replica.places()?.count ?? -1
+        let tripCount: Int = replica.trips()?.count ?? -1
+        let tagCount: Int = replica.tags()?.count ?? -1
+        lines.append("small tables: \(placeCount) places, \(tripCount) chapters, \(tagCount) tags")
+        if let trip = try context.fetch(FetchDescriptor<Trip>()).first {
+            var chapterRenames: [Double] = []
+            var chapterGaps: [Double] = []
+            let id: String = trip.id
+            for round in 0..<5 {
+                let wanted: String = "Synthetic Renamed Chapter \(round)"
+                trip.overrideName = wanted
+                try context.save()
+                let wait: Wait = await waitTicking(timeout: 30) { () -> Bool in
+                    replica.isCurrent && replica.trips()?[id]?.effectiveName == wanted
+                }
+                XCTAssertTrue(wait.met, "a renamed chapter reached the chapter table")
+                chapterRenames.append(wait.seconds * 1_000)
+                chapterGaps.append(wait.longestGap * 1_000)
+            }
+            let label: String = "save to tables: a chapter renamed (median of 5)"
+            lines.append(String(format: "%@ | %.1f (%@; longest main gap %.0f)", label, Self.median(chapterRenames), Self.list(chapterRenames), chapterGaps.max() ?? 0))
         }
 
         // A save that cannot say what it touched: everything read again.
@@ -313,6 +357,30 @@ final class PhotoReplicaTimingTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Milliseconds the main thread spends making the Library's grouping
+    /// facts for every live photo, from its model or from its record (the
+    /// two ways `LibraryPhotoFactsCache` reads a photo).
+    private func timeFacts(store: LibraryStore, fromRecords: Bool) -> Double {
+        let formatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
+        let replica: PhotoReplica = store.photoReplica
+        var made = 0
+        let started: CFTimeInterval = CACurrentMediaTime()
+        for item in store.items {
+            let facts: LibraryPhotoFacts?
+            if fromRecords {
+                facts = replica.record(at: item.persistentModelID).map { (record: PhotoRecord) -> LibraryPhotoFacts in
+                    LibraryPhotoFacts(record: record, monthFormatter: formatter)
+                }
+            } else {
+                facts = LibraryPhotoFacts(item: item, monthFormatter: formatter)
+            }
+            if facts != nil { made += 1 }
+        }
+        let seconds: Double = CACurrentMediaTime() - started
+        XCTAssertEqual(made, store.items.count, "facts for every photo")
+        return seconds * 1_000
+    }
 
     /// Milliseconds the main thread spends reading every photo into a new
     /// search index (the work the index does in 25 ms slices).

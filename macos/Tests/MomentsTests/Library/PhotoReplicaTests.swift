@@ -45,6 +45,11 @@ final class PhotoReplicaTests: XCTestCase {
         return calendar
     }
 
+    /// The photo's place names as the replica answers them now, if it does.
+    private func names(_ replica: PhotoReplica, _ id: String) -> PhotoPlaceNames? {
+        replica.record(for: id).flatMap { (record: PhotoRecord) -> PhotoPlaceNames? in replica.placeNames(of: record) }
+    }
+
     private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
         let deadline: Date = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -60,7 +65,9 @@ final class PhotoReplicaTests: XCTestCase {
     /// does not count), a blank override, a corrected date, a recorded local
     /// day, a trip relation that differs from the stored trip id, no place.
     /// Also favorites (this Mac's, the partner's, an unfavorited one),
-    /// memories (written, blank, the partner's) and faces.
+    /// memories (written, blank, the partner's), faces, tags (one or two a
+    /// photo), photos from Apple Photos, the partner's photos and a capture
+    /// time zone.
     @discardableResult
     private func makeLibrary(context: ModelContext, count: Int = 240) throws -> [MediaItem] {
         let city: Place = Place(id: "place-city", name: "Synthetic City", kind: .city)
@@ -74,6 +81,11 @@ final class PhotoReplicaTests: XCTestCase {
         let tripB: Trip = Trip(id: "trip-b", name: "Synthetic Trip B")
         context.insert(tripA)
         context.insert(tripB)
+        tripB.overrideName = "Synthetic Trip B, as we call it"
+        let sea: Tag = Tag(id: "tag-sea", displayName: "Synthetic Sea")
+        let food: Tag = Tag(id: "tag-food", displayName: "Synthetic Food")
+        context.insert(sea)
+        context.insert(food)
         let places: [Place?] = [city, area, spot, renamed, harbour, nil]
         var photos: [MediaItem] = []
         for index in 0..<count {
@@ -87,6 +99,14 @@ final class PhotoReplicaTests: XCTestCase {
             context.insert(photo)
             photo.place = places[index % places.count]
             if index % 5 == 0 { photo.trip = index % 10 == 0 ? tripA : tripB }
+            if index % 4 == 3 { photo.source = .photos }
+            if index % 17 == 3 { photo.ownerAccountID = "synthetic-partner" }
+            if index % 6 == 1 {
+                photo.timeZoneIdentifier = "Asia/Tokyo"
+                photo.localTimeZoneOffsetMinutes = 540
+            }
+            if index % 9 == 4 { photo.addTag(sea, context: context) }
+            if index % 18 == 4 { photo.addTag(food, context: context) }
             if index % 7 == 0 {
                 context.insert(PlaceOverride(mediaID: photo.id, nameOverride: index % 14 == 0 ? "Synthetic Corner \(index)" : "   ", mediaItem: photo))
             }
@@ -128,6 +148,9 @@ final class PhotoReplicaTests: XCTestCase {
             let at: String = "\(label): \(photo.id)"
             // Read again from the model here, on the main context: every field.
             XCTAssertEqual(record, PhotoRecord(photo), at, file: file, line: line)
+            // The Library's grouping facts read from it are the model's.
+            let formatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
+            XCTAssertEqual(LibraryPhotoFacts(record: record, monthFormatter: formatter), LibraryPhotoFacts(item: photo, monthFormatter: formatter), at, file: file, line: line)
             // And each field against the model property it stands for.
             XCTAssertEqual(record.kindRaw, photo.kindRaw, at, file: file, line: line)
             XCTAssertEqual(record.title, photo.title, at, file: file, line: line)
@@ -144,16 +167,27 @@ final class PhotoReplicaTests: XCTestCase {
             XCTAssertEqual(record.longitude, photo.longitude, at, file: file, line: line)
             XCTAssertEqual(record.placeID, photo.place?.id, at, file: file, line: line)
             XCTAssertEqual(record.placeOverrideName, photo.placeOverrideName, at, file: file, line: line)
-            XCTAssertEqual(record.effectivePlaceName, photo.effectivePlaceName, at, file: file, line: line)
-            XCTAssertEqual(record.displayPlaceName, photo.displayPlaceName, at, file: file, line: line)
-            XCTAssertEqual(record.namedPlace, photo.namedPlace, at, file: file, line: line)
+            // Its place names, with the place table.
+            guard let names = store.photoReplica.placeNames(of: record) else {
+                XCTFail("\(at): no place names while current", file: file, line: line)
+                continue
+            }
+            XCTAssertEqual(record.placeRow, photo.place?.persistentModelID, at, file: file, line: line)
+            XCTAssertEqual(names.effective, photo.effectivePlaceName, at, file: file, line: line)
+            XCTAssertEqual(names.display, photo.displayPlaceName, at, file: file, line: line)
+            XCTAssertEqual(names.named, photo.namedPlace, at, file: file, line: line)
             XCTAssertEqual(record.tripID, photo.tripID, at, file: file, line: line)
             XCTAssertEqual(record.tripRelationID, photo.trip?.id, at, file: file, line: line)
             XCTAssertEqual(record.isFavorite, photo.isFavorite, at, file: file, line: line)
             XCTAssertEqual(record.hasWrittenMemory, photo.hasWrittenMemory, at, file: file, line: line)
             XCTAssertEqual(record.perceptualHash, photo.perceptualHash, at, file: file, line: line)
+            XCTAssertEqual(record.sourceRaw, photo.sourceRaw, at, file: file, line: line)
+            XCTAssertEqual(record.ownerAccountID, photo.ownerAccountID, at, file: file, line: line)
+            XCTAssertEqual(record.timeZoneIdentifier, photo.timeZoneIdentifier, at, file: file, line: line)
+            XCTAssertEqual(record.localTimeZoneOffsetMinutes, photo.localTimeZoneOffsetMinutes, at, file: file, line: line)
+            XCTAssertEqual(record.tagIDs, photo.tags.map(\.id).sorted(), at, file: file, line: line)
             XCTAssertEqual(record.dayKey, PhotoNoteDay.key(for: photo), at, file: file, line: line)
-            XCTAssertTrue(LibrarySearchIndex.fieldsMatch(photo, record, calendar: calendar), at, file: file, line: line)
+            XCTAssertTrue(LibrarySearchIndex.fieldsMatch(photo, record, names: names, calendar: calendar), at, file: file, line: line)
         }
     }
 
@@ -178,6 +212,48 @@ final class PhotoReplicaTests: XCTestCase {
             let fromTables: Set<String> = Set(snapshot.tables.memories(ofPhoto: photo.id).map(\.id))
             XCTAssertEqual(fromTables, Set(photo.memories.map(\.id)), "\(label): memories of \(photo.id)", file: file, line: line)
             XCTAssertEqual(snapshot.tables.record(for: photo.id), store.photoReplica.record(for: photo.id), "\(label): \(photo.id)", file: file, line: line)
+        }
+        try assertSmallTablesMatchModels(snapshot.tables, context: context, label, file: file, line: line)
+        XCTAssertEqual(store.photoReplica.places(), snapshot.tables.placeTable.byID, label, file: file, line: line)
+        XCTAssertEqual(store.photoReplica.trips(), snapshot.tables.tripByID, label, file: file, line: line)
+        XCTAssertEqual(store.photoReplica.tags(), snapshot.tables.tagByID, label, file: file, line: line)
+    }
+
+    /// Every place, chapter and tag is in its table, each field as the
+    /// model property or name rule it stands for reads.
+    private func assertSmallTablesMatchModels(_ tables: ReplicaTables, context: ModelContext, _ label: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let places: [Place] = try context.fetch(FetchDescriptor<Place>())
+        XCTAssertEqual(tables.placeTable.byID.count, places.count, "\(label): places", file: file, line: line)
+        XCTAssertEqual(tables.placeTable.byRow.count, places.count, "\(label): place rows", file: file, line: line)
+        for place in places {
+            let at: String = "\(label): \(place.id)"
+            XCTAssertEqual(tables.placeTable.byRow[place.persistentModelID], tables.placeTable.byID[place.id], at, file: file, line: line)
+            guard let record = tables.placeTable.byID[place.id] else {
+                XCTFail("\(at): not in the place table", file: file, line: line)
+                continue
+            }
+            XCTAssertEqual(record.name, place.name, at, file: file, line: line)
+            XCTAssertEqual(record.kind, place.kind, at, file: file, line: line)
+            XCTAssertEqual(record.parentID, place.parent?.id, at, file: file, line: line)
+            XCTAssertEqual(record.latitude, place.latitude, at, file: file, line: line)
+            XCTAssertEqual(record.longitude, place.longitude, at, file: file, line: line)
+            XCTAssertEqual(record.correctedName, place.correctedName, at, file: file, line: line)
+            XCTAssertEqual(record.ownName, PlaceDisplayName.ownName(of: place), at, file: file, line: line)
+            XCTAssertEqual(record.resolvedName, PlaceDisplayName.resolvedName(of: place), at, file: file, line: line)
+            XCTAssertEqual(record.displayName, place.displayName, at, file: file, line: line)
+        }
+        let trips: [Trip] = try context.fetch(FetchDescriptor<Trip>())
+        XCTAssertEqual(tables.tripByID.count, trips.count, "\(label): chapters", file: file, line: line)
+        for trip in trips {
+            let at: String = "\(label): \(trip.id)"
+            XCTAssertEqual(tables.tripByID[trip.id], TripRecord(trip), at, file: file, line: line)
+            XCTAssertEqual(tables.tripByID[trip.id]?.effectiveName, trip.effectiveName, at, file: file, line: line)
+        }
+        let tags: [Tag] = try context.fetch(FetchDescriptor<Tag>())
+        XCTAssertEqual(tables.tagByID.count, tags.count, "\(label): tags", file: file, line: line)
+        for tag in tags {
+            XCTAssertEqual(tables.tagByID[tag.id], TagRecord(tag), "\(label): \(tag.id)", file: file, line: line)
+            XCTAssertEqual(tables.tagByID[tag.id]?.displayName, tag.displayName, "\(label): \(tag.id)", file: file, line: line)
         }
     }
 
@@ -207,14 +283,14 @@ final class PhotoReplicaTests: XCTestCase {
         let city: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-city" })).first)
         city.name = "Synthetic City, renamed"
         try context.save()
-        ready = await waitUntil { () -> Bool in store.photoReplica.record(for: "photo-6")?.effectivePlaceName == "Synthetic City, renamed" }
+        ready = await waitUntil { () -> Bool in names(store.photoReplica, "photo-6")?.effective == "Synthetic City, renamed" }
         XCTAssertTrue(ready, "a renamed place must reach its photos")
         assertRecordsMatchModels(store, "after a place rename")
 
         let plain: MediaItem = photos[4]
         context.insert(PlaceOverride(mediaID: plain.id, nameOverride: "Synthetic Bench", mediaItem: plain))
         try context.save()
-        ready = await waitUntil { () -> Bool in store.photoReplica.record(for: plain.id)?.effectivePlaceName == "Synthetic Bench" }
+        ready = await waitUntil { () -> Bool in names(store.photoReplica, plain.id)?.effective == "Synthetic Bench" }
         XCTAssertTrue(ready, "a new override must reach its photo")
         assertRecordsMatchModels(store, "after a new override")
 
@@ -230,7 +306,7 @@ final class PhotoReplicaTests: XCTestCase {
         let harbour: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-harbour" })).first)
         context.insert(PlaceOverride(nameOverride: "Synthetic Harbour, as we call it", place: harbour))
         try context.save()
-        ready = await waitUntil { () -> Bool in store.photoReplica.record(for: "photo-10")?.namedPlace == "Synthetic Harbour, as we call it" }
+        ready = await waitUntil { () -> Bool in names(store.photoReplica, "photo-10")?.named == "Synthetic Harbour, as we call it" }
         XCTAssertTrue(ready, "a place's own override must reach the photos under it")
         assertRecordsMatchModels(store, "after a place's own override")
 
@@ -338,6 +414,42 @@ final class PhotoReplicaTests: XCTestCase {
         ready = await waitUntil { () -> Bool in replica.isCurrent && replica.snapshot()?.tables.faceByRow[faceRow] == nil }
         XCTAssertTrue(ready, "a removed face must leave the table")
         try assertTablesMatchModels(store, context: context, "after faces")
+    }
+
+    /// Faces waiting to be read (as during a face scan) leave the photos
+    /// current: a page that reads no face can still build from a snapshot.
+    func testFacesWaitingLeaveThePhotosCurrent() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let face: FaceObservation = try XCTUnwrap(try context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { $0.id == "face-7" })).first)
+
+        replica.holdsReads = true
+        let held: Int = replica.heldReads
+        face.personID = "person-b"
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.heldReads > held }
+        XCTAssertTrue(ready, "the face's read must be held")
+        XCTAssertFalse(replica.isCurrent, "a face waits")
+        XCTAssertNil(replica.snapshot())
+        XCTAssertTrue(replica.photosAreCurrent, "only a face waits")
+        XCTAssertNotNil(replica.photosSnapshot())
+
+        // A photo saved while the face is read: the photos wait too.
+        photos[3].title = "Synthetic retitled"
+        try context.save()
+        XCTAssertFalse(replica.photosAreCurrent, "a photo waits")
+        XCTAssertNil(replica.photosSnapshot())
+        replica.holdsReads = false
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.photosSnapshot()?.tables.faceByRow[face.persistentModelID]?.facts.personID == "person-b"
+                && replica.record(for: photos[3].id)?.title == "Synthetic retitled"
+        }
+        XCTAssertTrue(ready, "the face and the photo must both be read")
+        XCTAssertTrue(replica.photosAreCurrent)
     }
 
     /// Two rows with one string id (a live photo and a deleted copy): the
@@ -576,6 +688,142 @@ final class PhotoReplicaTests: XCTestCase {
         XCTAssertTrue(ready, "both saves must reach the records")
     }
 
+    /// A memory or favorite moved to another photo is not answered for that
+    /// photo until it is read: until then nothing says which photo it is
+    /// under now, even when the save lists only the moved row.
+    func testAMovedMemoryOrFavoriteIsNotAnsweredBeforeItIsRead() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let memory = Memory(text: "Synthetic words to move", mediaItem: photos[6], mediaID: photos[6].id)
+        context.insert(memory)
+        photos[8].setFavorite(true, context: context)
+        let corner = PlaceOverride(mediaID: photos[16].id, nameOverride: "Synthetic Moving Corner", mediaItem: photos[16])
+        context.insert(corner)
+        try context.save()
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(replica.record(for: photos[7].id)?.hasWrittenMemory, false)
+        XCTAssertEqual(replica.record(for: photos[10].id)?.isFavorite, false)
+        XCTAssertNil(replica.record(for: photos[17].id)?.placeOverrideName)
+        let favorite: Favorite = try XCTUnwrap(photos[8].favorites.first)
+
+        // Only the memory's own row is noted, as a sync that moves it might save it.
+        replica.holdsReads = true
+        var changes = SavedChanges()
+        changes.isKnown = true
+        changes.searchSourceSaved = [memory.persistentModelID]
+        memory.mediaItem = photos[7]
+        memory.mediaID = photos[7].id
+        replica.noteSave(changes)
+        XCTAssertNil(replica.record(for: photos[7].id), "the photo it moved to is not known yet")
+        XCTAssertNil(replica.record(for: photos[20].id), "nor is any other")
+        XCTAssertFalse(replica.answersRecords, "a caller reading many photos can tell once")
+
+        replica.holdsReads = false
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: photos[7].id)?.hasWrittenMemory == true }
+        XCTAssertTrue(ready, "the moved memory must reach the photo it is under now")
+        XCTAssertEqual(replica.record(for: photos[6].id)?.hasWrittenMemory, false)
+
+        // The same for a favorite moved to another photo, noted by its own row only.
+        replica.holdsReads = true
+        var favoriteChanges = SavedChanges()
+        favoriteChanges.isKnown = true
+        favoriteChanges.updated = [favorite.persistentModelID]
+        favorite.mediaItem = photos[10]
+        favorite.mediaID = photos[10].id
+        replica.noteSave(favoriteChanges)
+        XCTAssertNil(replica.record(for: photos[10].id), "the photo the favorite moved to is not known yet")
+        XCTAssertNil(replica.record(at: photos[9].persistentModelID), "nothing is answered while a favorite waits to be read")
+        replica.holdsReads = false
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: photos[10].id)?.isFavorite == true }
+        XCTAssertTrue(ready, "the moved favorite must reach the photo it is under now")
+        XCTAssertEqual(replica.record(for: photos[8].id)?.isFavorite, false)
+
+        // And for a photo's own place name moved to another photo.
+        replica.holdsReads = true
+        var overrideChanges = SavedChanges()
+        overrideChanges.isKnown = true
+        overrideChanges.updated = [corner.persistentModelID]
+        corner.mediaItem = photos[17]
+        corner.mediaID = photos[17].id
+        replica.noteSave(overrideChanges)
+        XCTAssertNil(replica.record(for: photos[17].id), "the photo the name moved to is not known yet")
+        XCTAssertFalse(replica.answersRecords)
+        replica.holdsReads = false
+        try context.save()
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.record(for: photos[17].id)?.placeOverrideName == "Synthetic Moving Corner"
+        }
+        XCTAssertTrue(ready, "the moved name must reach the photo it is under now")
+        XCTAssertNil(replica.record(for: photos[16].id)?.placeOverrideName)
+        XCTAssertTrue(replica.answersRecords)
+        assertRecordsMatchModels(store, "after a memory, a favorite and a place name were read again")
+    }
+
+    /// The same while everything is read: a memory moved while a full read
+    /// runs is not answered for any photo until that read is in.
+    func testAMovedMemoryIsNotAnsweredWhileAFullReadRuns() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let memory = Memory(text: "Synthetic words to move", mediaItem: photos[6], mediaID: photos[6].id)
+        context.insert(memory)
+        try context.save()
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let threshold: Int = PhotoReplica.fullReadThreshold
+        // The memory and the photo it was read with are two rows: more than this.
+        PhotoReplica.fullReadThreshold = 1
+        defer { PhotoReplica.fullReadThreshold = threshold }
+        let fullReads: Int = replica.fullReads
+
+        replica.holdsReads = true
+        let held: Int = replica.heldReads
+        var changes = SavedChanges()
+        changes.isKnown = true
+        changes.searchSourceSaved = [memory.persistentModelID]
+        memory.mediaItem = photos[7]
+        memory.mediaID = photos[7].id
+        replica.noteSave(changes)
+        ready = await waitUntil { () -> Bool in replica.heldReads > held }
+        XCTAssertTrue(ready, "the full read must be held")
+        XCTAssertNil(replica.record(for: photos[7].id), "the photo it moved to is not known yet")
+        XCTAssertNil(replica.record(for: photos[20].id), "nor is any other")
+        XCTAssertFalse(replica.answersRecords)
+
+        replica.holdsReads = false
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: photos[7].id)?.hasWrittenMemory == true }
+        XCTAssertTrue(ready, "the moved memory must reach the photo it is under now")
+        XCTAssertGreaterThan(replica.fullReads, fullReads, "the memory was noted into a full read")
+        assertRecordsMatchModels(store, "after a memory moved during a full read")
+    }
+
+    /// Two live rows sharing a string id: `record(for:)` answers neither,
+    /// and `record(at:)` answers the row asked for.
+    func testARowIsAnsweredByItsOwnRecordWhenTwoShareAnID() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+
+        let twin = MediaItem(id: photos[3].id, captureDate: base, kind: .video, title: "Synthetic twin")
+        context.insert(twin)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(at: twin.persistentModelID) != nil }
+        XCTAssertTrue(ready)
+        XCTAssertNil(replica.record(for: photos[3].id), "two live rows share the id")
+        XCTAssertEqual(replica.record(at: twin.persistentModelID)?.kindRaw, MediaKind.video.rawValue)
+        XCTAssertEqual(replica.record(at: photos[3].persistentModelID)?.kindRaw, photos[3].kind.rawValue)
+    }
+
     /// A save on another thread is read without anything asking the
     /// replica first: the note it posts reaches the main thread on its own.
     func testABackgroundSaveIsReadWithoutBeingAsked() async throws {
@@ -756,29 +1004,48 @@ final class PhotoReplicaTests: XCTestCase {
         XCTAssertNotNil(replica.record(for: photos[3].id))
     }
 
-    /// A new override on a place with more photos under it than a partial
-    /// read takes: they are read in one full read, with the new name.
-    func testANewOverrideOnABigPlaceIsReadAsAWhole() async throws {
+    /// Renaming a place, by its name or by its own override, reads the
+    /// place table again and no photo: every photo there, and under it,
+    /// takes the new name from the table.
+    func testARenamedPlaceReadsOnlyThePlaceTable() async throws {
         let context: ModelContext = try makeContext()
         try makeLibrary(context: context, count: 60)
         let store: LibraryStore = makeStore(context: context)
         let replica: PhotoReplica = store.photoReplica
         var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
         XCTAssertTrue(ready)
-        let threshold: Int = PhotoReplica.fullReadThreshold
-        PhotoReplica.fullReadThreshold = 5
-        defer { PhotoReplica.fullReadThreshold = threshold }
+        #if DEBUG
         let fullReads: Int = replica.fullReads
+        let rowsRead: Int = replica.rowsRead
+        #endif
+        var from: Int = replica.generation
 
         let harbour: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-harbour" })).first)
         context.insert(PlaceOverride(nameOverride: "Synthetic Harbour, as we call it", place: harbour))
         try context.save()
-        ready = await waitUntil { () -> Bool in
-            replica.isCurrent && replica.record(for: "photo-4")?.displayPlaceName == "Synthetic Harbour, as we call it"
-        }
-        XCTAssertTrue(ready, "the override must reach the photos under the place")
-        XCTAssertGreaterThan(replica.fullReads, fullReads, "more photos than a partial read takes are read as a whole")
-        assertRecordsMatchModels(store, "after a big place's override")
+        XCTAssertNil(replica.places(), "a renamed place is not answered before it is read")
+        XCTAssertNil(replica.record(for: "photo-4").flatMap { (record: PhotoRecord) -> PhotoPlaceNames? in replica.placeNames(of: record) })
+        ready = await waitUntil { () -> Bool in replica.isCurrent && names(replica, "photo-4")?.display == "Synthetic Harbour, as we call it" }
+        XCTAssertTrue(ready, "the override must reach the photos at the place")
+        XCTAssertEqual(replica.changes(since: from), ReplicaChanges(placesChanged: true), "no photo record changed")
+        assertRecordsMatchModels(store, "after a place's own override")
+
+        // A city renamed: its area and spot, and every photo under them.
+        from = replica.generation
+        let city: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-city" })).first)
+        city.name = "Synthetic Metropolis"
+        try context.save()
+        XCTAssertNotNil(replica.record(for: "photo-2"), "a place renamed leaves its photos' records answered")
+        XCTAssertNil(names(replica, "photo-2"), "only their names wait for the place table")
+        ready = await waitUntil { () -> Bool in replica.isCurrent && names(replica, "photo-2")?.named == "Synthetic Metropolis" }
+        XCTAssertTrue(ready, "a city's new name must reach the photos at the unnamed spot under it")
+        XCTAssertEqual(replica.changes(since: from), ReplicaChanges(placesChanged: true), "no photo record changed")
+        assertRecordsMatchModels(store, "after a city renamed")
+        try assertTablesMatchModels(store, context: context, "after a city renamed")
+        #if DEBUG
+        XCTAssertEqual(replica.fullReads, fullReads, "no full read")
+        XCTAssertEqual(replica.rowsRead, rowsRead, "no photo read again")
+        #endif
     }
 
     /// A place renamed while a photo just moved to it is being read: the
@@ -803,7 +1070,7 @@ final class PhotoReplicaTests: XCTestCase {
         store.photoReplica.holdsReads = false
 
         ready = await waitUntil { () -> Bool in
-            store.photoReplica.isCurrent && store.photoReplica.record(for: photos[2].id)?.effectivePlaceName == "Synthetic Harbour, renamed"
+            store.photoReplica.isCurrent && names(store.photoReplica, photos[2].id)?.effective == "Synthetic Harbour, renamed"
         }
         XCTAssertTrue(ready, "the rename must reach the photo that moved there during the read")
         assertRecordsMatchModels(store, "after a rename during a read")
@@ -873,12 +1140,189 @@ final class PhotoReplicaTests: XCTestCase {
 
         ready = await waitUntil { () -> Bool in
             store.photoReplica.isCurrent
-                && store.photoReplica.record(for: "photo-10")?.effectivePlaceName == "Synthetic Harbour, renamed"
+                && names(store.photoReplica, "photo-10")?.effective == "Synthetic Harbour, renamed"
         }
         XCTAssertTrue(ready, "saves during the first read must reach the records")
         assertRecordsMatchModels(store, "after saves during the first read")
     }
     #endif
+
+    /// A tag added, removed, renamed and deleted, a place renamed through
+    /// its own override, a chapter renamed and a new one, and a photo given
+    /// to the partner from Apple Photos in another time zone: each reaches
+    /// the records and the small tables, and none of them is answered from
+    /// the moment its save returns until it is read.
+    /// Renames of places by override: another person's (which renames
+    /// nothing here), a blank one, and this person's, edited and taken
+    /// back. And a tag link moved to another photo.
+    func testPlaceOverridesAndAMovedTagLinkMatchTheModels() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 60)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let city: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-city" })).first)
+        let area: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-area" })).first)
+
+        context.insert(PlaceOverride(accountID: "synthetic-partner", nameOverride: "Synthetic Their City", place: city))
+        context.insert(PlaceOverride(nameOverride: "   ", place: area))
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertNil(replica.places()?["place-city"]?.correctedName, "another person's rename does not rename it here")
+        assertRecordsMatchModels(store, "after another person's and a blank rename")
+        try assertTablesMatchModels(store, context: context, "after another person's and a blank rename")
+
+        let rename = PlaceOverride(nameOverride: "Synthetic Riverside", place: city)
+        context.insert(rename)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.places()?["place-city"]?.correctedName == "Synthetic Riverside" }
+        XCTAssertTrue(ready, "this person's rename must reach the place table")
+        assertRecordsMatchModels(store, "after this person's rename")
+        try assertTablesMatchModels(store, context: context, "after this person's rename")
+
+        rename.nameOverride = "Synthetic Riverbank"
+        try context.save()
+        XCTAssertNil(replica.places(), "an edited rename is not answered before it is read")
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.places()?["place-city"]?.correctedName == "Synthetic Riverbank" }
+        XCTAssertTrue(ready, "an edited rename must reach the place table")
+        assertRecordsMatchModels(store, "after a rename edited")
+
+        context.delete(rename)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.places()?["place-city"]?.correctedName == nil }
+        XCTAssertTrue(ready, "a rename taken back must leave the place table")
+        assertRecordsMatchModels(store, "after a rename taken back")
+        try assertTablesMatchModels(store, context: context, "after a rename taken back")
+
+        // A tag link moved from one photo to another reaches both.
+        let link: MediaTag = try XCTUnwrap(photos[4].mediaTags.first { (link: MediaTag) -> Bool in link.tag?.id == "tag-sea" })
+        XCTAssertTrue(photos[1].mediaTags.isEmpty)
+        link.mediaItem = photos[1]
+        link.mediaID = photos[1].id
+        try context.save()
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.record(for: photos[1].id)?.tagIDs == ["tag-sea"]
+                && replica.record(for: photos[4].id)?.tagIDs.contains("tag-sea") == false
+        }
+        XCTAssertTrue(ready, "a moved tag link must reach the photo it left and the one it joined")
+        assertRecordsMatchModels(store, "after a tag link moved")
+    }
+
+    func testTagsPlacesAndChaptersReachTheirTables() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 60)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        try assertTablesMatchModels(store, context: context, "after the first read")
+        #if DEBUG
+        let fullReads: Int = replica.fullReads
+        #endif
+        let sea: Tag = try XCTUnwrap(try context.fetch(FetchDescriptor<Tag>(predicate: #Predicate<Tag> { $0.id == "tag-sea" })).first)
+        let food: Tag = try XCTUnwrap(try context.fetch(FetchDescriptor<Tag>(predicate: #Predicate<Tag> { $0.id == "tag-food" })).first)
+
+        // A tag added to a photo that had none.
+        let plain: MediaItem = photos[1]
+        XCTAssertTrue(plain.tags.isEmpty)
+        plain.addTag(food, context: context)
+        try context.save()
+        XCTAssertNil(replica.record(for: plain.id), "a new tag link is not answered before it is read")
+        ready = await waitUntil { () -> Bool in replica.record(for: plain.id)?.tagIDs == ["tag-food"] }
+        XCTAssertTrue(ready, "a tag added must reach its photo")
+        assertRecordsMatchModels(store, "after a tag added")
+
+        // And taken off again.
+        plain.removeTag(food, context: context)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: plain.id)?.tagIDs == [] }
+        XCTAssertTrue(ready, "a tag removed must reach its photo")
+        assertRecordsMatchModels(store, "after a tag removed")
+
+        // A tag renamed: the tag table changes, no photo record does.
+        var from: Int = replica.generation
+        sea.name = "Synthetic Seaside"
+        try context.save()
+        XCTAssertNil(replica.tags(), "a renamed tag is not answered before it is read")
+        XCTAssertNotNil(replica.record(for: photos[4].id), "a tag rename leaves the photos answered")
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.tags()?["tag-sea"]?.displayName == "Synthetic Seaside" }
+        XCTAssertTrue(ready, "a renamed tag must reach the tag table")
+        XCTAssertEqual(replica.changes(since: from), ReplicaChanges(tagsChanged: true), "only the tag table changed")
+        try assertTablesMatchModels(store, context: context, "after a tag renamed")
+
+        // A tag deleted: its photos are read again without it.
+        let tagged: [String] = photos.filter { (photo: MediaItem) -> Bool in photo.tags.contains { (tag: Tag) -> Bool in tag.id == "tag-food" } }.map(\.id)
+        XCTAssertFalse(tagged.isEmpty)
+        context.delete(food)
+        try context.save()
+        XCTAssertNil(replica.tags(), "a deleted tag is not answered before it is read")
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.tags()?["tag-food"] == nil
+                && tagged.allSatisfy { (id: String) -> Bool in replica.record(for: id)?.tagIDs.contains("tag-food") == false }
+        }
+        XCTAssertTrue(ready, "a deleted tag must leave the tag table and its photos")
+        assertRecordsMatchModels(store, "after a tag deleted")
+        try assertTablesMatchModels(store, context: context, "after a tag deleted")
+
+        // A place renamed through its own override names the places under it.
+        let area: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-area" })).first)
+        from = replica.generation
+        context.insert(PlaceOverride(nameOverride: "Synthetic Old Town", place: area))
+        try context.save()
+        XCTAssertNil(replica.places(), "a renamed place is not answered before it is read")
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.places()?["place-spot-0a1b2c"]?.resolvedName == "Synthetic Old Town"
+        }
+        XCTAssertTrue(ready, "a place's rename must reach the place table, the places under it too")
+        XCTAssertEqual(replica.changes(since: from)?.placesChanged, true)
+        assertRecordsMatchModels(store, "after a place renamed")
+        try assertTablesMatchModels(store, context: context, "after a place renamed")
+
+        // A chapter renamed, and a new one.
+        let tripA: Trip = try XCTUnwrap(try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate<Trip> { $0.id == "trip-a" })).first)
+        from = replica.generation
+        tripA.overrideName = "Synthetic Spring"
+        context.insert(Trip(id: "trip-c", name: "Synthetic Trip C"))
+        try context.save()
+        XCTAssertNil(replica.trips(), "a renamed chapter is not answered before it is read")
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.trips()?["trip-a"]?.effectiveName == "Synthetic Spring" && replica.trips()?["trip-c"] != nil
+        }
+        XCTAssertTrue(ready, "a renamed and a new chapter must reach the chapter table")
+        XCTAssertEqual(replica.changes(since: from), ReplicaChanges(tripsChanged: true), "only the chapter table changed")
+        try assertTablesMatchModels(store, context: context, "after chapters changed")
+
+        // A place deleted: its photos are read again without it.
+        let harbour: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-harbour" })).first)
+        let atHarbour: [String] = photos.filter { (photo: MediaItem) -> Bool in photo.place?.id == "place-harbour" }.map(\.id)
+        XCTAssertFalse(atHarbour.isEmpty)
+        context.delete(harbour)
+        try context.save()
+        XCTAssertNil(replica.places(), "a deleted place is not answered before it is read")
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.places()?["place-harbour"] == nil
+                && atHarbour.allSatisfy { (id: String) -> Bool in replica.record(for: id).map { (record: PhotoRecord) -> Bool in record.placeID == nil } ?? false }
+        }
+        XCTAssertTrue(ready, "a deleted place must leave the place table and its photos")
+        assertRecordsMatchModels(store, "after a place deleted")
+        try assertTablesMatchModels(store, context: context, "after a place deleted")
+
+        // A photo's source, owner and time zone.
+        let moved: MediaItem = photos[2]
+        moved.source = .photos
+        moved.ownerAccountID = "synthetic-partner"
+        moved.timeZoneIdentifier = "Europe/Berlin"
+        moved.localTimeZoneOffsetMinutes = 60
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.record(for: moved.id)?.timeZoneIdentifier == "Europe/Berlin" }
+        XCTAssertTrue(ready, "a photo's source, owner and time zone must reach its record")
+        assertRecordsMatchModels(store, "after a photo's source, owner and time zone changed")
+        #if DEBUG
+        XCTAssertEqual(replica.fullReads, fullReads, "saves are read row by row, not by a full read")
+        #endif
+    }
 }
 
 final class ShardedTableTests: XCTestCase {

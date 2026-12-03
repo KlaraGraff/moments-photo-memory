@@ -74,6 +74,26 @@ struct LibraryPhotoFacts: Equatable, Sendable {
             monthKey: date.map { monthFormatter.string(from: $0) }
         )
     }
+
+    /// The same from the photo's record in the photo replica: no model is
+    /// read. Each field reads as in `init(item:monthFormatter:)`.
+    init(record: PhotoRecord, monthFormatter: DateFormatter) {
+        let date: Date? = record.effectiveCaptureDate
+        let override: String? = record.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(
+            id: record.id,
+            captureDate: date,
+            isScreenshot: record.isScreenshot,
+            kindRaw: record.kind.rawValue,
+            isFavorite: record.isFavorite,
+            tripID: record.tripID,
+            placeID: record.placeID,
+            placeOverrideName: override?.isEmpty == false ? override : nil,
+            hasWrittenMemory: record.hasWrittenMemory,
+            dayKey: record.dayKey,
+            monthKey: date.map { (day: Date) -> String in monthFormatter.string(from: day) }
+        )
+    }
 }
 
 /// One place as the filters see it, read once per change to the places

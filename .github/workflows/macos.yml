@@ -149,6 +149,87 @@ jobs:
         run: |
           python3 tests/check-apple-host.py
           python3 tests/check-apple-bridge.py
+      # The planned iPhone app shares MomentsCore, so its tests also run on
+      # an iPhone simulator, but only when the package (or this workflow)
+      # changed: on a pull request against its base, on main against the
+      # previous commit. Manual runs always test it.
+      - name: Did MomentsCore change
+        id: core-ios-changed
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base=""
+          if [ "$EVENT" = pull_request ]; then base="$PR_BASE"; elif [ "$EVENT" = push ]; then base="$PUSH_BEFORE"; fi
+          changed=true
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null \
+            && git diff --quiet "$base" HEAD -- macos/MomentsCore .github/workflows/macos.yml; then
+            changed=false
+          fi
+          echo "MomentsCore changed: $changed"
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      # Build products of the simulator build, kept like the Xcode build
+      # cache above: restored on every run, saved only from main and manual
+      # runs. Outside the package folder, so the package's own .build cache
+      # never carries them.
+      - name: Restore the MomentsCore iPhone build
+        id: core-ios-cache
+        if: steps.core-ios-changed.outputs.changed == 'true'
+        uses: actions/cache/restore@v4.2.4
+        with:
+          path: ${{ runner.temp }}/core-ios-derived
+          key: core-ios-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-${{ hashFiles('macos/MomentsCore/Sources/**', 'macos/MomentsCore/Tests/**') }}
+          restore-keys: |
+            core-ios-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-
+            core-ios-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+      - name: Test MomentsCore package on an iPhone simulator
+        id: core-ios-test
+        if: steps.core-ios-changed.outputs.changed == 'true'
+        working-directory: macos/MomentsCore
+        run: |
+          # The newest iOS runtime on this runner (18 or later), first iPhone.
+          udid="$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          found = []
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              match = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not match or int(match.group(1)) < 18:
+                  continue
+              for device in devices:
+                  if device["name"].startswith("iPhone"):
+                      found.append(((int(match.group(1)), int(match.group(2))), device["name"], device["udid"]))
+          found.sort(key=lambda entry: entry[0], reverse=True)
+          if not found:
+              sys.exit("no iPhone simulator with iOS 18 or later")
+          version, name, udid = found[0]
+          print(f"{name} iOS {version[0]}.{version[1]}", file=sys.stderr)
+          print(udid)
+          ')"
+          # A package with several products names its all-in scheme
+          # <name>-Package; with one product the scheme is the product.
+          xcodebuild -list > "$RUNNER_TEMP/core-schemes.txt"
+          scheme=MomentsCore
+          if grep -qx ' *MomentsCore-Package' "$RUNNER_TEMP/core-schemes.txt"; then scheme=MomentsCore-Package; fi
+          # Only the summary lines, failures and errors: the full log of 700
+          # tests would push the end of the job log out of reach. pipefail
+          # (the default shell's) keeps xcodebuild's exit status.
+          xcodebuild test -scheme "$scheme" -destination "id=$udid" \
+            -derivedDataPath "$RUNNER_TEMP/core-ios-derived" CODE_SIGNING_ALLOWED=NO \
+            | grep -E "^Test Suite '(All tests|MomentsCoreTests.xctest)'|Executed [0-9]+ test|error:|failed \(|\*\* TEST"
+      - name: Save the MomentsCore iPhone build
+        if: ${{ !cancelled() && steps.core-ios-test.outcome == 'success' && steps.core-ios-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        uses: actions/cache/save@v4.2.4
+        with:
+          path: ${{ runner.temp }}/core-ios-derived
+          key: ${{ steps.core-ios-cache.outputs.cache-primary-key }}
+      - name: MomentsCore iPhone cache report
+        if: ${{ !cancelled() && steps.core-ios-changed.outputs.changed == 'true' }}
+        env:
+          CORE_IOS_KEY: ${{ steps.core-ios-cache.outputs.cache-matched-key }}
+          CORE_IOS_HIT: ${{ steps.core-ios-cache.outputs.cache-hit }}
+        run: |
+          echo "CACHE momentscore-ios: $([ "$CORE_IOS_HIT" = true ] && echo "hit ($CORE_IOS_KEY)" || { [ -n "$CORE_IOS_KEY" ] && echo "partial ($CORE_IOS_KEY)" || echo miss; })"
       # Every string the app shows needs German and Chinese (Simplified).
       # Xcode extracts the strings from the Swift sources; the check fails on
       # any string without a de or zh-Hans translation and lists it in the

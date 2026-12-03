@@ -59,6 +59,15 @@ public final class SyncCoordinator {
     /// because ``zoneIsComplete`` was not set; the app tidies again once it
     /// is.
     public var waitedForWholeZone = false
+    /// For a device that only pushes (the planned iPhone app; iOS plan,
+    /// section 5.3): the records it may send. Anything else it receives and
+    /// keeps but never queues, even when this device's copy differs from the
+    /// zone's (it came in through the device's other zone, say). Such a
+    /// device never calls ``reconcile(localRecords:)`` or
+    /// ``updateSharedKeys(_:)``. Nil, as on the Mac: whatever the person may
+    /// edit is sent.
+    public var pushOnly: ((SyncRecord) -> Bool)?
+
     /// The trips the saved settings share, for the time before the first
     /// scope after launch.
     private lazy var savedScope: SharingScope = state.loadSettings().scope
@@ -82,7 +91,7 @@ public final class SyncCoordinator {
     }
 
     private func consider(_ record: SyncRecord) {
-        guard accounts.canEdit(record) else { return }
+        guard accounts.canEdit(record), pushOnly?(record) ?? true else { return }
         guard let record = keepingOwnersChoices(record) else { return }
         guard joinSharedSet(record) else {
             deferred.insert(record.key)
@@ -222,7 +231,7 @@ public final class SyncCoordinator {
             var next: SyncRecordKey? = SyncRecordKey(target, id)
             while let key = next, !keys.contains(key), let parent = local.record(for: key) {
                 keys.insert(key)
-                if state.baseEntry(for: key) == nil { pending.enqueueSave(key) }
+                if state.baseEntry(for: key) == nil, pushOnly?(parent) ?? true { pending.enqueueSave(key) }
                 next = target == .place ? ref(parent, "parentID").map { SyncRecordKey(.place, $0) } : nil
             }
         }
@@ -881,12 +890,19 @@ public final class SyncCoordinator {
         // instead of overwriting it. Checked against the zone's copy from
         // before this fetch, like any other edit.
         var editedHere = false
+        var mineToMergeHere: SyncRecord?
         if !pending.hasPendingSave(key), pending.pending(key) == nil, let base,
            let mine = local.record(for: key), accounts.canEdit(mine),
            Self.comparable(mine).digest != Self.comparable(base).digest {
             let kept = ownersChoices(mine, keptFrom: base)
             editedHere = !Self.sameApartFromStamp(kept, base)
             if editedHere, kept != mine { local.apply(kept) }
+            // A device that only pushes may not send this one: it merges
+            // it here and leaves the zone's copy to the devices that may.
+            if editedHere, let pushOnly, !pushOnly(kept) {
+                editedHere = false
+                mineToMergeHere = kept
+            }
         }
         state.setBase(server, recordName: recordName, systemFields: systemFields)
         if staysSetAside(server) { return nil }
@@ -896,6 +912,11 @@ public final class SyncCoordinator {
         // what was set aside with it.
         if setAsideKeys.remove(key) != nil, key.type == .mediaItem { photosBack.insert(key) }
         if editedHere { pending.enqueueSave(key) }
+        if let mine = mineToMergeHere {
+            let result = merged(base: base, local: mine, server: server)
+            local.apply(result.merged)
+            return result
+        }
         if pending.hasPendingSave(key), let mine = local.record(for: key) {
             let result = merged(base: base, local: mine, server: server)
             local.apply(result.merged)

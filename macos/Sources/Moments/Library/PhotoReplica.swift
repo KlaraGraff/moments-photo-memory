@@ -786,18 +786,20 @@ final class PhotoReplica {
         placesNotedDuringRead = []
         relatedNotedDuringRead = []
         let idsBeingRead: Set<String> = dirtyIDs
-        // Each small table with a save noted since it was read is read whole.
+        // Each small table with a save noted since it was read is read whole,
+        // and compared with the one held off the main thread.
         let marks: SmallTableMarks = smallNoted
-        let small: (places: Bool, trips: Bool, tags: Bool) = (
-            places: marks.places != smallRead.places, trips: marks.trips != smallRead.trips, tags: marks.tags != smallRead.tags
+        let held = HeldSmallTables(
+            places: marks.places != smallRead.places ? tables.placeTable : nil,
+            trips: marks.trips != smallRead.trips ? tables.tripByID : nil,
+            tags: marks.tags != smallRead.tags ? tables.tagByID : nil
         )
         reading = Task { @MainActor [weak self] in
             // The same priority as the full read: during an import the store
             // reads the same rows on the main thread, and this must not crowd it.
             let read: ReplicaRowsRead = await Task.detached(priority: .utility) { () -> ReplicaRowsRead in
                 PhotoReplica.read(
-                    rows: rows, related: related, memories: memories, faces: faces,
-                    placeTable: small.places, tripTable: small.trips, tagTable: small.tags, container: container
+                    rows: rows, related: related, memories: memories, faces: faces, held: held, container: container
                 )
             }.value
             #if DEBUG
@@ -825,11 +827,12 @@ final class PhotoReplica {
         }
         var tables = ReplicaTables()
         tables.recordByRow.reserveCapacity(rows.count)
+        var strings = ReplicaStrings()
         for start in stride(from: 0, to: rows.count, by: 2_000) {
             let chunk: [PersistentIdentifier] = Array(rows[start..<min(start + 2_000, rows.count)])
             autoreleasepool {
                 let context = ModelContext(container)
-                let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(chunk, in: context)
+                let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(chunk, in: context, strings: &strings)
                 if read.failed { failed = true }
                 for (row, record) in read.records { tables.set(record, at: row) }
             }
@@ -898,9 +901,7 @@ final class PhotoReplica {
         related: [PersistentIdentifier],
         memories: [PersistentIdentifier],
         faces: [PersistentIdentifier],
-        placeTable: Bool,
-        tripTable: Bool,
-        tagTable: Bool,
+        held: HeldSmallTables,
         container: ModelContainer
     ) -> ReplicaRowsRead {
         let context = ModelContext(container)
@@ -967,12 +968,16 @@ final class PhotoReplica {
             let photos = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { mediaIDs.contains($0.id) })
             do { wanted.formUnion(try context.fetchIdentifiers(photos)) } catch { failed = true }
         }
-        let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(Array(wanted), in: context)
+        var strings = ReplicaStrings()
+        let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(Array(wanted), in: context, strings: &strings)
         let gone: [PersistentIdentifier] = wanted.filter { (row: PersistentIdentifier) -> Bool in read.records[row] == nil }
         let memoriesGone: [PersistentIdentifier] = memories.filter { (row: PersistentIdentifier) -> Bool in memoryRead.records[row] == nil }
         let faceRead: (records: [PersistentIdentifier: FaceRecord], failed: Bool) = faceRecords(faces, in: context)
         let facesGone: [PersistentIdentifier] = faces.filter { (row: PersistentIdentifier) -> Bool in faceRead.records[row] == nil }
-        let small: SmallTablesRead = smallTables(places: placeTable, trips: tripTable, tags: tagTable, in: context)
+        var small: SmallTablesRead = smallTables(
+            places: held.places != nil, trips: held.trips != nil, tags: held.tags != nil, in: context
+        )
+        small.leaveOutSame(as: held)
         return ReplicaRowsRead(
             found: read.records,
             gone: gone,
@@ -1032,7 +1037,8 @@ final class PhotoReplica {
 
     nonisolated private static func records(
         _ rows: [PersistentIdentifier],
-        in context: ModelContext
+        in context: ModelContext,
+        strings: inout ReplicaStrings
     ) -> (records: [PersistentIdentifier: PhotoRecord], failed: Bool) {
         var result: [PersistentIdentifier: PhotoRecord] = [:]
         var failed = false
@@ -1042,7 +1048,7 @@ final class PhotoReplica {
             descriptor.relationshipKeyPathsForPrefetching = [\.place, \.placeOverrides, \.favorites, \.memories, \.mediaTags, \.trip]
             do {
                 let models: [MediaItem] = try context.fetch(descriptor)
-                for model in models { result[model.persistentModelID] = PhotoRecord(model) }
+                for model in models { result[model.persistentModelID] = PhotoRecord(model, strings: &strings) }
             } catch {
                 failed = true
             }
@@ -1208,29 +1214,26 @@ final class PhotoReplica {
         }
         // A small table read is current as of the saves noted when the read
         // started.
+        if read.small.placesSame { smallRead.places = marks.places }
         if let places = read.small.places {
             smallRead.places = marks.places
-            if places != tables.placeTable {
-                tables.placeTable = places
-                changes.placesChanged = true
-                tablesChanged = true
-            }
+            tables.placeTable = places
+            changes.placesChanged = true
+            tablesChanged = true
         }
+        if read.small.tripsSame { smallRead.trips = marks.trips }
         if let trips = read.small.trips {
             smallRead.trips = marks.trips
-            if trips != tables.tripByID {
-                tables.tripByID = trips
-                changes.tripsChanged = true
-                tablesChanged = true
-            }
+            tables.tripByID = trips
+            changes.tripsChanged = true
+            tablesChanged = true
         }
+        if read.small.tagsSame { smallRead.tags = marks.tags }
         if let tags = read.small.tags {
             smallRead.tags = marks.tags
-            if tags != tables.tagByID {
-                tables.tagByID = tags
-                changes.tagsChanged = true
-                tablesChanged = true
-            }
+            tables.tagByID = tags
+            changes.tagsChanged = true
+            tablesChanged = true
         }
         if read.failed {
             // What a failed fetch would have found is unknown: everything again.

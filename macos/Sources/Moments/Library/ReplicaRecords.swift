@@ -85,6 +85,12 @@ struct PhotoRecord: Sendable, Equatable {
     }
 
     init(_ item: MediaItem) {
+        var strings = ReplicaStrings()
+        self.init(item, strings: &strings)
+    }
+
+    /// The same, sharing repeated strings with the other records of a read.
+    init(_ item: MediaItem, strings: inout ReplicaStrings) {
         id = item.id
         kindRaw = item.kindRaw
         title = item.title
@@ -108,8 +114,8 @@ struct PhotoRecord: Sendable, Equatable {
         tripRelationID = item.trip?.id
         perceptualHash = item.perceptualHash
         sourceRaw = item.sourceRaw
-        ownerAccountID = item.ownerAccountID
-        timeZoneIdentifier = item.timeZoneIdentifier
+        ownerAccountID = strings.shared(item.ownerAccountID)
+        timeZoneIdentifier = strings.shared(item.timeZoneIdentifier)
         localTimeZoneOffsetMinutes = item.localTimeZoneOffsetMinutes
 
         var related: Set<PersistentIdentifier> = []
@@ -364,5 +370,50 @@ struct SmallTablesRead: Sendable {
     var places: PlaceTable?
     var trips: [String: TripRecord]?
     var tags: [String: TagRecord]?
+    /// Tables read and found as the replica holds them: left out of the
+    /// fields above, so the main thread neither compares nor lets go a
+    /// copy of them.
+    var placesSame = false
+    var tripsSame = false
+    var tagsSame = false
     var failed = false
+
+    /// Leaves out each table that is the same as the one held. Off the
+    /// main thread.
+    mutating func leaveOutSame(as held: HeldSmallTables) {
+        if let read = places, read == held.places {
+            places = nil
+            placesSame = true
+        }
+        if let read = trips, read == held.trips {
+            trips = nil
+            tripsSame = true
+        }
+        if let read = tags, read == held.tags {
+            tags = nil
+            tagsSame = true
+        }
+    }
+}
+
+/// The small tables a read of changed rows reads whole, each as the
+/// replica holds it when the read starts (no other read changes them while
+/// it runs); nil for a table it does not read.
+struct HeldSmallTables: Sendable {
+    var places: PlaceTable?
+    var trips: [String: TripRecord]?
+    var tags: [String: TagRecord]?
+}
+
+/// Repeated strings a read meets on many photos (time zones, account ids),
+/// kept once and shared by every record that carries them.
+struct ReplicaStrings {
+    private var known: [String: String] = [:]
+
+    mutating func shared(_ value: String?) -> String? {
+        guard let value else { return nil }
+        if let known = known[value] { return known }
+        known[value] = value
+        return value
+    }
 }

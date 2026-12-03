@@ -999,6 +999,8 @@ final class PhotoReplicaTests: XCTestCase {
         let city: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-city" })).first)
         city.name = "Synthetic Metropolis"
         try context.save()
+        XCTAssertNotNil(replica.record(for: "photo-2"), "a place renamed leaves its photos' records answered")
+        XCTAssertNil(names(replica, "photo-2"), "only their names wait for the place table")
         ready = await waitUntil { () -> Bool in replica.isCurrent && names(replica, "photo-2")?.named == "Synthetic Metropolis" }
         XCTAssertTrue(ready, "a city's new name must reach the photos at the unnamed spot under it")
         XCTAssertEqual(replica.changes(since: from), ReplicaChanges(placesChanged: true), "no photo record changed")
@@ -1114,6 +1116,64 @@ final class PhotoReplicaTests: XCTestCase {
     /// to the partner from Apple Photos in another time zone: each reaches
     /// the records and the small tables, and none of them is answered from
     /// the moment its save returns until it is read.
+    /// Renames of places by override: another person's (which renames
+    /// nothing here), a blank one, and this person's, edited and taken
+    /// back. And a tag link moved to another photo.
+    func testPlaceOverridesAndAMovedTagLinkMatchTheModels() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 60)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let city: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-city" })).first)
+        let area: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-area" })).first)
+
+        context.insert(PlaceOverride(accountID: "synthetic-partner", nameOverride: "Synthetic Their City", place: city))
+        context.insert(PlaceOverride(nameOverride: "   ", place: area))
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertNil(replica.places()?["place-city"]?.correctedName, "another person's rename does not rename it here")
+        assertRecordsMatchModels(store, "after another person's and a blank rename")
+        try assertTablesMatchModels(store, context: context, "after another person's and a blank rename")
+
+        let rename = PlaceOverride(nameOverride: "Synthetic Riverside", place: city)
+        context.insert(rename)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.places()?["place-city"]?.correctedName == "Synthetic Riverside" }
+        XCTAssertTrue(ready, "this person's rename must reach the place table")
+        assertRecordsMatchModels(store, "after this person's rename")
+        try assertTablesMatchModels(store, context: context, "after this person's rename")
+
+        rename.nameOverride = "Synthetic Riverbank"
+        try context.save()
+        XCTAssertNil(replica.places(), "an edited rename is not answered before it is read")
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.places()?["place-city"]?.correctedName == "Synthetic Riverbank" }
+        XCTAssertTrue(ready, "an edited rename must reach the place table")
+        assertRecordsMatchModels(store, "after a rename edited")
+
+        context.delete(rename)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.places()?["place-city"]?.correctedName == nil }
+        XCTAssertTrue(ready, "a rename taken back must leave the place table")
+        assertRecordsMatchModels(store, "after a rename taken back")
+        try assertTablesMatchModels(store, context: context, "after a rename taken back")
+
+        // A tag link moved from one photo to another reaches both.
+        let link: MediaTag = try XCTUnwrap(photos[4].mediaTags.first { (link: MediaTag) -> Bool in link.tag?.id == "tag-sea" })
+        XCTAssertTrue(photos[1].mediaTags.isEmpty)
+        link.mediaItem = photos[1]
+        link.mediaID = photos[1].id
+        try context.save()
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.record(for: photos[1].id)?.tagIDs == ["tag-sea"]
+                && replica.record(for: photos[4].id)?.tagIDs.contains("tag-sea") == false
+        }
+        XCTAssertTrue(ready, "a moved tag link must reach the photo it left and the one it joined")
+        assertRecordsMatchModels(store, "after a tag link moved")
+    }
+
     func testTagsPlacesAndChaptersReachTheirTables() async throws {
         let context: ModelContext = try makeContext()
         let photos: [MediaItem] = try makeLibrary(context: context, count: 60)

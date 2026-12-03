@@ -3,7 +3,7 @@ import SwiftData
 import QuartzCore
 
 /// Each photo's `LibraryPhotoFacts`, kept across regroups so a regroup reads
-/// from SwiftData only the photos that changed since the last one.
+/// only the photos that changed since the last one.
 ///
 /// A photo is read again when the store lists it as edited (its date, place,
 /// trip, kind, favorite or trash state moved), when one of its memories or
@@ -38,7 +38,13 @@ final class LibraryPhotoFactsCache {
     private(set) var readFromRecordsCount = 0
 
     /// Photos read between two yields: a few milliseconds of main-thread time.
-    static let sliceSize = 2_000
+    /// Tests make it small.
+    static var sliceSize = 2_000
+
+    #if DEBUG
+    /// Tests run this after each yield, to change something mid-read.
+    var afterEachYield: (() -> Void)?
+    #endif
 
     /// Forgets everything; the next call reads every photo.
     func reset() {
@@ -186,6 +192,7 @@ final class LibraryPhotoFactsCache {
                 #endif
                 await Task.yield()
                 #if DEBUG
+                afterEachYield?()
                 sliceStarted = CACurrentMediaTime()
                 #endif
                 if Task.isCancelled { return nil }

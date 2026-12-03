@@ -128,6 +128,9 @@ final class PhotoReplicaTests: XCTestCase {
             let at: String = "\(label): \(photo.id)"
             // Read again from the model here, on the main context: every field.
             XCTAssertEqual(record, PhotoRecord(photo), at, file: file, line: line)
+            // The Library's grouping facts read from it are the model's.
+            let formatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
+            XCTAssertEqual(LibraryPhotoFacts(record: record, monthFormatter: formatter), LibraryPhotoFacts(item: photo, monthFormatter: formatter), at, file: file, line: line)
             // And each field against the model property it stands for.
             XCTAssertEqual(record.kindRaw, photo.kindRaw, at, file: file, line: line)
             XCTAssertEqual(record.title, photo.title, at, file: file, line: line)
@@ -574,6 +577,53 @@ final class PhotoReplicaTests: XCTestCase {
                 && replica.record(for: id)?.effectiveCaptureDate == second
         }
         XCTAssertTrue(ready, "both saves must reach the records")
+    }
+
+    /// A memory or favorite moved to another photo is not answered for that
+    /// photo until it is read: until then nothing says which photo it is
+    /// under now, even when the save lists only the moved row.
+    func testAMovedMemoryOrFavoriteIsNotAnsweredBeforeItIsRead() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let memory = Memory(text: "Synthetic words to move", mediaItem: photos[6], mediaID: photos[6].id)
+        context.insert(memory)
+        photos[8].setFavorite(true, context: context)
+        try context.save()
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(replica.record(for: photos[7].id)?.hasWrittenMemory, false)
+        let favoriteRow: PersistentIdentifier = try XCTUnwrap(photos[8].favorites.first?.persistentModelID)
+
+        // Only the memory's own row is noted, as a sync that moves it might save it.
+        replica.holdsReads = true
+        var changes = SavedChanges()
+        changes.isKnown = true
+        changes.searchSourceSaved = [memory.persistentModelID]
+        memory.mediaItem = photos[7]
+        memory.mediaID = photos[7].id
+        replica.noteSave(changes)
+        XCTAssertNil(replica.record(for: photos[7].id), "the photo it moved to is not known yet")
+        XCTAssertNil(replica.record(for: photos[20].id), "nor is any other")
+
+        replica.holdsReads = false
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: photos[7].id)?.hasWrittenMemory == true }
+        XCTAssertTrue(ready, "the moved memory must reach the photo it is under now")
+        XCTAssertEqual(replica.record(for: photos[6].id)?.hasWrittenMemory, false)
+
+        // The same for a favorite, noted by its own row only.
+        replica.holdsReads = true
+        var favoriteChanges = SavedChanges()
+        favoriteChanges.isKnown = true
+        favoriteChanges.updated = [favoriteRow]
+        replica.noteSave(favoriteChanges)
+        XCTAssertNil(replica.record(for: photos[9].id), "nothing is answered while a favorite waits to be read")
+        replica.holdsReads = false
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: photos[9].id) != nil }
+        XCTAssertTrue(ready)
+        assertRecordsMatchModels(store, "after a memory and a favorite were read again")
     }
 
     /// A save on another thread is read without anything asking the

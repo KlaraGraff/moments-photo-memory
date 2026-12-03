@@ -332,7 +332,8 @@ private struct ReplicaRowsRead: Sendable {
 /// again in the background and swapped in on the main thread in one step.
 ///
 /// It only ever answers for what it knows to be current: while a photo
-/// waits to be read again, or anything waits that it cannot place yet,
+/// waits to be read again, or anything waits that it cannot place yet (a
+/// new row, or a memory, favorite or override that may have moved),
 /// `record(for:)` says nil and `snapshot()` says nil, and the caller reads
 /// the models, as before. It follows saved state: an edit not saved yet
 /// shows in the model first. A save is noted while it is being made, on
@@ -444,10 +445,14 @@ final class PhotoReplica {
 
     // MARK: Answering
 
-    /// The photo's record, or nil when it is not known to be current.
+    /// The photo's record, or nil when it is not known to be current. Nil
+    /// for every photo while a memory, favorite or override waits to be
+    /// read: it may now belong to a photo it was not read with, and which
+    /// one is known only once it is read.
     func record(for id: String) -> PhotoRecord? {
         takeSaves()
-        guard isReady, !everythingUncertain, unplacedRows.isEmpty, !dirtyIDs.contains(id) else { return nil }
+        guard isReady, !everythingUncertain, unplacedRows.isEmpty, relatedToLocate.isEmpty, dirtyMemoryRows.isEmpty,
+              !dirtyIDs.contains(id) else { return nil }
         return tables.record(for: id)
     }
 

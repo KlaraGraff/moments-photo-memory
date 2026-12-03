@@ -482,6 +482,47 @@ final class LibraryRegroupEngineTests: XCTestCase {
         XCTAssertEqual(fresh.readFromRecordsCount - fromRecords, fixture.all.count)
     }
 
+    /// An edit made while a read waits between two slices sends the rest of
+    /// the read to the models; unsaved edits of a photo's own fields show.
+    func testAnEditMadeBetweenSlicesIsReadFromTheModels() async throws {
+        let wasEnabled: Bool = PhotoReplica.isEnabled
+        let wasSliceSize: Int = LibraryPhotoFactsCache.sliceSize
+        PhotoReplica.isEnabled = true
+        LibraryPhotoFactsCache.sliceSize = 10
+        defer {
+            PhotoReplica.isEnabled = wasEnabled
+            LibraryPhotoFactsCache.sliceSize = wasSliceSize
+        }
+        let context: ModelContext = try makeContext()
+        let fixture: Fixture = try makeFixture(context: context)
+        let store: LibraryStore = startStore(context)
+        let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never became current")
+
+        // Two photos the read reaches only after its first slice.
+        let lastIDs: [String] = Array(store.regularIDs.suffix(2))
+        XCTAssertGreaterThan(store.regularIDs.count, 12)
+        let redated: MediaItem = try XCTUnwrap(fixture.all.first { (item: MediaItem) -> Bool in item.id == lastIDs[0] })
+        let liked: MediaItem = try XCTUnwrap(fixture.all.first { (item: MediaItem) -> Bool in item.id == lastIDs[1] })
+        let cache = LibraryPhotoFactsCache()
+        let corrected: Date = base.addingTimeInterval(-300 * day)
+        var edited = false
+        cache.afterEachYield = { () -> Void in
+            guard !edited else { return }
+            edited = true
+            // Not saved: a photo's own field and its favorite.
+            redated.captureDate = corrected
+            liked.setFavorite(!liked.isFavorite, context: context)
+        }
+        let read: [String: LibraryPhotoFacts] = try await facts(cache, store, context)
+        XCTAssertTrue(edited, "the read never yielded")
+        XCTAssertEqual(cache.readFromRecordsCount, 10, "only the first slice came from records")
+        XCTAssertEqual(cache.readCount, fixture.all.count)
+        XCTAssertEqual(read[redated.id]?.captureDate, redated.effectiveCaptureDate)
+        XCTAssertEqual(read[liked.id]?.isFavorite, liked.isFavorite)
+        try context.save()
+    }
+
     func testCachedFactsGiveTheSameGridAsFreshOnes() async throws {
         let context = try makeContext()
         let fixture = try makeFixture(context: context)

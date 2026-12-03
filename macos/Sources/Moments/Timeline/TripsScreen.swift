@@ -57,6 +57,10 @@ struct TripsScreen: View {
     @State private var itemByID: [String: MediaItem] = [:]
     /// The last change, with its Undo.
     @State private var notice: TripNotice?
+    /// An edit is running on the edit worker and has taken more than a moment.
+    @State private var isWorking = false
+    /// The edit `isWorking` is about; a newer edit takes it over.
+    @State private var workingToken: UUID?
     /// On the partner's Mac: her own photos that belong in each trip the
     /// other person shared, by that trip's id.
     @State private var joinOffers: [String: JoinSuggestion] = [:]
@@ -432,7 +436,11 @@ struct TripsScreen: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let notice {
+            if isWorking {
+                TripWorkingBar()
+                    .padding(.bottom, 18)
+                    .transition(.opacity)
+            } else if let notice {
                 TripNoticeBar(notice: notice, onUndo: { undo(notice) }, onAdopt: { adopt(notice) }, onClose: { self.notice = nil })
                     .padding(.bottom, 18)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -873,12 +881,21 @@ struct TripsScreen: View {
             changeDates: changeDates,
             makePreview: makePreview,
             addPhotos: { ids, target in
-                edit(String(localized: "Added")) { session in
-                    switch target {
-                    case let .trip(trip):
-                        // The other person's trip keeps its dates and name.
-                        TripEdits.add(ids, to: trip, session: session, keepsTarget: isReceivedNow(trip))
-                    case let .group(group): TripEdits.add(ids, to: group, session: session)
+                // Off the main thread: hundreds of photos at a time.
+                switch target {
+                case let .trip(trip):
+                    let tripID: String = trip.id
+                    // The other person's trip keeps its dates and name.
+                    let keepsTarget: Bool = isReceivedNow(trip)
+                    editInBackground(String(localized: "Added")) { (session: TripEdits.Session) -> Void in
+                        guard let trip = session.trip(id: tripID) else { return }
+                        TripEdits.add(ids, to: trip, session: session, keepsTarget: keepsTarget)
+                    }
+                case let .group(group):
+                    let groupID: String = group.id
+                    editInBackground(String(localized: "Added")) { (session: TripEdits.Session) -> Void in
+                        guard let group = session.group(id: groupID) else { return }
+                        TripEdits.add(ids, to: group, session: session)
                     }
                 }
             },
@@ -1014,6 +1031,40 @@ struct TripsScreen: View {
         post(notice)
     }
 
+    /// `edit` on the edit worker, off the main thread. A note says it is
+    /// working when it takes longer than a moment; the usual note with Undo
+    /// follows once it is saved.
+    private func editInBackground(_ message: String, _ change: @escaping @Sendable (TripEdits.Session) -> Void) {
+        // The worker reads the store: whatever this context still holds
+        // goes there first.
+        if modelContext.hasChanges { modelContext.saveOrReport() }
+        let container: ModelContainer = modelContext.container
+        let token = UUID()
+        workingToken = token
+        Task { @MainActor in
+            let showing = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                if !Task.isCancelled, workingToken == token { isWorking = true }
+            }
+            let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, change)
+            showing.cancel()
+            if workingToken == token {
+                workingToken = nil
+                isWorking = false
+            }
+            guard !undo.isEmpty else { return }
+            post(TripNotice(message: message, undo: undo))
+        }
+    }
+
+    /// Puts one change back on the edit worker, after any edit still running.
+    private func undoInBackground(_ undo: TripEdits.Undo) {
+        let container: ModelContainer = modelContext.container
+        Task { @MainActor in
+            await BackgroundTripEdits.undo(undo, container: container)
+        }
+    }
+
     private func changeDates(_ target: ChapterTarget, start: Date, end: Date) {
         // The other person's trip keeps the dates they gave it.
         if case let .trip(trip) = target, isReceivedNow(trip) { return }
@@ -1087,7 +1138,8 @@ struct TripsScreen: View {
 
     private func undo(_ notice: TripNotice) {
         undoManager?.removeAllActions(withTarget: selection)
-        TripEdits.undo(notice.undo, context: modelContext)
+        if modelContext.hasChanges { modelContext.saveOrReport() }
+        undoInBackground(notice.undo)
         if let places = notice.placesBefore { KnownPlaceStore.save(places) }
         if let frequent = notice.frequentBefore { FrequentPlaceStore.save(frequent) }
         if let judged = notice.judgeUndo { judgeBook = judged.apply() }
@@ -1097,6 +1149,7 @@ struct TripsScreen: View {
     /// Shows the note and puts the change on ⌘Z, replacing the previous one.
     private func post(_ notice: TripNotice) {
         undoManager?.removeAllActions(withTarget: selection)
+        let container: ModelContainer = modelContext.container
         let context = modelContext
         let undo = notice.undo
         let places = notice.placesBefore
@@ -1104,7 +1157,8 @@ struct TripsScreen: View {
         let judged = notice.judgeUndo
         undoManager?.registerUndo(withTarget: selection) { _ in
             MainActor.assumeIsolated {
-                TripEdits.undo(undo, context: context)
+                if context.hasChanges { context.saveOrReport() }
+                Task { @MainActor in await BackgroundTripEdits.undo(undo, container: container) }
                 if let places { KnownPlaceStore.save(places) }
                 if let frequent { FrequentPlaceStore.save(frequent) }
                 if let judged { judged.apply() }
@@ -1739,6 +1793,25 @@ struct TripNearbyDay: Identifiable {
 
 /// A slim bar at the bottom of the page: what changed, Undo, and when
 /// photos of other trips fall in the new dates, the offer to move them.
+/// Shown while an edit runs off the main thread and takes a while.
+private struct TripWorkingBar: View {
+    var body: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.small)
+            Text(String(localized: "Working…"))
+                .foregroundStyle(Paper.ink)
+                .accessibilityIdentifier("trips.working")
+        }
+        .font(.callout)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .shadow(color: Paper.shadow.opacity(0.06), radius: 1, y: 1)
+        .shadow(color: Paper.shadow.opacity(0.12), radius: 14, y: 5)
+    }
+}
+
 private struct TripNoticeBar: View {
     let notice: TripNotice
     let onUndo: () -> Void

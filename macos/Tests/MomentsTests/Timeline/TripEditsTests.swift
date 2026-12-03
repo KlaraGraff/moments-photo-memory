@@ -360,6 +360,45 @@ final class TripEditsTests: XCTestCase {
         XCTAssertEqual(group.chapterInfo.endDate, TripEdits.endOfDay(day(12, hour: 0), calendar: utc))
     }
 
+    /// An edit made on the edit worker, off the main thread, reaches the
+    /// main context once saved, and its Undo (also on the worker) too.
+    func testAnEditOnTheWorkerReachesTheMainContext() async throws {
+        let context = try makeContext()
+        let container: ModelContainer = try XCTUnwrap(self.container)
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        let other = Trip(id: "o", name: "o", startDate: day(14, hour: 0), endDate: day(15, hour: 23))
+        context.insert(trip)
+        context.insert(other)
+        photo("a", on: day(10), trip: trip, in: context)
+        let ids: [String] = (0..<12).map { (index: Int) -> String in "w\(index)" }
+        for id in ids { photo(id, on: day(14), trip: other, in: context) }
+        try context.save()
+
+        let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container) { (session: TripEdits.Session) -> Void in
+            guard let target = session.trip(id: "t") else { return }
+            TripEdits.add(ids, to: target, session: session)
+        }
+        XCTAssertEqual(Set(undo.items.keys), Set(ids))
+        let moved: Bool = await eventually { (try? self.tripID(of: "w0", in: context)) == "t" }
+        XCTAssertTrue(moved, "the main context sees the worker's save")
+        for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "t") }
+
+        await BackgroundTripEdits.undo(undo, container: container)
+        let back: Bool = await eventually { (try? self.tripID(of: "w0", in: context)) == "o" }
+        XCTAssertTrue(back, "Undo on the worker reaches the main context")
+        for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "o") }
+    }
+
+    /// Waits up to two seconds for `condition`, letting the main run loop
+    /// take in other contexts' saves meanwhile.
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
     func testCreatingATripGathersFreePhotosAndUndoRemovesIt() throws {
         let context = try makeContext()
         let other = Trip(id: "o", name: "Other", startDate: day(12), endDate: day(12))

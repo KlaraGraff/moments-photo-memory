@@ -168,7 +168,8 @@ final class PlacePhotoSourceTests: XCTestCase {
         }
 
         // A photo moved to the other trip: once read, the facts follow.
-        let moved: MediaItem = try XCTUnwrap(trips.first { (trip: Trip) -> Bool in trip.id == "trip-a" }?.orderedItems.first)
+        // A dated photo, so it is a stop the facts must move.
+        let moved: MediaItem = try XCTUnwrap(trips.first { (trip: Trip) -> Bool in trip.id == "trip-a" }?.orderedItems.first { (item: MediaItem) -> Bool in item.effectiveCaptureDate != nil })
         let other: Trip = try XCTUnwrap(trips.first { (trip: Trip) -> Bool in trip.id == "trip-b" })
         moved.trip = other
         moved.tripID = other.id
@@ -181,6 +182,7 @@ final class PlacePhotoSourceTests: XCTestCase {
         let first: Trip = try XCTUnwrap(trips.first { (trip: Trip) -> Bool in trip.id == "trip-a" })
         XCTAssertEqual(after[first.id]?.stops, ChapterEvidenceBuilder.stops(of: first.orderedItems))
         XCTAssertFalse(after[first.id]?.stops.contains { (stop: PhotoStop) -> Bool in stop.id == moved.id } ?? true)
+        XCTAssertTrue(after[other.id]?.stops.contains { (stop: PhotoStop) -> Bool in stop.id == moved.id } ?? false)
     }
 
     /// Replica off: the place searches answer from the models, as before.

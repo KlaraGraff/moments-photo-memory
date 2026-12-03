@@ -672,7 +672,10 @@ struct TripsScreen: View {
                 )
             }
             start = end
-            await Task.yield()
+            // A real pause, not `Task.yield()`: on the main actor a yield can
+            // resume at once, before the run loop draws or takes a click, so
+            // the slices ran back to back as one long stall.
+            try? await Task.sleep(for: .milliseconds(PagePrebuildSliceRule.pauseMilliseconds))
             guard PagePrebuildSliceRule.readIsCurrent(
                 startedAtPhotoPlaceRevision: revisionAtStart,
                 photoPlaceRevision: store.photoPlaceRevision,

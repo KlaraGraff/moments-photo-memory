@@ -189,6 +189,9 @@ enum PagePrebuildSliceRule {
     /// Photos per slice: small enough that one slice of a 20 000-photo
     /// library stays well under a frame.
     static let sliceSize = 500
+    /// The pause between slices, long enough for the run loop to draw a
+    /// frame and take input.
+    static let pauseMilliseconds = 4
 
     static func readIsCurrent(
         startedAtPhotoPlaceRevision: Int,

@@ -264,6 +264,49 @@ final class PhotoReplicaTests: XCTestCase {
         assertRecordsMatchModels(store, "after a rename during a read")
     }
 
+    /// A full read started because many photos changed answers every
+    /// other photo while it runs, and afterwards says which photos it
+    /// changed, so the search reads only those again.
+    func testAFullReadForManyChangesStillAnswersTheOthers() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 60)
+        let store: LibraryStore = makeStore(context: context)
+        var ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+        let threshold: Int = PhotoReplica.fullReadThreshold
+        PhotoReplica.fullReadThreshold = 5
+        defer { PhotoReplica.fullReadThreshold = threshold }
+        let fullReads: Int = store.photoReplica.fullReads
+        let from: Int = store.photoReplica.generation
+
+        store.photoReplica.holdsReads = true
+        let held: Int = store.photoReplica.heldReads
+        let changed: [MediaItem] = Array(photos[20..<30])
+        for photo in changed { photo.userCorrectedCaptureDateUTC = base.addingTimeInterval(-86_400 * 400) }
+        try context.save()
+        ready = await waitUntil { () -> Bool in store.photoReplica.heldReads > held }
+        XCTAssertTrue(ready, "the read must be held")
+        for photo in changed { XCTAssertNil(store.photoReplica.record(for: photo.id), "a changed photo waits for the read") }
+        XCTAssertNotNil(store.photoReplica.record(for: photos[1].id), "an unchanged photo is still answered during the full read")
+        store.photoReplica.holdsReads = false
+
+        ready = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(store.photoReplica.fullReads, fullReads + 1)
+        XCTAssertEqual(store.photoReplica.changedIDs(since: from), Set(changed.map(\.id)), "the full read says which photos it changed")
+        assertRecordsMatchModels(store, "after a full read for many changes")
+
+        // A save that says nothing: no photo is answered until the read is in,
+        // and the read finds nothing changed.
+        let before: Int = store.photoReplica.generation
+        store.photoReplica.noteUnknownSave()
+        XCTAssertNil(store.photoReplica.record(for: photos[1].id))
+        ready = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(store.photoReplica.changedIDs(since: before), [], "nothing changed")
+        XCTAssertNotNil(store.photoReplica.record(for: photos[1].id))
+    }
+
     /// A place renamed and a place's own override added while the first
     /// full read is in flight reach every photo under them.
     func testSavesDuringTheFirstFullReadReachTheRecords() async throws {

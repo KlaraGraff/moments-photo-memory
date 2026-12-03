@@ -219,28 +219,30 @@ enum LibrarySearchIndex {
 
         var hasWork: Bool { !pending.isEmpty || fullReadRequested }
 
+        /// Queues photos chunk by chunk of the index, so each slice folds few
+        /// chunks and each chunk is folded about once however many of its
+        /// photos changed; photos not in the index yet come after, in the
+        /// order given.
         func enqueue<S: Sequence>(_ ids: S) where S.Element == String {
-            for id in ids where pendingSet.insert(id).inserted { pending.append(id) }
+            var byChunk: [Int: [String]] = [:]
+            var notIndexed: [String] = []
+            for id in ids where pendingSet.insert(id).inserted {
+                if let chunk = index.chunk(of: id) {
+                    byChunk[chunk, default: []].append(id)
+                } else {
+                    notIndexed.append(id)
+                }
+            }
+            for chunk in byChunk.keys.sorted() { pending.append(contentsOf: byChunk[chunk] ?? []) }
+            pending.append(contentsOf: notIndexed)
         }
 
-        /// Every photo the store lists, to be read again: chunk by chunk of
-        /// the index, so each slice folds few chunks and each chunk is
-        /// folded about once however many of its photos changed; photos not
-        /// in the index yet come last, in the store's order.
+        /// Every photo the store lists, to be read again.
         func queueFullRead() {
             guard let store else { return }
             fullReadRequested = false
             fullReadInProgress = true
-            let ids: [String] = store.itemIDs
-            var keyed: [(chunk: Int, position: Int)] = []
-            keyed.reserveCapacity(ids.count)
-            for (position, id) in ids.enumerated() {
-                keyed.append((chunk: index.chunk(of: id) ?? Int.max, position: position))
-            }
-            keyed.sort { (a: (chunk: Int, position: Int), b: (chunk: Int, position: Int)) -> Bool in
-                a.chunk != b.chunk ? a.chunk < b.chunk : a.position < b.position
-            }
-            enqueue(keyed.lazy.map { (entry: (chunk: Int, position: Int)) -> String in ids[entry.position] })
+            enqueue(store.itemIDs)
         }
 
         /// Takes out photos the store no longer lists and queues the new

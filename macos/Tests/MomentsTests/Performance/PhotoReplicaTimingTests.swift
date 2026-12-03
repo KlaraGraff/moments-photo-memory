@@ -8,7 +8,7 @@ import XCTest
 /// The photo replica (2-0) against the old way, on one machine and one
 /// synthetic library: how long the search spends on the main thread reading
 /// every photo from the models and from the replica's records, how long the
-/// replica's background read takes and what it costs in memory, how long a
+/// replica's background read takes and what its records hold in memory, how long a
 /// save takes to reach the records, and that both ways give the search the
 /// same fields and the same answers.
 ///
@@ -74,7 +74,6 @@ final class PhotoReplicaTimingTests: XCTestCase {
     private func measureOldWay(storeURL: URL, queries: [String]) async throws -> Answers {
         PhotoReplica.isEnabled = false
         LibrarySearchIndex.reset()
-        let before: Double = Self.footprintMB()
         let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
         let context: ModelContext = container.mainContext
         let store = LibraryStore()
@@ -86,10 +85,8 @@ final class PhotoReplicaTimingTests: XCTestCase {
         var again: [Double] = []
         for _ in 0..<3 { again.append(timeSearchRead(store: store, context: context)) }
         XCTAssertEqual(LibrarySearchIndex.photosFromReplica, 0)
-        let after: Double = Self.footprintMB()
         lines.append(String(format: "old: search reads every photo from its model on the main thread, first time | %.0f (%.1f µs a photo)", first, first * 1_000 / Double(max(photos, 1))))
         lines.append(String(format: "old: the same again, relations loaded (median of 3) | %.0f (%@)", Self.median(again), Self.list(again)))
-        lines.append(String(format: "old: memory after the store and the index | +%.0f MB", after - before))
 
         var matches: [String: Set<String>] = [:]
         for query in queries {
@@ -106,7 +103,6 @@ final class PhotoReplicaTimingTests: XCTestCase {
         PhotoReplica.isEnabled = true
         LibrarySearchIndex.reset()
         let idle: Double = await idleLongestGap(seconds: 1)
-        let before: Double = Self.footprintMB()
         let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
         let context: ModelContext = container.mainContext
         let store = LibraryStore()
@@ -116,7 +112,6 @@ final class PhotoReplicaTimingTests: XCTestCase {
         let replica: PhotoReplica = store.photoReplica
         let firstRead: Wait = await waitTicking(timeout: 600) { () -> Bool in replica.isCurrent }
         XCTAssertTrue(firstRead.met, "the replica's first full read never came in")
-        let afterReplica: Double = Self.footprintMB()
         let photos: Int = store.itemIDs.count
         lines.append(String(format: "new: store start on the main thread (as before, the replica only starts its read) | %.0f", startOnMain))
         lines.append(String(format: "new: replica's first full read, off the main thread, start to records in | %.0f (%.1f µs a photo)", firstRead.seconds * 1_000, firstRead.seconds * 1e6 / Double(max(photos, 1))))
@@ -142,10 +137,8 @@ final class PhotoReplicaTimingTests: XCTestCase {
         XCTAssertEqual(LibrarySearchIndex.photosFromReplica, LibrarySearchIndex.photosRead, "every photo came from the replica")
         var again: [Double] = []
         for _ in 0..<3 { again.append(timeSearchRead(store: store, context: context)) }
-        let afterIndex: Double = Self.footprintMB()
         lines.append(String(format: "new: search reads every photo from the records on the main thread, first time | %.0f (%.1f µs a photo)", first, first * 1_000 / Double(max(photos, 1))))
         lines.append(String(format: "new: the same again (median of 3) | %.0f (%@)", Self.median(again), Self.list(again)))
-        lines.append(String(format: "new: memory after the store and the replica | +%.0f MB; after the index too | +%.0f MB", afterReplica - before, afterIndex - before))
 
         // Answered before the saves below change anything.
         var matches: [String: Set<String>] = [:]
@@ -156,8 +149,40 @@ final class PhotoReplicaTimingTests: XCTestCase {
 
         try await timeSaves(store: store, context: context)
         LibrarySearchIndex.reset()
+        await measureReplicaMemory(container: container, photos: photos)
         withExtendedLifetime(container) {}
         return Answers(count: photos, matches: matches)
+    }
+
+    /// What a replica holds: a second one, read from the same store, as the
+    /// bytes malloc has in use before it, at its read's peak, once its
+    /// records are in, and after it is let go. (The process's footprint
+    /// keeps pages malloc has freed, so it says little about one structure.)
+    private func measureReplicaMemory(container: ModelContainer, photos: Int) async {
+        try? await Task.sleep(for: .seconds(2))
+        let before: Double = Self.mallocInUseMB()
+        let footprintBefore: Double = Self.footprintMB()
+        var extra: PhotoReplica? = PhotoReplica()
+        extra?.start(container: container)
+        var peak: Double = before
+        var lastSample: CFTimeInterval = 0
+        let read: Wait = await waitTicking(timeout: 600, sample: { () -> Void in
+            let now: CFTimeInterval = CACurrentMediaTime()
+            guard now - lastSample >= 0.05 else { return }
+            lastSample = now
+            peak = max(peak, Self.mallocInUseMB())
+        }) { () -> Bool in extra?.isCurrent ?? false }
+        XCTAssertTrue(read.met, "the second replica's read never came in")
+        try? await Task.sleep(for: .seconds(2))
+        let held: Double = Self.mallocInUseMB()
+        let footprintHeld: Double = Self.footprintMB()
+        extra = nil
+        try? await Task.sleep(for: .seconds(2))
+        let after: Double = Self.mallocInUseMB()
+        let own: Double = held - after
+        lines.append(String(format: "memory: what the replica's records hold (in use while it is kept, less after it is let go) | %.1f MB (%.0f bytes a photo)", own, own * 1_048_576 / Double(max(photos, 1))))
+        lines.append(String(format: "memory: in use above before it, at its read's peak | +%.0f MB; once read | +%.0f MB; after it is let go | %+.0f MB", peak - before, held - before, after - before))
+        lines.append(String(format: "memory: process footprint once read, above before it | +%.0f MB", footprintHeld - footprintBefore))
     }
 
     /// From a save to the records being current again.
@@ -279,11 +304,12 @@ final class PhotoReplicaTimingTests: XCTestCase {
     /// Waits for `condition`, letting the main thread run a tick every
     /// millisecond; the longest gap between ticks is the longest the main
     /// thread was held meanwhile (plus the tick).
-    private func waitTicking(timeout: TimeInterval, _ condition: () -> Bool) async -> Wait {
+    private func waitTicking(timeout: TimeInterval, sample: (() -> Void)? = nil, _ condition: () -> Bool) async -> Wait {
         let started: CFTimeInterval = CACurrentMediaTime()
         var last: CFTimeInterval = started
         var longest: CFTimeInterval = 0
         while !condition() {
+            sample?()
             if CACurrentMediaTime() - started > timeout {
                 return Wait(seconds: CACurrentMediaTime() - started, longestGap: longest, met: false)
             }
@@ -316,6 +342,13 @@ final class PhotoReplicaTimingTests: XCTestCase {
 
     private static func list(_ values: [Double]) -> String {
         values.map { (value: Double) -> String in String(format: "%.0f", value) }.joined(separator: ", ")
+    }
+
+    /// The bytes every malloc zone has handed out and not had back, in MB.
+    private static func mallocInUseMB() -> Double {
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(nil, &stats)
+        return Double(stats.size_in_use) / 1_048_576
     }
 
     /// The memory macOS charges the process for, in MB.

@@ -29,6 +29,13 @@ struct PhotoRecord: Sendable, Equatable {
     /// `MediaItem.effectivePlaceName`, `displayPlaceName` and `namedPlace`
     /// (the tests compare them photo by photo).
     init(_ item: MediaItem) {
+        var places: [PersistentIdentifier: PlaceNamesRead] = [:]
+        self.init(item, places: &places)
+    }
+
+    /// The same, taking what the photo's place gives from `places` when
+    /// that place was read already (in this read), and adding it otherwise.
+    init(_ item: MediaItem, places: inout [PersistentIdentifier: PlaceNamesRead]) {
         id = item.id
         isDeleted = item.deletedAt != nil
         let corrected: Date? = item.userCorrectedCaptureDateUTC
@@ -43,28 +50,75 @@ struct PhotoRecord: Sendable, Equatable {
         let local: PlaceOverride? = overrides.first { (row: PlaceOverride) -> Bool in row.accountID == MomentsAccount.localID }
         let typed: String? = local?.nameOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
         let override: String? = typed?.isEmpty == false ? typed : nil
-        let place: Place? = item.place
-        effectivePlaceName = override ?? place?.name
-        displayPlaceName = override ?? place?.displayName
-        namedPlace = override ?? place.flatMap { (place: Place) -> String? in PlaceDisplayName.resolvedName(of: place) }
-        var rows: [PersistentIdentifier] = []
-        var placeOverrides: [PersistentIdentifier] = []
-        var current: Place? = place
-        // The same depth `PlaceDisplayName` walks; a place's own override
-        // (a renamed place) names it too.
-        while let candidate = current, rows.count < 5 {
-            rows.append(candidate.persistentModelID)
-            for row in candidate.overrides { placeOverrides.append(row.persistentModelID) }
-            current = candidate.parent
+        var placeNames: PlaceNamesRead?
+        if let place = item.place {
+            let row: PersistentIdentifier = place.persistentModelID
+            if let known = places[row] {
+                placeNames = known
+            } else {
+                let read = PlaceNamesRead(place)
+                places[row] = read
+                placeNames = read
+            }
         }
-        placeRows = rows
-        overrideRows = ownOverrides + placeOverrides
+        effectivePlaceName = override ?? placeNames?.name
+        displayPlaceName = override ?? placeNames?.displayName
+        namedPlace = override ?? placeNames?.resolvedName
+        placeRows = placeNames?.rows ?? []
+        overrideRows = ownOverrides + (placeNames?.overrideRows ?? [])
     }
 
     /// The day a day memory of this photo is written under.
     var dayKey: String? {
         PhotoNoteDay.key(localDayKey: localDayKey, dateWasCorrected: dateWasCorrected, effectiveCaptureDate: effectiveCaptureDate)
     }
+}
+
+/// What a photo's names take from its place, the same for every photo
+/// there: read once per place in a read, not once per photo, so a full
+/// read does not walk each place's parents and overrides again for each of
+/// its photos. The arrays and strings are shared by those photos' records.
+struct PlaceNamesRead: Sendable, Equatable {
+    let name: String
+    let displayName: String
+    let resolvedName: String?
+    /// The place and its parents (the ones its names come from).
+    let rows: [PersistentIdentifier]
+    /// Their overrides (a renamed place).
+    let overrideRows: [PersistentIdentifier]
+
+    init(_ place: Place) {
+        name = place.name
+        displayName = place.displayName
+        resolvedName = PlaceDisplayName.resolvedName(of: place)
+        var rows: [PersistentIdentifier] = []
+        var overrides: [PersistentIdentifier] = []
+        var current: Place? = place
+        // The same depth `PlaceDisplayName` walks; a place's own override
+        // (a renamed place) names it too.
+        while let candidate = current, rows.count < 5 {
+            rows.append(candidate.persistentModelID)
+            for row in candidate.overrides { overrides.append(row.persistentModelID) }
+            current = candidate.parent
+        }
+        self.rows = rows
+        overrideRows = overrides
+    }
+}
+
+/// Hands a value to a background task, which takes it out or lets it go,
+/// so the last reference to it (a whole copy: tens of thousands of records)
+/// is not dropped on the main thread, as a closure that captured the value
+/// would drop it when its task ends there. Only the task touches it after
+/// it is handed over.
+private final class HandOff<Value>: @unchecked Sendable {
+    private var value: Value?
+    init(_ value: Value?) { self.value = value }
+    func take() -> Value? {
+        defer { value = nil }
+        return value
+    }
+    func release() { value = nil }
 }
 
 /// The records and the lookups built from them, made in the background for
@@ -115,6 +169,16 @@ private struct ReplicaMaps: Sendable {
     }
 }
 
+/// What a full read brought back.
+private struct ReplicaFullRead: Sendable {
+    let maps: ReplicaMaps
+    let rows: Int
+    /// The photos whose records differ from the copy before the read (new,
+    /// gone or changed); nil when there was none to compare with.
+    let changedIDs: Set<String>?
+    let failed: Bool
+}
+
 /// What one background read brought back.
 private struct ReplicaRowsRead: Sendable {
     let found: [PersistentIdentifier: PhotoRecord]
@@ -163,7 +227,8 @@ final class PhotoReplica {
     /// More photos than this to read again at once: everything is read
     /// again instead, as swapping a full read in costs the main thread one
     /// assignment, and patching this many records in costs it far more.
-    static let fullReadThreshold = 5_000
+    /// (A variable so tests can make it small.)
+    static var fullReadThreshold = 5_000
 
     /// Moves each time records are swapped in.
     private(set) var generation = 0
@@ -184,6 +249,15 @@ final class PhotoReplica {
     /// Everything should be read again; and whether a full read runs now.
     @ObservationIgnored private var needsFullRead = false
     @ObservationIgnored private var isReadingAll = false
+    /// Any photo may have changed without the replica knowing which (a save
+    /// that could not say what it touched, a read that failed, an override
+    /// not placed yet when a full read started): nothing is answered until
+    /// a full read that started after it is in. A full read started only
+    /// because many known photos changed leaves the others answered.
+    @ObservationIgnored private var everythingUncertain = false
+    /// Moves with each such event, so a full read can tell whether one came
+    /// while it ran.
+    @ObservationIgnored private var uncertainEpoch = 0
     /// Places and overrides saved while a read ran: the read may have made
     /// links to them the maps did not have when they were noted, so the
     /// photos they reach in the new maps are read again after it.
@@ -217,13 +291,13 @@ final class PhotoReplica {
 
     /// The photo's record, or nil when it is not known to be current.
     func record(for id: String) -> PhotoRecord? {
-        guard isReady, !needsFullRead, !isReadingAll, unplacedOverrides.isEmpty, !dirtyIDs.contains(id) else { return nil }
+        guard isReady, !everythingUncertain, unplacedOverrides.isEmpty, !dirtyIDs.contains(id) else { return nil }
         return maps.record(for: id)
     }
 
     /// True while every photo the replica knows is current.
     var isCurrent: Bool {
-        isReady && !needsFullRead && !isReadingAll && unplacedOverrides.isEmpty && dirtyRows.isEmpty && dirtyIDs.isEmpty
+        isReady && !everythingUncertain && !needsFullRead && !isReadingAll && unplacedOverrides.isEmpty && dirtyRows.isEmpty && dirtyIDs.isEmpty
     }
 
     /// The photos whose records changed since `generation`, or nil when that
@@ -242,6 +316,7 @@ final class PhotoReplica {
         guard Self.isEnabled, self.container == nil else { return }
         self.container = container
         needsFullRead = true
+        noteUncertain()
         oldestChangeAt = CACurrentMediaTime()
         schedule()
     }
@@ -288,8 +363,14 @@ final class PhotoReplica {
     func noteUnknownSave() {
         guard container != nil else { return }
         needsFullRead = true
+        noteUncertain()
         if oldestChangeAt == nil { oldestChangeAt = CACurrentMediaTime() }
         schedule()
+    }
+
+    private func noteUncertain() {
+        everythingUncertain = true
+        uncertainEpoch &+= 1
     }
 
     private func markDirty(_ row: PersistentIdentifier) {
@@ -310,21 +391,29 @@ final class PhotoReplica {
         if needsFullRead {
             needsFullRead = false
             isReadingAll = true
+            // An override not placed yet could be under any photo: until this
+            // read is in, nothing is answered.
+            if !unplacedOverrides.isEmpty { noteUncertain() }
+            let epoch: Int = uncertainEpoch
             // Rows noted before now are part of this read; rows noted while it
-            // runs are read once more after it.
+            // runs are read once more after it. Their ids stay unanswered
+            // until then; every other photo is still answered.
             dirtyRows = []
             unplacedOverrides = []
             placesNotedDuringRead = []
             overridesNotedDuringRead = []
+            // The copy as it is now, to tell which records the read changes
+            // (no other read changes it while this one runs).
+            let previous = HandOff<ReplicaMaps>(isReady ? maps : nil)
             reading = Task { @MainActor [weak self] in
                 let started: CFTimeInterval = CACurrentMediaTime()
-                let read: (maps: ReplicaMaps, rows: Int) = await Task.detached(priority: .utility) { () -> (maps: ReplicaMaps, rows: Int) in
-                    PhotoReplica.readAll(container: container)
+                let read: ReplicaFullRead = await Task.detached(priority: .utility) { () -> ReplicaFullRead in
+                    PhotoReplica.readAll(container: container, previous: previous.take())
                 }.value
                 #if DEBUG
                 await self?.waitWhileHeld()
                 #endif
-                self?.applyFull(read.maps, rows: read.rows, readSeconds: CACurrentMediaTime() - started)
+                self?.applyFull(read, epoch: epoch, readSeconds: CACurrentMediaTime() - started)
             }
             return
         }
@@ -349,20 +438,36 @@ final class PhotoReplica {
     }
 
     /// Every photo, a chunk at a time, each chunk in a context of its own
-    /// so the models it read can go. Off the main thread.
-    nonisolated private static func readAll(container: ModelContainer) -> (maps: ReplicaMaps, rows: Int) {
+    /// so the models it read can go; what each place gives is read once for
+    /// the whole read. Off the main thread.
+    nonisolated private static func readAll(container: ModelContainer, previous: ReplicaMaps?) -> ReplicaFullRead {
         let listing = ModelContext(container)
-        let rows: [PersistentIdentifier] = (try? listing.fetchIdentifiers(FetchDescriptor<MediaItem>())) ?? []
+        var failed = false
+        var rows: [PersistentIdentifier] = []
+        do { rows = try listing.fetchIdentifiers(FetchDescriptor<MediaItem>()) } catch { failed = true }
         var maps = ReplicaMaps()
         maps.recordByRow.reserveCapacity(rows.count)
+        var places: [PersistentIdentifier: PlaceNamesRead] = [:]
         for start in stride(from: 0, to: rows.count, by: 2_000) {
             let chunk: [PersistentIdentifier] = Array(rows[start..<min(start + 2_000, rows.count)])
             autoreleasepool {
                 let context = ModelContext(container)
-                for (row, record) in records(chunk, in: context).records { maps.set(record, at: row) }
+                let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(chunk, in: context, places: &places)
+                if read.failed { failed = true }
+                for (row, record) in read.records { maps.set(record, at: row) }
             }
         }
-        return (maps: maps, rows: rows.count)
+        var changed: Set<String>?
+        if let previous {
+            var ids: Set<String> = []
+            for (row, record) in maps.recordByRow where previous.recordByRow[row] != record {
+                ids.insert(record.id)
+                if let old = previous.recordByRow[row], old.id != record.id { ids.insert(old.id) }
+            }
+            for (row, old) in previous.recordByRow where maps.recordByRow[row] == nil { ids.insert(old.id) }
+            changed = ids
+        }
+        return ReplicaFullRead(maps: maps, rows: rows.count, changedIDs: changed, failed: failed)
     }
 
     /// The given photos, and what overrides no record was read with belong
@@ -394,14 +499,16 @@ final class PhotoReplica {
                 do { wanted.formUnion(try context.fetchIdentifiers(photos)) } catch { failed = true }
             }
         }
-        let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(Array(wanted), in: context)
+        var places: [PersistentIdentifier: PlaceNamesRead] = [:]
+        let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(Array(wanted), in: context, places: &places)
         let gone: [PersistentIdentifier] = wanted.filter { (row: PersistentIdentifier) -> Bool in read.records[row] == nil }
         return ReplicaRowsRead(found: read.records, gone: gone, failed: failed || read.failed, overridePlaces: overridePlaces)
     }
 
     nonisolated private static func records(
         _ rows: [PersistentIdentifier],
-        in context: ModelContext
+        in context: ModelContext,
+        places: inout [PersistentIdentifier: PlaceNamesRead]
     ) -> (records: [PersistentIdentifier: PhotoRecord], failed: Bool) {
         var result: [PersistentIdentifier: PhotoRecord] = [:]
         var failed = false
@@ -411,7 +518,7 @@ final class PhotoReplica {
             descriptor.relationshipKeyPathsForPrefetching = [\.place, \.placeOverrides]
             do {
                 let models: [MediaItem] = try context.fetch(descriptor)
-                for model in models { result[model.persistentModelID] = PhotoRecord(model) }
+                for model in models { result[model.persistentModelID] = PhotoRecord(model, places: &places) }
             } catch {
                 failed = true
             }
@@ -421,33 +528,57 @@ final class PhotoReplica {
 
     // MARK: Swapping in
 
-    private func applyFull(_ read: ReplicaMaps, rows: Int, readSeconds: Double) {
+    private func applyFull(_ read: ReplicaFullRead, epoch: Int, readSeconds: Double) {
         reading = nil
         isReadingAll = false
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         #endif
         // The old copy is let go off the main thread: freeing 50,000 records
-        // is not free.
-        let old: ReplicaMaps = maps
-        maps = read
-        Task.detached(priority: .background) { () -> Void in _ = old.recordByRow.count }
+        // took up to 95 ms of it. Nothing on the main thread holds it after
+        // the swap, so the task's release is the last one.
+        let old = HandOff(maps)
+        maps = read.maps
+        Task.detached(priority: .background) { () -> Void in old.release() }
         // Rows noted while everything was read may have been read before
         // their save landed: they stay dirty and are read once more.
         dirtyIDs = Set(dirtyRows.compactMap { (row: PersistentIdentifier) -> String? in maps.recordByRow[row]?.id })
         markNotedDuringRead()
         generation &+= 1
-        logStart = generation
-        changeLog = []
+        if let changed = read.changedIDs {
+            // Which records the read changed is known: users read only those.
+            logChange(changed)
+        } else {
+            logStart = generation
+            changeLog = []
+        }
         isReady = true
+        if read.failed {
+            // What the failed fetches would have found is unknown. Read again
+            // with the next save rather than at once, so a store that keeps
+            // failing does not keep the replica reading.
+            noteUncertain()
+            needsFullRead = true
+        } else if uncertainEpoch == epoch {
+            everythingUncertain = false
+        }
         #if DEBUG
         fullReads += 1
-        rowsRead += rows
+        rowsRead += read.rows
         PageProbe.tally("replica: full read (off main)", seconds: readSeconds)
         PageProbe.job("replica: swap in everything", since: probeStarted)
         #endif
         noteApplied()
-        schedule()
+        if !read.failed { schedule() }
+    }
+
+    /// Notes the photos one generation changed, keeping the last 64.
+    private func logChange(_ ids: Set<String>) {
+        changeLog.append((generation: generation, ids: ids))
+        if changeLog.count > 64 {
+            changeLog.removeFirst(changeLog.count - 64)
+            logStart = (changeLog.first?.generation ?? generation) - 1
+        }
     }
 
     private func apply(_ read: ReplicaRowsRead, idsRead: Set<String>, overridesRead: Set<PersistentIdentifier>) {
@@ -469,6 +600,7 @@ final class PhotoReplica {
         if read.failed {
             // What a failed fetch would have found is unknown: everything again.
             needsFullRead = true
+            noteUncertain()
         }
         // An override saved again while it was being placed stays unplaced.
         unplacedOverrides.subtract(overridesRead.subtracting(overridesNotedDuringRead))
@@ -480,11 +612,7 @@ final class PhotoReplica {
         for row in dirtyRows { if let id = maps.recordByRow[row]?.id { dirtyIDs.insert(id) } }
         if !changed.isEmpty {
             generation &+= 1
-            changeLog.append((generation: generation, ids: changed))
-            if changeLog.count > 64 {
-                changeLog.removeFirst(changeLog.count - 64)
-                logStart = (changeLog.first?.generation ?? generation) - 1
-            }
+            logChange(changed)
         }
         #if DEBUG
         rowsRead += read.found.count

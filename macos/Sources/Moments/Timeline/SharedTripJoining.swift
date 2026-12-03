@@ -208,8 +208,8 @@ enum SharedTripJoining {
     static func join(_ suggestion: JoinSuggestion, into trip: Trip, session: TripEdits.Session) -> Int {
         let offered = Set(suggestion.photoIDs)
         // Only photos that are still hers, live and not yet in the trip.
-        let joining = Set(session.allItems.filter { (item: MediaItem) -> Bool in
-            offered.contains(item.id) && !isOthers(item) && isLive(item) && (item.trip?.id ?? item.tripID) != trip.id
+        let joining = Set(session.items(withIDs: offered).filter { (item: MediaItem) -> Bool in
+            !isOthers(item) && isLive(item) && (item.trip?.id ?? item.tripID) != trip.id
         }.map(\.id))
         let emptied = Set(suggestion.emptiedTripIDs)
         for other in session.allTrips where emptied.contains(other.id) && other.id != trip.id {

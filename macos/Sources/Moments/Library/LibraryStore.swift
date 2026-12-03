@@ -637,13 +637,23 @@ final class LibraryStore {
         let liveDescriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { $0.deletedAt == nil }
         )
+        #if DEBUG
+        // The launch's memory by part ("open a large library").
+        PageProbe.memoryStep("store: before reading")
+        #endif
         let live: [MediaItem] = (try? context.fetch(liveDescriptor)) ?? []
         let deletedDescriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { $0.deletedAt != nil }
         )
         let deleted: [MediaItem] = (try? context.fetch(deletedDescriptor)) ?? []
+        #if DEBUG
+        PageProbe.memoryStep("store: photo rows read (\(live.count + deleted.count))")
+        #endif
         let facesDescriptor = FetchDescriptor<FaceObservation>()
         let allFaces: [FaceObservation] = (try? context.fetch(facesDescriptor)) ?? []
+        #if DEBUG
+        PageProbe.memoryStep("store: face rows read (\(allFaces.count))")
+        #endif
 
         itemByPID = [:]
         itemHash = [:]
@@ -705,9 +715,15 @@ final class LibraryStore {
             faceSum &+= hash
         }
 
+        #if DEBUG
+        PageProbe.memoryStep("store: photo and face maps filled")
+        #endif
         rebuildPhotos()
         rebuildFaces()
         refetchPlaces()
+        #if DEBUG
+        PageProbe.memoryStep("store: lists built")
+        #endif
         refreshCount += 1
         fullFetchCount += 1
         // A full fetch reads every favorite too, so pages that filter by

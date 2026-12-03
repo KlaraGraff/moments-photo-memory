@@ -103,6 +103,21 @@ class ReleaseConfigurationTests(unittest.TestCase):
             self.assertNotIn("<rect", svg)
 
 
+    def test_first_launch_plane_is_the_icons_plane(self):
+        import re
+        art = (MACOS / "Sources/Moments/AppIcon.icon/Assets/art-light.svg").read_text(encoding="utf-8")
+        plane = (MACOS / "Sources/Moments/Assets.xcassets/PaperPlane.imageset/PaperPlane.svg").read_text(encoding="utf-8")
+        # The icon draws the plane in its own units, moved so its anchor point
+        # (-20, 4) sits on the rest position; PaperPlaneIntro.planeImageBox is
+        # the image's viewBox moved by that same anchor.
+        group = re.search(r'translate\(20 -4\)">(.*)</g></g></svg>', art, re.S)
+        self.assertIsNotNone(group)
+        self.assertIn('viewBox="-150 -102 309 175"', plane)
+        self.assertEqual(re.search(r'<svg[^>]*>(.*)</svg>', plane, re.S).group(1), group.group(1))
+        intro = (MACOS / "MomentsCore/Sources/MomentsCore/Media/PaperPlaneIntro.swift").read_text(encoding="utf-8")
+        self.assertIn("planeImageBox = (x: -130.0, y: -106.0, width: 309.0, height: 175.0)", intro)
+
+
 class ReleaseScriptTests(unittest.TestCase):
     def run_script(self, *arguments, team="ABCDE12345"):
         environment = dict(os.environ)

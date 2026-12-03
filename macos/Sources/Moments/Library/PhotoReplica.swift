@@ -154,8 +154,8 @@ struct ShardedTable<Key: Hashable & Sendable, Value: Sendable>: Sendable, Sequen
         count += 1
     }
 
-    /// Room for about `capacity` values, spread over the shards, so a full
-    /// read does not grow the arrays as it goes.
+    /// Room for about `capacity` values in the shards' arrays, so a full
+    /// read does not grow them as it goes (the small key maps still grow).
     mutating func reserveCapacity(_ capacity: Int) {
         let each: Int = capacity / Self.shardCount + capacity / (Self.shardCount * 8) + 1
         for index in shards.indices {

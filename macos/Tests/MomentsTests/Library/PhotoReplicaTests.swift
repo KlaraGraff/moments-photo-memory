@@ -909,11 +909,27 @@ final class ShardedTableTests: XCTestCase {
         var seen: [String: Int] = [:]
         for (key, value) in table { seen[key] = value }
         XCTAssertEqual(seen, expected)
+        // Looked up, not only walked: a value moved into a removed one's
+        // place must still be found by its key.
+        for index in 0..<2_000 {
+            let key: String = "key-\(index)"
+            XCTAssertEqual(table[key], expected[key], key)
+        }
+        XCTAssertEqual(table["key-new"], 8)
+
+        // Removing every key in turn removes keys that were just moved.
+        var shrinking: ShardedTable<String, Int> = table
+        var left: [String: Int] = expected
+        for key in expected.keys.sorted() {
+            XCTAssertEqual(shrinking.removeValue(forKey: key), left.removeValue(forKey: key), key)
+            if let other = left.keys.first { XCTAssertEqual(shrinking[other], left[other], other) }
+        }
+        XCTAssertTrue(shrinking.isEmpty)
+        XCTAssertEqual(table.count, expected.count, "a copy changed after it was made is not this table")
+        XCTAssertEqual(table["key-1"], 100)
 
         XCTAssertEqual(copy.count, 2_000)
-        XCTAssertEqual(copy["key-0"], 0)
-        XCTAssertEqual(copy["key-1"], 1)
-        XCTAssertEqual(copy["key-2"], 2)
+        for index in 0..<2_000 { XCTAssertEqual(copy["key-\(index)"], index) }
         XCTAssertNil(copy["key-new"])
     }
 

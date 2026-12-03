@@ -1028,6 +1028,15 @@ struct TripsScreen: View {
         undoManager?.removeAllActions(withTarget: selection)
         notice = nil
         let container: ModelContainer = modelContext.container
+        showWorking {
+            let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, change)
+            guard !undo.isEmpty else { return }
+            post(TripNotice(message: message, undo: undo))
+        }
+    }
+
+    /// Runs `work`, showing "Working…" when it takes longer than a moment.
+    private func showWorking(_ work: @escaping @MainActor () async -> Void) {
         let token = UUID()
         workingToken = token
         Task { @MainActor in
@@ -1035,15 +1044,20 @@ struct TripsScreen: View {
                 try? await Task.sleep(for: .milliseconds(300))
                 if !Task.isCancelled, workingToken == token { isWorking = true }
             }
-            let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, change)
+            await work()
             showing.cancel()
             if workingToken == token {
                 workingToken = nil
                 isWorking = false
             }
-            guard !undo.isEmpty else { return }
-            post(TripNotice(message: message, undo: undo))
         }
+    }
+
+    /// Shows "Working…" while the chapters are found again after a change
+    /// to the known places (`KnownPlaceStore.change`).
+    private func showRegrouping(since previous: Task<Void, Never>?) {
+        guard let regrouping = KnownPlaceStore.lastRegroup, regrouping != previous else { return }
+        showWorking { await regrouping.value }
     }
 
     /// Puts one change back on the edit worker, after any edit still running.
@@ -1517,6 +1531,7 @@ struct TripsScreen: View {
     }
 
     private func confirmPlaces(_ choices: [(FoundPlace, PlaceRole?)]) {
+        let previous = KnownPlaceStore.lastRegroup
         KnownPlaceStore.change(context: modelContext) { book in
             for (place, role) in choices {
                 if let role {
@@ -1527,25 +1542,30 @@ struct TripsScreen: View {
             }
             book.markAsked(choices.map(\.0.candidate.centre))
         }
+        showRegrouping(since: previous)
         placeBook = KnownPlaceStore.book()
         isConfirmingPlaces = false
     }
 
     /// The banner's answer: a work site, or `nil` to ask again only in Settings.
     private func answer(_ place: FoundPlace, role: PlaceRole?) {
+        let previous = KnownPlaceStore.lastRegroup
         KnownPlaceStore.change(context: modelContext) { book in
             if let role { book.confirm(place.candidate, name: place.name, role: role, now: .now) }
             book.markAsked([place.candidate.centre])
         }
+        showRegrouping(since: previous)
         placeBook = KnownPlaceStore.book()
     }
 
     /// "It was a trip": the place is no home, and its weeks become a trip.
     private func answerTrip(_ place: FoundPlace) {
+        let previous = KnownPlaceStore.lastRegroup
         KnownPlaceStore.change(context: modelContext) { book in
             book.decline(place.candidate.centre)
             book.markAsked([place.candidate.centre])
         }
+        showRegrouping(since: previous)
         placeBook = KnownPlaceStore.book()
         createTrip(named: place.name, start: place.candidate.firstDate, end: place.candidate.lastDate)
     }

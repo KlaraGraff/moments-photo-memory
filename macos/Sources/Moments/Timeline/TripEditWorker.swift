@@ -32,6 +32,17 @@ actor TripEditWorker {
         }
         return true
     }
+
+    /// Runs `work` on this context. False when something it changed was not
+    /// saved; nothing of it is kept here then.
+    func perform(_ work: @Sendable (ModelContext) -> Void) -> Bool {
+        work(modelContext)
+        guard !modelContext.hasChanges else {
+            modelContext.rollback()
+            return false
+        }
+        return true
+    }
 }
 
 /// Queues edits for `TripEditWorker`: one at a time, in the order asked, so a
@@ -112,6 +123,24 @@ enum BackgroundTripEdits {
         guard !(await task.value) else { return }
         MomentsLog.error(.trips, "trip-edit-worker-save-failed")
         TripEdits.undo(undo, context: container.mainContext, defaults: defaults)
+    }
+
+    /// Runs `work` on the worker's context, in turn, off the main thread.
+    /// `work` saves what it changes; when that save fails, it runs again on
+    /// `container`'s main context.
+    static func perform(container: ModelContainer, _ work: @escaping @Sendable (ModelContext) -> Void) async {
+        started()
+        defer { finished() }
+        let previous: Task<Void, Never>? = last
+        let task = Task.detached(priority: .userInitiated) { () -> Bool in
+            await previous?.value
+            let worker = TripEditWorker(modelContainer: container)
+            return await worker.perform(work)
+        }
+        last = Task { _ = await task.value }
+        guard !(await task.value) else { return }
+        MomentsLog.error(.trips, "trip-edit-worker-save-failed")
+        work(container.mainContext)
     }
 }
 

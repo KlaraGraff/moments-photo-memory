@@ -19,7 +19,8 @@ enum KnownPlaceStore {
     }
 
     /// Changes the book and, when what the trip finder reads changed,
-    /// groups the trips nobody touched again. Returns the book as it was.
+    /// groups the trips nobody touched again, on the edit worker off the
+    /// main thread (`lastRegroup` is that run). Returns the book as it was.
     @MainActor
     @discardableResult
     static func change(
@@ -33,21 +34,39 @@ enum KnownPlaceStore {
         guard after != before else { return before }
         save(after, defaults: defaults)
         if let context, findsTripsDifferently(before, after) {
-            regroup(context: context, defaults: defaults)
+            lastRegroup = regroupInBackground(context: context, defaults: defaults)
         }
         return before
     }
+
+    /// The last regrouping `change` started; done once its value is.
+    @MainActor private(set) static var lastRegroup: Task<Void, Never>?
 
     /// Whether the trip finder would read the two books differently.
     static func findsTripsDifferently(_ first: KnownPlaceBook, _ second: KnownPlaceBook) -> Bool {
         first.coordinates != second.coordinates || first.effectiveLivedThereDays != second.effectiveLivedThereDays
     }
 
+    /// `regroup` on the edit worker, after the edits queued before it.
+    /// What `context` still holds is saved first, so the worker reads it.
+    @MainActor
+    @discardableResult
+    static func regroupInBackground(context: ModelContext, defaults: any DecisionStore = TripAssignmentLocks.store) -> Task<Void, Never> {
+        if context.hasChanges { context.saveOrReport() }
+        // Sharing is known on the main thread; the worker gets a copy.
+        let sharing = SharingController.sharingOnThisMac(context: context)
+        let container = context.container
+        return Task { @MainActor in
+            await BackgroundTripEdits.perform(container: container) { (worker: ModelContext) -> Void in
+                regroup(context: worker, defaults: defaults, sharing: sharing)
+            }
+        }
+    }
+
     /// Trips the import suggested and nobody touched are found again with
     /// the book; trips someone changed keep their photos (see
     /// `TripRegrouping`). Daily life that left a trip can become an event.
-    @MainActor
-    static func regroup(context: ModelContext, defaults: any DecisionStore = TripAssignmentLocks.store) {
+    static func regroup(context: ModelContext, defaults: any DecisionStore = TripAssignmentLocks.store, sharing: TripRegrouping.Sharing) {
         let covered = Set(TripCoverChoice.decode(defaults.string(forKey: TripCoverChoice.defaultsKey) ?? "").keys)
         var configuration = ImportConfiguration()
         configuration.knownPlaces = book(defaults: defaults)
@@ -55,7 +74,7 @@ enum KnownPlaceStore {
             context: context,
             locked: TripAssignmentLocks.lockedIDs(defaults: defaults),
             covered: covered,
-            sharing: SharingController.sharingOnThisMac(context: context),
+            sharing: sharing,
             configuration: configuration
         )
         EventSuggestions.suggest(in: context, defaults: defaults)

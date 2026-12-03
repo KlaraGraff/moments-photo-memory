@@ -360,6 +360,94 @@ final class TripEditsTests: XCTestCase {
         XCTAssertEqual(group.chapterInfo.endDate, TripEdits.endOfDay(day(12, hour: 0), calendar: utc))
     }
 
+    /// An edit made on the edit worker, off the main thread, reaches the
+    /// main context once saved, and its Undo (also on the worker) too.
+    func testAnEditOnTheWorkerReachesTheMainContext() async throws {
+        let context = try makeContext()
+        let container: ModelContainer = try XCTUnwrap(self.container)
+        let trip = Trip(id: "t", name: "t", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        let other = Trip(id: "o", name: "o", startDate: day(14, hour: 0), endDate: day(15, hour: 23))
+        context.insert(trip)
+        context.insert(other)
+        photo("a", on: day(10), trip: trip, in: context)
+        let ids: [String] = (0..<12).map { (index: Int) -> String in "w\(index)" }
+        for id in ids { photo(id, on: day(14), trip: other, in: context) }
+        try context.save()
+
+        let defaults: UserDefaults = self.defaults
+        let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+            guard let target = session.trip(id: "t") else { return }
+            TripEdits.add(ids, to: target, session: session)
+        }
+        XCTAssertEqual(Set(undo.items.keys), Set(ids))
+        let moved: Bool = await eventually { (try? self.tripID(of: "w0", in: context)) == "t" }
+        XCTAssertTrue(moved, "the main context sees the worker's save")
+        for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "t") }
+
+        XCTAssertEqual(TripAssignmentLocks.lockedIDs(defaults: defaults), Set(ids))
+        await BackgroundTripEdits.undo(undo, container: container, defaults: defaults)
+        XCTAssertTrue(TripAssignmentLocks.lockedIDs(defaults: defaults).isEmpty)
+        let back: Bool = await eventually { (try? self.tripID(of: "w0", in: context)) == "o" }
+        XCTAssertTrue(back, "Undo on the worker reaches the main context")
+        for id in ids { XCTAssertEqual(try tripID(of: id, in: context), "o") }
+    }
+
+    /// Edits queued one after another without waiting run in that order,
+    /// and the page's own edits wait for them; an edit whose trip is gone
+    /// changes nothing.
+    func testWorkerEditsRunInTheOrderAsked() async throws {
+        let context = try makeContext()
+        let container: ModelContainer = try XCTUnwrap(self.container)
+        let first = Trip(id: "first", name: "first", startDate: day(10, hour: 0), endDate: day(11, hour: 23))
+        let second = Trip(id: "second", name: "second", startDate: day(20, hour: 0), endDate: day(21, hour: 23))
+        context.insert(first)
+        context.insert(second)
+        let ids: [String] = (0..<6).map { (index: Int) -> String in "q\(index)" }
+        for id in ids { photo(id, on: day(14), trip: nil, in: context) }
+        try context.save()
+
+        let defaults: UserDefaults = self.defaults
+        let toFirst = Task { @MainActor () -> TripEdits.Undo in
+            await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+                guard let trip = session.trip(id: "first") else { return }
+                TripEdits.add(ids, to: trip, session: session)
+            }
+        }
+        let toSecond = Task { @MainActor () -> TripEdits.Undo in
+            await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+                guard let trip = session.trip(id: "second") else { return }
+                TripEdits.add(ids, to: trip, session: session)
+            }
+        }
+        var ranWhenIdle = false
+        await Task.yield()
+        BackgroundTripEdits.whenIdle { ranWhenIdle = true }
+        let firstUndo: TripEdits.Undo = await toFirst.value
+        let secondUndo: TripEdits.Undo = await toSecond.value
+        XCTAssertTrue(ranWhenIdle)
+        XCTAssertTrue(BackgroundTripEdits.isIdle)
+        XCTAssertEqual(firstUndo.items["q0"], .some(nil), "the first edit found the photos in no trip")
+        XCTAssertEqual(secondUndo.items["q0"], .some("first"), "the second edit found them in the first trip")
+        let landed: Bool = await eventually { (try? self.tripID(of: "q0", in: context)) == "second" }
+        XCTAssertTrue(landed)
+
+        let none: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, defaults: defaults) { (session: TripEdits.Session) -> Void in
+            guard let trip = session.trip(id: "gone") else { return }
+            TripEdits.add(ids, to: trip, session: session)
+        }
+        XCTAssertTrue(none.isEmpty)
+    }
+
+    /// Waits up to two seconds for `condition`, letting the main run loop
+    /// take in other contexts' saves meanwhile.
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
     func testCreatingATripGathersFreePhotosAndUndoRemovesIt() throws {
         let context = try makeContext()
         let other = Trip(id: "o", name: "Other", startDate: day(12), endDate: day(12))

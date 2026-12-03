@@ -75,7 +75,7 @@ enum TripEdits {
 
     // MARK: Undo
 
-    struct TripState {
+    struct TripState: Sendable {
         let name: String
         let overrideName: String?
         let startDate: Date?
@@ -100,7 +100,7 @@ enum TripEdits {
     }
 
     /// Everything one change touched, as it was before.
-    struct Undo {
+    struct Undo: Sendable {
         /// `nil` for a trip the change created.
         fileprivate(set) var trips: [String: TripState?] = [:]
         /// Each moved photo and the trip it was in.
@@ -118,7 +118,7 @@ enum TripEdits {
         var isEmpty: Bool { trips.isEmpty && items.isEmpty && memoryKeys.isEmpty && groups.isEmpty && memberships.isEmpty }
     }
 
-    struct GroupState {
+    struct GroupState: Sendable {
         let name: String
         let rulesData: Data
         let kindRaw: String
@@ -134,7 +134,7 @@ enum TripEdits {
         }
     }
 
-    struct MembershipState {
+    struct MembershipState: Sendable {
         let groupID: String
         let mediaID: String
         let excluded: Bool
@@ -151,7 +151,6 @@ enum TripEdits {
     }
 
     /// Records each thing before it changes, then saves.
-    @MainActor
     final class Session {
         let context: ModelContext
         let now: Date
@@ -236,7 +235,13 @@ enum TripEdits {
             trip.updatedBy = MomentsAccount.localID
         }
 
-        func save() { context.saveOrReport() }
+        /// A save failed in this session (`TripEditWorker` then makes the
+        /// change on the main context instead).
+        private(set) var saveFailed = false
+
+        func save() {
+            if !context.saveOrReport() { saveFailed = true }
+        }
 
         // MARK: Correction log
 
@@ -289,7 +294,6 @@ enum TripEdits {
     }
 
     /// Puts back the dates, names, photos and memories one change touched.
-    @MainActor
     static func undo(_ undo: Undo, context: ModelContext, defaults: any DecisionStore = TripAssignmentLocks.store, now: Date = .now) {
         let log = TripCorrectionSnapshotBuilder(context: context)
         // The entry this undo reverses names the trips or chapters it put back.
@@ -417,7 +421,6 @@ enum TripEdits {
     // MARK: Dates
 
     /// Members gathered once, for a preview that follows the date pickers.
-    @MainActor
     static func members(context: ModelContext, locked: Set<String> = TripAssignmentLocks.lockedIDs()) -> [Member] {
         // Photos in Recently Deleted keep their trip but don't count in it;
         // neither do old screenshots, which are shown nowhere.
@@ -443,7 +446,6 @@ enum TripEdits {
         let elsewhere: [(tripID: String, name: String, itemIDs: [String])]
     }
 
-    @MainActor
     static func changeDates(of trip: Trip, start: Date, end: Date, session: Session, locked: Set<String> = TripAssignmentLocks.lockedIDs()) -> DatesOutcome {
         let items = session.allItems
         let range = Self.range(start: start, end: end, calendar: session.calendar)
@@ -479,7 +481,6 @@ enum TripEdits {
     /// A new trip over these dates. Photos in them that belong to no trip
     /// join, as when a trip's dates change. A typed name is kept as the
     /// trip's own; without one the trip is named after its places.
-    @MainActor
     static func create(named name: String, start: Date, end: Date, session: Session, locked: Set<String> = TripAssignmentLocks.lockedIDs()) -> (trip: Trip, outcome: DatesOutcome) {
         let range = Self.range(start: start, end: end, calendar: session.calendar)
         let trip = Trip(
@@ -507,7 +508,6 @@ enum TripEdits {
     /// Photos join the trip, and its dates stretch to hold them.
     /// `keepsTarget`: the trip is the other person's, so its dates and name
     /// stay theirs, and Undo leaves them alone too.
-    @MainActor
     static func add(_ itemIDs: [String], to trip: Trip, session: Session, keepsTarget: Bool = false) {
         let items = session.items(withIDs: itemIDs)
         guard !items.isEmpty else { return }
@@ -528,7 +528,6 @@ enum TripEdits {
     /// One day's photos leave the trip; a first or last day also leaves its
     /// dates. `keepsTarget`: the trip is the other person's, so only this
     /// person's photos leave and its dates and name stay.
-    @MainActor
     static func removeDay(_ key: String, from trip: Trip, session: Session, keepsTarget: Bool = false) {
         let calendar = session.calendar
         // The other person's photos of that day stay: only they move them.
@@ -561,7 +560,6 @@ enum TripEdits {
 
     /// The trip ends the day before `day`; a new trip starts on it with the
     /// photos from that day on. The trip's memories stay with the first part.
-    @MainActor
     @discardableResult
     static func split(_ trip: Trip, at key: String, session: Session) -> Trip? {
         let calendar = session.calendar
@@ -608,7 +606,6 @@ enum TripEdits {
     /// to hold both, and `other` goes away. `keepsTarget`: `trip` is the
     /// other person's, so its dates and name stay theirs, and Undo leaves
     /// them alone too.
-    @MainActor
     static func merge(_ other: Trip, into trip: Trip, session: Session, keepsTarget: Bool = false) {
         guard other.id != trip.id else { return }
         let oldStart = firstDay(of: trip)
@@ -646,7 +643,6 @@ enum TripEdits {
     /// These photos leave the trip and become a trip of their own, named
     /// after their places, the way a split names its second part. The trip
     /// they leave is not changed otherwise, and Undo leaves it alone.
-    @MainActor
     @discardableResult
     static func takeOut(_ items: [MediaItem], from trip: Trip, session: Session) -> Trip? {
         let calendar = session.calendar
@@ -701,7 +697,6 @@ enum TripEdits {
 
     /// A name the app gave follows the trip's photos and month; a name
     /// someone typed (`overrideName`) stays.
-    @MainActor
     private static func rename(_ trip: Trip, start: Date?, oldStart: Date?, session: Session) {
         guard trip.overrideName == nil, let start else { return }
         // By id, not `trip.items`: the moves above are not saved yet.
@@ -721,7 +716,6 @@ enum TripEdits {
 
     /// "Lisbon · Porto April 2026" when the photos reach at most three
     /// named cities; `nil` when a name needs the country.
-    @MainActor
     private static func defaultName(items: [MediaItem], start: Date, calendar: Calendar) -> String? {
         let cities = TripNameBackfill.orderedCities(of: items).map(\.name)
         guard !cities.isEmpty, Set(cities).count <= 3 else { return nil }
@@ -736,7 +730,6 @@ enum TripEdits {
 /// number of them. A photo taken out by hand stays as an `excluded` row, so
 /// new dates never bring it back.
 extension TripEdits {
-    @MainActor
     static func memberships(of group: UserGroup, context: ModelContext) -> [UserGroupItem] {
         let groupID = group.id
         let predicate = #Predicate<UserGroupItem> { $0.groupID == groupID }
@@ -744,14 +737,12 @@ extension TripEdits {
     }
 
     /// Photos in the chapter now, by id.
-    @MainActor
     static func memberIDs(of group: UserGroup, context: ModelContext) -> Set<String> {
         Set(memberships(of: group, context: context).filter { !$0.excluded }.map(\.mediaID))
     }
 
     /// The chapter's members in the shape `plan` reads: in the chapter, or
     /// not; photos taken out by hand are locked.
-    @MainActor
     static func members(of group: UserGroup, context: ModelContext) -> [Member] {
         let rows = memberships(of: group, context: context)
         let inside = Set(rows.filter { !$0.excluded }.map(\.mediaID))
@@ -764,7 +755,6 @@ extension TripEdits {
 
     /// A new chapter over these dates holding every dated photo in them,
     /// whatever trip or chapter they are also in.
-    @MainActor
     @discardableResult
     static func createChapter(named name: String, type: ChapterType, symbol: String?, start: Date, end: Date, session: Session) -> UserGroup {
         let range = Self.range(start: start, end: end, calendar: session.calendar)
@@ -794,7 +784,6 @@ extension TripEdits {
 
     /// New dates: photos in them join, the chapter's photos outside leave.
     /// Photos taken out by hand stay out.
-    @MainActor
     @discardableResult
     static func changeDates(of group: UserGroup, start: Date, end: Date, session: Session) -> (joined: Int, left: Int) {
         let range = Self.range(start: start, end: end, calendar: session.calendar)
@@ -829,7 +818,6 @@ extension TripEdits {
     }
 
     /// Photos join the chapter by hand; its dates stretch to hold them.
-    @MainActor
     static func add(_ itemIDs: [String], to group: UserGroup, session: Session) {
         let wanted = Set(itemIDs)
         let rows = memberships(of: group, context: session.context)
@@ -857,7 +845,6 @@ extension TripEdits {
 
     /// One day's photos leave the chapter and stay out; a first or last day
     /// also leaves its dates.
-    @MainActor
     static func removeDay(_ key: String, from group: UserGroup, session: Session) {
         let calendar = session.calendar
         let rows = memberships(of: group, context: session.context).filter { !$0.excluded }
@@ -888,7 +875,6 @@ extension TripEdits {
     }
 
     /// The chapter goes away; its photos stay in the Library and any trip.
-    @MainActor
     static func delete(_ group: UserGroup, session: Session) {
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
         let before = [log.chapter(group)]
@@ -906,7 +892,6 @@ extension TripEdits {
 
     /// The trip goes away; its photos become "Not in a trip" and its trip
     /// memories stay stored under its id, back if undone.
-    @MainActor
     static func delete(_ trip: Trip, session: Session) {
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)
         let before = [log.trip(trip)]

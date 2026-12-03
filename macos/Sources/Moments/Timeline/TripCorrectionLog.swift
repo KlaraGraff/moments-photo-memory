@@ -223,7 +223,8 @@ struct TripCorrectionSnapshot: Codable, Sendable, Equatable {
 /// Builds snapshots from the store as it stands at that moment. One builder
 /// lives for one logged change, so the photos outside any trip (needed for
 /// `home`) are fetched once even when the change touches several trips.
-@MainActor
+/// Works on whatever context it is given, on that context's thread: the
+/// main context, or the edit worker's (`TripEditWorker`).
 final class TripCorrectionSnapshotBuilder {
     private let context: ModelContext
     private let calendar: Calendar
@@ -562,8 +563,9 @@ final class TripCorrectionSnapshotBuilder {
 // MARK: - Writing entries
 
 /// Makes one entry and hands it to the log. The edit itself never waits.
-@MainActor
+/// Called from the main thread and from the edit worker's.
 enum TripCorrectionRecorder {
+    private static let inFlightLock = NSLock()
     private static var inFlight: [Task<Void, Never>] = []
 
     /// The log in use; tests swap in one over a temporary file.
@@ -582,16 +584,31 @@ enum TripCorrectionRecorder {
 
     static func append(_ entry: TripCorrectionLog.Entry) {
         let log = self.log
-        let task = Task { await log.append(entry) }
+        // Each write waits for the one before, so lines keep the order the
+        // edits were made in, from the main thread and the edit worker alike.
+        inFlightLock.lock()
+        let previous: Task<Void, Never>? = inFlight.last
+        let task = Task {
+            await previous?.value
+            await log.append(entry)
+        }
         inFlight.append(task)
         if inFlight.count > 64 { inFlight.removeFirst(inFlight.count - 64) }
+        inFlightLock.unlock()
     }
 
     /// Waits for the writes started so far; tests call it so the file is whole.
     static func flush() async {
+        let tasks: [Task<Void, Never>] = takeInFlight()
+        for task in tasks { await task.value }
+    }
+
+    private static func takeInFlight() -> [Task<Void, Never>] {
+        inFlightLock.lock()
+        defer { inFlightLock.unlock() }
         let tasks: [Task<Void, Never>] = inFlight
         inFlight = []
-        for task in tasks { await task.value }
+        return tasks
     }
 
     /// An entry for one change. `before` and `after` are built by the caller

@@ -3,13 +3,17 @@ import XCTest
 @testable import Moments
 
 /// The built app carries the paper plane icon (the Icon Composer bundle
-/// `AppIcon.icon`), not the system's blank placeholder, in light and dark.
+/// `AppIcon.icon`), not the system's blank placeholder.
+///
+/// Only the default (light) icon can be checked here. macOS picks the dark
+/// variant from the system's icon style (Appearance > Icon & widget style >
+/// Dark), not from the drawing appearance, so drawing under `.darkAqua` still
+/// gives the default icon. The dark wiring is checked on the source in
+/// `tests/test_release_config.py`.
 final class AppIconTests: XCTestCase {
     private typealias RGB = (red: Double, green: Double, blue: Double)
     private static let terracottaWing: RGB = (216, 117, 78)   // light: upper wing
-    private static let amberWing: RGB = (240, 181, 103)       // dark: upper wing
     private static let ink: RGB = (33, 26, 22)                // light: outline and trail
-    private static let darkPaper: RGB = (39, 34, 32)          // dark: background
 
     func testInfoPlistNamesTheIcon() {
         let bundle = Bundle(for: MediaItem.self)
@@ -17,23 +21,14 @@ final class AppIconTests: XCTestCase {
     }
 
     /// Draws the icon the system shows for the app and looks for the plane's
-    /// colours: the terracotta wing and ink lines in light appearance, the
-    /// amber wing on the dark background in dark appearance.
-    func testTheSystemDrawsThePaperPlaneInLightAndDark() throws {
+    /// colours: the terracotta wing and the ink lines.
+    func testTheSystemDrawsThePaperPlane() throws {
         let icon = NSWorkspace.shared.icon(forFile: Bundle(for: MediaItem.self).bundlePath)
-        let light = try XCTUnwrap(Self.pixels(of: icon, appearance: .aqua))
-        let wing = Self.share(of: Self.terracottaWing, in: light)
-        let lines = Self.share(of: Self.ink, in: light)
+        let pixels = try XCTUnwrap(Self.pixels(of: icon, appearance: .aqua))
+        let wing = Self.share(of: Self.terracottaWing, in: pixels)
+        let lines = Self.share(of: Self.ink, in: pixels)
         XCTAssertGreaterThan(wing, 0.003, "the plane's terracotta wing is missing (share \(wing))")
         XCTAssertGreaterThan(lines, 0.006, "the plane's ink lines are missing (share \(lines))")
-
-        // Dark app icons exist from macOS 26 on.
-        guard #available(macOS 26, *) else { return }
-        let dark = try XCTUnwrap(Self.pixels(of: icon, appearance: .darkAqua))
-        let darkWing = Self.share(of: Self.amberWing, in: dark)
-        let background = Self.share(of: Self.darkPaper, in: dark)
-        XCTAssertGreaterThan(darkWing, 0.004, "the dark icon's amber wing is missing (share \(darkWing))")
-        XCTAssertGreaterThan(background, 0.2, "the dark icon's background is missing (share \(background))")
     }
 
     /// The icon drawn at 256×256 in sRGB, as RGBA bytes.

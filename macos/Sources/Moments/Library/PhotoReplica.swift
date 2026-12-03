@@ -233,6 +233,11 @@ final class PhotoReplica {
     /// (A variable so tests can make it small.)
     static var fullReadThreshold = 5_000
 
+    /// At most this many photo ids in the change log in all. A user asking
+    /// further back is told anything may have changed, and reads every
+    /// photo again, which costs it about as much as this many.
+    static var changeLogLimit = 20_000
+
     /// Moves each time records are swapped in.
     private(set) var generation = 0
     /// True once the first full read is in.
@@ -273,6 +278,8 @@ final class PhotoReplica {
     @ObservationIgnored private var changeLog: [(generation: Int, ids: Set<String>)] = []
     /// `changedIDs(since:)` can answer from this generation on.
     @ObservationIgnored private var logStart = 0
+    /// The ids in the change log, counted.
+    @ObservationIgnored private var changeLogCount = 0
 
     #if DEBUG
     /// For tests and the probe.
@@ -554,6 +561,7 @@ final class PhotoReplica {
         } else {
             logStart = generation
             changeLog = []
+            changeLogCount = 0
         }
         isReady = true
         if read.failed {
@@ -575,12 +583,16 @@ final class PhotoReplica {
         if !read.failed { schedule() }
     }
 
-    /// Notes the photos one generation changed, keeping the last 64.
+    /// Notes the photos one generation changed, keeping the last 64
+    /// generations and at most `changeLogLimit` ids.
     private func logChange(_ ids: Set<String>) {
         changeLog.append((generation: generation, ids: ids))
-        if changeLog.count > 64 {
-            changeLog.removeFirst(changeLog.count - 64)
-            logStart = (changeLog.first?.generation ?? generation) - 1
+        changeLogCount += ids.count
+        while !changeLog.isEmpty && (changeLog.count > 64 || changeLogCount > Self.changeLogLimit) {
+            let dropped: (generation: Int, ids: Set<String>) = changeLog.removeFirst()
+            changeLogCount -= dropped.ids.count
+            // Every generation has its entry: from this one on is still known.
+            logStart = dropped.generation
         }
     }
 
@@ -608,8 +620,13 @@ final class PhotoReplica {
         // An override saved again while it was being placed stays unplaced.
         unplacedOverrides.subtract(overridesRead.subtracting(overridesNotedDuringRead))
         markNotedDuringRead()
-        // A place's own override: every photo under that place, next.
-        for place in read.overridePlaces { markDirty(maps.photosByPlaceRow[place] ?? []) }
+        // A place's own override: every photo under that place, next. Those
+        // just read were read after it was saved, so they have it already.
+        let justRead: Set<PersistentIdentifier> = Set(read.found.keys)
+        for place in read.overridePlaces {
+            for row in maps.photosByPlaceRow[place] ?? [] where !justRead.contains(row) { markDirty(row) }
+        }
+        if dirtyRows.count > Self.fullReadThreshold { needsFullRead = true }
         // Only what was read is current now; anything noted meanwhile waits.
         dirtyIDs.subtract(idsRead)
         for row in dirtyRows { if let id = maps.recordByRow[row]?.id { dirtyIDs.insert(id) } }

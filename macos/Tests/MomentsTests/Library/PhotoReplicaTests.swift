@@ -215,14 +215,14 @@ final class PhotoReplicaTests: XCTestCase {
         let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
         XCTAssertTrue(ready)
 
-        for query in ["synthetic", "corner", "harbour", "new name", "2024-05", "May 2024", "theirs", "city"] {
+        for query in ["synthetic", "corner", "harbour", "new name", "2024-05", "May 2024", "theirs", "city", "trip a", "Synthetic Trip B"] {
             LibrarySearchIndex.reset()
             let fromRecords: Set<String>? = LibrarySearchIndex.matchingIDs(
                 query: query, store: store, people: [], personIndex: [:], context: context, calendar: calendar
             )
             #if DEBUG
             LibrarySearchIndex.finishReading()
-            XCTAssertGreaterThan(LibrarySearchIndex.photosFromReplica, 0, "\(query): read from the records")
+            XCTAssertEqual(LibrarySearchIndex.photosFromReplica, LibrarySearchIndex.photosRead, "\(query): every photo read from the records")
             #endif
             let afterRecords: Set<String>? = LibrarySearchIndex.matchingIDs(
                 query: query, store: store, people: [], personIndex: [:], context: context, calendar: calendar
@@ -235,7 +235,100 @@ final class PhotoReplicaTests: XCTestCase {
         }
     }
 
+    /// The change log holds at most so many ids: asked from before what it
+    /// let go, it says anything may have changed.
+    func testTheChangeLogLetsGoPastItsLimit() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let limit: Int = PhotoReplica.changeLogLimit
+        PhotoReplica.changeLogLimit = 3
+        defer { PhotoReplica.changeLogLimit = limit }
+
+        let from: Int = replica.generation
+        var middle: Int = from
+        for index in 1...4 {
+            let corrected: Date = base.addingTimeInterval(Double(index) * 86_400 * 3)
+            photos[index].userCorrectedCaptureDateUTC = corrected
+            try context.save()
+            let id: String = photos[index].id
+            ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: id)?.effectiveCaptureDate == corrected }
+            XCTAssertTrue(ready, "photo \(index) reached the records")
+            if index == 2 {
+                XCTAssertEqual(replica.changedIDs(since: from), [photos[1].id, photos[2].id], "within the limit")
+                middle = replica.generation
+            }
+        }
+        XCTAssertNil(replica.changedIDs(since: from), "past the limit, anything may have changed")
+        XCTAssertEqual(replica.changedIDs(since: middle), [photos[3].id, photos[4].id], "what is still kept is answered")
+    }
+
     #if DEBUG
+    /// A save from another context on another thread (as an import or the
+    /// face scan makes) while a read is held reaches the records, and the
+    /// photo is not answered from then until its new record is in.
+    func testASaveFromAnotherContextDuringAReadReachesTheRecords() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+
+        replica.holdsReads = true
+        let held: Int = replica.heldReads
+        photos[3].userCorrectedCaptureDateUTC = base.addingTimeInterval(86_400 * 2)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.heldReads > held }
+        XCTAssertTrue(ready, "the first read must be held")
+
+        let container: ModelContainer = context.container
+        let id: String = photos[4].id
+        let corrected: Date = base.addingTimeInterval(-86_400 * 9)
+        try await Task.detached { () throws -> Void in
+            let background: ModelContext = ModelContext(container)
+            let descriptor: FetchDescriptor<MediaItem> = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id })
+            guard let photo = try background.fetch(descriptor).first else { return }
+            photo.userCorrectedCaptureDateUTC = corrected
+            try background.save()
+        }.value
+        ready = await waitUntil { () -> Bool in replica.record(for: id) == nil }
+        XCTAssertTrue(ready, "once the save is noted, the photo is not answered while its read waits")
+        replica.holdsReads = false
+
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: id)?.effectiveCaptureDate == corrected }
+        XCTAssertTrue(ready, "the other context's save must reach the records")
+        XCTAssertNotNil(replica.record(for: photos[3].id))
+    }
+
+    /// A new override on a place with more photos under it than a partial
+    /// read takes: they are read in one full read, with the new name.
+    func testANewOverrideOnABigPlaceIsReadAsAWhole() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context, count: 60)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let threshold: Int = PhotoReplica.fullReadThreshold
+        PhotoReplica.fullReadThreshold = 5
+        defer { PhotoReplica.fullReadThreshold = threshold }
+        let fullReads: Int = replica.fullReads
+
+        let harbour: Place = try XCTUnwrap(try context.fetch(FetchDescriptor<Place>(predicate: #Predicate<Place> { $0.id == "place-harbour" })).first)
+        context.insert(PlaceOverride(nameOverride: "Synthetic Harbour, as we call it", place: harbour))
+        try context.save()
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.record(for: "photo-4")?.displayPlaceName == "Synthetic Harbour, as we call it"
+        }
+        XCTAssertTrue(ready, "the override must reach the photos under the place")
+        XCTAssertGreaterThan(replica.fullReads, fullReads, "more photos than a partial read takes are read as a whole")
+        assertRecordsMatchModels(store, "after a big place's override")
+    }
+
     /// A place renamed while a photo just moved to it is being read: the
     /// read may hold the old name, and the old links did not tie the photo
     /// to that place, so the photo must be read once more after it.

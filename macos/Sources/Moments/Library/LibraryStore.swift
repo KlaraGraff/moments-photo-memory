@@ -31,6 +31,14 @@ struct SavedChanges: Sendable {
     var isEmpty: Bool { inserted.isEmpty && updated.isEmpty && deleted.isEmpty }
     var identifierCount: Int { inserted.count + updated.count + deleted.count }
 
+    /// The save inserted, changed or deleted a memory (the photo replica
+    /// keeps them; the store does not list them).
+    var touchesMemories: Bool {
+        let memory: String = String(describing: Memory.self)
+        return searchSourceSaved.contains { (row: PersistentIdentifier) -> Bool in row.entityName == memory }
+            || searchSourceDeleted.contains { (row: PersistentIdentifier) -> Bool in row.entityName == memory }
+    }
+
     /// One save's changes added to another's. A merged batch is only known
     /// when every save in it was.
     mutating func merge(_ other: SavedChanges) {
@@ -589,8 +597,18 @@ final class LibraryStore {
                 if changes.isKnown { logSearchSources(changes) }
             }
         }
-        // Autosave fires often with nothing this store lists.
-        if changes.isKnown && changes.isEmpty { return }
+        // Autosave fires often with nothing this store lists. The replica
+        // also keeps the memories, which the store does not list.
+        if changes.isKnown && changes.isEmpty {
+            if changes.touchesMemories {
+                if let savedContext {
+                    if savedContext.container === container { photoReplica.noteSave(changes) }
+                } else {
+                    photoReplica.noteUnknownSave()
+                }
+            }
+            return
+        }
         guard let savedContext else {
             // No context to check: fetch again from this store's own context.
             photoReplica.noteUnknownSave()

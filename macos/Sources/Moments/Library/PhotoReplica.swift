@@ -438,6 +438,9 @@ final class PhotoReplica {
     /// that may now be under a photo they were not read with: as while they
     /// wait, nothing is answered until it is in.
     @ObservationIgnored private var readLocatesRows = false
+    /// The read in flight reads photos, memories or a small table, not only
+    /// faces: it may bring a photo row not known yet.
+    @ObservationIgnored private var readTouchesPhotos = false
     /// Saves to places (and place overrides), chapters and tags noted, and
     /// how many of them the small tables were read after: a table is
     /// answered only while the two agree.
@@ -561,6 +564,24 @@ final class PhotoReplica {
         takeSaves()
         return isReady && reading == nil && !everythingUncertain && !needsFullRead && unplacedRows.isEmpty && relatedToLocate.isEmpty
             && dirtyRows.isEmpty && dirtyIDs.isEmpty && dirtyMemoryRows.isEmpty && dirtyFaceRows.isEmpty && smallNoted == smallRead
+    }
+
+    /// True while every photo, memory and small-table record is current;
+    /// faces may still wait (the face scan saves faces for minutes after an
+    /// import, and touches no photo). A page that reads no face asks this
+    /// rather than `isCurrent`.
+    var photosAreCurrent: Bool {
+        takeSaves()
+        return isReady && !readTouchesPhotos && !everythingUncertain && !needsFullRead && unplacedRows.isEmpty
+            && relatedToLocate.isEmpty && dirtyRows.isEmpty && dirtyIDs.isEmpty && dirtyMemoryRows.isEmpty && smallNoted == smallRead
+    }
+
+    /// The same as `snapshot()` while `photosAreCurrent`: its face table may
+    /// be behind, so build nothing from faces with it. When the faces are
+    /// read, the generation moves with only `faceIDs` in its changes.
+    func photosSnapshot() -> ReplicaSnapshot? {
+        guard photosAreCurrent else { return nil }
+        return ReplicaSnapshot(generation: generation, tables: tables)
     }
 
     /// Every table as it is now, or nil unless every record is current.
@@ -748,6 +769,7 @@ final class PhotoReplica {
             // runs are read once more after it. Their ids stay unanswered
             // until then; every other photo is still answered.
             readLocatesRows = !dirtyMemoryRows.isEmpty || !relatedToLocate.isEmpty
+            readTouchesPhotos = true
             dirtyRows = []
             dirtyMemoryRows = []
             dirtyFaceRows = []
@@ -794,6 +816,8 @@ final class PhotoReplica {
             trips: marks.trips != smallRead.trips ? tables.tripByID : nil,
             tags: marks.tags != smallRead.tags ? tables.tagByID : nil
         )
+        readTouchesPhotos = !rows.isEmpty || !related.isEmpty || !memories.isEmpty
+            || held.places != nil || held.trips != nil || held.tags != nil
         reading = Task { @MainActor [weak self] in
             // The same priority as the full read: during an import the store
             // reads the same rows on the main thread, and this must not crowd it.
@@ -1105,6 +1129,7 @@ final class PhotoReplica {
     private func applyFull(_ read: ReplicaFullRead, epoch: Int, marks: SmallTableMarks, readSeconds: Double) {
         reading = nil
         readLocatesRows = false
+        readTouchesPhotos = false
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         #endif
@@ -1165,6 +1190,7 @@ final class PhotoReplica {
     private func apply(_ read: ReplicaRowsRead, idsRead: Set<String>, unplacedRead: Set<PersistentIdentifier>, marks: SmallTableMarks) {
         reading = nil
         readLocatesRows = false
+        readTouchesPhotos = false
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         #endif

@@ -416,6 +416,42 @@ final class PhotoReplicaTests: XCTestCase {
         try assertTablesMatchModels(store, context: context, "after faces")
     }
 
+    /// Faces waiting to be read (as during a face scan) leave the photos
+    /// current: a page that reads no face can still build from a snapshot.
+    func testFacesWaitingLeaveThePhotosCurrent() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let face: FaceObservation = try XCTUnwrap(try context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { $0.id == "face-7" })).first)
+
+        replica.holdsReads = true
+        let held: Int = replica.heldReads
+        face.personID = "person-b"
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.heldReads > held }
+        XCTAssertTrue(ready, "the face's read must be held")
+        XCTAssertFalse(replica.isCurrent, "a face waits")
+        XCTAssertNil(replica.snapshot())
+        XCTAssertTrue(replica.photosAreCurrent, "only a face waits")
+        XCTAssertNotNil(replica.photosSnapshot())
+
+        // A photo saved while the face is read: the photos wait too.
+        photos[3].title = "Synthetic retitled"
+        try context.save()
+        XCTAssertFalse(replica.photosAreCurrent, "a photo waits")
+        XCTAssertNil(replica.photosSnapshot())
+        replica.holdsReads = false
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.photosSnapshot()?.tables.faceByRow[face.persistentModelID]?.facts.personID == "person-b"
+                && replica.record(for: photos[3].id)?.title == "Synthetic retitled"
+        }
+        XCTAssertTrue(ready, "the face and the photo must both be read")
+        XCTAssertTrue(replica.photosAreCurrent)
+    }
+
     /// Two rows with one string id (a live photo and a deleted copy): the
     /// live one's record and memories answer for the id.
     func testAPhotoIdSharedWithADeletedCopyAnswersTheLiveOne() async throws {

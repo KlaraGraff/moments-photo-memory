@@ -200,7 +200,9 @@ final class PhotoReplicaTimingTests: XCTestCase {
         let own: Double = held - after
         lines.append(String(format: "memory: what the replica's records hold (in use while it is kept, less after it is let go) | %.1f MB (%.0f bytes a photo)", own, own * 1_048_576 / Double(max(photos, 1))))
         lines.append(String(format: "memory: in use above before it, at its read's peak | +%.0f MB; once read | +%.0f MB; after it is let go | %+.0f MB", peak - before, held - before, after - before))
-        lines.append(String(format: "memory: process footprint once read, above before it | +%.0f MB", footprintHeld - footprintBefore))
+        // The footprint counts pages the system has not taken back yet, so it
+        // can fall while the replica reads (the store's own pages go).
+        lines.append(String(format: "memory: process footprint once read, above before it | %+.0f MB", footprintHeld - footprintBefore))
     }
 
     /// From a save to the records being current again.

@@ -153,6 +153,9 @@ final class LibraryStore {
     /// search index follows it, so a new day memory or comment is found
     /// without re-reading anything while nothing was written.
     private(set) var writtenTextRevision = 0
+    /// Every photo as plain values, read off the main thread (2-0). The
+    /// search reads a photo from it when it is current.
+    let photoReplica = PhotoReplica()
     /// One revision per entity in `searchSourceEntityNames`, moved by a save
     /// that touched it. Read through `searchSourceRevision(of:)`.
     @ObservationIgnored private var searchSourceRevisions: [String: Int] = [:]
@@ -548,6 +551,7 @@ final class LibraryStore {
         self.context = context
         self.container = context.container
         refreshNow()
+        photoReplica.start(container: context.container)
         observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] notification in
             // Read what changed before leaving the notification's own thread.
             let changes = LibraryStore.changes(in: notification.userInfo)
@@ -589,10 +593,12 @@ final class LibraryStore {
         if changes.isKnown && changes.isEmpty { return }
         guard let savedContext else {
             // No context to check: fetch again from this store's own context.
+            photoReplica.noteUnknownSave()
             scheduleRefresh()
             return
         }
         guard savedContext.container === container else { return }
+        photoReplica.noteSave(changes)
         saved(changes, fromOwnContext: savedContext === context)
     }
 

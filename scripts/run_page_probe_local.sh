@@ -2,7 +2,7 @@
 # Runs the page probe on a Mac several times against one build, the way the
 # CI job does with "optimise" on, and summarises the runs.
 #
-#   scripts/run_page_probe_local.sh --out DIR [--count 50000] [--skip Map] [--runs 3] [--sql] [--import-count 3000]
+#   scripts/run_page_probe_local.sh --out DIR [--count 50000] [--skip Map] [--runs 3] [--sql] [--import-count 3000] [--app-args "-MomentsPhotoReplica NO"]
 #
 # Run it from a checkout (or worktree) of the commit to measure. It builds once
 # (Debug with the Swift optimiser, as `optimise: true` on CI), then runs the
@@ -11,6 +11,9 @@
 # DIR/run-N/power.txt; DIR/summary.txt holds the medians
 # (page_probe_summary.py --runs). Compare two builds with
 #   python3 scripts/page_probe_summary.py --before OLD/run-*/page-report.txt --after NEW/run-*/page-report.txt
+#
+# --app-args passes launch arguments to the app on every launch, e.g.
+# "-MomentsPhotoReplica NO" to measure one build without the photo replica.
 #
 # --sql adds one more run with Core Data's SQL log on, saved as DIR/sql/sql.log
 # beside its report; the report names the main thread's id, so the queries the
@@ -43,6 +46,7 @@ runs=3
 sql=0
 import_count=3000
 allow_battery=0
+app_args=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) out="$2"; shift 2 ;;
@@ -51,8 +55,9 @@ while [[ $# -gt 0 ]]; do
     --runs) runs="$2"; shift 2 ;;
     --sql) sql=1; shift ;;
     --import-count) import_count="$2"; shift 2 ;;
+    --app-args) app_args="$2"; shift 2 ;;
     --allow-battery) allow_battery=1; shift ;;
-    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -141,6 +146,7 @@ run_once() {
   TEST_RUNNER_MOMENTS_PAGE_STRESS_COUNT="$count" \
   TEST_RUNNER_MOMENTS_PAGE_SKIP="$skip" \
   TEST_RUNNER_MOMENTS_PAGE_SQL_DEBUG="$sql_debug" \
+  TEST_RUNNER_MOMENTS_PAGE_APP_ARGS="$app_args" \
   TEST_RUNNER_MOMENTS_PAGE_IMPORT_FOLDER="$photo_folder" \
   caffeinate -dimsu python3 scripts/page_probe_watchdog.py \
     --page-dir "$dir/pages" \

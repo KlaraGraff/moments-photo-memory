@@ -64,6 +64,10 @@ on:
         description: 'Page probe, optional: build with the Swift optimiser on (as a Release build is), keeping DEBUG so the probe works'
         type: boolean
         default: false
+      app_arguments:
+        description: 'Page probe, optional: launch arguments added to the app, e.g. -MomentsPhotoReplica NO'
+        required: false
+        default: ''
       folder_import_count:
         description: 'Page probe: camera-sized synthetic photo files for "folder import" (a real folder import, then faces); 0 leaves it out'
         required: false
@@ -373,6 +377,7 @@ jobs:
           TEST_RUNNER_MOMENTS_PAGE_DIR: ${{ runner.temp }}/pages
           TEST_RUNNER_MOMENTS_PAGE_STRESS_COUNT: ${{ inputs.page_stress_count || '5000' }}
           TEST_RUNNER_MOMENTS_PAGE_SKIP: ${{ inputs.skip_pages }}
+          TEST_RUNNER_MOMENTS_PAGE_APP_ARGS: ${{ inputs.app_arguments }}
           FOLDER_IMPORT_COUNT: ${{ inputs.folder_import_count }}
         run: |
           if [ "$FOLDER_IMPORT_COUNT" != "0" ] && [ -d "$RUNNER_TEMP/synthetic-photo-folder" ]; then

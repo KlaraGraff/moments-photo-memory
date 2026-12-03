@@ -115,6 +115,12 @@ enum LibrarySearchIndex {
         if state.fullReadRequested { state.queueFullRead() }
         state.readPending(budget: .infinity)
     }
+
+    /// Brings the index up to date with the store without reading any
+    /// photo, so a timing test can time `finishReading` alone. Tests only.
+    static func prepareWithoutReading(store: LibraryStore, context: ModelContext, calendar: Calendar) {
+        _ = prepare(store: store, people: [], personIndex: [:], context: context, calendar: calendar)
+    }
     #endif
 
     // MARK: State
@@ -193,6 +199,10 @@ enum LibrarySearchIndex {
         var sliceTask: Task<Void, Never>?
 
         var photosRead = 0
+        /// Of `photosRead`, the ones read from the photo replica.
+        var photosFromReplica = 0
+        /// The replica generation the index's photos are current to.
+        var replicaGeneration: Int?
         var entriesChanged = 0
         var longestSlice: CFTimeInterval = 0
 
@@ -209,8 +219,22 @@ enum LibrarySearchIndex {
 
         var hasWork: Bool { !pending.isEmpty || fullReadRequested }
 
+        /// Queues photos chunk by chunk of the index, so each slice folds few
+        /// chunks and each chunk is folded about once however many of its
+        /// photos changed; photos not in the index yet come after, in the
+        /// order given.
         func enqueue<S: Sequence>(_ ids: S) where S.Element == String {
-            for id in ids where pendingSet.insert(id).inserted { pending.append(id) }
+            var byChunk: [Int: [String]] = [:]
+            var notIndexed: [String] = []
+            for id in ids where pendingSet.insert(id).inserted {
+                if let chunk = index.chunk(of: id) {
+                    byChunk[chunk, default: []].append(id)
+                } else {
+                    notIndexed.append(id)
+                }
+            }
+            for chunk in byChunk.keys.sorted() { pending.append(contentsOf: byChunk[chunk] ?? []) }
+            pending.append(contentsOf: notIndexed)
         }
 
         /// Every photo the store lists, to be read again.
@@ -218,7 +242,7 @@ enum LibrarySearchIndex {
             guard let store else { return }
             fullReadRequested = false
             fullReadInProgress = true
-            enqueue(store.items.map(\.id))
+            enqueue(store.itemIDs)
         }
 
         /// Takes out photos the store no longer lists and queues the new
@@ -250,8 +274,13 @@ enum LibrarySearchIndex {
             }
         }
 
-        /// Reads queued photos until `budget` seconds have passed, and
-        /// updates their entries.
+        /// What folding one chunk of the index again has cost lately, in
+        /// seconds; a slice counts it ahead for each chunk its changes fold.
+        var foldSecondsPerChunk: CFTimeInterval = 0.002
+
+        /// Reads queued photos until `budget` seconds have passed, counting
+        /// the chunks of the index the changes will fold, and updates their
+        /// entries.
         func readPending(budget: CFTimeInterval) {
             guard !pending.isEmpty, let store else { return }
             let started: CFTimeInterval = CACurrentMediaTime()
@@ -260,6 +289,12 @@ enum LibrarySearchIndex {
             #endif
             var changes: [String: [String]?] = [:]
             var taken = 0
+            var fromModels = 0
+            // A changed photo folds its whole chunk again after the loop,
+            // which can cost far more than reading it: counted ahead.
+            var foldedChunks: Set<Int> = []
+            var added = 0
+            let replica: PhotoReplica = store.photoReplica
             for id in pending {
                 taken += 1
                 pendingSet.remove(id)
@@ -267,16 +302,47 @@ enum LibrarySearchIndex {
                     fields[id] = nil
                     unfile(id)
                     changes[id] = .some(nil)
+                    if let chunk = index.chunk(of: id) { foldedChunks.insert(chunk) }
                     continue
                 }
-                fields[id] = LibrarySearchIndex.fields(of: item, calendar: calendar)
+                // The photo's copy when it is current: no model is read.
+                if let record = replica.record(for: id) {
+                    fields[id] = LibrarySearchIndex.fields(of: record, calendar: calendar)
+                    photosFromReplica += 1
+                } else {
+                    fields[id] = LibrarySearchIndex.fields(of: item, calendar: calendar)
+                    fromModels += 1
+                }
                 photosRead += 1
-                changes[id] = entry(for: id)
-                // Checked every few photos; reading one is microseconds.
-                if taken % 32 == 0 && CACurrentMediaTime() - started >= budget * 0.6 { break }
+                let texts: [String] = entry(for: id)
+                changes[id] = texts
+                var foldsMore = false
+                if let old = index.texts(of: id) {
+                    if old != texts, let chunk = index.chunk(of: id) { foldsMore = foldedChunks.insert(chunk).inserted }
+                } else {
+                    added += 1
+                    foldsMore = added % index.chunkSize == 1
+                }
+                // Checked every few photos (reading one is microseconds), and
+                // whenever a change folds one more chunk.
+                if taken % 32 == 0 || foldsMore {
+                    let folds: Int = foldedChunks.count + (added + index.chunkSize - 1) / index.chunkSize
+                    let elapsed: CFTimeInterval = CACurrentMediaTime() - started
+                    if elapsed >= budget * 0.6 || elapsed + Double(folds) * foldSecondsPerChunk >= budget { break }
+                }
             }
             pending.removeFirst(taken)
+            #if DEBUG
+            // Which way this slice read its photos, as counts in the report.
+            PageProbe.tally(fromModels == 0 ? "search: slice read from the replica only" : "search: slice read models")
+            #endif
+            let folds: Int = foldedChunks.count + (added + index.chunkSize - 1) / index.chunkSize
+            let updateStarted: CFTimeInterval = CACurrentMediaTime()
             entriesChanged += index.update(changes)
+            if folds > 0 {
+                let perChunk: CFTimeInterval = (CACurrentMediaTime() - updateStarted) / Double(folds)
+                foldSecondsPerChunk = max(0.0002, foldSecondsPerChunk * 0.7 + perChunk * 0.3)
+            }
             if pending.isEmpty {
                 // A full read waits `fullReadInterval` after any read ends.
                 fullReadInProgress = false
@@ -387,6 +453,24 @@ enum LibrarySearchIndex {
         }
         state.photoRevision = store.photoFaceRevision
         state.placeKey = placeKey
+
+        // The photo replica swaps records in after the store's revision has
+        // moved: a photo read meanwhile came from its model, and one whose
+        // record changed since is read again (from the record, now current).
+        let replica: PhotoReplica = store.photoReplica
+        if replica.isReady {
+            if let from = state.replicaGeneration, from != replica.generation {
+                if let ids = replica.changedIDs(since: from) {
+                    state.enqueue(ids.filter { (id: String) -> Bool in state.fields[id] != nil })
+                } else {
+                    // Not known what changed (a full swap, or more swaps than
+                    // the replica keeps): every photo is read again, from
+                    // records, which costs little.
+                    state.enqueue(Set(state.fields.keys))
+                }
+            }
+            state.replicaGeneration = replica.generation
+        }
 
         // Tags.
         let tagKey: Int = revision(of: tagEntities, in: store)
@@ -503,6 +587,31 @@ enum LibrarySearchIndex {
         for key in old.keys where new[key] == nil { keys.insert(key) }
         return keys
     }
+
+    /// The same fields from the photo's replica record, which holds the same
+    /// values read off the main thread (the tests compare the two).
+    private static func fields(of record: PhotoRecord, calendar: Calendar) -> Fields {
+        var texts: [String] = [record.effectivePlaceName, record.displayPlaceName].compactMap { $0 }
+        texts += LibraryFilterEngine.dateWords(of: record.effectiveCaptureDate, calendar: calendar)
+        var tripIDs: [String] = []
+        if let tripID = record.tripID { tripIDs.append(tripID) }
+        if let tripID = record.tripRelationID { tripIDs.append(tripID) }
+        return Fields(
+            texts: texts,
+            dayKey: record.dayKey,
+            tripIDs: tripIDs,
+            placeNames: [record.namedPlace, record.effectivePlaceName, record.displayPlaceName].compactMap { $0 }
+        )
+    }
+
+    #if DEBUG
+    /// Both ways of reading one photo, for the tests that hold them equal.
+    static func fieldsMatch(_ item: MediaItem, _ record: PhotoRecord, calendar: Calendar) -> Bool {
+        fields(of: item, calendar: calendar) == fields(of: record, calendar: calendar)
+    }
+
+    static var photosFromReplica: Int { state?.photosFromReplica ?? 0 }
+    #endif
 
     /// A photo's own fields: where it was taken and when.
     private static func fields(of item: MediaItem, calendar: Calendar) -> Fields {

@@ -18,8 +18,8 @@ struct MapScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // The map's photos and places come from the shared store, which fetches
     // them once for every page.
-    // Screenshots imported before they were skipped on import stay off the map.
-    private var items: [MediaItem] { store.regularItems }
+    // Screenshots imported before they were skipped on import stay off the
+    // map: it reads the store's regular photos only.
     private var places: [Place] { store.places }
 
     @State private var cameraPosition = MapCameraPosition.camera(
@@ -181,17 +181,23 @@ struct MapScreen: View {
                 manual = ManualLocationIndex.coordinates(in: modelContext)
                 manualCoordinates = (store.revision, store.groupSourcesRevision, manual)
             }
-            let stops = viewModel.photoStops(from: items, visibleItemIDs: scopedIDs, manualCoordinates: manual)
+            // The photos as values. From the replica's records when it can
+            // answer: no model is read, and the order, pins and footprints
+            // are all worked out off the main thread.
+            guard let facts = await MapPhotoSource.facts(ids: store.regularIDs, models: store.regularItems, replica: store.photoReplica) else { return }
             let delta = latitudeDelta
             let model = viewModel
             let entries = NearestPlaceIndex(places: places)
             let built = await Task.detached(priority: .userInitiated) {
+                let ordered: [MapPhotoFacts] = MapPhotoStops.ordered(facts, visibleIDs: scopedIDs)
+                let stops: [PhotoStop] = MapPhotoStops.stops(ordered, manualCoordinates: manual)
+                let footprints = FootprintsInput(stops: MapPhotoStops.footprintStops(ordered, manualCoordinates: manual))
                 let snapshot = model.snapshot(stops: stops, latitudeDelta: delta)
                 var names: [String: String] = [:]
                 for cluster in snapshot.clusters {
                     names[cluster.id] = Self.displayName(of: cluster, index: entries)
                 }
-                return (snapshot: snapshot, names: names)
+                return (snapshot: snapshot, names: names, footprints: footprints)
             }.value
             guard !Task.isCancelled else { return }
             itemsByID = store.itemsByID
@@ -201,7 +207,7 @@ struct MapScreen: View {
             keepSelectedCluster(in: built.snapshot)
             // Also clears the world grid and rebuilds both pin layers.
             refreshPinCounts()
-            let input = FootprintsCalculator.input(from: items, visibleItemIDs: scopedIDs, manualCoordinates: manual)
+            let input: FootprintsInput = built.footprints
             if worldInput?.signature != input.signature { worldInput = input }
             #if DEBUG
             let segmentCount: Int = isWorldView ? globeSegments.count : visibleSegments.count

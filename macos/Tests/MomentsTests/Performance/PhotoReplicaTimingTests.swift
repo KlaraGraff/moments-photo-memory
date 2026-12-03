@@ -43,7 +43,7 @@ final class PhotoReplicaTimingTests: XCTestCase {
         let buildStarted: CFTimeInterval = CACurrentMediaTime()
         let built: String = try await Self.makeLibrary(count: count, at: storeURL)
         lines.append(String(format: "library: %@ (made in %.0f s)", built, CACurrentMediaTime() - buildStarted))
-        lines.append("record size: \(MemoryLayout<PhotoRecord>.stride) bytes before its strings and arrays")
+        lines.append("record size: \(MemoryLayout<PhotoRecord>.stride) bytes a photo, \(MemoryLayout<FaceRecord>.stride) a face, before their strings and arrays")
 
         let queries: [String] = try Self.queries(storeURL: storeURL)
         let old: Answers = try await measureOldWay(storeURL: storeURL, queries: queries)
@@ -116,6 +116,9 @@ final class PhotoReplicaTimingTests: XCTestCase {
         lines.append(String(format: "new: store start on the main thread (as before, the replica only starts its read) | %.0f", startOnMain))
         lines.append(String(format: "new: replica's first full read, off the main thread, start to records in | %.0f (%.1f µs a photo)", firstRead.seconds * 1_000, firstRead.seconds * 1e6 / Double(max(photos, 1))))
         lines.append(String(format: "new: longest main-thread gap while it read (idle baseline %.0f) | %.0f", idle * 1_000, firstRead.longestGap * 1_000))
+        if let tables = replica.snapshot()?.tables {
+            lines.append("new: records read | \(tables.recordByRow.count) photos, \(tables.memoryByRow.count) memories, \(tables.faceByRow.count) faces")
+        }
 
         // Both ways give the search the same fields for every photo.
         var mismatches: [String] = []
@@ -209,6 +212,30 @@ final class PhotoReplicaTimingTests: XCTestCase {
             singleGaps.append(wait.longestGap * 1_000)
         }
         lines.append(String(format: "save to records: one photo's date (median of 10) | %.1f (max %.1f; longest main gap %.0f)", Self.median(single), single.max() ?? 0, singleGaps.max() ?? 0))
+
+        // The same while a page still holds a snapshot (as one building from
+        // it would): the tables are copied before they are patched.
+        var whileHeld: [Double] = []
+        var whileHeldGaps: [Double] = []
+        for index in 0..<5 {
+            let photo: MediaItem = items[(index * 991 + 13) % items.count]
+            let corrected: Date = Date(timeIntervalSince1970: 978_307_200 + Double(index) * 86_400)
+            let snapshot: ReplicaSnapshot? = replica.snapshot()
+            XCTAssertNotNil(snapshot, "the records are current before the save")
+            let from: Int = replica.rowsRead
+            photo.userCorrectedCaptureDateUTC = corrected
+            try context.save()
+            let id: String = photo.id
+            let wait: Wait = await waitTicking(timeout: 30) { () -> Bool in
+                replica.rowsRead != from && replica.isCurrent && replica.record(for: id)?.effectiveCaptureDate == corrected
+            }
+            XCTAssertTrue(wait.met, "a corrected date reached the records while a snapshot was held")
+            whileHeld.append(wait.seconds * 1_000)
+            whileHeldGaps.append(wait.longestGap * 1_000)
+            withExtendedLifetime(snapshot) {}
+        }
+        let heldLabel: String = "save to records: one photo's date while a page holds a snapshot (median of 5)"
+        lines.append(String(format: "%@ | %.1f (max %.1f; longest main gap %.0f)", heldLabel, Self.median(whileHeld), whileHeld.max() ?? 0, whileHeldGaps.max() ?? 0))
 
         // 500 photos moved to another chapter at once, three times.
         let tripID: String = "replica-timing-trip"

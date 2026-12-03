@@ -595,7 +595,7 @@ enum LibrarySearchIndex {
         texts += LibraryFilterEngine.dateWords(of: record.effectiveCaptureDate, calendar: calendar)
         var tripIDs: [String] = []
         if let tripID = record.tripID { tripIDs.append(tripID) }
-        if let tripID = record.tripRelationID { tripIDs.append(tripID) }
+        if let tripID = record.tripRelationID, tripID != record.tripID { tripIDs.append(tripID) }
         return Fields(
             texts: texts,
             dayKey: record.dayKey,

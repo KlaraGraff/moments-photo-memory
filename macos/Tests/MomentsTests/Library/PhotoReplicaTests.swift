@@ -59,6 +59,8 @@ final class PhotoReplicaTests: XCTestCase {
     /// renamed place, a photo's own override (and another person's, which
     /// does not count), a blank override, a corrected date, a recorded local
     /// day, a trip relation that differs from the stored trip id, no place.
+    /// Also favorites (this Mac's, the partner's, an unfavorited one),
+    /// memories (written, blank, the partner's) and faces.
     @discardableResult
     private func makeLibrary(context: ModelContext, count: Int = 240) throws -> [MediaItem] {
         let city: Place = Place(id: "place-city", name: "Synthetic City", kind: .city)
@@ -91,6 +93,26 @@ final class PhotoReplicaTests: XCTestCase {
             if index % 13 == 0 {
                 context.insert(PlaceOverride(mediaID: photo.id, accountID: "synthetic-partner", nameOverride: "Theirs", mediaItem: photo))
             }
+            if index % 4 == 1 {
+                let accountID: String = index % 8 == 1 ? MomentsAccount.localID : "synthetic-partner"
+                context.insert(Favorite(mediaID: photo.id, accountID: accountID, isFavorite: index % 12 != 9, mediaItem: photo))
+            }
+            if index % 6 == 5 {
+                let text: String = index % 12 == 11 ? "   " : "Synthetic memory \(index)"
+                let author: MemoryAuthor = index % 18 == 5 ? .partner : .me
+                context.insert(Memory(text: text, author: author, createdAt: base.addingTimeInterval(Double(index)), mediaItem: photo, mediaID: photo.id))
+            }
+            if index % 5 == 2 {
+                context.insert(FaceObservation(
+                    id: "face-\(index)",
+                    mediaID: photo.id,
+                    rect: (x: 0.1, y: 0.2, w: 0.3, h: 0.3),
+                    embedding: Data([1, 2, 3]),
+                    cropData: Data([4, 5]),
+                    quality: 0.5,
+                    personID: index % 10 == 2 ? "person-a" : nil
+                ))
+            }
             photos.append(photo)
         }
         try context.save()
@@ -103,11 +125,59 @@ final class PhotoReplicaTests: XCTestCase {
                 XCTFail("\(label): no record for \(photo.id)", file: file, line: line)
                 continue
             }
-            XCTAssertEqual(record.effectivePlaceName, photo.effectivePlaceName, "\(label): \(photo.id)", file: file, line: line)
-            XCTAssertEqual(record.displayPlaceName, photo.displayPlaceName, "\(label): \(photo.id)", file: file, line: line)
-            XCTAssertEqual(record.namedPlace, photo.namedPlace, "\(label): \(photo.id)", file: file, line: line)
-            XCTAssertEqual(record.dayKey, PhotoNoteDay.key(for: photo), "\(label): \(photo.id)", file: file, line: line)
-            XCTAssertTrue(LibrarySearchIndex.fieldsMatch(photo, record, calendar: calendar), "\(label): \(photo.id)", file: file, line: line)
+            let at: String = "\(label): \(photo.id)"
+            // Read again from the model here, on the main context: every field.
+            XCTAssertEqual(record, PhotoRecord(photo), at, file: file, line: line)
+            // And each field against the model property it stands for.
+            XCTAssertEqual(record.kindRaw, photo.kindRaw, at, file: file, line: line)
+            XCTAssertEqual(record.title, photo.title, at, file: file, line: line)
+            XCTAssertEqual(record.width, photo.width, at, file: file, line: line)
+            XCTAssertEqual(record.height, photo.height, at, file: file, line: line)
+            XCTAssertEqual(record.duration, photo.duration, at, file: file, line: line)
+            XCTAssertEqual(record.isScreenshot, photo.isScreenshot, at, file: file, line: line)
+            XCTAssertEqual(record.updatedAt, photo.updatedAt, at, file: file, line: line)
+            XCTAssertEqual(record.deletedAt, photo.deletedAt, at, file: file, line: line)
+            XCTAssertEqual(record.captureDate, photo.captureDate, at, file: file, line: line)
+            XCTAssertEqual(record.effectiveCaptureDate, photo.effectiveCaptureDate, at, file: file, line: line)
+            XCTAssertEqual(record.localDayKey, photo.localDayKey, at, file: file, line: line)
+            XCTAssertEqual(record.latitude, photo.latitude, at, file: file, line: line)
+            XCTAssertEqual(record.longitude, photo.longitude, at, file: file, line: line)
+            XCTAssertEqual(record.placeID, photo.place?.id, at, file: file, line: line)
+            XCTAssertEqual(record.placeOverrideName, photo.placeOverrideName, at, file: file, line: line)
+            XCTAssertEqual(record.effectivePlaceName, photo.effectivePlaceName, at, file: file, line: line)
+            XCTAssertEqual(record.displayPlaceName, photo.displayPlaceName, at, file: file, line: line)
+            XCTAssertEqual(record.namedPlace, photo.namedPlace, at, file: file, line: line)
+            XCTAssertEqual(record.tripID, photo.tripID, at, file: file, line: line)
+            XCTAssertEqual(record.tripRelationID, photo.trip?.id, at, file: file, line: line)
+            XCTAssertEqual(record.isFavorite, photo.isFavorite, at, file: file, line: line)
+            XCTAssertEqual(record.hasWrittenMemory, photo.hasWrittenMemory, at, file: file, line: line)
+            XCTAssertEqual(record.perceptualHash, photo.perceptualHash, at, file: file, line: line)
+            XCTAssertEqual(record.dayKey, PhotoNoteDay.key(for: photo), at, file: file, line: line)
+            XCTAssertTrue(LibrarySearchIndex.fieldsMatch(photo, record, calendar: calendar), at, file: file, line: line)
+        }
+    }
+
+    /// The memory and face tables hold every row, each as its model reads,
+    /// and a photo's memories are the ones its relationship lists.
+    private func assertTablesMatchModels(_ store: LibraryStore, context: ModelContext, _ label: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        guard let snapshot = store.photoReplica.snapshot() else {
+            XCTFail("\(label): no snapshot while current", file: file, line: line)
+            return
+        }
+        let memories: [Memory] = try context.fetch(FetchDescriptor<Memory>())
+        XCTAssertEqual(snapshot.tables.memoryByRow.count, memories.count, label, file: file, line: line)
+        for memory in memories {
+            XCTAssertEqual(snapshot.tables.memoryByRow[memory.persistentModelID], MemoryRecord(memory), "\(label): \(memory.id)", file: file, line: line)
+        }
+        let faces: [FaceObservation] = try context.fetch(FetchDescriptor<FaceObservation>())
+        XCTAssertEqual(snapshot.tables.faceByRow.count, faces.count, label, file: file, line: line)
+        for face in faces {
+            XCTAssertEqual(snapshot.tables.faceByRow[face.persistentModelID], FaceRecord(face), "\(label): \(face.id)", file: file, line: line)
+        }
+        for photo in store.items {
+            let fromTables: Set<String> = Set(snapshot.tables.memories(ofPhoto: photo.id).map(\.id))
+            XCTAssertEqual(fromTables, Set(photo.memories.map(\.id)), "\(label): memories of \(photo.id)", file: file, line: line)
+            XCTAssertEqual(snapshot.tables.record(for: photo.id), store.photoReplica.record(for: photo.id), "\(label): \(photo.id)", file: file, line: line)
         }
     }
 
@@ -119,6 +189,7 @@ final class PhotoReplicaTests: XCTestCase {
         let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
         XCTAssertTrue(ready, "the first full read never came in")
         assertRecordsMatchModels(store, "after the first read")
+        try assertTablesMatchModels(store, context: context, "after the first read")
     }
 
     /// A renamed place, a new and a removed override, a moved photo and a
@@ -151,7 +222,7 @@ final class PhotoReplicaTests: XCTestCase {
         for override in overridden.placeOverrides { context.delete(override) }
         try context.save()
         ready = await waitUntil { () -> Bool in
-            store.photoReplica.isCurrent && store.photoReplica.record(for: overridden.id)?.overrideRows.isEmpty == true
+            store.photoReplica.isCurrent && store.photoReplica.record(for: overridden.id)?.relatedRows.isEmpty == true
         }
         XCTAssertTrue(ready, "a removed override must reach its photo")
         assertRecordsMatchModels(store, "after a removed override")
@@ -179,6 +250,139 @@ final class PhotoReplicaTests: XCTestCase {
         XCTAssertEqual(store.photoReplica.fullReads, fullReads, "saves are read row by row, not by a full read")
         #endif
     }
+
+    /// A favorite, a memory written, edited, emptied and removed, and a face
+    /// named and removed each reach the records and the tables, and the
+    /// change log names the photos and faces they touched.
+    func testFavoritesMemoriesAndFacesReachTheTables() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 60)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+
+        // A favorite on a photo that had none.
+        let liked: MediaItem = photos[2]
+        var from: Int = replica.generation
+        liked.setFavorite(true, context: context)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: liked.id)?.isFavorite == true }
+        XCTAssertTrue(ready, "a new favorite must reach its photo")
+        XCTAssertEqual(replica.changes(since: from)?.photoIDs, [liked.id])
+
+        // A memory written on a photo that had none.
+        let noted: MediaItem = photos[3]
+        from = replica.generation
+        let memory = Memory(text: "Synthetic words", mediaItem: noted, mediaID: noted.id)
+        context.insert(memory)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: noted.id)?.hasWrittenMemory == true }
+        XCTAssertTrue(ready, "a new memory must reach its photo")
+        XCTAssertEqual(replica.snapshot()?.tables.memories(ofPhoto: noted.id).map(\.text), ["Synthetic words"])
+        XCTAssertEqual(replica.changes(since: from)?.photoIDs, [noted.id])
+        try assertTablesMatchModels(store, context: context, "after a new memory")
+
+        // Its text changed: the photo's record stays, its memories change.
+        from = replica.generation
+        memory.text = "Synthetic words, changed"
+        try context.save()
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.snapshot()?.tables.memories(ofPhoto: noted.id).first?.text == "Synthetic words, changed"
+        }
+        XCTAssertTrue(ready, "an edited memory must reach the table")
+        XCTAssertEqual(replica.changes(since: from)?.photoIDs, [noted.id], "a photo whose memories changed is listed")
+
+        // Moved to another photo: both photos change.
+        let moved: MediaItem = photos[4]
+        from = replica.generation
+        memory.mediaItem = moved
+        memory.mediaID = moved.id
+        try context.save()
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.record(for: moved.id)?.hasWrittenMemory == true
+                && replica.record(for: noted.id)?.hasWrittenMemory == false
+        }
+        XCTAssertTrue(ready, "a moved memory must reach both photos")
+        XCTAssertEqual(replica.changes(since: from)?.photoIDs, [noted.id, moved.id])
+        try assertTablesMatchModels(store, context: context, "after a memory moved")
+
+        // Emptied: the photo has no written memory any more.
+        memory.text = "  "
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: moved.id)?.hasWrittenMemory == false }
+        XCTAssertTrue(ready, "an emptied memory must reach its photo")
+
+        // Removed.
+        context.delete(memory)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.snapshot()?.tables.memories(ofPhoto: moved.id).isEmpty == true }
+        XCTAssertTrue(ready, "a removed memory must leave the table")
+        assertRecordsMatchModels(store, "after memories")
+        try assertTablesMatchModels(store, context: context, "after memories")
+
+        // A face named, then removed.
+        let face: FaceObservation = try XCTUnwrap(try context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { $0.id == "face-7" })).first)
+        from = replica.generation
+        face.personID = "person-b"
+        face.confirmed = true
+        try context.save()
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.snapshot()?.tables.faceByRow[face.persistentModelID]?.facts.personID == "person-b"
+        }
+        XCTAssertTrue(ready, "a named face must reach the table")
+        XCTAssertEqual(replica.changes(since: from), ReplicaChanges(photoIDs: [], faceIDs: ["face-7"]))
+        let faceRow: PersistentIdentifier = face.persistentModelID
+        context.delete(face)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.snapshot()?.tables.faceByRow[faceRow] == nil }
+        XCTAssertTrue(ready, "a removed face must leave the table")
+        try assertTablesMatchModels(store, context: context, "after faces")
+    }
+
+    #if DEBUG
+    /// The snapshot is there only while everything is current, and later
+    /// saves do not change one already taken.
+    func testASnapshotIsCurrentAndStaysAsItWas() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 20)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        XCTAssertNil(replica.snapshot(), "no snapshot before the first read")
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let taken: ReplicaSnapshot = try XCTUnwrap(replica.snapshot())
+        let before: PhotoRecord? = taken.tables.record(for: photos[1].id)
+
+        replica.holdsReads = true
+        let held: Int = replica.heldReads
+        photos[1].title = "Synthetic title"
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.heldReads > held }
+        XCTAssertTrue(ready, "the read must be held")
+        XCTAssertNil(replica.snapshot(), "no snapshot while a save waits to be read")
+        replica.holdsReads = false
+        ready = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(replica.snapshot()?.tables.record(for: photos[1].id)?.title, "Synthetic title")
+        XCTAssertEqual(taken.tables.record(for: photos[1].id), before, "a snapshot taken earlier is not changed")
+        XCTAssertEqual(replica.changes(since: taken.generation)?.photoIDs, [photos[1].id])
+
+        // A new photo: no snapshot while its read is in flight (it is in no
+        // table yet, so nothing else says it waits).
+        replica.holdsReads = true
+        let heldBefore: Int = replica.heldReads
+        context.insert(MediaItem(id: "photo-new", captureDate: base))
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.heldReads > heldBefore }
+        XCTAssertTrue(ready, "the read must be held")
+        XCTAssertNil(replica.snapshot(), "no snapshot while a new photo is being read")
+        replica.holdsReads = false
+        ready = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertNotNil(replica.snapshot()?.tables.record(for: "photo-new"))
+    }
+    #endif
 
     /// Between a save and its read, the photo is answered with nil, so the
     /// search reads the model: never an older value.

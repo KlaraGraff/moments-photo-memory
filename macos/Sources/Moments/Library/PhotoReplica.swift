@@ -3,112 +3,6 @@ import Observation
 import QuartzCore
 import SwiftData
 
-/// One photo as plain values: the fields the search reads, read once off the
-/// main thread. Reading them from the model on the main thread walks the
-/// photo's place, the place's parents and its overrides for every photo.
-struct PhotoRecord: Sendable, Equatable {
-    let id: String
-    let isDeleted: Bool
-    let effectiveCaptureDate: Date?
-    let localDayKey: String?
-    let dateWasCorrected: Bool
-    let tripID: String?
-    /// The id of the trip the relationship points at, when it differs.
-    let tripRelationID: String?
-    let effectivePlaceName: String?
-    let displayPlaceName: String?
-    let namedPlace: String?
-    /// The photo's place and its parents (the ones its names come from), so
-    /// a renamed place reaches every photo under it.
-    let placeRows: [PersistentIdentifier]
-    /// The overrides its names were read with, its own and its places', so
-    /// a changed or removed one reaches it.
-    let overrideRows: Set<PersistentIdentifier>
-
-    /// Each relation is walked once; the names follow the same rules as
-    /// `MediaItem.effectivePlaceName`, `displayPlaceName` and `namedPlace`
-    /// (the tests compare them photo by photo).
-    init(_ item: MediaItem) {
-        var places: [PersistentIdentifier: PlaceNamesRead] = [:]
-        self.init(item, places: &places)
-    }
-
-    /// The same, taking what the photo's place gives from `places` when
-    /// that place was read already (in this read), and adding it otherwise.
-    init(_ item: MediaItem, places: inout [PersistentIdentifier: PlaceNamesRead]) {
-        id = item.id
-        isDeleted = item.deletedAt != nil
-        let corrected: Date? = item.userCorrectedCaptureDateUTC
-        effectiveCaptureDate = corrected ?? item.captureDate
-        localDayKey = item.localDayKey
-        dateWasCorrected = corrected != nil
-        tripID = item.tripID
-        let relationID: String? = item.trip?.id
-        tripRelationID = relationID == item.tripID ? nil : relationID
-        let overrides: [PlaceOverride] = item.placeOverrides
-        // A set: a to-many relationship lists its rows in no fixed order,
-        // and two reads of one photo must give equal records.
-        var overrideSet = Set<PersistentIdentifier>(overrides.map { (row: PlaceOverride) -> PersistentIdentifier in row.persistentModelID })
-        let local: PlaceOverride? = overrides.first { (row: PlaceOverride) -> Bool in row.accountID == MomentsAccount.localID }
-        let typed: String? = local?.nameOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let override: String? = typed?.isEmpty == false ? typed : nil
-        var placeNames: PlaceNamesRead?
-        if let place = item.place {
-            let row: PersistentIdentifier = place.persistentModelID
-            if let known = places[row] {
-                placeNames = known
-            } else {
-                let read = PlaceNamesRead(place)
-                places[row] = read
-                placeNames = read
-            }
-        }
-        effectivePlaceName = override ?? placeNames?.name
-        displayPlaceName = override ?? placeNames?.displayName
-        namedPlace = override ?? placeNames?.resolvedName
-        placeRows = placeNames?.rows ?? []
-        overrideSet.formUnion(placeNames?.overrideRows ?? [])
-        overrideRows = overrideSet
-    }
-
-    /// The day a day memory of this photo is written under.
-    var dayKey: String? {
-        PhotoNoteDay.key(localDayKey: localDayKey, dateWasCorrected: dateWasCorrected, effectiveCaptureDate: effectiveCaptureDate)
-    }
-}
-
-/// What a photo's names take from its place, the same for every photo
-/// there: read once per place in a read, not once per photo, so a full
-/// read does not walk each place's parents and overrides again for each of
-/// its photos. The arrays and strings are shared by those photos' records.
-struct PlaceNamesRead: Sendable, Equatable {
-    let name: String
-    let displayName: String
-    let resolvedName: String?
-    /// The place and its parents (the ones its names come from).
-    let rows: [PersistentIdentifier]
-    /// Their overrides (a renamed place).
-    let overrideRows: [PersistentIdentifier]
-
-    init(_ place: Place) {
-        name = place.name
-        displayName = place.displayName
-        resolvedName = PlaceDisplayName.resolvedName(of: place)
-        var rows: [PersistentIdentifier] = []
-        var overrides: [PersistentIdentifier] = []
-        var current: Place? = place
-        // The same depth `PlaceDisplayName` walks; a place's own override
-        // (a renamed place) names it too.
-        while let candidate = current, rows.count < 5 {
-            rows.append(candidate.persistentModelID)
-            for row in candidate.overrides { overrides.append(row.persistentModelID) }
-            current = candidate.parent
-        }
-        self.rows = rows
-        overrideRows = overrides
-    }
-}
-
 /// Hands a value to a background task, which takes it out or lets it go,
 /// so the last reference to it (a whole copy: tens of thousands of records)
 /// is not dropped on the main thread, as a closure that captured the value
@@ -124,42 +18,27 @@ private final class HandOff<Value>: @unchecked Sendable {
     func release() { value = nil }
 }
 
-/// The records and the lookups built from them, made in the background for
-/// a full read and kept up to date on the main thread after it.
-private struct ReplicaMaps: Sendable {
-    var recordByRow: [PersistentIdentifier: PhotoRecord] = [:]
-    var rowsByID: [String: Set<PersistentIdentifier>] = [:]
-    var photosByPlaceRow: [PersistentIdentifier: Set<PersistentIdentifier>] = [:]
-    var photosByOverrideRow: [PersistentIdentifier: Set<PersistentIdentifier>] = [:]
-
-    mutating func set(_ record: PhotoRecord, at row: PersistentIdentifier) {
-        if let old = recordByRow[row] { unlink(old, at: row) }
-        recordByRow[row] = record
-        rowsByID[record.id, default: []].insert(row)
-        for place in record.placeRows { photosByPlaceRow[place, default: []].insert(row) }
-        for override in record.overrideRows { photosByOverrideRow[override, default: []].insert(row) }
-    }
-
-    mutating func remove(_ row: PersistentIdentifier) -> PhotoRecord? {
-        guard let old = recordByRow.removeValue(forKey: row) else { return nil }
-        unlink(old, at: row)
-        return old
-    }
-
-    private mutating func unlink(_ record: PhotoRecord, at row: PersistentIdentifier) {
-        Self.take(row, from: record.id, in: &rowsByID)
-        for place in record.placeRows { Self.take(row, from: place, in: &photosByPlaceRow) }
-        for override in record.overrideRows { Self.take(row, from: override, in: &photosByOverrideRow) }
-    }
-
-    private static func take<Key: Hashable>(_ row: PersistentIdentifier, from key: Key, in map: inout [Key: Set<PersistentIdentifier>]) {
-        map[key]?.remove(row)
-        if map[key]?.isEmpty == true { map[key] = nil }
-    }
+/// The replica's tables and the lookups built from them: made in the
+/// background by a full read, kept up to date on the main thread after it,
+/// and handed to pages as a `ReplicaSnapshot` to build from off the main
+/// thread. A value: a copy is never changed by later saves.
+struct ReplicaTables: Sendable {
+    /// Every photo row's record, deleted ones included.
+    fileprivate(set) var recordByRow: [PersistentIdentifier: PhotoRecord] = [:]
+    fileprivate(set) var rowsByID: [String: Set<PersistentIdentifier>] = [:]
+    /// The photos under each place (and its children), by the place's row.
+    fileprivate(set) var photosByPlaceRow: [PersistentIdentifier: Set<PersistentIdentifier>] = [:]
+    /// The photos each override, favorite or memory row was read into.
+    fileprivate(set) var photosByRelatedRow: [PersistentIdentifier: Set<PersistentIdentifier>] = [:]
+    /// Every memory row's record.
+    fileprivate(set) var memoryByRow: [PersistentIdentifier: MemoryRecord] = [:]
+    fileprivate(set) var memoryRowsByPhotoID: [String: Set<PersistentIdentifier>] = [:]
+    /// Every face row's record.
+    fileprivate(set) var faceByRow: [PersistentIdentifier: FaceRecord] = [:]
 
     /// The record of the one live photo with this string id. Nil when none
-    /// is live (the search reads live photos only), or when two live rows
-    /// share the id: then which one the store lists is its own choice.
+    /// is live, or when two live rows share the id: then which one the
+    /// store lists is its own choice.
     func record(for id: String) -> PhotoRecord? {
         guard let rows = rowsByID[id] else { return nil }
         var found: PhotoRecord?
@@ -170,15 +49,84 @@ private struct ReplicaMaps: Sendable {
         }
         return found
     }
+
+    /// The memories a photo's relationship lists (`MediaItem.memories`), in
+    /// no particular order.
+    func memories(ofPhoto id: String) -> [MemoryRecord] {
+        guard let rows = memoryRowsByPhotoID[id] else { return [] }
+        return rows.compactMap { (row: PersistentIdentifier) -> MemoryRecord? in memoryByRow[row] }
+    }
+
+    fileprivate mutating func set(_ record: PhotoRecord, at row: PersistentIdentifier) {
+        if let old = recordByRow[row] { unlink(old, at: row) }
+        recordByRow[row] = record
+        rowsByID[record.id, default: []].insert(row)
+        for place in record.placeRows { photosByPlaceRow[place, default: []].insert(row) }
+        for related in record.relatedRows { photosByRelatedRow[related, default: []].insert(row) }
+    }
+
+    fileprivate mutating func remove(_ row: PersistentIdentifier) -> PhotoRecord? {
+        guard let old = recordByRow.removeValue(forKey: row) else { return nil }
+        unlink(old, at: row)
+        return old
+    }
+
+    private mutating func unlink(_ record: PhotoRecord, at row: PersistentIdentifier) {
+        Self.take(row, from: record.id, in: &rowsByID)
+        for place in record.placeRows { Self.take(row, from: place, in: &photosByPlaceRow) }
+        for related in record.relatedRows { Self.take(row, from: related, in: &photosByRelatedRow) }
+    }
+
+    /// Sets a memory's record; returns the one it replaced.
+    @discardableResult
+    fileprivate mutating func setMemory(_ memory: MemoryRecord, at row: PersistentIdentifier) -> MemoryRecord? {
+        let old: MemoryRecord? = removeMemory(row)
+        memoryByRow[row] = memory
+        if let photoID = memory.photoID { memoryRowsByPhotoID[photoID, default: []].insert(row) }
+        return old
+    }
+
+    fileprivate mutating func removeMemory(_ row: PersistentIdentifier) -> MemoryRecord? {
+        guard let old = memoryByRow.removeValue(forKey: row) else { return nil }
+        if let photoID = old.photoID { Self.take(row, from: photoID, in: &memoryRowsByPhotoID) }
+        return old
+    }
+
+    private static func take<Key: Hashable>(_ row: PersistentIdentifier, from key: Key, in map: inout [Key: Set<PersistentIdentifier>]) {
+        map[key]?.remove(row)
+        if map[key]?.isEmpty == true { map[key] = nil }
+    }
+}
+
+/// Every table at one generation, for a page to build from off the main
+/// thread. `PhotoReplica.changes(since:)` then says what changed after it.
+struct ReplicaSnapshot: Sendable {
+    let generation: Int
+    let tables: ReplicaTables
+}
+
+/// What changed between two generations.
+struct ReplicaChanges: Sendable, Equatable {
+    /// Photos whose record or memories changed (new and gone ones too).
+    var photoIDs: Set<String> = []
+    /// Faces whose record changed (new and gone ones too).
+    var faceIDs: Set<String> = []
+
+    var isEmpty: Bool { photoIDs.isEmpty && faceIDs.isEmpty }
+
+    mutating func formUnion(_ other: ReplicaChanges) {
+        photoIDs.formUnion(other.photoIDs)
+        faceIDs.formUnion(other.faceIDs)
+    }
 }
 
 /// What a full read brought back.
 private struct ReplicaFullRead: Sendable {
-    let maps: ReplicaMaps
+    let tables: ReplicaTables
     let rows: Int
-    /// The photos whose records differ from the copy before the read (new,
-    /// gone or changed); nil when there was none to compare with.
-    let changedIDs: Set<String>?
+    /// What differs from the tables before the read; nil when there were
+    /// none to compare with.
+    let changes: ReplicaChanges?
     let failed: Bool
 }
 
@@ -186,6 +134,10 @@ private struct ReplicaFullRead: Sendable {
 private struct ReplicaRowsRead: Sendable {
     let found: [PersistentIdentifier: PhotoRecord]
     let gone: [PersistentIdentifier]
+    let memoriesFound: [PersistentIdentifier: MemoryRecord]
+    let memoriesGone: [PersistentIdentifier]
+    let facesFound: [PersistentIdentifier: FaceRecord]
+    let facesGone: [PersistentIdentifier]
     /// A fetch failed: what it would have found is unknown.
     let failed: Bool
     /// The places of new overrides that belong to a place, not a photo:
@@ -193,28 +145,29 @@ private struct ReplicaRowsRead: Sendable {
     let overridePlaces: [PersistentIdentifier]
 }
 
-/// A copy of every photo as `PhotoRecord`s, kept up to date off the main
-/// thread: each save's changed photos (and the photos under a changed place
-/// or override) are read again in the background and swapped in on the main
-/// thread in one step.
+/// A read-only copy of the library as plain records, kept up to date off
+/// the main thread: one `PhotoRecord` per photo, one `MemoryRecord` per
+/// memory, one `FaceRecord` per face. Each save's changed rows (and the
+/// photos under a changed place, override, favorite or memory) are read
+/// again in the background and swapped in on the main thread in one step.
 ///
-/// It only ever answers for a photo it knows to be current: while a photo
+/// It only ever answers for what it knows to be current: while a photo
 /// waits to be read again, or anything waits that it cannot place yet,
-/// `record(for:)` says nil and the caller reads the model, as before. It
-/// follows saved state: an edit not saved yet, or another context's save in
-/// the moment before its notification arrives, shows in the model first and
-/// in the record once the save is noted and read.
+/// `record(for:)` says nil and `snapshot()` says nil, and the caller reads
+/// the models, as before. It follows saved state: an edit not saved yet, or
+/// another context's save in the moment before its notification arrives,
+/// shows in the model first and in the record once the save is noted and read.
 ///
-/// The first of the read-only copies in the whole-app plan (2-0): one
-/// table, one user (the search), to measure how long the copy takes to
-/// build, how long a save takes to reach it, and how much it saves.
+/// One owner: the pages only read it. A page that needs a field it does not
+/// have asks for the field to be added here, so the records stay one
+/// definition with one set of rules for when they go stale.
 @MainActor
 @Observable
 final class PhotoReplica {
     /// On in Debug builds (the probe's), off in Release until the
-    /// validation's numbers decide; `-MomentsPhotoReplica NO` or `YES`
-    /// switches it, so one build can measure both ways. Unit tests turn it
-    /// on where they test it.
+    /// checkpoint in the plan; `-MomentsPhotoReplica NO` or `YES` switches
+    /// it, so one build can measure both ways. Unit tests turn it on where
+    /// they test it.
     static var isEnabled: Bool = {
         #if DEBUG
         if UnitTestHostDelegate.isUnitTestHost { return false }
@@ -227,15 +180,15 @@ final class PhotoReplica {
         return defaults.object(forKey: "MomentsPhotoReplica") == nil ? byDefault : defaults.bool(forKey: "MomentsPhotoReplica")
     }()
 
-    /// More photos than this to read again at once: everything is read
-    /// again instead, as swapping a full read in costs the main thread one
+    /// More rows than this to read again at once: everything is read again
+    /// instead, as swapping a full read in costs the main thread one
     /// assignment, and patching this many records in costs it far more.
     /// (A variable so tests can make it small.)
     static var fullReadThreshold = 5_000
 
-    /// At most this many photo ids in the change log in all. A user asking
-    /// further back is told anything may have changed, and reads every
-    /// photo again, which costs it about as much as this many.
+    /// At most this many photo and face ids in the change log in all. A
+    /// user asking further back is told anything may have changed, and
+    /// reads everything again, which costs it about as much as this many.
     static var changeLogLimit = 20_000
 
     /// Moves each time records are swapped in.
@@ -244,39 +197,42 @@ final class PhotoReplica {
     private(set) var isReady = false
 
     @ObservationIgnored private var container: ModelContainer?
-    @ObservationIgnored private var maps = ReplicaMaps()
+    @ObservationIgnored private var tables = ReplicaTables()
     /// Photos (by row) to read again, and new rows to read.
     @ObservationIgnored private var dirtyRows: Set<PersistentIdentifier> = []
     /// The string ids of known photos that wait to be read again (noted or
     /// being read), answered with nil meanwhile.
     @ObservationIgnored private var dirtyIDs: Set<String> = []
-    /// Overrides saved that no known photo was read with: their photo or
-    /// place is found in the background. Every photo is answered with nil
-    /// meanwhile, as any could be under it.
-    @ObservationIgnored private var unplacedOverrides: Set<PersistentIdentifier> = []
-    /// Everything should be read again; and whether a full read runs now.
+    /// Memory and face rows to read again.
+    @ObservationIgnored private var dirtyMemoryRows: Set<PersistentIdentifier> = []
+    @ObservationIgnored private var dirtyFaceRows: Set<PersistentIdentifier> = []
+    /// Overrides, favorites and memories saved that no known photo was read
+    /// with: their photo (or an override's place) is found in the
+    /// background. Every photo is answered with nil meanwhile, as any could
+    /// be the one.
+    @ObservationIgnored private var unplacedRows: Set<PersistentIdentifier> = []
+    /// Everything should be read again.
     @ObservationIgnored private var needsFullRead = false
-    @ObservationIgnored private var isReadingAll = false
     /// Any photo may have changed without the replica knowing which (a save
-    /// that could not say what it touched, a read that failed, an override
-    /// not placed yet when a full read started): nothing is answered until
-    /// a full read that started after it is in. A full read started only
-    /// because many known photos changed leaves the others answered.
+    /// that could not say what it touched, a read that failed, a row not
+    /// placed yet when a full read started): nothing is answered until a
+    /// full read that started after it is in. A full read started only
+    /// because many known rows changed leaves the others answered.
     @ObservationIgnored private var everythingUncertain = false
     /// Moves with each such event, so a full read can tell whether one came
     /// while it ran.
     @ObservationIgnored private var uncertainEpoch = 0
-    /// Places and overrides saved while a read ran: the read may have made
-    /// links to them the maps did not have when they were noted, so the
-    /// photos they reach in the new maps are read again after it.
+    /// Places and related rows saved while a read ran: the read may have
+    /// made links to them the tables did not have when they were noted, so
+    /// the photos they reach in the new tables are read again after it.
     @ObservationIgnored private var placesNotedDuringRead: Set<PersistentIdentifier> = []
-    @ObservationIgnored private var overridesNotedDuringRead: Set<PersistentIdentifier> = []
+    @ObservationIgnored private var relatedNotedDuringRead: Set<PersistentIdentifier> = []
     @ObservationIgnored private var reading: Task<Void, Never>?
     /// When the oldest change still waiting was noted.
     @ObservationIgnored private var oldestChangeAt: CFTimeInterval?
-    /// The string ids each recent generation changed, newest last.
-    @ObservationIgnored private var changeLog: [(generation: Int, ids: Set<String>)] = []
-    /// `changedIDs(since:)` can answer from this generation on.
+    /// What each recent generation changed, newest last.
+    @ObservationIgnored private var changeLog: [(generation: Int, changes: ReplicaChanges)] = []
+    /// `changes(since:)` can answer from this generation on.
     @ObservationIgnored private var logStart = 0
     /// The ids in the change log, counted.
     @ObservationIgnored private var changeLogCount = 0
@@ -301,23 +257,41 @@ final class PhotoReplica {
 
     /// The photo's record, or nil when it is not known to be current.
     func record(for id: String) -> PhotoRecord? {
-        guard isReady, !everythingUncertain, unplacedOverrides.isEmpty, !dirtyIDs.contains(id) else { return nil }
-        return maps.record(for: id)
+        guard isReady, !everythingUncertain, unplacedRows.isEmpty, !dirtyIDs.contains(id) else { return nil }
+        return tables.record(for: id)
     }
 
-    /// True while every photo the replica knows is current.
+    /// True while every record the replica holds is current: nothing waits
+    /// and no read is in flight (a read in flight may bring a new row).
     var isCurrent: Bool {
-        isReady && !everythingUncertain && !needsFullRead && !isReadingAll && unplacedOverrides.isEmpty && dirtyRows.isEmpty && dirtyIDs.isEmpty
+        isReady && reading == nil && !everythingUncertain && !needsFullRead && unplacedRows.isEmpty
+            && dirtyRows.isEmpty && dirtyIDs.isEmpty && dirtyMemoryRows.isEmpty && dirtyFaceRows.isEmpty
     }
 
-    /// The photos whose records changed since `generation`, or nil when that
-    /// is no longer known (then every photo may have changed).
-    func changedIDs(since from: Int) -> Set<String>? {
-        if from == generation { return [] }
+    /// Every table as it is now, or nil unless every record is current.
+    /// A value: later saves do not change it, so a page can build from it
+    /// off the main thread. Let it go once built: while a page still holds
+    /// it, the next change copies the tables before patching them, on the
+    /// main thread.
+    func snapshot() -> ReplicaSnapshot? {
+        guard isCurrent else { return nil }
+        return ReplicaSnapshot(generation: generation, tables: tables)
+    }
+
+    /// What changed since `generation`, or nil when that is no longer known
+    /// (then anything may have changed).
+    func changes(since from: Int) -> ReplicaChanges? {
+        if from == generation { return ReplicaChanges() }
         guard from >= logStart, from < generation else { return nil }
-        var ids: Set<String> = []
-        for entry in changeLog where entry.generation > from { ids.formUnion(entry.ids) }
-        return ids
+        var changes = ReplicaChanges()
+        for entry in changeLog where entry.generation > from { changes.formUnion(entry.changes) }
+        return changes
+    }
+
+    /// The photos whose records or memories changed since `generation`, or
+    /// nil when that is no longer known (then every photo may have changed).
+    func changedIDs(since from: Int) -> Set<String>? {
+        changes(since: from)?.photoIDs
     }
 
     // MARK: Following saves
@@ -331,7 +305,8 @@ final class PhotoReplica {
         schedule()
     }
 
-    /// One save to this store's container, as the store read it.
+    /// One save to this store's container, as the store read it: the rows
+    /// the store lists, and the memories among the search's rows.
     func noteSave(_ changes: SavedChanges) {
         guard container != nil else { return }
         guard changes.isKnown else {
@@ -341,31 +316,39 @@ final class PhotoReplica {
         let photoEntity: String = String(describing: MediaItem.self)
         let placeEntity: String = String(describing: Place.self)
         let overrideEntity: String = String(describing: PlaceOverride.self)
+        let favoriteEntity: String = String(describing: Favorite.self)
+        let memoryEntity: String = String(describing: Memory.self)
+        let faceEntity: String = String(describing: FaceObservation.self)
+        let listed: [PersistentIdentifier] = changes.inserted + changes.updated + changes.deleted
+        let memories: [PersistentIdentifier] = (changes.searchSourceSaved + changes.searchSourceDeleted).filter {
+            (row: PersistentIdentifier) -> Bool in row.entityName == memoryEntity
+        }
         var noted = false
-        for row in changes.inserted + changes.updated + changes.deleted {
+        for row in listed + memories {
             switch row.entityName {
             case photoEntity:
                 markDirty(row)
-                noted = true
             case placeEntity:
-                markDirty(maps.photosByPlaceRow[row] ?? [])
+                markDirty(tables.photosByPlaceRow[row] ?? [])
                 if reading != nil { placesNotedDuringRead.insert(row) }
-                noted = true
-            case overrideEntity:
-                if let photos = maps.photosByOverrideRow[row] {
+            case overrideEntity, favoriteEntity, memoryEntity:
+                if let photos = tables.photosByRelatedRow[row] {
                     markDirty(photos)
                 } else {
-                    unplacedOverrides.insert(row)
+                    unplacedRows.insert(row)
                 }
-                if reading != nil { overridesNotedDuringRead.insert(row) }
-                noted = true
+                if row.entityName == memoryEntity { dirtyMemoryRows.insert(row) }
+                if reading != nil { relatedNotedDuringRead.insert(row) }
+            case faceEntity:
+                dirtyFaceRows.insert(row)
             default:
                 continue
             }
+            noted = true
         }
         guard noted else { return }
         if oldestChangeAt == nil { oldestChangeAt = CACurrentMediaTime() }
-        if dirtyRows.count > Self.fullReadThreshold { needsFullRead = true }
+        if dirtyRows.count + dirtyFaceRows.count > Self.fullReadThreshold { needsFullRead = true }
         schedule()
     }
 
@@ -385,7 +368,7 @@ final class PhotoReplica {
 
     private func markDirty(_ row: PersistentIdentifier) {
         dirtyRows.insert(row)
-        if let id = maps.recordByRow[row]?.id { dirtyIDs.insert(id) }
+        if let id = tables.recordByRow[row]?.id { dirtyIDs.insert(id) }
     }
 
     private func markDirty(_ rows: Set<PersistentIdentifier>) {
@@ -400,21 +383,22 @@ final class PhotoReplica {
         guard reading == nil, let container else { return }
         if needsFullRead {
             needsFullRead = false
-            isReadingAll = true
-            // An override not placed yet could be under any photo: until this
-            // read is in, nothing is answered.
-            if !unplacedOverrides.isEmpty { noteUncertain() }
+            // A row not placed yet could belong to any photo: until this read
+            // is in, nothing is answered.
+            if !unplacedRows.isEmpty { noteUncertain() }
             let epoch: Int = uncertainEpoch
             // Rows noted before now are part of this read; rows noted while it
             // runs are read once more after it. Their ids stay unanswered
             // until then; every other photo is still answered.
             dirtyRows = []
-            unplacedOverrides = []
+            dirtyMemoryRows = []
+            dirtyFaceRows = []
+            unplacedRows = []
             placesNotedDuringRead = []
-            overridesNotedDuringRead = []
-            // The copy as it is now, to tell which records the read changes
-            // (no other read changes it while this one runs).
-            let previous = HandOff<ReplicaMaps>(isReady ? maps : nil)
+            relatedNotedDuringRead = []
+            // The tables as they are now, to tell which records the read
+            // changes (no other read changes them while this one runs).
+            let previous = HandOff<ReplicaTables>(isReady ? tables : nil)
             reading = Task { @MainActor [weak self] in
                 let started: CFTimeInterval = CACurrentMediaTime()
                 let read: ReplicaFullRead = await Task.detached(priority: .utility) { () -> ReplicaFullRead in
@@ -427,36 +411,48 @@ final class PhotoReplica {
             }
             return
         }
-        guard !dirtyRows.isEmpty || !unplacedOverrides.isEmpty else { return }
+        guard !dirtyRows.isEmpty || !unplacedRows.isEmpty || !dirtyMemoryRows.isEmpty || !dirtyFaceRows.isEmpty else { return }
         let rows: [PersistentIdentifier] = Array(dirtyRows)
-        let overrides: [PersistentIdentifier] = Array(unplacedOverrides)
+        let related: [PersistentIdentifier] = Array(unplacedRows)
+        let memories: [PersistentIdentifier] = Array(dirtyMemoryRows)
+        let faces: [PersistentIdentifier] = Array(dirtyFaceRows)
         dirtyRows = []
+        dirtyMemoryRows = []
+        dirtyFaceRows = []
         placesNotedDuringRead = []
-        overridesNotedDuringRead = []
+        relatedNotedDuringRead = []
         let idsBeingRead: Set<String> = dirtyIDs
         reading = Task { @MainActor [weak self] in
             // The same priority as the full read: during an import the store
             // reads the same rows on the main thread, and this must not crowd it.
             let read: ReplicaRowsRead = await Task.detached(priority: .utility) { () -> ReplicaRowsRead in
-                PhotoReplica.read(rows: rows, overrides: overrides, container: container)
+                PhotoReplica.read(rows: rows, related: related, memories: memories, faces: faces, container: container)
             }.value
             #if DEBUG
             await self?.waitWhileHeld()
             #endif
-            self?.apply(read, idsRead: idsBeingRead, overridesRead: Set(overrides))
+            self?.apply(read, idsRead: idsBeingRead, relatedRead: Set(related))
         }
     }
 
-    /// Every photo, a chunk at a time, each chunk in a context of its own
-    /// so the models it read can go; what each place gives is read once for
-    /// the whole read. Off the main thread.
-    nonisolated private static func readAll(container: ModelContainer, previous: ReplicaMaps?) -> ReplicaFullRead {
+    /// Every photo, memory and face, a chunk at a time, each chunk in a
+    /// context of its own so the models it read can go; what each place
+    /// gives is read once for the whole read. Off the main thread.
+    nonisolated private static func readAll(container: ModelContainer, previous: ReplicaTables?) -> ReplicaFullRead {
         let listing = ModelContext(container)
         var failed = false
         var rows: [PersistentIdentifier] = []
-        do { rows = try listing.fetchIdentifiers(FetchDescriptor<MediaItem>()) } catch { failed = true }
-        var maps = ReplicaMaps()
-        maps.recordByRow.reserveCapacity(rows.count)
+        var memoryRows: [PersistentIdentifier] = []
+        var faceRows: [PersistentIdentifier] = []
+        do {
+            rows = try listing.fetchIdentifiers(FetchDescriptor<MediaItem>())
+            memoryRows = try listing.fetchIdentifiers(FetchDescriptor<Memory>())
+            faceRows = try listing.fetchIdentifiers(FetchDescriptor<FaceObservation>())
+        } catch {
+            failed = true
+        }
+        var tables = ReplicaTables()
+        tables.recordByRow.reserveCapacity(rows.count)
         var places: [PersistentIdentifier: PlaceNamesRead] = [:]
         for start in stride(from: 0, to: rows.count, by: 2_000) {
             let chunk: [PersistentIdentifier] = Array(rows[start..<min(start + 2_000, rows.count)])
@@ -464,55 +460,130 @@ final class PhotoReplica {
                 let context = ModelContext(container)
                 let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(chunk, in: context, places: &places)
                 if read.failed { failed = true }
-                for (row, record) in read.records { maps.set(record, at: row) }
+                for (row, record) in read.records { tables.set(record, at: row) }
             }
         }
-        var changed: Set<String>?
-        if let previous {
-            var ids: Set<String> = []
-            for (row, record) in maps.recordByRow where previous.recordByRow[row] != record {
-                ids.insert(record.id)
-                if let old = previous.recordByRow[row], old.id != record.id { ids.insert(old.id) }
+        for start in stride(from: 0, to: memoryRows.count, by: 2_000) {
+            let chunk: [PersistentIdentifier] = Array(memoryRows[start..<min(start + 2_000, memoryRows.count)])
+            autoreleasepool {
+                let read: (records: [PersistentIdentifier: MemoryRecord], failed: Bool) = memoryRecords(chunk, in: ModelContext(container))
+                if read.failed { failed = true }
+                for (row, memory) in read.records { tables.setMemory(memory, at: row) }
             }
-            for (row, old) in previous.recordByRow where maps.recordByRow[row] == nil { ids.insert(old.id) }
-            changed = ids
         }
-        return ReplicaFullRead(maps: maps, rows: rows.count, changedIDs: changed, failed: failed)
+        tables.faceByRow.reserveCapacity(faceRows.count)
+        for start in stride(from: 0, to: faceRows.count, by: 2_000) {
+            let chunk: [PersistentIdentifier] = Array(faceRows[start..<min(start + 2_000, faceRows.count)])
+            autoreleasepool {
+                let read: (records: [PersistentIdentifier: FaceRecord], failed: Bool) = faceRecords(chunk, in: ModelContext(container))
+                if read.failed { failed = true }
+                for (row, face) in read.records { tables.faceByRow[row] = face }
+            }
+        }
+        let changes: ReplicaChanges? = previous.map { (old: ReplicaTables) -> ReplicaChanges in Self.difference(from: old, to: tables) }
+        return ReplicaFullRead(tables: tables, rows: rows.count + memoryRows.count + faceRows.count, changes: changes, failed: failed)
     }
 
-    /// The given photos, and what overrides no record was read with belong
-    /// to: a photo (read too) or a place (handed back). A row that is gone
-    /// is reported as gone. Off the main thread.
+    /// Which photos (their records or memories) and faces differ between
+    /// two sets of tables.
+    nonisolated private static func difference(from old: ReplicaTables, to new: ReplicaTables) -> ReplicaChanges {
+        var changes = ReplicaChanges()
+        for (row, record) in new.recordByRow where old.recordByRow[row] != record {
+            changes.photoIDs.insert(record.id)
+            if let previous = old.recordByRow[row], previous.id != record.id { changes.photoIDs.insert(previous.id) }
+        }
+        for (row, record) in old.recordByRow where new.recordByRow[row] == nil { changes.photoIDs.insert(record.id) }
+        for (row, memory) in new.memoryByRow where old.memoryByRow[row] != memory {
+            if let photoID = memory.photoID { changes.photoIDs.insert(photoID) }
+            if let photoID = old.memoryByRow[row]?.photoID { changes.photoIDs.insert(photoID) }
+        }
+        for (row, memory) in old.memoryByRow where new.memoryByRow[row] == nil {
+            if let photoID = memory.photoID { changes.photoIDs.insert(photoID) }
+        }
+        for (row, face) in new.faceByRow where old.faceByRow[row] != face {
+            changes.faceIDs.insert(face.id)
+            if let previous = old.faceByRow[row], previous.id != face.id { changes.faceIDs.insert(previous.id) }
+        }
+        for (row, face) in old.faceByRow where new.faceByRow[row] == nil { changes.faceIDs.insert(face.id) }
+        return changes
+    }
+
+    /// The given photos, memories and faces, and what the related rows no
+    /// record was read with belong to: a photo (read too) or, for an
+    /// override, a place (handed back). A row that is gone is reported as
+    /// gone. Off the main thread.
     nonisolated private static func read(
         rows: [PersistentIdentifier],
-        overrides: [PersistentIdentifier],
+        related: [PersistentIdentifier],
+        memories: [PersistentIdentifier],
+        faces: [PersistentIdentifier],
         container: ModelContainer
     ) -> ReplicaRowsRead {
         let context = ModelContext(container)
         var wanted: Set<PersistentIdentifier> = Set(rows)
         var overridePlaces: [PersistentIdentifier] = []
         var failed = false
-        if !overrides.isEmpty {
+        var named: [String] = []
+        let overrideRows: [PersistentIdentifier] = related.filter { (row: PersistentIdentifier) -> Bool in
+            row.entityName == String(describing: PlaceOverride.self)
+        }
+        if !overrideRows.isEmpty {
             let descriptor = FetchDescriptor<PlaceOverride>(
-                predicate: #Predicate<PlaceOverride> { overrides.contains($0.persistentModelID) }
+                predicate: #Predicate<PlaceOverride> { overrideRows.contains($0.persistentModelID) }
             )
-            var found: [PlaceOverride] = []
-            do { found = try context.fetch(descriptor) } catch { failed = true }
-            var named: [String] = []
-            for row in found {
-                if let mediaID = row.mediaID ?? row.mediaItem?.id { named.append(mediaID) }
-                if let place = row.place { overridePlaces.append(place.persistentModelID) }
+            do {
+                for row in try context.fetch(descriptor) {
+                    if let mediaID = row.mediaID ?? row.mediaItem?.id { named.append(mediaID) }
+                    if let place = row.place { overridePlaces.append(place.persistentModelID) }
+                }
+            } catch {
+                failed = true
             }
-            let mediaIDs: [String] = named
-            if !mediaIDs.isEmpty {
-                let photos = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { mediaIDs.contains($0.id) })
-                do { wanted.formUnion(try context.fetchIdentifiers(photos)) } catch { failed = true }
+        }
+        let favoriteRows: [PersistentIdentifier] = related.filter { (row: PersistentIdentifier) -> Bool in
+            row.entityName == String(describing: Favorite.self)
+        }
+        if !favoriteRows.isEmpty {
+            let descriptor = FetchDescriptor<Favorite>(
+                predicate: #Predicate<Favorite> { favoriteRows.contains($0.persistentModelID) }
+            )
+            do {
+                for row in try context.fetch(descriptor) {
+                    if let mediaID = row.mediaItem?.id ?? row.mediaID { named.append(mediaID) }
+                }
+            } catch {
+                failed = true
             }
+        }
+        // Every memory noted is read for its own table, and the photo it is
+        // under now is read with it (its old photo, if it moved, was noted
+        // through the rows that photo was read with).
+        let memoryRead: (records: [PersistentIdentifier: MemoryRecord], failed: Bool) = memoryRecords(memories, in: context)
+        if memoryRead.failed { failed = true }
+        for memory in memoryRead.records.values {
+            if let photoID = memory.photoID { named.append(photoID) }
+        }
+        let mediaIDs: [String] = named
+        if !mediaIDs.isEmpty {
+            let photos = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { mediaIDs.contains($0.id) })
+            do { wanted.formUnion(try context.fetchIdentifiers(photos)) } catch { failed = true }
         }
         var places: [PersistentIdentifier: PlaceNamesRead] = [:]
         let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(Array(wanted), in: context, places: &places)
         let gone: [PersistentIdentifier] = wanted.filter { (row: PersistentIdentifier) -> Bool in read.records[row] == nil }
-        return ReplicaRowsRead(found: read.records, gone: gone, failed: failed || read.failed, overridePlaces: overridePlaces)
+        let memoriesGone: [PersistentIdentifier] = memories.filter { (row: PersistentIdentifier) -> Bool in memoryRead.records[row] == nil }
+        let faceRead: (records: [PersistentIdentifier: FaceRecord], failed: Bool) = faceRecords(faces, in: context)
+        let facesGone: [PersistentIdentifier] = faces.filter { (row: PersistentIdentifier) -> Bool in faceRead.records[row] == nil }
+        return ReplicaRowsRead(
+            found: read.records,
+            gone: gone,
+            memoriesFound: memoryRead.records,
+            memoriesGone: memoriesGone,
+            facesFound: faceRead.records,
+            facesGone: facesGone,
+            failed: failed || read.failed || faceRead.failed,
+            overridePlaces: overridePlaces
+        )
     }
 
     nonisolated private static func records(
@@ -525,10 +596,54 @@ final class PhotoReplica {
         for start in stride(from: 0, to: rows.count, by: 500) {
             let chunk: [PersistentIdentifier] = Array(rows[start..<min(start + 500, rows.count)])
             var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.persistentModelID) })
-            descriptor.relationshipKeyPathsForPrefetching = [\.place, \.placeOverrides]
+            descriptor.relationshipKeyPathsForPrefetching = [\.place, \.placeOverrides, \.favorites, \.memories, \.trip]
             do {
                 let models: [MediaItem] = try context.fetch(descriptor)
                 for model in models { result[model.persistentModelID] = PhotoRecord(model, places: &places) }
+            } catch {
+                failed = true
+            }
+        }
+        return (records: result, failed: failed)
+    }
+
+    nonisolated private static func memoryRecords(
+        _ rows: [PersistentIdentifier],
+        in context: ModelContext
+    ) -> (records: [PersistentIdentifier: MemoryRecord], failed: Bool) {
+        var result: [PersistentIdentifier: MemoryRecord] = [:]
+        var failed = false
+        for start in stride(from: 0, to: rows.count, by: 500) {
+            let chunk: [PersistentIdentifier] = Array(rows[start..<min(start + 500, rows.count)])
+            var descriptor = FetchDescriptor<Memory>(predicate: #Predicate<Memory> { chunk.contains($0.persistentModelID) })
+            descriptor.relationshipKeyPathsForPrefetching = [\.mediaItem]
+            do {
+                for model in try context.fetch(descriptor) { result[model.persistentModelID] = MemoryRecord(model) }
+            } catch {
+                failed = true
+            }
+        }
+        return (records: result, failed: failed)
+    }
+
+    nonisolated private static func faceRecords(
+        _ rows: [PersistentIdentifier],
+        in context: ModelContext
+    ) -> (records: [PersistentIdentifier: FaceRecord], failed: Bool) {
+        var result: [PersistentIdentifier: FaceRecord] = [:]
+        var failed = false
+        for start in stride(from: 0, to: rows.count, by: 500) {
+            let chunk: [PersistentIdentifier] = Array(rows[start..<min(start + 500, rows.count)])
+            var descriptor = FetchDescriptor<FaceObservation>(
+                predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) }
+            )
+            // Never the crop or the features: most of a face row's bytes.
+            descriptor.propertiesToFetch = [
+                \.id, \.mediaID, \.rectX, \.rectY, \.rectWidth, \.rectHeight, \.quality, \.personID, \.clusterID,
+                \.confirmed, \.rejectedPersonIDs, \.assignmentSource, \.createdAt, \.updatedAt
+            ]
+            do {
+                for model in try context.fetch(descriptor) { result[model.persistentModelID] = FaceRecord(model) }
             } catch {
                 failed = true
             }
@@ -540,24 +655,23 @@ final class PhotoReplica {
 
     private func applyFull(_ read: ReplicaFullRead, epoch: Int, readSeconds: Double) {
         reading = nil
-        isReadingAll = false
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         #endif
-        // The old copy is let go off the main thread: freeing 50,000 records
-        // took up to 95 ms of it. Nothing on the main thread holds it after
-        // the swap, so the task's release is the last one.
-        let old = HandOff(maps)
-        maps = read.maps
+        // The old tables are let go off the main thread: freeing 50,000
+        // records took up to 95 ms of it. Nothing on the main thread holds
+        // them after the swap, so the task's release is the last one.
+        let old = HandOff(tables)
+        tables = read.tables
         Task.detached(priority: .background) { () -> Void in old.release() }
         // Rows noted while everything was read may have been read before
         // their save landed: they stay dirty and are read once more.
-        dirtyIDs = Set(dirtyRows.compactMap { (row: PersistentIdentifier) -> String? in maps.recordByRow[row]?.id })
+        dirtyIDs = Set(dirtyRows.compactMap { (row: PersistentIdentifier) -> String? in tables.recordByRow[row]?.id })
         markNotedDuringRead()
         generation &+= 1
-        if let changed = read.changedIDs {
-            // Which records the read changed is known: users read only those.
-            logChange(changed)
+        if let changes = read.changes {
+            // What the read changed is known: pages update only that.
+            logChange(changes)
         } else {
             logStart = generation
             changeLog = []
@@ -583,72 +697,91 @@ final class PhotoReplica {
         if !read.failed { schedule() }
     }
 
-    /// Notes the photos one generation changed, keeping the last 64
-    /// generations and at most `changeLogLimit` ids.
-    private func logChange(_ ids: Set<String>) {
-        changeLog.append((generation: generation, ids: ids))
-        changeLogCount += ids.count
+    /// Notes what one generation changed, keeping the last 64 generations
+    /// and at most `changeLogLimit` ids.
+    private func logChange(_ changes: ReplicaChanges) {
+        changeLog.append((generation: generation, changes: changes))
+        changeLogCount += changes.photoIDs.count + changes.faceIDs.count
         while !changeLog.isEmpty && (changeLog.count > 64 || changeLogCount > Self.changeLogLimit) {
-            let dropped: (generation: Int, ids: Set<String>) = changeLog.removeFirst()
-            changeLogCount -= dropped.ids.count
+            let dropped: (generation: Int, changes: ReplicaChanges) = changeLog.removeFirst()
+            changeLogCount -= dropped.changes.photoIDs.count + dropped.changes.faceIDs.count
             // Every generation has its entry: from this one on is still known.
             logStart = dropped.generation
         }
     }
 
-    private func apply(_ read: ReplicaRowsRead, idsRead: Set<String>, overridesRead: Set<PersistentIdentifier>) {
+    private func apply(_ read: ReplicaRowsRead, idsRead: Set<String>, relatedRead: Set<PersistentIdentifier>) {
         reading = nil
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         #endif
-        var changed: Set<String> = []
+        var changes = ReplicaChanges()
         for (row, record) in read.found {
-            let old: PhotoRecord? = maps.recordByRow[row]
+            let old: PhotoRecord? = tables.recordByRow[row]
             guard old != record else { continue }
-            maps.set(record, at: row)
-            changed.insert(record.id)
-            if let old, old.id != record.id { changed.insert(old.id) }
+            tables.set(record, at: row)
+            changes.photoIDs.insert(record.id)
+            if let old, old.id != record.id { changes.photoIDs.insert(old.id) }
         }
         for row in read.gone {
-            if let old = maps.remove(row) { changed.insert(old.id) }
+            if let old = tables.remove(row) { changes.photoIDs.insert(old.id) }
+        }
+        for (row, memory) in read.memoriesFound {
+            guard tables.memoryByRow[row] != memory else { continue }
+            let old: MemoryRecord? = tables.setMemory(memory, at: row)
+            if let photoID = memory.photoID { changes.photoIDs.insert(photoID) }
+            if let photoID = old?.photoID { changes.photoIDs.insert(photoID) }
+        }
+        for row in read.memoriesGone {
+            if let photoID = tables.removeMemory(row)?.photoID { changes.photoIDs.insert(photoID) }
+        }
+        for (row, face) in read.facesFound {
+            let old: FaceRecord? = tables.faceByRow[row]
+            guard old != face else { continue }
+            tables.faceByRow[row] = face
+            changes.faceIDs.insert(face.id)
+            if let old, old.id != face.id { changes.faceIDs.insert(old.id) }
+        }
+        for row in read.facesGone {
+            if let old = tables.faceByRow.removeValue(forKey: row) { changes.faceIDs.insert(old.id) }
         }
         if read.failed {
             // What a failed fetch would have found is unknown: everything again.
             needsFullRead = true
             noteUncertain()
         }
-        // An override saved again while it was being placed stays unplaced.
-        unplacedOverrides.subtract(overridesRead.subtracting(overridesNotedDuringRead))
+        // A row saved again while it was being placed stays unplaced.
+        unplacedRows.subtract(relatedRead.subtracting(relatedNotedDuringRead))
         markNotedDuringRead()
         // A place's own override: every photo under that place, next. Those
         // just read were read after it was saved, so they have it already.
         let justRead: Set<PersistentIdentifier> = Set(read.found.keys)
         for place in read.overridePlaces {
-            for row in maps.photosByPlaceRow[place] ?? [] where !justRead.contains(row) { markDirty(row) }
+            for row in tables.photosByPlaceRow[place] ?? [] where !justRead.contains(row) { markDirty(row) }
         }
-        if dirtyRows.count > Self.fullReadThreshold { needsFullRead = true }
+        if dirtyRows.count + dirtyFaceRows.count > Self.fullReadThreshold { needsFullRead = true }
         // Only what was read is current now; anything noted meanwhile waits.
         dirtyIDs.subtract(idsRead)
-        for row in dirtyRows { if let id = maps.recordByRow[row]?.id { dirtyIDs.insert(id) } }
-        if !changed.isEmpty {
+        for row in dirtyRows { if let id = tables.recordByRow[row]?.id { dirtyIDs.insert(id) } }
+        if !changes.isEmpty {
             generation &+= 1
-            logChange(changed)
+            logChange(changes)
         }
         #if DEBUG
-        rowsRead += read.found.count
+        rowsRead += read.found.count + read.memoriesFound.count + read.facesFound.count
         PageProbe.job("replica: swap in changed photos", since: probeStarted)
         #endif
         noteApplied()
         schedule()
     }
 
-    /// Places and overrides saved while the read that just ended ran: the
-    /// photos they reach in the maps as they are now are read again.
+    /// Places and related rows saved while the read that just ended ran:
+    /// the photos they reach in the tables as they are now are read again.
     private func markNotedDuringRead() {
-        for place in placesNotedDuringRead { markDirty(maps.photosByPlaceRow[place] ?? []) }
-        for override in overridesNotedDuringRead { markDirty(maps.photosByOverrideRow[override] ?? []) }
+        for place in placesNotedDuringRead { markDirty(tables.photosByPlaceRow[place] ?? []) }
+        for related in relatedNotedDuringRead { markDirty(tables.photosByRelatedRow[related] ?? []) }
         placesNotedDuringRead = []
-        overridesNotedDuringRead = []
+        relatedNotedDuringRead = []
         if dirtyRows.count > Self.fullReadThreshold { needsFullRead = true }
     }
 

@@ -440,6 +440,14 @@ enum PageProbe {
             await measure(name) { selection?.requestedDestination = destination }
         }
         if let photo = newestPhotoID() {
+            // Closing the viewer changes nothing on the page, so the Library
+            // must not regroup during it. The background place naming (and
+            // the chapter renaming at its end) saves photos and chapters when
+            // it finishes, minutes after the import, at no set time: landing
+            // in "viewer close", it regrouped the Library there and made that
+            // phase report content on some runs and not others. It is let
+            // finish first, as before "write a memory".
+            if ran("viewer open") || ran("viewer close") { await waitForPlaceNames(limit: 300) }
             await measure("viewer open") { selection?.openViewer(photo, in: [photo]) }
             await measure("viewer close", waitsForContent: false) { selection?.viewerRequest = nil }
         }

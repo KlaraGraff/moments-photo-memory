@@ -30,7 +30,7 @@
         }
       ],
       "shadow" : {
-        "kind" : "none",
+        "kind" : "neutral",
         "opacity" : 0.5
       },
       "translucency" : {

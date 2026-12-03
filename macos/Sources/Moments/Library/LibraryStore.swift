@@ -194,6 +194,12 @@ final class LibraryStore {
     /// every time the page's body runs, and the regroup fetches those rows
     /// again when it moved, so another context's save is read as saved.
     private(set) var libraryRowsRevision = 0
+    /// The part of `libraryRowsRevision` that place overrides move (or a
+    /// save that could not say what it touched). Overrides rename places, so
+    /// the Library regroups on it; memories alone change a grouping only
+    /// through the memory filter, so the regroup key reads `libraryRowsRevision`
+    /// itself only while that filter is on.
+    private(set) var placeOverrideRowsRevision = 0
     /// Every photo as plain values, read off the main thread (2-0). The
     /// search reads a photo from it when it is current.
     let photoReplica = PhotoReplica()
@@ -648,6 +654,11 @@ final class LibraryStore {
         if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: libraryRowEntityNames) {
             if savedContext == nil || savedContext?.container === container {
                 libraryRowsRevision &+= 1
+            }
+        }
+        if !changes.isKnown || changes.touchedEntities.contains(String(describing: PlaceOverride.self)) {
+            if savedContext == nil || savedContext?.container === container {
+                placeOverrideRowsRevision &+= 1
             }
         }
         if !changes.touchedSearchSources.isEmpty || !changes.isKnown {

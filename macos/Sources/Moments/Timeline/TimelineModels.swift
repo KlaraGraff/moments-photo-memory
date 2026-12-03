@@ -184,18 +184,33 @@ struct TimelineTrip: Identifiable, Sendable {
     /// The first photo (not video) of the trip; a video only when there is nothing else.
     var cover: TimelineItemSnapshot? { covers.first }
 
-    /// Up to two pictures for the card: the first photo, then one from the
-    /// last place visited (or the trip's last photo), so the pair shows two
-    /// moments of the trip. Videos only when there are not enough photos.
+    /// Up to three pictures for the card: the first photo, one from the
+    /// last place visited (or the trip's last photo), and one from the middle,
+    /// so the stack shows three moments of the trip. Videos only when there
+    /// are not enough photos.
     var covers: [TimelineItemSnapshot] {
         let items = orderedItems
         let photos = items.filter { $0.kindRaw != MediaKind.video.rawValue }
-        let pool = photos.count >= 2 ? photos : photos + items.filter { $0.kindRaw == MediaKind.video.rawValue }
+        let videos = { items.filter { $0.kindRaw == MediaKind.video.rawValue } }
+        let pool = photos.count >= 2 ? photos : photos + videos()
         guard let first = pool.first else { return [] }
         let lastPlace = days.last?.places.last?.items ?? []
-        let second = pool.last { item in item.id != first.id && lastPlace.contains { $0.id == item.id } }
-            ?? pool.last { $0.id != first.id }
-        return second.map { [first, $0] } ?? [first]
+        guard let second = pool.last(where: { item in item.id != first.id && lastPlace.contains { $0.id == item.id } })
+            ?? pool.last(where: { $0.id != first.id }) else { return [first] }
+        // The third from the middle of what is left; a video only when the
+        // photos run out.
+        let third: TimelineItemSnapshot?
+        if pool.count > 2 {
+            let middle = (pool.count - 2) / 2
+            third = pool.lazy.filter { (item: TimelineItemSnapshot) -> Bool in item.id != first.id && item.id != second.id }
+                .dropFirst(middle).first
+        } else if pool.count == photos.count {
+            let clips = videos()
+            third = clips.isEmpty ? nil : clips[clips.count / 2]
+        } else {
+            third = nil
+        }
+        return [first, second] + (third.map { [$0] } ?? [])
     }
 
     /// Cities in visiting order with the middle of their photos, for the

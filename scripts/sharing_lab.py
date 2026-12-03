@@ -37,7 +37,7 @@ GUEST_LAB = "/Volumes/My Shared Files/lab"
 BUNDLE_ID = "com.momentsphotomemory.Moments"
 
 CONFIG_TEMPLATE = {
-    "owner": {"vm": "moments-lab-owner", "account": "APPLE-ACCOUNT-OF-THE-OWNER"},
+    "owner": {"vm": "moments-lab-owner"},
     "partner": {"vm": "moments-lab-partner", "account": "APPLE-ACCOUNT-OF-THE-PARTNER"},
     # A vanilla macOS image (Setup Assistant done, Remote Login on, user
     # admin/admin, automatic login). iCloud needs macOS 15 or later.
@@ -447,10 +447,10 @@ class Lab:
         if not path.exists():
             raise SystemExit(f"No config at {path}. Run: sharing_lab.py init")
         config = json.loads(path.read_text())
-        for role in ("owner", "partner"):
-            account = config.get(role, {}).get("account", "")
-            if not account or account.startswith("APPLE-ACCOUNT"):
-                raise SystemExit(f"Fill in {role}.account in {path}")
+        # Only the partner's sign-in name is used: the owner invites it.
+        account = config.get("partner", {}).get("account", "")
+        if not account or account.startswith("APPLE-ACCOUNT"):
+            raise SystemExit(f"Fill in partner.account in {path}")
         return cls(root=root, config=config)
 
     def vm(self, role: str) -> str:
@@ -596,7 +596,7 @@ def cmd_init(args) -> None:
         print(f"{path} exists; left as it is")
         return
     path.write_text(json.dumps(CONFIG_TEMPLATE, indent=2) + "\n")
-    print(f"Wrote {path}. Fill in owner.account and partner.account (the Apple Account sign-in names).")
+    print(f"Wrote {path}. Fill in partner.account: the email or phone number the partner's test Apple Account signs in with.")
 
 
 def cmd_create(args) -> None:

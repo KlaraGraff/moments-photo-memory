@@ -39,7 +39,7 @@ records how long the other side took.
   production data the real app uses.
 - Photos are synthetic gradients with coordinates near 0,0. Nothing from the
   owner's library goes into the machines.
-- The test accounts' sign-in names are only in the local config file
+- The partner account's sign-in name is only in the local config file
   (`~/Moments-Builds.noindex/sharing-lab/config.json`), never in the
   repository, and reports show them as `<redacted>`.
 - The script uses a key of its own for the machines (in the lab folder); the
@@ -50,9 +50,10 @@ records how long the other side took.
 ## One-time setup (on the owner's Mac)
 
 1. `brew install cirruslabs/cli/tart` and `brew install xcodegen` if missing.
-2. `python3 scripts/sharing_lab.py init`, then fill in `owner.account` and
-   `partner.account` in the config (and `results_copy` if a report copy should
-   land somewhere else too).
+2. `python3 scripts/sharing_lab.py init`, then fill in `partner.account` in
+   the config: the email address or phone number the partner's test Apple
+   Account signs in with, which the owner invites (and `results_copy` if a
+   report copy should land somewhere else too).
 3. `python3 scripts/sharing_lab.py create` clones the two machines from a
    vanilla macOS image.
 4. `python3 scripts/sharing_lab.py signin owner`, then `signin partner`: each

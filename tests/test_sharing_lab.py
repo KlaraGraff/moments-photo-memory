@@ -288,7 +288,6 @@ class ToolTests(unittest.TestCase):
             self.assertEqual(set(config), set(lab.CONFIG_TEMPLATE))
             with self.assertRaises(SystemExit):
                 lab.Lab.load(root)
-            config['owner']['account'] = 'owner@example.invalid'
             config['partner']['account'] = 'partner@example.invalid'
             (root / 'config.json').write_text(json.dumps(config))
             loaded = lab.Lab.load(root)

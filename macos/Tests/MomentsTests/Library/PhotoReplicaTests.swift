@@ -340,6 +340,49 @@ final class PhotoReplicaTests: XCTestCase {
         try assertTablesMatchModels(store, context: context, "after faces")
     }
 
+    /// Two rows with one string id (a live photo and a deleted copy): the
+    /// live one's record and memories answer for the id.
+    func testAPhotoIdSharedWithADeletedCopyAnswersTheLiveOne() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let live: MediaItem = photos[4]
+        let copy: MediaItem = MediaItem(id: live.id, captureDate: base, title: "Synthetic deleted copy")
+        context.insert(copy)
+        copy.deletedAt = base
+        context.insert(Memory(text: "Synthetic words on the copy", mediaItem: copy, mediaID: copy.id))
+        context.insert(Memory(text: "Synthetic words on the live one", mediaItem: live, mediaID: live.id))
+        try context.save()
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        let ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let snapshot: ReplicaSnapshot = try XCTUnwrap(replica.snapshot())
+        XCTAssertEqual(snapshot.tables.record(for: live.id)?.title, live.title)
+        XCTAssertEqual(snapshot.tables.memories(ofPhoto: live.id).map(\.text), ["Synthetic words on the live one"])
+        XCTAssertEqual(snapshot.tables.memories(ofPhotoRow: copy.persistentModelID).map(\.text), ["Synthetic words on the copy"])
+        try assertTablesMatchModels(store, context: context, "with a deleted copy")
+    }
+
+    /// A memory linked to no photo still moves the generation, so a page
+    /// that keys on it sees the table changed.
+    func testAMemoryWithNoPhotoMovesTheGeneration() async throws {
+        let context: ModelContext = try makeContext()
+        try makeLibrary(context: context, count: 20)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let from: Int = replica.generation
+        let orphan: Memory = Memory(text: "Synthetic words, no photo yet")
+        context.insert(orphan)
+        try context.save()
+        let row: PersistentIdentifier = orphan.persistentModelID
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.snapshot()?.tables.memoryByRow[row] != nil }
+        XCTAssertTrue(ready, "a memory with no photo must reach the table")
+        XCTAssertGreaterThan(replica.generation, from)
+        XCTAssertEqual(replica.changes(since: from), ReplicaChanges(), "no photo changed")
+    }
+
     #if DEBUG
     /// The snapshot is there only while everything is current, and later
     /// saves do not change one already taken.
@@ -495,6 +538,74 @@ final class PhotoReplicaTests: XCTestCase {
     }
 
     #if DEBUG
+    /// A favorite changed on its own (as sync does, without touching the
+    /// photo): the photo is not answered while the save waits to be read,
+    /// and then answers with the new value.
+    func testAFavoriteChangedOnItsOwnReachesItsPhoto() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let liked: MediaItem = photos[1]
+        XCTAssertEqual(replica.record(for: liked.id)?.isFavorite, true)
+        let favorite: Favorite = try XCTUnwrap(liked.favorites.first { (row: Favorite) -> Bool in row.accountID == MomentsAccount.localID })
+
+        replica.holdsReads = true
+        let held: Int = replica.heldReads
+        favorite.isFavorite = false
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.heldReads > held }
+        XCTAssertTrue(ready, "the read must be held")
+        XCTAssertNil(replica.record(for: liked.id), "not answered while the favorite waits to be read")
+        replica.holdsReads = false
+        ready = await waitUntil { () -> Bool in replica.isCurrent && replica.record(for: liked.id)?.isFavorite == false }
+        XCTAssertTrue(ready, "the favorite's change must reach its photo")
+
+        // Moved to another photo: both photos change.
+        let other: MediaItem = photos[4]
+        favorite.isFavorite = true
+        favorite.mediaItem = other
+        favorite.mediaID = other.id
+        try context.save()
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.record(for: other.id)?.isFavorite == true && replica.record(for: liked.id)?.isFavorite == false
+        }
+        XCTAssertTrue(ready, "a moved favorite must reach both photos")
+        assertRecordsMatchModels(store, "after a favorite moved")
+    }
+
+    /// A memory edited while another read is held reaches its table and its
+    /// photo once the read is let go.
+    func testAMemorySavedDuringAReadReachesTheTables() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let noted: MediaItem = photos[5]
+        let memory: Memory = try XCTUnwrap(noted.memories.first)
+
+        replica.holdsReads = true
+        let held: Int = replica.heldReads
+        photos[2].userCorrectedCaptureDateUTC = base.addingTimeInterval(86_400 * 4)
+        try context.save()
+        ready = await waitUntil { () -> Bool in replica.heldReads > held }
+        XCTAssertTrue(ready, "the first read must be held")
+        memory.text = "Synthetic words, edited during a read"
+        try context.save()
+        XCTAssertNil(replica.snapshot(), "no snapshot while the memory waits")
+        replica.holdsReads = false
+
+        ready = await waitUntil { () -> Bool in
+            replica.isCurrent && replica.snapshot()?.tables.memories(ofPhoto: noted.id).first?.text == "Synthetic words, edited during a read"
+        }
+        XCTAssertTrue(ready, "the memory edited during a read must reach the table")
+        try assertTablesMatchModels(store, context: context, "after a memory saved during a read")
+    }
+
     /// A save from another context on another thread (as an import or the
     /// face scan makes) while a read is held reaches the records, and the
     /// photo is not answered from then until its new record is in.

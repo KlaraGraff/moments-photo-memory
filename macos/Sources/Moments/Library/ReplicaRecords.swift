@@ -180,11 +180,15 @@ struct PlaceNamesRead: Sendable, Equatable {
 }
 
 /// One memory as plain values. The pages read a photo's memories through
-/// the photo's own relationship (`MediaItem.memories`), so `photoID` is the
-/// photo that relationship links it to; a memory linked to none has nil.
+/// the photo's own relationship (`MediaItem.memories`), so `photoID` and
+/// `photoRow` are the photo that relationship links it to; a memory linked
+/// to none has nil.
 struct MemoryRecord: Sendable, Equatable {
     let id: String
     let photoID: String?
+    /// The row of that photo: two rows can share a string id (a live photo
+    /// and a deleted copy), and each lists its own memories.
+    let photoRow: PersistentIdentifier?
     let text: String
     let authorRaw: String
     /// Written by the person using this Mac (`Memory.isOwn`).
@@ -194,7 +198,9 @@ struct MemoryRecord: Sendable, Equatable {
 
     init(_ memory: Memory) {
         id = memory.id
-        photoID = memory.mediaItem?.id
+        let photo: MediaItem? = memory.mediaItem
+        photoID = photo?.id
+        photoRow = photo?.persistentModelID
         text = memory.text
         authorRaw = memory.authorRaw
         isOwn = memory.isOwn

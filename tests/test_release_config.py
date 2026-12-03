@@ -79,14 +79,28 @@ class ReleaseConfigurationTests(unittest.TestCase):
         self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS"), 1)
         self.assertIn("ARCHS: arm64", project)
 
-    def test_app_icon_set_has_every_mac_slot(self):
+    def test_app_icon_is_one_icon_composer_bundle_with_light_and_dark_artwork(self):
         import json
-        contents = json.loads(
-            (MACOS / "Sources/Moments/Assets.xcassets/AppIcon.appiconset/Contents.json").read_text(encoding="utf-8")
-        )
-        slots = {(image["size"], image["scale"]) for image in contents["images"] if image["idiom"] == "mac"}
-        expected = {(f"{p}x{p}", f"{s}x") for p in (16, 32, 128, 256, 512) for s in (1, 2)}
-        self.assertEqual(slots, expected)
+        bundle = MACOS / "Sources/Moments/AppIcon.icon"
+        icon = json.loads((bundle / "icon.json").read_text(encoding="utf-8"))
+        # An AppIcon set in the asset catalog would compete with the bundle.
+        self.assertFalse((MACOS / "Sources/Moments/Assets.xcassets/AppIcon.appiconset").exists())
+
+        def by_appearance(specializations):
+            return {entry.get("appearance", "base"): entry["value"] for entry in specializations}
+
+        fills = by_appearance(icon["fill-specializations"])
+        self.assertEqual(set(fills), {"base", "dark"})
+        self.assertNotEqual(fills["base"], fills["dark"])
+        layers = [layer for group in icon["groups"] for layer in group["layers"]]
+        self.assertEqual(len(layers), 1)
+        images = by_appearance(layers[0]["image-name-specializations"])
+        self.assertEqual(images, {"base": "art-light.svg", "dark": "art-dark.svg"})
+        for name in images.values():
+            svg = (bundle / "Assets" / name).read_text(encoding="utf-8")
+            self.assertIn('viewBox="0 0 1024 1024"', svg)
+            # The background comes from the fill; the artwork stays transparent.
+            self.assertNotIn("<rect", svg)
 
 
 class ReleaseScriptTests(unittest.TestCase):

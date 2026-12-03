@@ -132,11 +132,11 @@ final class PhotoReplicaTimingTests: XCTestCase {
         var mismatches: [String] = []
         var missing = 0
         for photo in store.items {
-            guard let record = replica.record(for: photo.id) else {
+            guard let record = replica.record(for: photo.id), let names = replica.placeNames(of: record) else {
                 missing += 1
                 continue
             }
-            if !LibrarySearchIndex.fieldsMatch(photo, record, calendar: Self.calendar) { mismatches.append(photo.id) }
+            if !LibrarySearchIndex.fieldsMatch(photo, record, names: names, calendar: Self.calendar) { mismatches.append(photo.id) }
         }
         XCTAssertEqual(missing, 0, "every live photo has a current record")
         XCTAssertEqual(mismatches.count, 0, "records give the search what the models give: \(mismatches.prefix(5))")
@@ -297,19 +297,21 @@ final class PhotoReplicaTimingTests: XCTestCase {
             var renames: [Double] = []
             var gaps: [Double] = []
             for round in 0..<3 {
-                // Read again even where no record changes (a city's name
-                // shows only for photos without a named spot or area).
+                // The place table is read again; no photo is.
                 let from: Int = replica.rowsRead
-                place.name = "Synthetic Renamed \(kind.rawValue) \(round)"
+                let wanted: String = "Synthetic Renamed \(kind.rawValue) \(round)"
+                let placeID: String = place.id
+                place.name = wanted
                 try context.save()
                 let wait: Wait = await waitTicking(timeout: 300) { () -> Bool in
-                    replica.rowsRead != from && replica.isCurrent
+                    replica.isCurrent && replica.places()?[placeID]?.name == wanted
                 }
-                XCTAssertTrue(wait.met, "a renamed place reached the records")
+                XCTAssertTrue(wait.met, "a renamed place reached the place table")
+                XCTAssertEqual(replica.rowsRead, from, "no photo was read again")
                 renames.append(wait.seconds * 1_000)
                 gaps.append(wait.longestGap * 1_000)
             }
-            let label: String = "save to records: a \(kind.rawValue) with \(biggest.photos) photos under it renamed (median of 3)"
+            let label: String = "save to tables: a \(kind.rawValue) with \(biggest.photos) photos under it renamed (median of 3)"
             lines.append(String(format: "%@ | %.0f (%@; longest main gap %.0f)", label, Self.median(renames), Self.list(renames), gaps.max() ?? 0))
         }
 

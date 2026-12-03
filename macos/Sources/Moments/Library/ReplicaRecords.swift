@@ -28,16 +28,17 @@ struct PhotoRecord: Sendable, Equatable {
     let localDayKey: String?
     let dateWasCorrected: Bool
 
-    // Place.
+    // Place. Its names are not here but in the place table, so renaming a
+    // place reads that table again, not every photo there: `PhotoPlaceNames`
+    // puts the two together.
     let latitude: Double?
     let longitude: Double?
     /// The id of the photo's place (`place?.id`).
     let placeID: String?
+    /// That place's row, its key in the place table.
+    let placeRow: PersistentIdentifier?
     /// This Mac's own name for the photo's place, as typed.
     let placeOverrideName: String?
-    let effectivePlaceName: String?
-    let displayPlaceName: String?
-    let namedPlace: String?
 
     // Chapter.
     let tripID: String?
@@ -67,15 +68,11 @@ struct PhotoRecord: Sendable, Equatable {
     /// The ids of its tags (`mediaTags` → `tag?.id`), sorted.
     let tagIDs: [String]
 
-    /// The photo's place and its parents (the ones its names come from), so
-    /// a renamed place reaches every photo under it.
-    let placeRows: [PersistentIdentifier]
     /// The other rows it was read with: its own place overrides, its
-    /// places' overrides, its favorites, its memories, its tag links and
-    /// their tags. A save to any of them makes it stale (a tag only when
-    /// deleted: a rename changes the tag table, not the photo). A set: a
-    /// to-many relationship lists its rows in no fixed order, and two reads
-    /// of one photo must be equal.
+    /// favorites, its memories, its tag links and their tags. A save to any
+    /// of them makes it stale (a tag only when deleted: a rename changes the
+    /// tag table, not the photo). A set: a to-many relationship lists its
+    /// rows in no fixed order, and two reads of one photo must be equal.
     let relatedRows: Set<PersistentIdentifier>
 
     var isDeleted: Bool { deletedAt != nil }
@@ -88,14 +85,6 @@ struct PhotoRecord: Sendable, Equatable {
     }
 
     init(_ item: MediaItem) {
-        var places: [PersistentIdentifier: PlaceNamesRead] = [:]
-        self.init(item, places: &places)
-    }
-
-    /// The same, taking what the photo's place gives from `places` when
-    /// that place was read already (in this read), and adding it otherwise.
-    /// Each relation is walked once.
-    init(_ item: MediaItem, places: inout [PersistentIdentifier: PlaceNamesRead]) {
         id = item.id
         kindRaw = item.kindRaw
         title = item.title
@@ -139,8 +128,6 @@ struct PhotoRecord: Sendable, Equatable {
         for row in overrides { related.insert(row.persistentModelID) }
         let local: PlaceOverride? = overrides.first { (row: PlaceOverride) -> Bool in row.accountID == MomentsAccount.localID }
         placeOverrideName = local?.nameOverride
-        let typed: String? = local?.nameOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let override: String? = typed?.isEmpty == false ? typed : nil
 
         let favorites: [Favorite] = item.favorites
         for row in favorites { related.insert(row.persistentModelID) }
@@ -154,58 +141,27 @@ struct PhotoRecord: Sendable, Equatable {
         }
         hasWrittenMemory = written
 
-        var placeNames: PlaceNamesRead?
-        if let place = item.place {
-            let row: PersistentIdentifier = place.persistentModelID
-            if let known = places[row] {
-                placeNames = known
-            } else {
-                let read = PlaceNamesRead(place)
-                places[row] = read
-                placeNames = read
-            }
-        }
-        placeID = placeNames?.id
-        effectivePlaceName = override ?? placeNames?.name
-        displayPlaceName = override ?? placeNames?.displayName
-        namedPlace = override ?? placeNames?.resolvedName
-        placeRows = placeNames?.rows ?? []
-        related.formUnion(placeNames?.overrideRows ?? [])
+        let place: Place? = item.place
+        placeID = place?.id
+        placeRow = place?.persistentModelID
         relatedRows = related
     }
 }
 
-/// What a photo's names take from its place, the same for every photo
-/// there: read once per place in a read, not once per photo, so a full
-/// read does not walk each place's parents and overrides again for each of
-/// its photos. The arrays and strings are shared by those photos' records.
-struct PlaceNamesRead: Sendable, Equatable {
-    let id: String
-    let name: String
-    let displayName: String
-    let resolvedName: String?
-    /// The place and its parents (the ones its names come from).
-    let rows: [PersistentIdentifier]
-    /// Their overrides (a renamed place).
-    let overrideRows: [PersistentIdentifier]
+/// A photo's place names, as the model's `effectivePlaceName`,
+/// `displayPlaceName` and `namedPlace` read them: its own override (this
+/// Mac's), else what its place in the place table is called.
+struct PhotoPlaceNames: Sendable, Equatable {
+    let effective: String?
+    let display: String?
+    let named: String?
 
-    init(_ place: Place) {
-        id = place.id
-        name = place.name
-        displayName = place.displayName
-        resolvedName = PlaceDisplayName.resolvedName(of: place)
-        var rows: [PersistentIdentifier] = []
-        var overrides: [PersistentIdentifier] = []
-        var current: Place? = place
-        // The same depth `PlaceDisplayName` walks; a place's own override
-        // (a renamed place) names it too.
-        while let candidate = current, rows.count < 5 {
-            rows.append(candidate.persistentModelID)
-            for row in candidate.overrides { overrides.append(row.persistentModelID) }
-            current = candidate.parent
-        }
-        self.rows = rows
-        overrideRows = overrides
+    init(placeOverrideName: String?, place: PlaceRecord?) {
+        let typed: String? = placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let override: String? = typed?.isEmpty == false ? typed : nil
+        effective = override ?? place?.name
+        display = override ?? place?.displayName
+        named = override ?? place?.resolvedName
     }
 }
 
@@ -277,7 +233,8 @@ struct FaceRecord: Sendable, Equatable {
 
 /// One place as plain values, with the names the pages show for it. A
 /// small table: every place is read again when any place, or any place
-/// override (a rename), is saved.
+/// override (a rename), is saved. The photos there take their place names
+/// from it (`PhotoPlaceNames`).
 struct PlaceRecord: Sendable, Equatable {
     let id: String
     let name: String
@@ -314,15 +271,14 @@ struct PlaceRecord: Sendable, Equatable {
         displayName = ""
     }
 
-    /// Every place, by id, from the models and this person's renames of
-    /// them (`correctedNames`, by the place's row). The names a place takes
-    /// from its parents are worked out on the table, walking up as far as
-    /// `PlaceDisplayName.namingPlace(of:)` does. Two rows sharing an id
-    /// give one entry, either of them.
+    /// Every place, from the models and this person's renames of them
+    /// (`correctedNames`, by the place's row). The names a place takes from
+    /// its parents are worked out on the table, walking up as far as
+    /// `PlaceDisplayName.namingPlace(of:)` does.
     static func placeTable(
         _ places: [Place],
         correctedNames: [PersistentIdentifier: String]
-    ) -> [String: PlaceRecord] {
+    ) -> PlaceTable {
         var byRow: [PersistentIdentifier: PlaceRecord] = [:]
         var parentRow: [PersistentIdentifier: PersistentIdentifier] = [:]
         byRow.reserveCapacity(places.count)
@@ -332,8 +288,9 @@ struct PlaceRecord: Sendable, Equatable {
             if let parent = place.parent { parentRow[row] = parent.persistentModelID }
         }
         let unknown: String = String(localized: "Unknown place")
-        var table: [String: PlaceRecord] = [:]
-        table.reserveCapacity(byRow.count)
+        var table = PlaceTable()
+        table.byRow.reserveCapacity(byRow.count)
+        table.byID.reserveCapacity(byRow.count)
         for (row, record) in byRow {
             var named: String?
             var current: PersistentIdentifier? = row
@@ -349,10 +306,19 @@ struct PlaceRecord: Sendable, Equatable {
             var finished: PlaceRecord = record
             finished.resolvedName = named
             finished.displayName = named ?? unknown
-            table[record.id] = finished
+            table.byRow[row] = finished
+            table.byID[record.id] = finished
         }
         return table
     }
+}
+
+/// The place table both ways: by row, which photo records point at, and by
+/// id, which pages look places up by. Two rows sharing an id give one id
+/// entry, either of them.
+struct PlaceTable: Sendable, Equatable {
+    var byRow: [PersistentIdentifier: PlaceRecord] = [:]
+    var byID: [String: PlaceRecord] = [:]
 }
 
 /// One chapter as plain values: what pages show and filter it by. A small
@@ -395,7 +361,7 @@ struct TagRecord: Sendable, Equatable {
 /// The small tables, each read whole: places, chapters and tags. A nil
 /// table was not read.
 struct SmallTablesRead: Sendable {
-    var places: [String: PlaceRecord]?
+    var places: PlaceTable?
     var trips: [String: TripRecord]?
     var tags: [String: TagRecord]?
     var failed = false

@@ -722,6 +722,7 @@ enum PageProbe {
     private static var probeSync: PageProbeSync?
     private static var syncWait: Task<Void, Never>?
     private static var syncRunning: Task<Void, Never>?
+    private static var syncPassRunning = false
     private static var syncGeneration = 0
     private static var syncPassPending = false
     private static var syncPassesDone = 0
@@ -781,7 +782,17 @@ enum PageProbe {
         }
         NotificationCenter.default.removeObserver(observer)
         syncWait?.cancel()
-        await syncRunning?.value
+        // A pass still running is waited for, but not for ever: past two
+        // minutes it is left to finish off the main thread and named, so a
+        // slow pass shows in the report instead of stopping the run.
+        let waitStarted: CFTimeInterval = CACurrentMediaTime()
+        while syncPassRunning, CACurrentMediaTime() - waitStarted < 120 {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        if syncPassRunning {
+            report += String(format: "note: a sync pass was still running %.0f s after the sharing phases; left running\n", CACurrentMediaTime() - waitStarted)
+            write()
+        }
         probeSync = nil
     }
 
@@ -799,7 +810,9 @@ enum PageProbe {
                 await previous?.value
                 let changes: SyncLocalChanges = PageProbe.syncChanges
                 PageProbe.syncChanges = SyncLocalChanges()
+                PageProbe.syncPassRunning = true
                 let pass: PageProbeSync.Pass = await sync.pass(changes: changes)
+                PageProbe.syncPassRunning = false
                 PageProbe.syncPassFinished(pass)
             }
             PageProbe.syncRunning = run

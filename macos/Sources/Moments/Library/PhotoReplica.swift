@@ -51,11 +51,40 @@ private final class SaveInbox: @unchecked Sendable {
 /// A dictionary kept in 64 smaller ones, chosen by the key's hash. A copy
 /// shares them all, and a change then copies only the one it lands in: when
 /// a page holds a snapshot of 50,000 records, a save of one photo copies
-/// some 800 of them on the main thread, not all 50,000. Lookups cost one
-/// more hash.
+/// some 800 of them on the main thread, not all 50,000. Each shard keeps
+/// its values in one dense array, so a large value takes no room in the
+/// hash table's empty slots (a dictionary keeps a value's room in every
+/// slot, used or not). Lookups cost one more hash.
 struct ShardedTable<Key: Hashable & Sendable, Value: Sendable>: Sendable, Sequence {
+    fileprivate struct Shard: Sendable {
+        /// Where each key's value is in `values` (and the key in `keys`).
+        var slots: [Key: Int] = [:]
+        var keys: [Key] = []
+        var values: [Value] = []
+    }
+
+    struct Iterator: IteratorProtocol {
+        fileprivate let shards: [Shard]
+        fileprivate var shard: Int = 0
+        fileprivate var slot: Int = 0
+
+        fileprivate init(_ shards: [Shard]) { self.shards = shards }
+
+        mutating func next() -> (key: Key, value: Value)? {
+            while shard < shards.count {
+                if slot < shards[shard].keys.count {
+                    defer { slot += 1 }
+                    return (shards[shard].keys[slot], shards[shard].values[slot])
+                }
+                shard += 1
+                slot = 0
+            }
+            return nil
+        }
+    }
+
     private static var shardCount: Int { 64 }
-    private var shards: [[Key: Value]] = Array(repeating: [:], count: 64)
+    private var shards: [Shard] = Array(repeating: Shard(), count: 64)
     private(set) var count: Int = 0
 
     // `hashValue` is the same for a key for as long as the app runs, which
@@ -67,12 +96,21 @@ struct ShardedTable<Key: Hashable & Sendable, Value: Sendable>: Sendable, Sequen
     var isEmpty: Bool { count == 0 }
 
     subscript(key: Key) -> Value? {
-        get { shards[Self.shard(of: key)][key] }
+        get {
+            let shard: Int = Self.shard(of: key)
+            guard let slot = shards[shard].slots[key] else { return nil }
+            return shards[shard].values[slot]
+        }
         set {
-            if let newValue {
-                if shards[Self.shard(of: key)].updateValue(newValue, forKey: key) == nil { count += 1 }
-            } else {
+            guard let newValue else {
                 removeValue(forKey: key)
+                return
+            }
+            let shard: Int = Self.shard(of: key)
+            if let slot = shards[shard].slots[key] {
+                shards[shard].values[slot] = newValue
+            } else {
+                insert(newValue, for: key, in: shard)
             }
         }
     }
@@ -81,26 +119,52 @@ struct ShardedTable<Key: Hashable & Sendable, Value: Sendable>: Sendable, Sequen
     /// when there is none.
     mutating func update(_ key: Key, default defaultValue: @autoclosure () -> Value, _ change: (inout Value) -> Void) {
         let shard: Int = Self.shard(of: key)
-        let before: Int = shards[shard].count
-        change(&shards[shard][key, default: defaultValue()])
-        count += shards[shard].count - before
+        if let slot = shards[shard].slots[key] {
+            change(&shards[shard].values[slot])
+        } else {
+            var value: Value = defaultValue()
+            change(&value)
+            insert(value, for: key, in: shard)
+        }
     }
 
     @discardableResult
     mutating func removeValue(forKey key: Key) -> Value? {
-        let removed: Value? = shards[Self.shard(of: key)].removeValue(forKey: key)
-        if removed != nil { count -= 1 }
+        let shard: Int = Self.shard(of: key)
+        guard let slot = shards[shard].slots.removeValue(forKey: key) else { return nil }
+        let removed: Value = shards[shard].values[slot]
+        let last: Int = shards[shard].values.count - 1
+        if slot != last {
+            // The last value moves into the hole.
+            let moved: Key = shards[shard].keys[last]
+            shards[shard].keys[slot] = moved
+            shards[shard].values[slot] = shards[shard].values[last]
+            shards[shard].slots[moved] = slot
+        }
+        shards[shard].keys.removeLast()
+        shards[shard].values.removeLast()
+        count -= 1
         return removed
     }
 
-    mutating func reserveCapacity(_ capacity: Int) {
-        let each: Int = capacity / Self.shardCount + capacity / (Self.shardCount * 8) + 1
-        for index in shards.indices { shards[index].reserveCapacity(each) }
+    private mutating func insert(_ value: Value, for key: Key, in shard: Int) {
+        shards[shard].slots[key] = shards[shard].values.count
+        shards[shard].keys.append(key)
+        shards[shard].values.append(value)
+        count += 1
     }
 
-    func makeIterator() -> FlattenSequence<[[Key: Value]]>.Iterator {
-        shards.joined().makeIterator()
+    /// Room for about `capacity` values, spread over the shards, so a full
+    /// read does not grow the arrays as it goes.
+    mutating func reserveCapacity(_ capacity: Int) {
+        let each: Int = capacity / Self.shardCount + capacity / (Self.shardCount * 8) + 1
+        for index in shards.indices {
+            shards[index].keys.reserveCapacity(each)
+            shards[index].values.reserveCapacity(each)
+        }
     }
+
+    func makeIterator() -> Iterator { Iterator(shards) }
 }
 
 /// The replica's tables and the lookups built from them: made in the
@@ -364,6 +428,8 @@ final class PhotoReplica {
     /// For tests and the probe.
     @ObservationIgnored private(set) var fullReads = 0
     @ObservationIgnored private(set) var rowsRead = 0
+    /// Main-thread time the last read of changed rows took to swap in.
+    @ObservationIgnored private(set) var lastSwapInSeconds: Double = 0
     /// Tests hold a finished read here, before it is swapped in, to save
     /// something while it is in flight.
     @ObservationIgnored var holdsReads = false
@@ -950,6 +1016,7 @@ final class PhotoReplica {
         }
         #if DEBUG
         rowsRead += read.found.count + read.memoriesFound.count + read.facesFound.count
+        lastSwapInSeconds = CACurrentMediaTime() - probeStarted
         PageProbe.job("replica: swap in changed photos", since: probeStarted)
         #endif
         noteApplied()

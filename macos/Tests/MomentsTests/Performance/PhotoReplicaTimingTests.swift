@@ -197,6 +197,7 @@ final class PhotoReplicaTimingTests: XCTestCase {
         // One photo's date corrected, ten times.
         var single: [Double] = []
         var singleGaps: [Double] = []
+        var singleSwaps: [Double] = []
         for index in 0..<10 {
             let photo: MediaItem = items[(index * 997) % items.count]
             let corrected: Date = Date(timeIntervalSince1970: 946_684_800 + Double(index) * 86_400)
@@ -210,13 +211,15 @@ final class PhotoReplicaTimingTests: XCTestCase {
             XCTAssertTrue(wait.met, "a corrected date reached the records")
             single.append(wait.seconds * 1_000)
             singleGaps.append(wait.longestGap * 1_000)
+            singleSwaps.append(replica.lastSwapInSeconds * 1_000)
         }
-        lines.append(String(format: "save to records: one photo's date (median of 10) | %.1f (max %.1f; longest main gap %.0f)", Self.median(single), single.max() ?? 0, singleGaps.max() ?? 0))
+        lines.append(String(format: "save to records: one photo's date (median of 10) | %.1f (max %.1f; longest main gap %.0f; swap-in on the main thread %.2f, max %.2f)", Self.median(single), single.max() ?? 0, singleGaps.max() ?? 0, Self.median(singleSwaps), singleSwaps.max() ?? 0))
 
         // The same while a page still holds a snapshot (as one building from
         // it would): the tables are copied before they are patched.
         var whileHeld: [Double] = []
         var whileHeldGaps: [Double] = []
+        var whileHeldSwaps: [Double] = []
         for index in 0..<5 {
             let photo: MediaItem = items[(index * 991 + 13) % items.count]
             let corrected: Date = Date(timeIntervalSince1970: 978_307_200 + Double(index) * 86_400)
@@ -232,10 +235,11 @@ final class PhotoReplicaTimingTests: XCTestCase {
             XCTAssertTrue(wait.met, "a corrected date reached the records while a snapshot was held")
             whileHeld.append(wait.seconds * 1_000)
             whileHeldGaps.append(wait.longestGap * 1_000)
+            whileHeldSwaps.append(replica.lastSwapInSeconds * 1_000)
             withExtendedLifetime(snapshot) {}
         }
         let heldLabel: String = "save to records: one photo's date while a page holds a snapshot (median of 5)"
-        lines.append(String(format: "%@ | %.1f (max %.1f; longest main gap %.0f)", heldLabel, Self.median(whileHeld), whileHeld.max() ?? 0, whileHeldGaps.max() ?? 0))
+        lines.append(String(format: "%@ | %.1f (max %.1f; longest main gap %.0f; swap-in on the main thread %.2f, max %.2f)", heldLabel, Self.median(whileHeld), whileHeld.max() ?? 0, whileHeldGaps.max() ?? 0, Self.median(whileHeldSwaps), whileHeldSwaps.max() ?? 0))
 
         // 500 photos moved to another chapter at once, three times.
         let tripID: String = "replica-timing-trip"

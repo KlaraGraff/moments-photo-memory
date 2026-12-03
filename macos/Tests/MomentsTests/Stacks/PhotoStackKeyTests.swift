@@ -209,6 +209,8 @@ final class PhotoStackKeyTests: XCTestCase {
             )
             let fromModels: PhotoStackIndex = makeStacks().update(items: store.items, decisions: [], waits: true)
             XCTAssertEqual(members(fromStore), members(fromModels), label)
+            let modelDates: [Date?] = store.regularItems.map { (item: MediaItem) -> Date? in item.effectiveCaptureDate }
+            XCTAssertEqual(store.regularEffectiveDates(), modelDates, "\(label): dates line up with the regular photos")
         }
 
         check("start")
@@ -239,6 +241,15 @@ final class PhotoStackKeyTests: XCTestCase {
         XCTAssertTrue(applied2, "the save must be applied")
         XCTAssertEqual(store.fullFetchCount, fullFetches, "applied save by save, not by a full fetch")
         check("after a hash edit")
+
+        let redated: MediaItem = try XCTUnwrap(store.itemsByID["stack-key-4"])
+        redated.userCorrectedCaptureDateUTC = base.addingTimeInterval(-86_400)
+        refreshes = store.refreshCount
+        try context.save()
+        let appliedDate: Bool = await waitUntil(timeout: 3) { () -> Bool in store.refreshCount > refreshes }
+        XCTAssertTrue(appliedDate, "the save must be applied")
+        XCTAssertEqual(store.fullFetchCount, fullFetches, "applied save by save, not by a full fetch")
+        check("after a corrected date")
 
         inserted.isScreenshot = true
         refreshes = store.refreshCount

@@ -161,8 +161,9 @@ enum LibraryFilterOptionsCache {
             for place in store.places where placesByID[place.id] == nil { placesByID[place.id] = place }
         }
         for photoID in store.regularIDs {
-            if store.isRemovedPendingRebuild(photoID) { continue }
-            if fromRecords, let record = replica.record(for: photoID) {
+            guard let item = store.liveItem(id: photoID) else { continue }
+            // The row the store holds: two rows can share an id.
+            if fromRecords, let record = replica.record(at: item.persistentModelID) {
                 // The chapter's name as the photo's own chapter gives it.
                 let tripName: String?? = record.tripRelationID.map { (id: String) -> String? in tripNames[id] }
                 let place: Place?? = record.placeID.map { (id: String) -> Place? in placesByID[id] }
@@ -179,7 +180,6 @@ enum LibraryFilterOptionsCache {
                     continue
                 }
             }
-            guard let item = store.liveItem(id: photoID) else { continue }
             sources.add(item)
         }
     }
@@ -207,14 +207,12 @@ enum LibraryFilterOptionsCache {
         let fromRecords: Bool = replica.answersRecords && !unsaved
         var dates = Set<Date>()
         for photoID in store.regularIDs {
-            if store.isRemovedPendingRebuild(photoID) { continue }
+            guard let item = store.liveItem(id: photoID) else { continue }
             let date: Date?
-            if fromRecords, let record = replica.record(for: photoID) {
+            if fromRecords, let record = replica.record(at: item.persistentModelID) {
                 date = record.effectiveCaptureDate
-            } else if let item = store.liveItem(id: photoID) {
-                date = item.effectiveCaptureDate
             } else {
-                continue
+                date = item.effectiveCaptureDate
             }
             if let date { dates.insert(date) }
         }

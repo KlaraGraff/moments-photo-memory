@@ -39,7 +39,11 @@ final class LibraryPhotoFactsCache {
 
     /// Photos read between two yields: a few milliseconds of main-thread time.
     /// Tests make it small.
+    #if DEBUG
     static var sliceSize = 2_000
+    #else
+    static let sliceSize = 2_000
+    #endif
 
     #if DEBUG
     /// Tests run this after each yield, to change something mid-read.
@@ -240,7 +244,7 @@ final class LibraryPhotoFactsCache {
         guard let item = store.liveItem(id: photoID) else { return nil }
         let replica: PhotoReplica = store.photoReplica
         let facts: LibraryPhotoFacts
-        if fromRecords, let record = replica.record(for: photoID) {
+        if fromRecords, let record = replica.record(at: item.persistentModelID) {
             facts = LibraryPhotoFacts(record: record, monthFormatter: monthFormatter)
             readFromRecordsCount += 1
             #if DEBUG

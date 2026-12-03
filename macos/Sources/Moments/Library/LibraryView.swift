@@ -31,13 +31,15 @@ struct LibraryView: View {
     // store, which fetches them once for every page.
     private var regularItems: [MediaItem] { store.regularItems }
     private var screenshotItems: [MediaItem] { store.screenshotItems }
-    @Query(sort: \Memory.updatedAt)
-    private var memoryRecords: [Memory]
     @Query(sort: \Trip.id)
     private var allTrips: [Trip]
     private var allPlaces: [Place] { store.places }
-    @Query(sort: \PlaceOverride.id)
-    private var placeOverrides: [PlaceOverride]
+    /// Memories and place overrides, fetched again when the store's
+    /// `libraryRowsRevision` moved: a fetch also refreshes rows another
+    /// context saved, which a query's models would still show as before.
+    @State private var rowsMemo = LibraryRowsMemo()
+    private var memoryRecords: [Memory] { rowsMemo.rows(revision: store.libraryRowsRevision, context: modelContext).memories }
+    private var placeOverrides: [PlaceOverride] { rowsMemo.rows(revision: store.libraryRowsRevision, context: modelContext).overrides }
     @Query(sort: \Person.name) private var people: [Person]
     private var faceObservations: [FaceObservation] { store.faces }
     /// What someone changed about bursts: covers, unstacked, photos taken out.
@@ -248,23 +250,17 @@ struct LibraryView: View {
             hasher.combine(store.writtenTextRevision)
             hasher.combine(store.groupSourcesRevision)
         }
+        // Trip names head sections; there are few, and keying on them (not
+        // on every trip save) lets moving a photo to a trip be patched in.
         for trip in allTrips {
             hasher.combine(trip.id)
             hasher.combine(trip.name)
             hasher.combine(trip.overrideName)
         }
-        for override in placeOverrides {
-            hasher.combine(override.id)
-            hasher.combine(override.mediaID)
-            hasher.combine(override.nameOverride)
-            hasher.combine(override.updatedAt)
-        }
-        for memory in memoryRecords {
-            hasher.combine(memory.id)
-            hasher.combine(memory.mediaID)
-            hasher.combine(memory.updatedAt)
-            hasher.combine(memory.revision)
-        }
+        // Place overrides and memories, as the store's revision of them
+        // (moved by every save that touched one) instead of every row's
+        // fields read through its model on each body evaluation.
+        hasher.combine(store.libraryRowsRevision)
         // Bursts regroup when someone changes a stack or new analysis arrives.
         hasher.combine(stacks.generation)
         for record in stackRecords {
@@ -287,20 +283,6 @@ struct LibraryView: View {
             trips.combine(trip.name)
             trips.combine(trip.overrideName)
         }
-        var overrides = Hasher()
-        for override in placeOverrides {
-            overrides.combine(override.id)
-            overrides.combine(override.mediaID)
-            overrides.combine(override.nameOverride)
-            overrides.combine(override.updatedAt)
-        }
-        var memories = Hasher()
-        for memory in memoryRecords {
-            memories.combine(memory.id)
-            memories.combine(memory.mediaID)
-            memories.combine(memory.updatedAt)
-            memories.combine(memory.revision)
-        }
         var records = Hasher()
         for record in stackRecords {
             records.combine(record.id)
@@ -315,9 +297,8 @@ struct LibraryView: View {
             ("store.photoFaceRevision", store.photoFaceRevision),
             ("store.placeRevision", readsPlaceNames ? store.placeRevision : -1),
             ("written text", query.isEmpty ? -1 : written.finalize()),
+            ("store.libraryRowsRevision", store.libraryRowsRevision),
             ("trips", trips.finalize()),
-            ("place overrides", overrides.finalize()),
-            ("memories", memories.finalize()),
             ("stacks.generation", stacks.generation),
             ("stack records", records.finalize())
         ]
@@ -2261,5 +2242,31 @@ struct MemoryEditor: View {
         guard modelContext.saveOrReport() else { return false }
         state.clearDraft(for: item)
         return true
+    }
+}
+
+/// The Library's memories and place overrides, fetched once per store
+/// revision of them. A reference, so reading it from `body` changes no state.
+@MainActor
+final class LibraryRowsMemo {
+    private var revision: Int?
+    private var memories: [Memory] = []
+    private var overrides: [PlaceOverride] = []
+
+    func rows(revision: Int, context: ModelContext) -> (memories: [Memory], overrides: [PlaceOverride]) {
+        if self.revision != revision {
+            #if DEBUG
+            let probeStarted: CFTimeInterval = CACurrentMediaTime()
+            defer { PageProbe.job("library: fetch memories and overrides", since: probeStarted) }
+            #endif
+            // A failed fetch keeps what was read before and tries again next time.
+            if let memories = try? context.fetch(FetchDescriptor<Memory>(sortBy: [SortDescriptor(\Memory.updatedAt)])),
+               let overrides = try? context.fetch(FetchDescriptor<PlaceOverride>(sortBy: [SortDescriptor(\PlaceOverride.id)])) {
+                self.memories = memories
+                self.overrides = overrides
+                self.revision = revision
+            }
+        }
+        return (memories: memories, overrides: overrides)
     }
 }

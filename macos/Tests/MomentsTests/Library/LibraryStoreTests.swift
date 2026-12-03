@@ -1566,6 +1566,91 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertTrue(moved, "a membership save must move the group sources revision")
     }
 
+    // MARK: - Page keys follow revisions of the rows they read
+
+    // A memory and a place override each move the Library's row revision,
+    // which its regroup key follows instead of every row; a trip save does not.
+    func testMemoryAndOverrideSavesMoveTheLibraryRowsRevision() async throws {
+        let context: ModelContext = try makeContext()
+        let photo: MediaItem = MediaItem(id: "photo-rows", captureDate: base.addingTimeInterval(30))
+        let trip: Trip = Trip(id: "trip-rows", name: "Synthetic Trip")
+        context.insert(photo)
+        context.insert(trip)
+        try context.save()
+        let store: LibraryStore = makeStore(context: context)
+
+        // A trip save leaves it: the Library keys on trip names itself, so
+        // moving a photo to a trip can still be patched in.
+        var revision: Int = store.libraryRowsRevision
+        let chapters: Int = store.chapterSourcesRevision
+        trip.overrideName = "Synthetic Trip, renamed"
+        photo.trip = trip
+        try context.save()
+        let seen: Bool = await waitUntil(timeout: 3) { () -> Bool in store.chapterSourcesRevision != chapters }
+        XCTAssertTrue(seen, "the store never saw the trip save")
+        XCTAssertEqual(store.libraryRowsRevision, revision, "a trip save must not move the Library's row revision")
+
+        context.insert(Memory(id: "memory-rows", text: "Synthetic memory", mediaItem: photo))
+        try context.save()
+        var moved: Bool = await waitUntil(timeout: 3) { () -> Bool in store.libraryRowsRevision != revision }
+        XCTAssertTrue(moved, "a new memory must move the Library's row revision")
+
+        revision = store.libraryRowsRevision
+        context.insert(PlaceOverride(mediaID: photo.id, nameOverride: "Synthetic Corner"))
+        try context.save()
+        moved = await waitUntil(timeout: 3) { () -> Bool in store.libraryRowsRevision != revision }
+        XCTAssertTrue(moved, "a place override must move the Library's row revision")
+    }
+
+    // A chapter and its membership move the Chapters revision, and leave the
+    // Library's regroup alone, which reads no group or membership.
+    func testGroupSavesMoveOnlyTheRevisionsThatReadThem() async throws {
+        let context: ModelContext = try makeContext()
+        let photo: MediaItem = MediaItem(id: "photo-groups", captureDate: base.addingTimeInterval(30))
+        context.insert(photo)
+        try context.save()
+        let store: LibraryStore = makeStore(context: context)
+        let rowsRevision: Int = store.libraryRowsRevision
+        let chaptersRevision: Int = store.chapterSourcesRevision
+        let groupSourcesRevision: Int = store.groupSourcesRevision
+
+        context.insert(UserGroup(id: "chapter-groups", name: "Synthetic Chapter", kind: .chapter))
+        context.insert(UserGroupItem(id: "chapter-member", groupID: "chapter-groups", mediaID: photo.id))
+        try context.save()
+
+        let seen: Bool = await waitUntil(timeout: 3) { () -> Bool in store.groupSourcesRevision != groupSourcesRevision }
+        XCTAssertTrue(seen, "the store never saw the save")
+        XCTAssertNotEqual(store.chapterSourcesRevision, chaptersRevision, "a chapter's membership moves the Chapters revision")
+        XCTAssertEqual(store.libraryRowsRevision, rowsRevision, "the Library's regroup does not read memberships")
+    }
+
+    // A save of faces alone moves neither page's row revision.
+    func testFaceOnlySaveLeavesThePageRowRevisions() async throws {
+        let context: ModelContext = try makeContext()
+        let photo: MediaItem = MediaItem(id: "photo-face-rows", captureDate: base.addingTimeInterval(30))
+        context.insert(photo)
+        try context.save()
+        let store: LibraryStore = makeStore(context: context)
+        let revision: Int = store.revision
+        let rowsRevision: Int = store.libraryRowsRevision
+        let chaptersRevision: Int = store.chapterSourcesRevision
+
+        context.insert(FaceObservation(
+            id: "face-rows",
+            mediaID: photo.id,
+            rect: (x: 0.1, y: 0.1, w: 0.2, h: 0.2),
+            embedding: Data(),
+            cropData: Data(),
+            quality: 0.9
+        ))
+        try context.save()
+
+        let applied: Bool = await waitUntil(timeout: 3) { () -> Bool in store.revision != revision }
+        XCTAssertTrue(applied, "the store never applied the face")
+        XCTAssertEqual(store.libraryRowsRevision, rowsRevision)
+        XCTAssertEqual(store.chapterSourcesRevision, chaptersRevision)
+    }
+
     // A save that changed only places leaves the group sources revision alone.
     func testPlaceOnlySaveLeavesTheGroupSourcesRevision() async throws {
         let context: ModelContext = try makeContext()

@@ -399,6 +399,10 @@ final class PhotoReplica {
     /// photo is read again, and so is the photo each is under now, in case
     /// it moved. (A memory's photo is read with the memory itself.)
     @ObservationIgnored private var relatedToLocate: Set<PersistentIdentifier> = []
+    /// The read in flight reads memories, favorites or overrides that may
+    /// now be under a photo they were not read with: as while they wait,
+    /// nothing is answered until it is in.
+    @ObservationIgnored private var readLocatesRows = false
     /// Everything should be read again.
     @ObservationIgnored private var needsFullRead = false
     /// Any photo may have changed without the replica knowing which (a save
@@ -454,13 +458,27 @@ final class PhotoReplica {
         return tables.record(for: id)
     }
 
+    /// The record of this photo row, under the same rule as
+    /// `record(for:)`. For a caller holding the model: when two rows share
+    /// a string id (possible through sync, and briefly while a new row
+    /// waits to be read), this is the record of the row it holds.
+    func record(at row: PersistentIdentifier) -> PhotoRecord? {
+        guard answersRecords, let record = tables.recordByRow[row], !record.isDeleted, !dirtyIDs.contains(record.id) else {
+            return nil
+        }
+        return record
+    }
+
     /// Whether `record(for:)` answers for the photos not waiting to be read
     /// themselves: false while it answers none (before the first read, or
     /// while a memory, favorite or override waits that any photo could be
-    /// under). A caller reading many photos asks this once, not each photo.
+    /// under). A caller reading many photos can ask this first to skip
+    /// asking photo by photo while it is false; `record(for:)` still asks
+    /// it for every photo, as a save can be noted between two photos.
     var answersRecords: Bool {
         takeSaves()
-        return isReady && !everythingUncertain && unplacedRows.isEmpty && relatedToLocate.isEmpty && dirtyMemoryRows.isEmpty
+        return isReady && !everythingUncertain && !readLocatesRows && unplacedRows.isEmpty && relatedToLocate.isEmpty
+            && dirtyMemoryRows.isEmpty
     }
 
     /// True while every record the replica holds is current: nothing waits
@@ -632,6 +650,7 @@ final class PhotoReplica {
             // Rows noted before now are part of this read; rows noted while it
             // runs are read once more after it. Their ids stay unanswered
             // until then; every other photo is still answered.
+            readLocatesRows = !dirtyMemoryRows.isEmpty || !relatedToLocate.isEmpty
             dirtyRows = []
             dirtyMemoryRows = []
             dirtyFaceRows = []
@@ -658,6 +677,7 @@ final class PhotoReplica {
         let rows: [PersistentIdentifier] = Array(dirtyRows)
         let unplaced: Set<PersistentIdentifier> = unplacedRows
         let related: [PersistentIdentifier] = Array(unplacedRows.union(relatedToLocate))
+        readLocatesRows = !dirtyMemoryRows.isEmpty || !relatedToLocate.isEmpty
         relatedToLocate = []
         let memories: [PersistentIdentifier] = Array(dirtyMemoryRows)
         let faces: [PersistentIdentifier] = Array(dirtyFaceRows)
@@ -900,6 +920,7 @@ final class PhotoReplica {
 
     private func applyFull(_ read: ReplicaFullRead, epoch: Int, readSeconds: Double) {
         reading = nil
+        readLocatesRows = false
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         #endif
@@ -957,6 +978,7 @@ final class PhotoReplica {
 
     private func apply(_ read: ReplicaRowsRead, idsRead: Set<String>, unplacedRead: Set<PersistentIdentifier>) {
         reading = nil
+        readLocatesRows = false
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         #endif

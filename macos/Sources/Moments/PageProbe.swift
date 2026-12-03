@@ -722,6 +722,9 @@ enum PageProbe {
     private static var probeSync: PageProbeSync?
     private static var syncWait: Task<Void, Never>?
     private static var syncRunning: Task<Void, Never>?
+    /// Passes queued or running: a pass queued behind another counts from
+    /// when it is queued, so the wait below covers the whole chain.
+    private static var syncPassesOutstanding = 0
     private static var syncGeneration = 0
     private static var syncPassPending = false
     private static var syncPassesDone = 0
@@ -781,7 +784,17 @@ enum PageProbe {
         }
         NotificationCenter.default.removeObserver(observer)
         syncWait?.cancel()
-        await syncRunning?.value
+        // A pass still running is waited for, but not for ever: past two
+        // minutes it is left to finish off the main thread and named, so a
+        // slow pass shows in the report instead of stopping the run.
+        let waitStarted: CFTimeInterval = CACurrentMediaTime()
+        while syncPassesOutstanding > 0, CACurrentMediaTime() - waitStarted < 120 {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        if syncPassesOutstanding > 0 {
+            report += String(format: "note: a sync pass was still running %.0f s after the sharing phases; left running\n", CACurrentMediaTime() - waitStarted)
+            write()
+        }
         probeSync = nil
     }
 
@@ -795,11 +808,13 @@ enum PageProbe {
             if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
             guard !Task.isCancelled else { return }
             let previous: Task<Void, Never>? = PageProbe.syncRunning
+            PageProbe.syncPassesOutstanding += 1
             let run = Task { @MainActor in
                 await previous?.value
                 let changes: SyncLocalChanges = PageProbe.syncChanges
                 PageProbe.syncChanges = SyncLocalChanges()
                 let pass: PageProbeSync.Pass = await sync.pass(changes: changes)
+                PageProbe.syncPassesOutstanding -= 1
                 PageProbe.syncPassFinished(pass)
             }
             PageProbe.syncRunning = run

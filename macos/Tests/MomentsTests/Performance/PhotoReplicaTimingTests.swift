@@ -340,7 +340,7 @@ final class PhotoReplicaTimingTests: XCTestCase {
         for item in store.items {
             let facts: LibraryPhotoFacts?
             if fromRecords {
-                facts = replica.record(for: item.id).map { (record: PhotoRecord) -> LibraryPhotoFacts in
+                facts = replica.record(at: item.persistentModelID).map { (record: PhotoRecord) -> LibraryPhotoFacts in
                     LibraryPhotoFacts(record: record, monthFormatter: formatter)
                 }
             } else {

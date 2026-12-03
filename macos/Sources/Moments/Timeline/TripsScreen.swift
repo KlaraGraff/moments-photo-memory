@@ -41,9 +41,7 @@ struct TripsScreen: View {
     private var items: [MediaItem] { store.regularItems }
     @Query private var trips: [Trip]
     @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "chapter" }) private var chapterGroups: [UserGroup]
-    @Query private var groupItems: [UserGroupItem]
     @Query(sort: \CollectionMemory.createdAt) private var memories: [CollectionMemory]
-    @Query(sort: \Memory.updatedAt) private var memoryRecords: [Memory]
     @Environment(SelectionModel.self) private var selection
     @Environment(\.modelContext) private var modelContext
     @Environment(\.undoManager) private var undoManager
@@ -114,124 +112,84 @@ struct TripsScreen: View {
 
     /// Moves when anything the page builds from changes. `.onChange` follows
     /// it; the calendar is left out on purpose, as it always was.
-    private var inputKey: Int {
-        Self.inputKey(
-            store: store,
-            memories: memoryRecords,
-            trips: trips,
-            chapterGroups: chapterGroups,
-            groupItems: groupItems
-        )
-    }
+    private var inputKey: Int { Self.inputKey(store: store) }
 
     /// The key the last finished build is stored under: the same `inputKey`
     /// that decides whether the open page rebuilds, plus the calendar the
     /// build groups by, so a different calendar never shows the old result.
     private var buildCacheKey: Int {
-        Self.buildKey(
-            store: store,
-            memories: memoryRecords,
-            trips: trips,
-            chapterGroups: chapterGroups,
-            groupItems: groupItems,
-            calendar: Calendar.autoupdatingCurrent
-        )
+        Self.buildKey(store: store, calendar: Calendar.autoupdatingCurrent)
     }
 
-    /// The fields `inputKey` hashes, with each row array reduced to its count
-    /// and the sum of its own row hashes. Summing does not depend on the order
-    /// a fetch returns the rows in, and every field is read once, so this stays
-    /// O(n) on every body evaluation.
+    /// What the page builds from, as two numbers the store moves on save:
+    /// the photos and places, and the memories, trips, groups and
+    /// memberships. Reading every one of those rows here, through its model
+    /// on the main thread, took about a third of the stall when the page
+    /// opened on a large library. Every edit to those rows is saved right
+    /// away, and the store's revisions are observed, so the page still
+    /// rebuilds after each edit. The build reads its rows fresh from the
+    /// context (`chaptersRows`), so a build stored under a key always holds
+    /// the rows that key was taken for.
     @MainActor
-    private static func inputKey(
-        store: LibraryStore,
-        memories: [Memory],
-        trips: [Trip],
-        chapterGroups: [UserGroup],
-        groupItems: [UserGroupItem]
-    ) -> Int {
-        #if DEBUG
-        let probeStarted: CFTimeInterval = CACurrentMediaTime()
-        defer { PageProbe.job("chapters: input key", since: probeStarted) }
-        #endif
+    private static func inputKey(store: LibraryStore) -> Int {
         var hasher = Hasher()
-        // All photos and places the page groups by, as one revision. Faces
-        // are left out because the page does not read them, so a save that
-        // changed nothing but faces does not rebuild the chapters.
+        // Faces are left out because the page does not read them, so a save
+        // that changed nothing but faces does not rebuild the chapters. The
+        // serial keeps one store's build from answering for another.
+        hasher.combine(store.serial)
         hasher.combine(store.photoPlaceRevision)
-
-        var memoriesSum: Int = 0
-        for memory in memories {
-            var row: Hasher = Hasher()
-            row.combine(memory.id)
-            row.combine(memory.mediaID)
-            row.combine(memory.updatedAt)
-            row.combine(memory.revision)
-            memoriesSum = memoriesSum &+ row.finalize()
-        }
-        hasher.combine(memories.count)
-        hasher.combine(memoriesSum)
-
-        var tripsSum: Int = 0
-        for trip in trips {
-            var row: Hasher = Hasher()
-            row.combine(trip.id)
-            row.combine(trip.effectiveName)
-            row.combine(trip.items.count)
-            row.combine(trip.startDate)
-            row.combine(trip.endDate)
-            tripsSum = tripsSum &+ row.finalize()
-        }
-        hasher.combine(trips.count)
-        hasher.combine(tripsSum)
-
-        var chapterGroupsSum: Int = 0
-        for group in chapterGroups {
-            var row: Hasher = Hasher()
-            row.combine(group.id)
-            row.combine(group.name)
-            row.combine(group.rulesData)
-            chapterGroupsSum = chapterGroupsSum &+ row.finalize()
-        }
-        hasher.combine(chapterGroups.count)
-        hasher.combine(chapterGroupsSum)
-
-        var groupItemsSum: Int = 0
-        for membership in groupItems {
-            var row: Hasher = Hasher()
-            row.combine(membership.id)
-            row.combine(membership.excluded)
-            groupItemsSum = groupItemsSum &+ row.finalize()
-        }
-        hasher.combine(groupItems.count)
-        hasher.combine(groupItemsSum)
-
+        hasher.combine(store.chapterSourcesRevision)
         return hasher.finalize()
     }
 
     /// The one key for a Chapters build: the `inputKey` above, then the
     /// calendar the build groups by, so a different calendar never shows the
-    /// old result. A later pre-builder fetches its own rows and calls this.
+    /// old result. The pre-builder calls this too.
     @MainActor
-    static func buildKey(
-        store: LibraryStore,
-        memories: [Memory],
-        trips: [Trip],
-        chapterGroups: [UserGroup],
-        groupItems: [UserGroupItem],
-        calendar: Calendar
-    ) -> Int {
+    static func buildKey(store: LibraryStore, calendar: Calendar) -> Int {
         var hasher = Hasher()
-        hasher.combine(Self.inputKey(
-            store: store,
-            memories: memories,
-            trips: trips,
-            chapterGroups: chapterGroups,
-            groupItems: groupItems
-        ))
+        hasher.combine(Self.inputKey(store: store))
         hasher.combine(calendar.identifier)
         hasher.combine(calendar.timeZone.identifier)
         return hasher.finalize()
+    }
+
+    /// The rows a Chapters build reads besides the photos: trips, chapter
+    /// groups, the members of those chapters only, and memories, fetched
+    /// fresh from `context` so they are the rows the store's revisions
+    /// describe now (a page's `@Query` may not have caught up with a save).
+    struct ChaptersRows {
+        let trips: [Trip]
+        let chapterGroups: [UserGroup]
+        let chapterMembers: [UserGroupItem]
+        let memories: [Memory]
+    }
+
+    @MainActor
+    static func chaptersRows(context: ModelContext) -> ChaptersRows {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("chapters: rows", since: probeStarted) }
+        #endif
+        let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        let groups: [UserGroup] = (try? context.fetch(
+            FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "chapter" })
+        )) ?? []
+        // Only the chapters' own members, never excluded ones: memberships of
+        // every other group are most of the table and the build ignores them.
+        let groupIDs: [String] = groups.map { (group: UserGroup) -> String in group.id }
+        let members: [UserGroupItem] = groupIDs.isEmpty ? [] : ((try? context.fetch(
+            FetchDescriptor<UserGroupItem>(predicate: #Predicate<UserGroupItem> { item in
+                groupIDs.contains(item.groupID) && !item.excluded
+            })
+        )) ?? [])
+        // Oldest `updatedAt` first, as the page's `@Query` holds them, for
+        // the build's memory lines.
+        let fetched: [Memory] = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
+        let memories: [Memory] = fetched.sorted { (first: Memory, second: Memory) -> Bool in
+            first.updatedAt < second.updatedAt
+        }
+        return ChaptersRows(trips: trips, chapterGroups: groups, chapterMembers: members, memories: memories)
     }
 
     nonisolated static func chapterID(_ group: UserGroup) -> String { "chapter." + group.id }
@@ -358,6 +316,21 @@ struct TripsScreen: View {
         return nil
     }
 
+    /// `target(of:)` for every card of one shelf: the trips and chapters are
+    /// indexed once, not once per card and call.
+    private var targetLookup: (String) -> ChapterTarget? {
+        let trips: [String: Trip] = tripByID
+        var groups: [String: UserGroup] = [:]
+        for group in chapterGroups where groups[Self.chapterID(group)] == nil {
+            groups[Self.chapterID(group)] = group
+        }
+        return { (id: String) -> ChapterTarget? in
+            if let trip = trips[id] { return .trip(trip) }
+            if let group = groups[id] { return .group(group) }
+            return nil
+        }
+    }
+
     var body: some View {
         Group {
             if items.isEmpty {
@@ -386,7 +359,7 @@ struct TripsScreen: View {
             } else {
                 TripShelfView(
                     trips: allChapters,
-                    target: target(of:),
+                    target: targetLookup,
                     itemByID: itemByID,
                     covers: TripCoverChoice.decode(coverStore),
                     memories: memories,
@@ -635,18 +608,15 @@ struct TripsScreen: View {
     static func buildInputs(
         key: Int,
         store: LibraryStore,
-        trips: [Trip],
-        chapterGroups: [UserGroup],
-        groupItems: [UserGroupItem],
-        memories: [Memory],
+        rows: ChaptersRows,
         calendar: Calendar
     ) -> ChaptersBuildInputs {
         let placeIndex = NearestPlaceIndex(places: store.places)
-        let memoriesByPhotoID = Self.memoriesByPhotoID(memories)
+        let memoriesByPhotoID = Self.memoriesByPhotoID(rows.memories)
         let sourceItems: [TimelineItemSnapshot] = store.regularItems.map { (item: MediaItem) -> TimelineItemSnapshot in
             TimelineItemSnapshot(item: item, placeHint: nil, memories: memoriesByPhotoID[item.persistentModelID] ?? [])
         }
-        let sourceTrips: [TimelineSourceTrip] = trips.map { (trip: Trip) -> TimelineSourceTrip in
+        let sourceTrips: [TimelineSourceTrip] = rows.trips.map { (trip: Trip) -> TimelineSourceTrip in
             TimelineSourceTrip(
                 id: trip.id,
                 name: trip.effectiveName,
@@ -655,7 +625,7 @@ struct TripsScreen: View {
                 endDate: trip.endDate
             )
         }
-        let chapterSources: [ChapterSource] = Self.chapterSources(groups: chapterGroups, members: groupItems)
+        let chapterSources: [ChapterSource] = Self.chapterSources(groups: rows.chapterGroups, members: rows.chapterMembers)
         return ChaptersBuildInputs(
             key: key,
             sourceItems: sourceItems,
@@ -675,20 +645,26 @@ struct TripsScreen: View {
     static func buildInputsSliced(
         key: Int,
         store: LibraryStore,
-        trips: [Trip],
-        chapterGroups: [UserGroup],
-        groupItems: [UserGroupItem],
-        memories: [Memory],
+        rows: ChaptersRows,
         calendar: Calendar
     ) async -> ChaptersBuildInputs? {
         // Taken before anything is read: this describes the library the
         // snapshots below belong to.
         let revisionAtStart: Int = store.photoPlaceRevision
+        // The rows were fetched before the slices: a save to them meanwhile
+        // (a trip or chapter deleted) ends the read before it touches one.
+        let chaptersAtStart: Int = store.chapterSourcesRevision
         let placeIndex = NearestPlaceIndex(places: store.places)
-        let memoriesByPhotoID = Self.memoriesByPhotoID(memories)
+        let memoriesByPhotoID = Self.memoriesByPhotoID(rows.memories)
         let items: [MediaItem] = store.regularItems
         var sourceItems: [TimelineItemSnapshot] = []
         sourceItems.reserveCapacity(items.count)
+        // Each trip's photos, gathered from the photos' side within the
+        // slices. Reading them through every trip's `items` after the slices
+        // held the main thread for about 450 ms on 50,000 photos. The build
+        // only looks up photos it was given, so the shown photos are all a
+        // trip's list needs.
+        var photoIDsByTrip: [String: [String]] = [:]
         var start = 0
         while start < items.count {
             guard PagePrebuildSliceRule.readIsCurrent(
@@ -701,6 +677,7 @@ struct TripsScreen: View {
             let end = min(items.count, start + PagePrebuildSliceRule.sliceSize)
             for index in start..<end {
                 let item: MediaItem = items[index]
+                if let tripID = item.trip?.id { photoIDsByTrip[tripID, default: []].append(item.id) }
                 sourceItems.append(
                     TimelineItemSnapshot(
                         item: item,
@@ -710,7 +687,10 @@ struct TripsScreen: View {
                 )
             }
             start = end
-            await Task.yield()
+            // A real pause, not `Task.yield()`: on the main actor a yield can
+            // resume at once, before the run loop draws or takes a click, so
+            // the slices ran back to back as one long stall.
+            try? await Task.sleep(for: .milliseconds(PagePrebuildSliceRule.pauseMilliseconds))
             guard PagePrebuildSliceRule.readIsCurrent(
                 startedAtPhotoPlaceRevision: revisionAtStart,
                 photoPlaceRevision: store.photoPlaceRevision,
@@ -718,17 +698,19 @@ struct TripsScreen: View {
                 visibleGeneration: nil,
                 isCancelled: Task.isCancelled
             ) else { return nil }
+            guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
         }
-        let sourceTrips: [TimelineSourceTrip] = trips.map { (trip: Trip) -> TimelineSourceTrip in
+        guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
+        let sourceTrips: [TimelineSourceTrip] = rows.trips.map { (trip: Trip) -> TimelineSourceTrip in
             TimelineSourceTrip(
                 id: trip.id,
                 name: trip.effectiveName,
-                itemIDs: trip.items.map(\.id),
+                itemIDs: photoIDsByTrip[trip.id] ?? [],
                 startDate: trip.startDate,
                 endDate: trip.endDate
             )
         }
-        let chapterSources: [ChapterSource] = Self.chapterSources(groups: chapterGroups, members: groupItems)
+        let chapterSources: [ChapterSource] = Self.chapterSources(groups: rows.chapterGroups, members: rows.chapterMembers)
         return ChaptersBuildInputs(
             key: key,
             sourceItems: sourceItems,
@@ -789,10 +771,7 @@ struct TripsScreen: View {
         let inputs = Self.buildInputs(
             key: cacheKey,
             store: store,
-            trips: trips,
-            chapterGroups: chapterGroups,
-            groupItems: groupItems,
-            memories: memoryRecords,
+            rows: Self.chaptersRows(context: modelContext),
             calendar: Calendar.autoupdatingCurrent
         )
         let built: ChaptersBuildResult
@@ -1631,11 +1610,13 @@ struct TripsScreen: View {
     private func mergeCandidates(for trip: TimelineTrip) -> [TripLink] {
         guard !trip.isUnsorted else { return [] }
         let anchor = trip.startDate ?? .distantPast
-        guard tripByID[trip.id] != nil else { return [] }
+        // Indexed once: the filter below asks for every chapter.
+        let byID: [String: Trip] = tripByID
+        guard byID[trip.id] != nil else { return [] }
         // Two trips from the other Mac are theirs to merge.
         let isReceived = receivedTripIDs.contains(trip.id)
         return allChapters
-            .filter { !$0.isUnsorted && $0.id != trip.id && tripByID[$0.id] != nil }
+            .filter { !$0.isUnsorted && $0.id != trip.id && byID[$0.id] != nil }
             .filter { !isReceived || !receivedTripIDs.contains($0.id) }
             .sorted { abs(($0.startDate ?? .distantPast).timeIntervalSince(anchor)) < abs(($1.startDate ?? .distantPast).timeIntervalSince(anchor)) }
             .prefix(8)
@@ -1655,17 +1636,32 @@ struct TripsScreen: View {
               let to = calendar.date(byAdding: .day, value: 4, to: calendar.startOfDay(for: end)) else { return [] }
         let first = calendar.startOfDay(for: start)
         let last = TripEdits.endOfDay(end, calendar: calendar)
-        var byDay: [Date: [MediaItem]] = [:]
         // Around a trip: photos in no trip. Around another chapter: photos not in it.
         let isTrip = tripByID[trip.id] != nil
         let inside = Set(trip.orderedItems.map(\.id))
-        for item in items where isTrip ? (item.trip == nil && item.tripID == nil) : !inside.contains(item.id) {
-            guard let date = item.effectiveCaptureDate, date.isOnOrAfter(from), date < to, date < first || date > last else { continue }
-            byDay[calendar.startOfDay(for: date), default: []].append(item)
+        let photos: [MediaItem] = items
+        // The store keeps each photo's date beside the list, so the date
+        // test, which rules out nearly every photo, reads no model. Only a
+        // photo in the window is asked about its trip.
+        let cached: [Date?] = store.regularEffectiveDates()
+        let dates: [Date?] = cached.count == photos.count
+            ? cached
+            : photos.map { (item: MediaItem) -> Date? in item.effectiveCaptureDate }
+        var datedByDay: [Date: [(date: Date, item: MediaItem)]] = [:]
+        for index in photos.indices {
+            guard let date = dates[index], date.isOnOrAfter(from), date < to, date < first || date > last else { continue }
+            let item: MediaItem = photos[index]
+            let belongs: Bool = isTrip ? (item.trip == nil && item.tripID == nil) : !inside.contains(item.id)
+            guard belongs else { continue }
+            datedByDay[calendar.startOfDay(for: date), default: []].append((date: date, item: item))
         }
-        return byDay.keys.sorted().map { day in
-            let photos = byDay[day, default: []].sorted { ($0.effectiveCaptureDate ?? .distantPast) < ($1.effectiveCaptureDate ?? .distantPast) }
-            return TripNearbyDay(date: day, isBefore: day < first, itemIDs: photos.map(\.id))
+        return datedByDay.keys.sorted().map { (day: Date) -> TripNearbyDay in
+            let dated: [(date: Date, item: MediaItem)] = datedByDay[day, default: []]
+            let sorted = dated.sorted { (lhs: (date: Date, item: MediaItem), rhs: (date: Date, item: MediaItem)) -> Bool in
+                lhs.date < rhs.date
+            }
+            let ids: [String] = sorted.map { (entry: (date: Date, item: MediaItem)) -> String in entry.item.id }
+            return TripNearbyDay(date: day, isBefore: day < first, itemIDs: ids)
         }
     }
 }
@@ -2023,7 +2019,8 @@ private struct TripShelfView: View {
                                 trip: trip,
                                 target: target(trip.id),
                                 covers: covers(for: trip),
-                                photos: trip.orderedItems.compactMap { itemByID[$0.id] },
+                                hasPhotosToPick: trip.orderedItems.lazy.filter { (item: TimelineItemSnapshot) -> Bool in itemByID[item.id] != nil }.prefix(2).count == 2,
+                                photos: { [itemByID] () -> [MediaItem] in trip.orderedItems.compactMap { itemByID[$0.id] } },
                                 memory: memories.first { $0.scope == .trip && $0.scopeKey == trip.id }?.text,
                                 companions: companions[trip.id] ?? [],
                                 joinOffer: joinOffers[trip.id],
@@ -2179,7 +2176,11 @@ private struct TripCoverCard: View {
     let trip: TimelineTrip
     let target: ChapterTarget?
     let covers: [MediaItem]
-    let photos: [MediaItem]
+    /// Whether the chapter has two photos or more to pick a cover from.
+    let hasPhotosToPick: Bool
+    /// Every photo of the chapter, read only when the cover picker opens:
+    /// a large chapter's list cost each card's render more than the card.
+    let photos: () -> [MediaItem]
     let memory: String?
     /// Who was there, as small faces under the counts.
     let companions: [PeopleStripEntry]
@@ -2318,7 +2319,7 @@ private struct TripCoverCard: View {
     /// front as the cover; the one in front opens every photo to pick from.
     @ViewBuilder
     private func prints(scale: CGFloat) -> some View {
-        if trip.isUnsorted || photos.count < 2 {
+        if trip.isUnsorted || !hasPhotosToPick {
             TripPrints(covers: covers, lifted: isHovering, scale: scale)
                 .frame(width: 262 * scale, height: 186 * scale)
         } else {
@@ -2332,7 +2333,7 @@ private struct TripCoverCard: View {
             )
             .frame(width: 262 * scale, height: 186 * scale)
             .popover(isPresented: $isPickingCover, arrowEdge: .trailing) {
-                TripCoverPicker(photos: photos, current: covers.first?.id) { item in
+                TripCoverPicker(photos: photos(), current: covers.first?.id) { item in
                     actions.setCover(trip.id, item.id)
                     isPickingCover = false
                 }
@@ -2564,6 +2565,16 @@ private struct TripDetailView: View {
 
     private var firstDatedDayID: String? { trip.days.first { $0.date != nil }?.id }
 
+    /// The day and place memories (not the trip's own), by the day key they
+    /// are written under, in the order `memories` holds them.
+    private var memoriesByDay: [String: [CollectionMemory]] {
+        var byKey: [String: [CollectionMemory]] = [:]
+        for memory in memories where memory.scope != .trip {
+            byKey[memory.scopeKey, default: []].append(memory)
+        }
+        return byKey
+    }
+
     private var model: Trip? { target?.trip }
 
     /// A trip the other person shared: its photos are theirs to move.
@@ -2684,24 +2695,28 @@ private struct TripDetailView: View {
                 LazyVStack(alignment: .leading, spacing: 40) {
                     // Which days hold whose photos, read once for every day's menu.
                     let sharedDays = model.map { SharedTripJoining.days(of: $0) }
+                    // Everything each day row looks up, worked out once for
+                    // the page, not once per row.
                     let counts = monthCounts
+                    let starts: Set<String> = monthStarts
+                    let numbers: [String: Int] = dayNumbers
+                    let firstDated: String? = firstDatedDayID
+                    let dayMemories: [String: [CollectionMemory]] = memoriesByDay
                     ForEach(rows) { (row: Row) in
                         switch row {
                         case let .outing(outing):
                             LongStayOutingLine(outing: outing) { onOpenOuting(outing.id) }
                         case let .day(day):
-                            if monthStarts.contains(day.id), let date = day.date {
+                            if starts.contains(day.id), let date = day.date {
                                 monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, photos: Int)? in counts[String(key.prefix(7))] })
                             }
                             TripDaySection(
                                 day: day,
-                                number: dayNumbers[day.id],
-                                memories: day.memoryKey.map { key in
-                                    memories.filter { $0.scope != .trip && $0.scopeKey == key }
-                                } ?? [],
+                                number: numbers[day.id],
+                                memories: day.memoryKey.flatMap { (key: String) -> [CollectionMemory]? in dayMemories[key] } ?? [],
                                 itemByID: itemByID,
                                 onOpen: open,
-                                dayActions: dayActions(for: day, sharedDays: sharedDays)
+                                dayActions: dayActions(for: day, sharedDays: sharedDays, firstDatedDayID: firstDated)
                             )
                         }
                     }
@@ -2805,7 +2820,11 @@ private struct TripDetailView: View {
     /// A day can only lose this person's own photos, so a day holding only
     /// the other person's has no menu; a split never leaves the other
     /// person's photos behind.
-    private func dayActions(for day: TimelineDay, sharedDays: (own: Set<String>, othersLast: String?)?) -> TripDayActions? {
+    private func dayActions(
+        for day: TimelineDay,
+        sharedDays: (own: Set<String>, othersLast: String?)?,
+        firstDatedDayID: String?
+    ) -> TripDayActions? {
         guard let target, day.date != nil, let key = day.memoryKey else { return nil }
         if let sharedDays, sharedDays.othersLast != nil || isReceived, !sharedDays.own.contains(key) { return nil }
         let cutsOthers = sharedDays?.othersLast.map { key <= $0 } ?? false
@@ -3297,11 +3316,36 @@ enum TripText {
 
     static func dateSpan(_ trip: TimelineTrip, locale: Locale) -> String? {
         guard let start = trip.startDate ?? trip.orderedItems.compactMap(\.date).min() else { return nil }
-        let formatter = DateIntervalFormatter()
-        formatter.locale = locale
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .none
+        let formatter: DateIntervalFormatter = SpanFormatters.shared.formatter(for: locale)
         return formatter.string(from: start, to: max(trip.endDate ?? start, start))
+    }
+
+    /// One medium-date interval formatter per locale, time zone and
+    /// calendar, shared by every card: a card lays its text out up to three
+    /// times to fit its width, and making a formatter each time cost more
+    /// than the formatting. Every caller is on the main thread; the lock
+    /// only keeps the table whole if one ever is not.
+    private final class SpanFormatters: @unchecked Sendable {
+        static let shared = SpanFormatters()
+        private let lock = NSLock()
+        private var byKey: [String: DateIntervalFormatter] = [:]
+
+        func formatter(for locale: Locale) -> DateIntervalFormatter {
+            let timeZone: TimeZone = TimeZone.current
+            let calendar: Calendar = Calendar.current
+            let key: String = "\(locale.identifier)|\(timeZone.identifier)|\(calendar.identifier)"
+            lock.lock()
+            defer { lock.unlock() }
+            if let formatter = byKey[key] { return formatter }
+            let formatter = DateIntervalFormatter()
+            formatter.locale = locale
+            formatter.timeZone = timeZone
+            formatter.calendar = calendar
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .none
+            byKey[key] = formatter
+            return formatter
+        }
     }
 
     /// "Apr 20 – 25, 2026 · 6 days"

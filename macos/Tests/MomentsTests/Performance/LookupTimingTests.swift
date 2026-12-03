@@ -44,6 +44,7 @@ final class LookupTimingTests: XCTestCase {
 
         try timeViewer(ids: ids, store: store, context: context)
         try timeFaceCorrection(faces: faces, context: context)
+        try timePeopleWalks(store: store)
         try timeUndoAndLog(ids: ids, context: context)
         try timeSourceRemoval(context: context)
         try await timeFaceCrops(faces: faces)
@@ -105,6 +106,99 @@ final class LookupTimingTests: XCTestCase {
         }
         XCTAssertEqual(oldAnswer, newAnswer)
         record("1-3 face moved: does the old person keep a face", old: old, new: new)
+    }
+
+    // MARK: People clicks, the person filter and hidden screen images
+
+    /// The walks a people click, a name, a merge and the person filter make,
+    /// over every face model as before and over the store's face facts now.
+    private func timePeopleWalks(store: LibraryStore) throws {
+        let faces: [FaceObservation] = store.faces
+        let named: FaceObservation = try XCTUnwrap(faces.first { (face: FaceObservation) -> Bool in face.personID != nil })
+        let personID: String = try XCTUnwrap(named.personID)
+        let grouped: FaceObservation = try XCTUnwrap(faces.first { (face: FaceObservation) -> Bool in face.personID == nil && face.clusterID != nil })
+        let clusterID: String = try XCTUnwrap(grouped.clusterID)
+
+        // A person's photos (the click when no people index is current).
+        var oldPhotos = Set<String>()
+        let oldPerson: Double = median {
+            var ids = Set<String>()
+            for face in store.faces where face.personID == personID {
+                guard let item = store.itemsByID[face.mediaID], !item.isScreenshot else { continue }
+                ids.insert(face.mediaID)
+            }
+            oldPhotos = ids
+        }
+        var newPhotos = Set<String>()
+        let newPerson: Double = median {
+            newPhotos = store.shownPhotoIDs { (face: FaceFacts) -> Bool in face.personID == personID }
+        }
+        XCTAssertEqual(oldPhotos, newPhotos)
+        record("people: one person's photos", old: oldPerson, new: newPerson)
+
+        // An unnamed group's faces (naming it, its heading's face).
+        var oldGroup: [String] = []
+        let oldNaming: Double = median {
+            let itemsByID: [String: MediaItem] = store.itemsByID
+            oldGroup = store.faces.filter { (face: FaceObservation) -> Bool in
+                guard face.personID == nil, face.clusterID == clusterID, let item = itemsByID[face.mediaID] else { return false }
+                return !item.isScreenshot
+            }.map(\.id)
+        }
+        var newGroup: [String] = []
+        let newNaming: Double = median {
+            newGroup = GroupNaming.faces(ofGroup: clusterID, store: store).map(\.id)
+        }
+        XCTAssertEqual(oldGroup, newGroup)
+        record("people: an unnamed group's faces", old: oldNaming, new: newNaming)
+
+        // The faces a merge reads.
+        var oldMerge: [String] = []
+        let oldMerging: Double = median {
+            oldMerge = store.faces.filter { (face: FaceObservation) -> Bool in
+                face.personID == personID || face.rejectedPersonIDSet.contains(personID)
+            }.map(\.id)
+        }
+        var newMerge: [String] = []
+        let newMerging: Double = median {
+            newMerge = store.faces(mergingFrom: personID).map(\.id)
+        }
+        XCTAssertEqual(oldMerge, newMerge)
+        record("people: the faces a merge reads", old: oldMerging, new: newMerging)
+
+        // The person filter's index, built (not from its cache).
+        var oldIndex: [String: Set<String>] = [:]
+        let oldFilter: Double = median {
+            oldIndex = UserGroupRuleEngine.makePersonIndex(store.faces)
+        }
+        var newIndex: [String: Set<String>] = [:]
+        let newFilter: Double = median {
+            newIndex = store.personIDsByPhoto(cached: false)
+        }
+        XCTAssertEqual(oldIndex, newIndex)
+        record("people: person filter index, built", old: oldFilter, new: newFilter)
+
+        // Hidden screen images (Recently Deleted and the sidebar), every
+        // live photo standing in for a long hidden list.
+        let hidden: [String] = store.itemIDs
+        var oldShots: [String] = []
+        let oldScreens: Double = median {
+            oldShots = hidden
+                .compactMap { (id: String) -> MediaItem? in store.itemsByID[id] }
+                .filter { (item: MediaItem) -> Bool in item.isScreenshot && item.deletedAt == nil }
+                .sorted { (lhs: MediaItem, rhs: MediaItem) -> Bool in
+                    let left: Double = lhs.captureDate?.timeIntervalSinceReferenceDate ?? -Double.infinity
+                    let right: Double = rhs.captureDate?.timeIntervalSinceReferenceDate ?? -Double.infinity
+                    return left != right ? left > right : lhs.id < rhs.id
+                }
+                .map(\.id)
+        }
+        var newShots: [String] = []
+        let newScreens: Double = median {
+            newShots = store.liveScreenImages(among: hidden).map(\.id)
+        }
+        XCTAssertEqual(oldShots, newShots)
+        record("screen images: \(hidden.count) hidden ids", old: oldScreens, new: newScreens)
     }
 
     // MARK: 1-4 Undo, the correction log, notes

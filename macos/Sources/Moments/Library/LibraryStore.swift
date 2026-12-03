@@ -373,25 +373,31 @@ final class LibraryStore {
     func personFaceIndex() -> PersonFaceIndex {
         if let cached = personFaceIndexCache, cached.revision == photoFaceRevision { return cached.index }
         var photos: [String: Set<String>] = [:]
-        var confirmed: [String: [FaceObservation]] = [:]
-        var automatic: [String: [FaceObservation]] = [:]
+        var confirmed: [String: [PersistentIdentifier]] = [:]
+        var automatic: [String: [PersistentIdentifier]] = [:]
         let limit: Int = Self.faceSampleSize
-        for face in faces {
-            guard let personID = face.personID else { continue }
-            let mediaID: String = face.mediaID
-            guard let item = itemsByID[mediaID], !item.isScreenshot else { continue }
+        // Walked as values, in the order of `faces`; only the sampled faces'
+        // models are read, for their features.
+        let shown: Set<String> = shownPhotoIDSet
+        for row in currentFaceRows(where: { (facts: FaceFacts) -> Bool in facts.personID != nil }) {
+            let facts: FaceFacts = row.facts
+            guard let personID = facts.personID else { continue }
+            let mediaID: String = facts.mediaID
+            guard shown.contains(mediaID) else { continue }
             photos[personID, default: []].insert(mediaID)
-            if face.assignmentSource == "user" {
-                if confirmed[personID, default: []].count < limit { confirmed[personID, default: []].append(face) }
+            if facts.assignmentSource == "user" {
+                if confirmed[personID, default: []].count < limit { confirmed[personID, default: []].append(row.pid) }
             } else if automatic[personID, default: []].count < limit {
-                automatic[personID, default: []].append(face)
+                automatic[personID, default: []].append(row.pid)
             }
         }
         var index = PersonFaceIndex()
         for (personID, mediaIDs) in photos {
             index.photoCounts[personID] = mediaIDs.count
-            let sample: [FaceObservation] = Array(((confirmed[personID] ?? []) + (automatic[personID] ?? [])).prefix(limit))
-            let embeddings: [[Float]] = sample.compactMap { (face: FaceObservation) -> [Float]? in Self.embedding(of: face) }
+            let sample: [PersistentIdentifier] = Array(((confirmed[personID] ?? []) + (automatic[personID] ?? [])).prefix(limit))
+            let embeddings: [[Float]] = sample.compactMap { (pid: PersistentIdentifier) -> [Float]? in
+                faceByPID[pid].flatMap { (face: FaceObservation) -> [Float]? in Self.embedding(of: face) }
+            }
             let centre: [Double] = FaceSuggestions.centre(of: embeddings)
             if !centre.isEmpty { index.centres[personID] = centre }
         }
@@ -506,6 +512,25 @@ final class LibraryStore {
     @ObservationIgnored private var faceByFaceID: [String: FaceObservation] = [:]
     /// Moves whenever any face's facts may have changed.
     @ObservationIgnored private var faceFactsGeneration = 0
+    /// The people each face was said not to be, for the faces that have any
+    /// (few), read with the face's facts, so a merge finds them without
+    /// reading every face.
+    @ObservationIgnored private var faceRejections: [PersistentIdentifier: Set<String>] = [:]
+    /// Faces saved since the last applied batch, and faces deleted since.
+    /// Until the batch is applied `faceFacts` still holds their old values,
+    /// while the models already say what was saved (a name given this turn);
+    /// the face walks below read these few faces from their models instead.
+    @ObservationIgnored private var unappliedFaces: Set<PersistentIdentifier> = []
+    @ObservationIgnored private var unappliedGoneFaces: Set<PersistentIdentifier> = []
+    /// A save that could not say what it touched is waiting: every face is
+    /// read from its model until the full fetch, as before.
+    @ObservationIgnored private var unappliedFacesUnknown = false
+    /// The person ids in each photo, over every face, for one state of the
+    /// faces (`faceFactsGeneration`).
+    @ObservationIgnored private var personIDsByPhotoCache: (generation: Int, index: [String: Set<String>])?
+    /// The live photos that are not screen images, as a set, built when
+    /// first asked after the photo lists were rebuilt.
+    @ObservationIgnored private var shownPhotoIDSetCache: Set<String>?
     /// Each photo's faces, so a photo's info column finds them without a
     /// fetch over every face of the library.
     @ObservationIgnored private var facePIDsByPhoto: [String: Set<PersistentIdentifier>] = [:]
@@ -705,12 +730,19 @@ final class LibraryStore {
         faceFacts = [:]
         faceByFaceID = [:]
         facePIDsByPhoto = [:]
+        faceRejections = [:]
         faceSum = 0
         faceFactsGeneration &+= 1
+        // Every face is read below: nothing waits to be applied any more.
+        unappliedFaces = []
+        unappliedGoneFaces = []
+        unappliedFacesUnknown = false
         for face in allFaces {
             let id = face.persistentModelID
             let facts = Self.facts(of: face)
             let hash = Self.hash(of: facts)
+            let rejected: Set<String> = face.rejectedPersonIDSet
+            if !rejected.isEmpty { faceRejections[id] = rejected }
             faceByPID[id] = face
             faceIDs[id] = facts.id
             faceFacts[id] = facts
@@ -785,6 +817,7 @@ final class LibraryStore {
     }
 
     private func mergePending(_ changes: SavedChanges) {
+        noteUnappliedFaces(changes)
         if var pending = pendingChanges {
             pending.merge(changes)
             pendingChanges = pending
@@ -1124,6 +1157,12 @@ final class LibraryStore {
             sliceTouched = touched
             return
         }
+        // Every save noted so far is in this batch or applied before it,
+        // unless another one is already waiting.
+        if pendingChanges == nil {
+            unappliedFaces = []
+            unappliedGoneFaces = []
+        }
 
         // The place list is a few thousand rows and must stay right, so any
         // place change refetches it; only the places a batch can have changed
@@ -1273,6 +1312,8 @@ final class LibraryStore {
         faceSum &+= hash
         let existed = faceByPID[id] != nil
         faceByPID[id] = model
+        let rejected: Set<String> = model.rejectedPersonIDSet
+        faceRejections[id] = rejected.isEmpty ? nil : rejected
         if let oldID = faceIDs[id], oldID != facts.id, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         faceIDs[id] = facts.id
         faceByFaceID[facts.id] = model
@@ -1296,6 +1337,7 @@ final class LibraryStore {
     private func removeFace(_ id: PersistentIdentifier, touched: inout Touched) {
         if let old = faceHash.removeValue(forKey: id) { faceSum &-= old }
         let model: FaceObservation? = faceByPID.removeValue(forKey: id)
+        faceRejections[id] = nil
         if let oldID = faceIDs.removeValue(forKey: id), let model, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         if let facts = faceFacts.removeValue(forKey: id) {
             forgetFace(id, inPhoto: facts.mediaID)
@@ -1329,6 +1371,156 @@ final class LibraryStore {
 
     /// The face with this string id, while the store lists it.
     func face(id: String) -> FaceObservation? { faceByFaceID[id] }
+
+    // MARK: - Faces as values
+
+    /// Notes the faces a save touched, until the batch is applied.
+    private func noteUnappliedFaces(_ changes: SavedChanges) {
+        guard changes.isKnown else {
+            unappliedFacesUnknown = true
+            return
+        }
+        let faceEntity: String = String(describing: FaceObservation.self)
+        for id in changes.inserted where id.entityName == faceEntity { unappliedFaces.insert(id) }
+        for id in changes.updated where id.entityName == faceEntity { unappliedFaces.insert(id) }
+        for id in changes.deleted where id.entityName == faceEntity { unappliedGoneFaces.insert(id) }
+    }
+
+    /// One face as the walks below see it.
+    private struct FaceRow {
+        let pid: PersistentIdentifier
+        let facts: FaceFacts
+        let rejected: Set<String>
+    }
+
+    /// Every face the store lists whose facts pass `include`, as they are
+    /// now, in the order of `faces` (string id, then row). Read from the
+    /// facts kept beside each face, so no model is read, except the few
+    /// faces saved since the last applied batch: those come from their
+    /// models, which already hold what was saved, the same values a walk
+    /// over `faces` read before. Reads `photoFaceRevision`, so a view that
+    /// walks the faces follows them.
+    private func currentFaceRows(where include: (FaceFacts) -> Bool) -> [FaceRow] {
+        _ = photoFaceRevision
+        var rows: [FaceRow] = []
+        if unappliedFacesUnknown {
+            // A full fetch is coming; until then read every model, as before.
+            for (pid, model) in faceByPID {
+                let facts: FaceFacts = Self.facts(of: model)
+                guard include(facts) else { continue }
+                rows.append(FaceRow(pid: pid, facts: facts, rejected: model.rejectedPersonIDSet))
+            }
+        } else {
+            let changed: Set<PersistentIdentifier> = unappliedFaces
+            let gone: Set<PersistentIdentifier> = unappliedGoneFaces
+            let fresh: Bool = changed.isEmpty && gone.isEmpty
+            for (pid, facts) in faceFacts {
+                if !fresh, changed.contains(pid) || gone.contains(pid) { continue }
+                guard include(facts) else { continue }
+                rows.append(FaceRow(pid: pid, facts: facts, rejected: faceRejections[pid] ?? []))
+            }
+            if !fresh {
+                for pid in changed where !gone.contains(pid) {
+                    // A face this store does not list yet is not walked, as
+                    // it was not before the batch is applied.
+                    guard let model = faceByPID[pid] else { continue }
+                    let facts: FaceFacts = Self.facts(of: model)
+                    guard include(facts) else { continue }
+                    rows.append(FaceRow(pid: pid, facts: facts, rejected: model.rejectedPersonIDSet))
+                }
+            }
+        }
+        rows.sort { (left: FaceRow, right: FaceRow) -> Bool in
+            if left.facts.id != right.facts.id { return left.facts.id < right.facts.id }
+            return left.pid < right.pid
+        }
+        return rows
+    }
+
+    /// The live photos that are not screen images (`regularIDs`), as a set.
+    private var shownPhotoIDSet: Set<String> {
+        if let cached = shownPhotoIDSetCache { return cached }
+        let set = Set(regularIDs)
+        shownPhotoIDSetCache = set
+        return set
+    }
+
+    /// The faces whose facts pass `include`, in the order of `faces`; with
+    /// `inShownPhotos`, only faces in live photos that are not screen
+    /// images. Only the matching faces' models are touched.
+    func faces(where include: (FaceFacts) -> Bool, inShownPhotos: Bool = false) -> [FaceObservation] {
+        let shown: Set<String>? = inShownPhotos ? shownPhotoIDSet : nil
+        let rows: [FaceRow] = currentFaceRows { (facts: FaceFacts) -> Bool in
+            if let shown, !shown.contains(facts.mediaID) { return false }
+            return include(facts)
+        }
+        return rows.compactMap { (row: FaceRow) -> FaceObservation? in faceByPID[row.pid] }
+    }
+
+    /// The live photos, not screen images, with a face that passes `include`.
+    func shownPhotoIDs(withFacesWhere include: (FaceFacts) -> Bool) -> Set<String> {
+        let shown: Set<String> = shownPhotoIDSet
+        var ids = Set<String>()
+        for row in currentFaceRows(where: include) where shown.contains(row.facts.mediaID) {
+            ids.insert(row.facts.mediaID)
+        }
+        return ids
+    }
+
+    /// The faces a merge of `personID` into someone else changes: that
+    /// person's own faces and every face said not to be them.
+    func faces(mergingFrom personID: String) -> [FaceObservation] {
+        let rows: [FaceRow] = currentFaceRows { (facts: FaceFacts) -> Bool in true }
+        return rows.compactMap { (row: FaceRow) -> FaceObservation? in
+            guard row.facts.personID == personID || row.rejected.contains(personID) else { return nil }
+            return faceByPID[row.pid]
+        }
+    }
+
+    /// The people in each photo, over every face the store lists (the same
+    /// as `UserGroupRuleEngine.makePersonIndex(faces)`), without reading a
+    /// model.
+    /// `cached` false builds it again, for timing.
+    func personIDsByPhoto(cached: Bool = true) -> [String: Set<String>] {
+        let settled: Bool = cached && unappliedFaces.isEmpty && unappliedGoneFaces.isEmpty && !unappliedFacesUnknown
+        if settled, let cached = personIDsByPhotoCache, cached.generation == faceFactsGeneration {
+            _ = photoFaceRevision
+            return cached.index
+        }
+        var index: [String: Set<String>] = [:]
+        for row in currentFaceRows(where: { (facts: FaceFacts) -> Bool in facts.personID != nil }) {
+            if let personID = row.facts.personID { index[row.facts.mediaID, default: []].insert(personID) }
+        }
+        if settled { personIDsByPhotoCache = (faceFactsGeneration, index) }
+        return index
+    }
+
+    // MARK: - Screen images by their keys
+
+    /// Whether the photo is live and a screen image, from the keys the store
+    /// keeps beside it (no model read). Reads `photoFaceRevision`, which
+    /// moves when a photo is trashed or turns into a screen image or back.
+    func isLiveScreenImage(_ id: String) -> Bool {
+        _ = photoFaceRevision
+        guard let pid = pidByPhotoID[id], let keys = itemKeys[pid] else { return false }
+        return keys.deletedAt == nil && keys.isScreenshot && itemByPID[pid] != nil
+    }
+
+    /// The photos among `ids` that are live screen images, newest first
+    /// (then by id), sorted by their keys, not their models.
+    func liveScreenImages(among ids: some Sequence<String>) -> [MediaItem] {
+        _ = photoFaceRevision
+        var found: [(time: Double, id: String, item: MediaItem)] = []
+        for id in ids {
+            guard let pid = pidByPhotoID[id], let keys = itemKeys[pid], keys.deletedAt == nil, keys.isScreenshot,
+                  let item = itemsByID[id] else { continue }
+            found.append((time: keys.captureDate?.timeIntervalSinceReferenceDate ?? -Double.infinity, id: id, item: item))
+        }
+        found.sort { (left: (time: Double, id: String, item: MediaItem), right: (time: Double, id: String, item: MediaItem)) -> Bool in
+            left.time != right.time ? left.time > right.time : left.id < right.id
+        }
+        return found.map { (entry: (time: Double, id: String, item: MediaItem)) -> MediaItem in entry.item }
+    }
 
     private var peopleIndexKey: PeopleIndexKey {
         PeopleIndexKey(faces: faceFactsGeneration, photos: photoFaceRevision)
@@ -1726,6 +1918,7 @@ final class LibraryStore {
         defer { PageProbe.job("store: rebuild photo lists", since: probeStarted) }
         #endif
         removedSinceRebuild = []
+        shownPhotoIDSetCache = nil
         // The keys are read once into plain arrays and only positions are
         // sorted. A comparator over (keys, item) pairs copied a string, two
         // dates and a model reference on every comparison, which took about

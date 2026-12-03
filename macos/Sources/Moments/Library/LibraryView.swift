@@ -39,7 +39,6 @@ struct LibraryView: View {
     @Query(sort: \PlaceOverride.id)
     private var placeOverrides: [PlaceOverride]
     @Query(sort: \Person.name) private var people: [Person]
-    private var faceObservations: [FaceObservation] { store.faces }
     /// What someone changed about bursts: covers, unstacked, photos taken out.
     @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }) private var stackRecords: [UserGroup]
     /// The place notes every section's photos show, queried once here
@@ -751,7 +750,7 @@ struct LibraryView: View {
         if let memo = Self.personIndexMemo, memo.store == id, memo.revision == store.photoFaceRevision {
             return memo.index
         }
-        let index: [String: Set<String>] = UserGroupRuleEngine.makePersonIndex(faceObservations)
+        let index: [String: Set<String>] = store.personIDsByPhoto()
         Self.personIndexMemo = (store: id, revision: store.photoFaceRevision, index: index)
         return index
     }

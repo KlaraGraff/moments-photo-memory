@@ -538,8 +538,7 @@ final class PhotoReplicaTests: XCTestCase {
     }
 
     #if DEBUG
-    /// A save is noted while it is being made, on the thread that makes it:
-    /// from the moment it returns, the photos it wrote are not answered
+    /// From the moment a save returns, the photos it wrote are not answered
     /// until they are read again, whichever thread saved them.
     func testASaveIsNotAnsweredFromTheMomentItReturns() async throws {
         let context: ModelContext = try makeContext()
@@ -568,7 +567,6 @@ final class PhotoReplicaTests: XCTestCase {
             try background.save()
         }.value
         XCTAssertNil(replica.record(for: id), "a save on another thread is noted before it returns")
-        XCTAssertNil(replica.snapshot())
         replica.holdsReads = false
 
         ready = await waitUntil { () -> Bool in
@@ -576,6 +574,81 @@ final class PhotoReplicaTests: XCTestCase {
                 && replica.record(for: id)?.effectiveCaptureDate == second
         }
         XCTAssertTrue(ready, "both saves must reach the records")
+    }
+
+    /// A save on another thread is read without anything asking the
+    /// replica first: the note it posts reaches the main thread on its own.
+    func testABackgroundSaveIsReadWithoutBeingAsked() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        let ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let rowsBefore: Int = replica.rowsRead
+        let generationBefore: Int = replica.generation
+
+        let container: ModelContainer = context.container
+        let id: String = photos[4].id
+        try await Task.detached { () throws -> Void in
+            let background: ModelContext = ModelContext(container)
+            let descriptor: FetchDescriptor<MediaItem> = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id })
+            guard let photo = try background.fetch(descriptor).first else { return }
+            photo.title = "Synthetic title from another thread"
+            try background.save()
+        }.value
+        // Only counters are watched: every answering call takes the notes itself.
+        let read: Bool = await waitUntil { () -> Bool in replica.generation != generationBefore }
+        XCTAssertTrue(read, "the save was never read")
+        XCTAssertGreaterThan(replica.rowsRead, rowsBefore)
+        XCTAssertEqual(replica.record(for: id)?.title, "Synthetic title from another thread")
+    }
+
+    /// Saves to another container (each test, and each window's preview,
+    /// can make one) are not noted: nothing is read and nothing waits.
+    func testSavesToAnotherContainerAreNotNoted() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        let ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let rowsBefore: Int = replica.rowsRead
+        let fullReadsBefore: Int = replica.fullReads
+
+        let other: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        other.mainContext.insert(MediaItem(id: photos[5].id, captureDate: base))
+        try other.mainContext.save()
+        try await Task.detached { () throws -> Void in
+            let background: ModelContext = ModelContext(other)
+            background.insert(MediaItem(id: "photo-elsewhere", captureDate: Date(timeIntervalSince1970: 0)))
+            try background.save()
+        }.value
+        XCTAssertTrue(replica.isCurrent, "a save to another container left something waiting")
+        XCTAssertNotNil(replica.record(for: photos[5].id))
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(replica.isCurrent)
+        XCTAssertEqual(replica.rowsRead, rowsBefore)
+        XCTAssertEqual(replica.fullReads, fullReadsBefore)
+    }
+
+    /// A save notification with no context cannot say which store it saved
+    /// to: everything is read again, and nothing is answered meanwhile.
+    func testASaveWithNoContextReadsEverythingAgain() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let fullReadsBefore: Int = replica.fullReads
+
+        NotificationCenter.default.post(name: ModelContext.didSave, object: nil, userInfo: nil)
+        XCTAssertNil(replica.record(for: photos[1].id), "nothing is answered until everything is read again")
+        ready = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertGreaterThan(replica.fullReads, fullReadsBefore)
+        XCTAssertNotNil(replica.record(for: photos[1].id))
     }
 
     /// A favorite changed on its own (as sync does, without touching the
@@ -842,5 +915,24 @@ final class ShardedTableTests: XCTestCase {
         XCTAssertEqual(copy["key-1"], 1)
         XCTAssertEqual(copy["key-2"], 2)
         XCTAssertNil(copy["key-new"])
+    }
+
+    func testAnEmptyTableAndOneMadeRoomFor() {
+        var table = ShardedTable<Int, String>()
+        XCTAssertTrue(table.isEmpty)
+        XCTAssertEqual(table.count, 0)
+        XCTAssertEqual(Array(table).count, 0)
+        XCTAssertNil(table[3])
+        XCTAssertNil(table.removeValue(forKey: 3))
+        table[3] = nil
+        XCTAssertEqual(table.count, 0)
+
+        table.reserveCapacity(10_000)
+        XCTAssertTrue(table.isEmpty)
+        for key in 0..<10_000 { table[key] = "value-\(key)" }
+        XCTAssertEqual(table.count, 10_000)
+        XCTAssertFalse(table.isEmpty)
+        XCTAssertEqual(Set(table.map { (entry: (key: Int, value: String)) -> Int in entry.key }), Set(0..<10_000))
+        XCTAssertEqual(table[9_999], "value-9999")
     }
 }

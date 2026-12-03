@@ -18,10 +18,10 @@ private final class HandOff<Value>: @unchecked Sendable {
     func release() { value = nil }
 }
 
-/// Saves to the replica's container, noted on the thread that made them,
-/// while that save is still being made: before the main context can merge
-/// what it wrote, so before any page can read it from a model. The main
-/// thread takes them out before it answers anything.
+/// Saves to the replica's container, noted on the thread that made them as
+/// `ModelContext.didSave` is posted, before that save returns. The main
+/// thread takes them out before it answers anything, so it never waits for
+/// the main queue to reach another observer before it knows of a save.
 private final class SaveInbox: @unchecked Sendable {
     private let lock = NSLock()
     private var pending: [SavedChanges] = []
@@ -396,19 +396,19 @@ final class PhotoReplica {
     /// Every table as it is now, or nil unless every record is current.
     /// A value: later saves do not change it, so a page can build from it
     /// off the main thread. Build from it and let it go there, once built:
-    /// while a page still holds it, the next change copies the tables it
-    /// patches on the main thread (about 35 ms for every table at 50,000
-    /// photos, once per snapshot held), and the last copy let go is freed
-    /// on the thread that lets it go.
+    /// while a page still holds it, a change copies what it patches on the
+    /// main thread (one shard of a library-sized table, a whole smaller
+    /// table), and the last copy let go is freed on the thread that lets it
+    /// go.
     func snapshot() -> ReplicaSnapshot? {
         guard isCurrent else { return nil }
         return ReplicaSnapshot(generation: generation, tables: tables)
     }
 
     /// What changed since `generation`, or nil when that is no longer known
-    /// (then anything may have changed).
+    /// (then anything may have changed). Only what was read: a save still
+    /// waiting to be read is not in it, so a page also asks `isCurrent`.
     func changes(since from: Int) -> ReplicaChanges? {
-        takeSaves()
         if from == generation { return ReplicaChanges() }
         guard from >= logStart, from < generation else { return nil }
         var changes = ReplicaChanges()

@@ -129,6 +129,13 @@ final class SharingController {
         guard modelContainer == nil else { return }
         modelContainer = container
         Self.current = self
+        #if DEBUG
+        if let full = Self.uiTestStorageFull {
+            phase = .shared(isOwner: full == .own)
+            sync = CloudSyncEngine.Status(pendingCount: 3, storageFull: full)
+            return
+        }
+        #endif
         guard let identifier = Self.configuredContainerIdentifier else {
             phase = .unavailable
             return
@@ -142,6 +149,16 @@ final class SharingController {
             }
         }
     }
+
+    #if DEBUG
+    /// UI tests: the Sharing page as if iCloud refused saves for lack of
+    /// storage (`own` or `sharer`). Nothing talks to iCloud.
+    static let uiTestStorageFull: SyncFullStorage? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-MomentsUITestStorageFull"), index + 1 < arguments.count else { return nil }
+        return SyncFullStorage(rawValue: arguments[index + 1])
+    }()
+    #endif
 
     /// Reads the iCloud account and the share, and starts syncing if there is
     /// something to sync.
@@ -464,6 +481,8 @@ final class SharingController {
             await engine.setShareEndedHandler(ended)
             await engine.setArrivalsHandler(arrivals)
             await engine.setFetchSettledHandler(settled)
+            // A full iCloud's wait is over: one more pass tries the send.
+            await engine.setStorageRetryHandler(settled)
             await engine.start()
         }
         observeSaves()
@@ -485,6 +504,16 @@ final class SharingController {
                 self.unsyncedChanges.merge(changes)
                 self.scheduleSync(after: 2)
             }
+        }
+    }
+
+    /// The Sync now button: also tries at once when a full iCloud is
+    /// holding sending back.
+    func syncNow() {
+        guard let engine else { return }
+        Task {
+            await engine.tryNow()
+            scheduleSync(after: 0)
         }
     }
 

@@ -16,6 +16,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var lastSync: Date?
         var lastError: String?
         var isSyncing = false
+        /// Whose iCloud storage is full while CloudKit refuses saves for
+        /// lack of space; the changes wait on this Mac meanwhile.
+        var storageFull: SyncFullStorage?
     }
 
     let database: CKDatabase
@@ -50,6 +53,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Counts reconciles: one that waited for previews while a newer one
     /// started (a trip unshared meanwhile) leaves the queue to the newer.
     private var reconciles = 0
+    /// Holds sending back while iCloud storage is full, and the wake-up
+    /// that tries again.
+    private var storageHold = SyncStorageHold()
+    private var storageRetry: Task<Void, Never>?
+    /// Asks the app for a sync pass when a full iCloud's wait is over, so
+    /// the try runs in line with the app's other passes.
+    private var onStorageRetry: (@Sendable () -> Void)?
     /// The engine's own context, so the app can tell its saves (fetched
     /// changes) from the person's edits.
     nonisolated let contextID: ObjectIdentifier
@@ -102,6 +112,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func setFetchSettledHandler(_ handler: @escaping @Sendable () -> Void) {
         onFetchSettled = handler
+    }
+
+    func setStorageRetryHandler(_ handler: @escaping @Sendable () -> Void) {
+        onStorageRetry = handler
     }
 
     /// Creates the engine from its saved state. The owner also makes sure the
@@ -209,6 +223,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return made
     }
 
+    /// Sends without waiting out a full iCloud's hold: the person asked to
+    /// sync now. The next ``syncNow()`` tries.
+    func tryNow() {
+        guard storageHold.full != nil else { return }
+        storageHold.tryNow()
+        mirrorPendingIntoEngine()
+    }
+
     func syncNow() async {
         guard let engine else { return }
         status.isSyncing = true
@@ -219,6 +241,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             status.lastSync = .now
             status.lastError = nil
         } catch {
+            if (error as? CKError)?.code == .quotaExceeded { storageIsFull() }
             report(error: error)
         }
         status.isSyncing = false
@@ -230,6 +253,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func stopAndForget() throws {
         engine = nil
         inFlight.removeAll()
+        clearStorageHold()
         try state.reset()
     }
 
@@ -284,6 +308,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !arrivals.isEmpty { onArrivals?(arrivals) }
 
         case .sentRecordZoneChanges(let sent):
+            // A save went through: there is room in iCloud again.
+            if !sent.savedRecords.isEmpty { clearStorageHold() }
             for ckRecord in sent.savedRecords {
                 let name = ckRecord.recordID.recordName
                 guard let change = inFlight.removeValue(forKey: name),
@@ -376,6 +402,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     func nextRecordZoneChangeBatch(_ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine) async -> CKSyncEngine.RecordZoneChangeBatch? {
+        // iCloud is full: nothing goes until the next try.
+        guard !storageHold.holds(now: .now) else { return nil }
         let outgoing = coordinator.outgoingBatch(limit: 300)
         guard !outgoing.isEmpty else { return nil }
         var toSave: [CKRecord] = []
@@ -411,7 +439,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func mirrorPendingIntoEngine() {
         status.pendingCount = coordinator.pending.count
         publish()
-        guard let engine, !coordinator.pending.isEmpty else { return }
+        guard let engine, !coordinator.pending.isEmpty, !storageHold.holds(now: .now) else { return }
         let known = Set(engine.state.pendingRecordZoneChanges.map { change -> String in
             switch change {
             case .saveRecord(let id), .deleteRecord(let id): return id.recordName
@@ -437,23 +465,60 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     /// Errors CloudKit may clear by itself are left to `CKSyncEngine`,
-    /// which retries them; anything else is dropped from the queue (the next
-    /// edit queues the record again), so a refused change is not resent
-    /// forever.
+    /// which retries them. A full iCloud keeps the change queued and holds
+    /// sending until the next try (`CKSyncEngine` does not retry it). Anything
+    /// else is dropped from the queue (the next edit queues the record
+    /// again), so a refused change is not resent forever.
     private func handleFailure(_ error: CKError, change: SyncPendingChange) {
         switch error.code {
         case .networkFailure, .networkUnavailable, .serviceUnavailable, .requestRateLimited,
              .zoneBusy, .notAuthenticated, .accountTemporarilyUnavailable, .operationCancelled:
             break
+        case .quotaExceeded:
+            storageIsFull()
         default:
             coordinator.sendRefused(change)
         }
         report(error: error)
     }
 
+    /// CloudKit refused a save for lack of iCloud storage: this person's own
+    /// on the owner's Mac, the owner's on the partner's Mac (the shared zone
+    /// uses the owner's storage). The first refusal of a try schedules the
+    /// next one.
+    private func storageIsFull() {
+        let due = storageHold.retryAt
+        storageHold.refused(scope: scope, now: .now)
+        status.storageFull = storageHold.full
+        guard let next = storageHold.retryAt, next != due else { return }
+        storageRetry?.cancel()
+        storageRetry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow)))
+            guard !Task.isCancelled else { return }
+            await self?.retryAfterStorageHold()
+        }
+    }
+
+    private func retryAfterStorageHold() {
+        guard storageHold.full != nil, engine != nil else { return }
+        storageHold.tryNow()
+        mirrorPendingIntoEngine()
+        onStorageRetry?()
+    }
+
+    private func clearStorageHold() {
+        guard storageHold.full != nil else { return }
+        storageHold.saved()
+        storageRetry?.cancel()
+        storageRetry = nil
+        status.storageFull = nil
+        status.lastError = nil
+    }
+
     private func shareEnded() {
         engine = nil
         inFlight.removeAll()
+        clearStorageHold()
         try? state.reset()
         onShareEnded?()
     }

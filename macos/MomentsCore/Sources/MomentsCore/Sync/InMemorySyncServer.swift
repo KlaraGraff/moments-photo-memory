@@ -4,12 +4,14 @@ import Foundation
 /// UI-test mode. It keeps CloudKit's rules that matter to the merge logic:
 /// a save must quote the change tag it last saw (`serverRecordChanged`
 /// otherwise), saving a record the zone deleted fails (`unknownItem`), and
-/// fetches return what changed since a token.
+/// fetches return what changed since a token, and a zone whose owner is out
+/// of iCloud storage refuses saves (`quotaExceeded`) but still takes deletes.
 public final class InMemorySyncServer {
     public enum SaveResult: Equatable {
         case saved(SyncRecord, systemFields: Data)
         case conflict(SyncRecord, systemFields: Data)
         case gone
+        case storageFull
     }
 
     public enum Change: Equatable {
@@ -29,6 +31,9 @@ public final class InMemorySyncServer {
     private var nextTag = 1
     /// While false, every call behaves like a device without a network.
     public var isReachable = true
+    /// While true, the zone owner's iCloud storage is full: saves are
+    /// refused, deletes still go through.
+    public var isStorageFull = false
 
     public init() {}
 
@@ -40,6 +45,7 @@ public final class InMemorySyncServer {
 
     public func save(_ record: SyncRecord, recordName: String, systemFields: Data?) -> SaveResult? {
         guard isReachable else { return nil }
+        guard !isStorageFull else { return .storageFull }
         let slot = Self.slot(record.type, recordName)
         if let current = stored[slot] {
             guard let systemFields, Self.tag(from: systemFields) == current.tag else {
@@ -111,6 +117,9 @@ public final class InMemorySyncDriver {
     /// New words from the other person seen by the last ``fetch()``, as
     /// the app would announce them.
     public private(set) var lastArrivals: [SyncArrival] = []
+    /// Sending held back after the zone's storage filled up, as the app's
+    /// engine does.
+    public private(set) var storageHold = SyncStorageHold()
     /// What a record looks like after the trip to the server and back, given
     /// its record name. Tests on the Mac pass the CloudKit encoding here, so
     /// every save and fetch goes through a real `CKRecord`.
@@ -126,13 +135,14 @@ public final class InMemorySyncDriver {
         self.transport = transport
     }
 
-    /// Sends until the queue is empty or the server is unreachable. Returns
+    /// Sends until the queue is empty, the server is unreachable or its
+    /// storage is full. While ``storageHold`` holds, nothing is sent. Returns
     /// the merges that happened.
     @discardableResult
-    public func send() -> [SyncMergeResult] {
+    public func send(now: Date = Date()) -> [SyncMergeResult] {
         var merges: [SyncMergeResult] = []
         var rounds = 0
-        while !coordinator.pending.isEmpty && rounds < 50 {
+        while !coordinator.pending.isEmpty && rounds < 50 && !storageHold.holds(now: now) {
             rounds += 1
             let batch = coordinator.outgoingBatch()
             if batch.isEmpty { break }
@@ -141,6 +151,7 @@ public final class InMemorySyncDriver {
                 case .save(let record, let name, let fields, let change):
                     switch server.save(transport(record, name), recordName: name, systemFields: fields) {
                     case .saved(let stored, let systemFields)?:
+                        storageHold.saved()
                         coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: systemFields)
                     case .conflict(let current, let systemFields)?:
                         if let merge = coordinator.saveConflicted(change, serverRecord: current, recordName: name, systemFields: systemFields) {
@@ -148,6 +159,10 @@ public final class InMemorySyncDriver {
                         }
                     case .gone?:
                         coordinator.saveFailedBecauseRecordIsGone(change)
+                    case .storageFull?:
+                        // The change stays queued; the rest of the batch is
+                        // refused the same way.
+                        storageHold.refused(scope: coordinator.database, now: now)
                     case nil:
                         return merges
                     }
@@ -183,7 +198,13 @@ public final class InMemorySyncDriver {
 
     /// Fetch, then send, as the engine does after a push or on launch.
     @discardableResult
-    public func sync() -> [SyncMergeResult] {
-        fetch() + send()
+    public func sync(now: Date = Date()) -> [SyncMergeResult] {
+        fetch() + send(now: now)
+    }
+
+    /// Send on the next pass without waiting out the storage hold (Sync now,
+    /// or a launch).
+    public func tryNow() {
+        storageHold.tryNow()
     }
 }

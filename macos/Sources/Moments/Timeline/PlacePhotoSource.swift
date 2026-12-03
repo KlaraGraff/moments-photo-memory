@@ -89,7 +89,7 @@ enum PlacePhotoSource {
         }.value
         #if DEBUG
         // Not main-thread time: the read and the work, off the main thread.
-        PageProbe.tally("places: from replica (off main)", seconds: CACurrentMediaTime() - started)
+        PageProbe.tally(result != nil ? "places: from replica (off main)" : "places: replica had no record, models read", seconds: CACurrentMediaTime() - started)
         lastAnswered = result != nil
         #endif
         guard !Task.isCancelled else { return nil }

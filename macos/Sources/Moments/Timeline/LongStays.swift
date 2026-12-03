@@ -125,7 +125,10 @@ enum LongStayFinder {
         book.apply(to: &segmenter)
         let finder: TripSegmenter = segmenter
         // From the photo replica when it can answer: the stops and the
-        // search off the main thread, no photo model read.
+        // search off the main thread, no photo model read. The snapshot may
+        // be newer than the revision in `key` (never older); a newer key
+        // follows and looks again, so what is kept under `key` is never stale
+        // for long, and revisions only grow, so `key` never comes back.
         if let finds: PlaceChapterFinds = await PlacePhotoSource.read(from: store, { (photos: PlacePhotoSource.Photos) -> PlaceChapterFinds in
             Self.finds(stops: photos.ownStops, receivedIDs: photos.receivedIDs, finder: finder)
         }) {

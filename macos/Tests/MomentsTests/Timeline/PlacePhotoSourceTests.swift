@@ -178,6 +178,9 @@ final class PlacePhotoSourceTests: XCTestCase {
         XCTAssertTrue(caughtUp)
         let after: [String: TripPhotoFacts] = ChapterEvidenceBuilder.tripFacts(try XCTUnwrap(store.photoReplica.photosSnapshot()).tables)
         XCTAssertEqual(after[other.id]?.stops, ChapterEvidenceBuilder.stops(of: other.orderedItems))
+        let first: Trip = try XCTUnwrap(trips.first { (trip: Trip) -> Bool in trip.id == "trip-a" })
+        XCTAssertEqual(after[first.id]?.stops, ChapterEvidenceBuilder.stops(of: first.orderedItems))
+        XCTAssertFalse(after[first.id]?.stops.contains { (stop: PhotoStop) -> Bool in stop.id == moved.id } ?? true)
     }
 
     /// Replica off: the place searches answer from the models, as before.

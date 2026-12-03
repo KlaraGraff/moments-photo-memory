@@ -391,6 +391,8 @@ final class ChapterJudgeRunner {
     func run(trips: [Trip], places: KnownPlaceBook, found: [FoundPlace], store: LibraryStore? = nil) async {
         var book = ChapterJudgeStore.book()
         guard book.enabled, !trips.isEmpty else { return }
+        // Read before the wait below: a trip deleted meanwhile is not read again.
+        let tripIDs: [String] = trips.map(\.id)
         var tripFacts: [String: TripPhotoFacts]?
         if let store {
             tripFacts = await PlacePhotoSource.withSnapshot(from: store) { (tables: ReplicaTables, _: [String]) -> [String: TripPhotoFacts]? in
@@ -413,12 +415,13 @@ final class ChapterJudgeRunner {
         }
         var work: [Pending] = []
         for trip in trips {
+            // A trip may have gone while the photos were read.
+            guard !trip.isDeleted, trip.modelContext != nil else { continue }
             let items: [MediaItem]?
             let stops: [PhotoStop]
             let calendar: Calendar
             if let tripFacts {
-                // A trip may have gone while the photos were read.
-                guard !trip.isDeleted, trip.modelContext != nil, let facts = tripFacts[trip.id] else { continue }
+                guard let facts = tripFacts[trip.id] else { continue }
                 items = nil
                 stops = facts.stops
                 calendar = ChapterEvidenceBuilder.calendar(timeZoneOffsetMinutes: facts.timeZoneOffsetMinutes)
@@ -434,7 +437,7 @@ final class ChapterJudgeRunner {
             guard book.needsJudging(trip.id, signature: signature) else { continue }
             work.append(Pending(trip: trip, items: items, stops: stops, calendar: calendar, signature: signature))
         }
-        book.prune(keeping: Set(trips.map(\.id)))
+        book.prune(keeping: Set(tripIDs))
         ChapterJudgeStore.save(book)
         guard !work.isEmpty else { return }
         // Newest first: what was just imported is judged first.
@@ -455,6 +458,8 @@ final class ChapterJudgeRunner {
             guard !entry.trip.isDeleted, entry.trip.modelContext != nil else { step(); continue }
             let items: [MediaItem] = entry.items ?? entry.trip.orderedItems
             let photos = ChapterEvidenceBuilder.scenePhotos(of: items)
+            // Read before the wait for the scenes, while the photos are known to stand.
+            let placeName: String? = ChapterEvidenceBuilder.placeName(of: items)
             let scenes = await Task.detached(priority: .utility) { await ChapterEvidenceBuilder.scenes(photos) }.value
             guard !Task.isCancelled else { break }
             // The trip may have gone while its photos were looked at.
@@ -464,7 +469,7 @@ final class ChapterJudgeRunner {
                       bases: bases,
                       scenes: scenes,
                       calendar: entry.calendar,
-                      placeName: ChapterEvidenceBuilder.placeName(of: items),
+                      placeName: placeName,
                       title: entry.trip.overrideName
                   ) else { step(); continue }
             book = ChapterJudgeStore.book()

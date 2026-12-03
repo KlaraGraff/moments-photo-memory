@@ -7,7 +7,8 @@ Linux (.github/workflows/main-batch.yml) and does two things:
 1. Closes the last batch: once the runs it started have finished, the batch
    commit's status `batch-checks` turns from pending to success or failure,
    so a red batch shows on main's commit list. A red batch also fails this
-   job.
+   job. A red batch is read again every hour, so re-running its failed run
+   (once, for a runner loss or a flaky test) turns it green.
 2. Starts the next batch on main once 3 merges since the last batch touch
    the Mac workflows' files, or once the oldest of them has waited 3 hours.
    Each workflow starts only when its own path filter (read from its
@@ -29,15 +30,25 @@ MAX_WAIT_HOURS = 3
 LOOKBACK = 50
 
 
+def repo_from_url(url):
+    match = re.search(r'github\.com[:/]+([^/]+/[^/]+?)(\.git)?/?$', url)
+    return match.group(1) if match else None
+
+
+def started_workflows(description):
+    """The workflows a batch started, as its pending status names them."""
+    return [w for w in WORKFLOWS if w in (description or '')] or list(WORKFLOWS)
+
+
 def repo():
     if os.environ.get('GITHUB_REPOSITORY'):
         return os.environ['GITHUB_REPOSITORY']
     url = subprocess.run(['git', '-C', str(ROOT), 'remote', 'get-url', 'origin'],
                          capture_output=True, text=True, check=True).stdout.strip()
-    match = re.search(r'github\.com[:/]+([^/]+/[^/.]+?)(\.git)?$', url)
-    if not match:
+    name = repo_from_url(url)
+    if not name:
         sys.exit(f'cannot tell the repository from {url!r}; set GITHUB_REPOSITORY')
-    return match.group(1)
+    return name
 
 
 def trigger_paths(text):
@@ -79,15 +90,18 @@ def is_due(app_merges, waited_hours, force=False):
     return app_merges > 0 and (force or app_merges >= MIN_MERGES or waited_hours >= MAX_WAIT_HOURS)
 
 
-def batch_result(runs):
-    """None while any run is unfinished; else (state, description)."""
+def batch_result(runs, workflows=()):
+    """None while any run is unfinished; else (state, description). The
+    description keeps the workflow file names, so a red batch can be read
+    again after a re-run."""
     if any(r['status'] != 'completed' for r in runs):
         return None
+    head = f"Mac batch ({', '.join(workflows)})" if workflows else 'Mac batch'
     bad = [r for r in runs if r['conclusion'] not in ('success', 'skipped')]
     if not bad:
-        return 'success', 'Mac batch passed'
+        return 'success', f'{head} passed'
     names = ', '.join(f"{r['name']} {r['conclusion']}" for r in bad)
-    return 'failure', f'Mac batch: {names}'[:140]
+    return 'failure', f'{head}: {names}'[:140]
 
 
 class GitHub:
@@ -115,9 +129,9 @@ class GitHub:
         if not self.dry:
             self.gh('workflow', 'run', workflow, '--repo', self.repo, '--ref', 'main', *extra)
 
-    def batch_runs(self, since):
+    def batch_runs(self, since, workflows):
         runs = []
-        for workflow in WORKFLOWS:
+        for workflow in workflows:
             data = self.api(f'actions/workflows/{workflow}/runs?event=workflow_dispatch&branch=main'
                             f'&created=>={since}&per_page=20')
             mine = [r for r in data.get('workflow_runs', [])
@@ -147,20 +161,26 @@ def main(argv=None, hub=None):
             break
         pending.append(c)
 
-    if marker and marker[1]['state'] == 'pending':
+    if marker and marker[1]['state'] in ('pending', 'failure'):
         c, s = marker
-        runs = hub.batch_runs(s['created_at'])
-        result = batch_result(runs) if runs else None
+        workflows = started_workflows(s.get('description'))
+        runs = hub.batch_runs(s['created_at'], workflows)
+        result = batch_result(runs, workflows) if len(runs) == len(workflows) else None
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(s['created_at'].replace('Z', '+00:00'))).total_seconds() / 3600
-        if not runs and age > 0.5:
-            result = ('error', 'Mac batch: no runs were found for it')
+        if result is None and s['state'] == 'pending' and len(runs) < len(workflows) and age > 0.5:
+            result = ('error', f"Mac batch ({', '.join(workflows)}): its runs were not found")
         if result is None:
-            print(f"the batch on {c['sha'][:7]} is still running; one batch at a time")
-            return 0
-        hub.status(c['sha'], *result, url=(runs[0]['html_url'] if runs else None))
-        failed = result[0] != 'success'
-    elif marker and marker[1]['state'] == 'failure':
-        print(f"the last batch, on {marker[0]['sha'][:7]}, is red: {marker[1]['description']}")
+            if s['state'] == 'pending':
+                print(f"the batch on {c['sha'][:7]} is still running; one batch at a time")
+                return 0
+            print(f"the red batch on {c['sha'][:7]} is being run again")
+            failed = True
+        elif (result[0], result[1]) != (s['state'], s.get('description')):
+            hub.status(c['sha'], *result, url=(runs[0]['html_url'] if runs else None))
+            failed = result[0] != 'success'
+        else:
+            print(f"the last batch, on {c['sha'][:7]}, is still red: {s.get('description')}")
+            failed = True
 
     want, app = {}, []
     for c in pending:

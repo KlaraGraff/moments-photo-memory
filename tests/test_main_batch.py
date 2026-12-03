@@ -94,8 +94,9 @@ class FakeHub:
     """main() against a scripted GitHub: commits newest first, each with
     files, an optional batch status, and the batch runs found."""
 
-    def __init__(self, commits, runs=()):
+    def __init__(self, commits, runs=(), fail_dispatch=None, created='2026-12-03T00:00:00Z'):
         self.commits, self.runs, self.calls = commits, list(runs), []
+        self.fail_dispatch, self.created = fail_dispatch, created
 
     def api(self, path):
         if path.startswith('commits?'):
@@ -104,8 +105,8 @@ class FakeHub:
         sha = path.split('/')[1]
         c = next(c for c in self.commits if c['sha'] == sha)
         if '/statuses' in path:
-            return [dict(context='batch-checks', state=c['status'], created_at='2026-12-03T00:00:00Z',
-                         description='d')] if c.get('status') else []
+            return [dict(context='batch-checks', state=c['status'], created_at=self.created,
+                         description=c.get('desc', 'Mac batch started: macos.yml'))] if c.get('status') else []
         return dict(files=[dict(filename=f) for f in c['files']])
 
     def status(self, sha, state, desc, url=None):
@@ -113,9 +114,11 @@ class FakeHub:
 
     def dispatch(self, workflow, extra):
         self.calls.append(('dispatch', workflow))
+        if workflow == self.fail_dispatch:
+            raise subprocess.CalledProcessError(1, 'gh', stderr='HTTP 500')
 
-    def batch_runs(self, since):
-        return self.runs
+    def batch_runs(self, since, workflows):
+        return [r for r in self.runs if r.get('workflow', 'macos.yml') in workflows]
 
 
 APP = 'macos/Sources/Moments/Models.swift'
@@ -167,6 +170,44 @@ class GateRun(unittest.TestCase):
         hub = FakeHub([dict(sha='c1', files=[APP], status='error'), dict(sha='c0', files=[APP], status='success')])
         self.run_gate(hub, '--force')
         self.assertIn(('dispatch', 'macos.yml'), hub.calls)
+
+
+    def test_a_red_batch_rerun_green_turns_green(self):
+        hub = FakeHub([dict(sha='b', files=[APP], status='failure', desc='Mac batch (macos.yml): macOS failure')],
+                      runs=[dict(status='completed', conclusion='success', name='macOS', html_url='u')])
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [('status', 'b', 'success')])
+
+    def test_a_red_batch_still_red_fails_without_a_new_status(self):
+        hub = FakeHub([dict(sha='b', files=[APP], status='failure', desc='Mac batch (macos.yml): macOS failure')],
+                      runs=[dict(status='completed', conclusion='failure', name='macOS', html_url='u')])
+        self.assertEqual(self.run_gate(hub), 1)
+        self.assertEqual(hub.calls, [])
+
+    def test_waits_for_every_workflow_the_batch_started(self):
+        hub = FakeHub([dict(sha='b', files=[APP], status='pending', desc='Mac batch started: macos.yml, ui-tests.yml')],
+                      runs=[dict(status='completed', conclusion='success', name='macOS', html_url='u')],
+                      created='2099-01-01T00:00:00Z')
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [])
+
+    def test_a_batch_whose_runs_never_appear_becomes_an_error(self):
+        hub = FakeHub([dict(sha='b', files=[APP], status='pending')])
+        self.assertEqual(self.run_gate(hub), 1)
+        self.assertEqual(hub.calls, [('status', 'b', 'error')])
+
+    def test_a_failed_start_is_marked_as_an_error(self):
+        hub = FakeHub([dict(sha='c1', files=[APP]), dict(sha='c0', files=[APP], status='success')],
+                      fail_dispatch='ui-tests.yml')
+        self.assertEqual(self.run_gate(hub, '--force'), 1)
+        self.assertEqual(hub.calls[-1], ('status', 'c1', 'error'))
+
+    def test_repository_from_the_remote(self):
+        for url in ['https://github.com/acme/app.git', 'https://github.com/acme/app', 'git@github.com:acme/app.git',
+                    'http://proxy@127.0.0.1:1234/git/acme/app']:
+            with self.subTest(url=url):
+                self.assertEqual(gate.repo_from_url(url), 'acme/app' if 'github.com' in url else None)
+        self.assertEqual(gate.started_workflows('Mac batch started for 3 merge(s): macos.yml'), ['macos.yml'])
 
 
 class HighRiskPullRequests(unittest.TestCase):

@@ -175,9 +175,9 @@ enum LongStayFinder {
         }
         guard readIsCurrent() else { return nil }
         let ownStops: [PhotoStop] = stops
-        let received: Set<String> = receivedIDs
+        let theirs: Set<String> = receivedIDs
         let finds: PlaceChapterFinds = await Task.detached(priority: .utility) { () -> PlaceChapterFinds in
-            Self.finds(stops: ownStops, receivedIDs: received, finder: finder)
+            Self.finds(stops: ownStops, receivedIDs: theirs, finder: finder)
         }.value
         guard !Task.isCancelled else { return nil }
         remember(finds, key: key)

@@ -383,7 +383,7 @@ private struct SharingLibrarySections: View {
         case .own?:
             return String(localized: "Your iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
         case .sharer?:
-            return String(localized: "\(partnerName)'s iCloud storage is full, and shared trips are stored there. Changes are kept on this Mac and upload by themselves once there is space.")
+            return String(localized: "\(partnerName)'s iCloud storage is full, and shared trips are stored there (with Family Sharing, that is the storage you share). Changes are kept on this Mac and upload by themselves once there is space.")
         case nil:
             break
         }

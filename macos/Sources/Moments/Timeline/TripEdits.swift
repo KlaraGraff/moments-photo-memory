@@ -296,7 +296,6 @@ enum TripEdits {
         }
     }
 
-    /// Puts back the dates, names, photos and memories one change touched.
     /// Points the photos' trip relation at `trip` (nil: no trip), a trip's
     /// list at a time: each trip they leave drops them in one change and
     /// `trip` takes them in one, instead of one list change a photo, which
@@ -324,6 +323,7 @@ enum TripEdits {
         for item in moving where item.trip?.persistentModelID != trip.persistentModelID { item.trip = trip }
     }
 
+    /// Puts back the dates, names, photos and memories one change touched.
     static func undo(_ undo: Undo, context: ModelContext, defaults: any DecisionStore = TripAssignmentLocks.store, now: Date = .now) {
         let log = TripCorrectionSnapshotBuilder(context: context)
         // The entry this undo reverses names the trips or chapters it put back.

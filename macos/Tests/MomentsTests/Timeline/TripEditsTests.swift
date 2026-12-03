@@ -342,8 +342,6 @@ final class TripEditsTests: XCTestCase {
         XCTAssertFalse(trip.name.contains("Faro"), trip.name)
     }
 
-    /// A chapter (not a trip) takes many photos at once; ones taken out by
-    /// hand come back when added again.
     /// Photos from two trips and from no trip move into a third, each trip's
     /// list changed at once; the lists and the relation agree, before and
     /// after Undo.
@@ -383,6 +381,8 @@ final class TripEditsTests: XCTestCase {
         XCTAssertEqual(try tripID(of: "f1", in: context), "first")
     }
 
+    /// A chapter (not a trip) takes many photos at once; ones taken out by
+    /// hand come back when added again.
     func testAddingManyPhotosToAChapter() throws {
         let context = try makeContext()
         for index in 0..<20 { photo("p\(index)", on: day(10 + index % 3), trip: nil, in: context) }

@@ -453,10 +453,10 @@ final class TripCorrectionSnapshotBuilder {
         return best.flatMap { centres[$0] }
     }
 
-    /// Photos in no trip. A photo pointing at a trip that no longer exists
-    /// counts as in no trip, as it shows on the Trips page.
     /// Photos in no trip taken from `from` to `to`: only that window is
-    /// read, not every photo outside trips (most of a big library).
+    /// read, not every photo outside trips (most of a big library). A photo
+    /// pointing at a trip that no longer exists counts as in no trip, as it
+    /// shows on the Trips page.
     private func itemsOutsideTrips(from: Date, to: Date) -> [MediaItem] {
         let key = "\(from.timeIntervalSinceReferenceDate)-\(to.timeIntervalSinceReferenceDate)"
         if let cached = outsideTrips[key] { return cached }

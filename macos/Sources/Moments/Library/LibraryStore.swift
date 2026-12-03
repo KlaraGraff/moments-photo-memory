@@ -624,7 +624,7 @@ final class LibraryStore {
     private func received(_ changes: SavedChanges, from savedContext: ModelContext?) {
         guard let context, let container else { return }
         #if DEBUG
-        if savedContext == nil || savedContext?.container === container {
+        if PageProbe.isEnabled, savedContext == nil || savedContext?.container === container {
             let names: String = changes.touchedEntities.sorted().joined(separator: ",")
             let count: Int = changes.inserted.count + changes.updated.count + changes.deleted.count
             PageProbe.event("store: save seen, \(count) listed rows, \(changes.isKnown ? "" : "unknown, ")[\(names)]")
@@ -957,7 +957,12 @@ final class LibraryStore {
                 if !isLast { left = await Self.nextPass() }
             }
             while insertedAt < inserted.count || updatedAt < updated.count {
-                if Task.isCancelled { return }
+                if Task.isCancelled {
+                    #if DEBUG
+                    PageProbe.event("store: slices cancelled")
+                    #endif
+                    return
+                }
                 var slice = SavedChanges()
                 slice.isKnown = true
                 // Sized for the slice budget, and cut down to what the main
@@ -984,7 +989,12 @@ final class LibraryStore {
                 // Let the run loop draw a frame between slices.
                 left = await Self.nextPass()
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                #if DEBUG
+                PageProbe.event("store: slices cancelled")
+                #endif
+                return
+            }
             #if DEBUG
             PageProbe.event("store: slices end")
             #endif

@@ -10,6 +10,12 @@ import QuartzCore
 /// its place correction changed, or when the Mac's time zone changed (the
 /// month and day keys depend on it). Places are a table of their own, read
 /// again when the store's places move. Everything else stays as it was read.
+///
+/// A photo is read from its record in the photo replica when the replica
+/// has it current, so no model is faulted in; otherwise from its model, as
+/// before. A record holds saved values, so while the main context has an
+/// edit not saved yet every photo is read from its model: a fact read then
+/// shows the edit, as the model does.
 @MainActor
 final class LibraryPhotoFactsCache {
     static let shared = LibraryPhotoFactsCache()
@@ -26,9 +32,10 @@ final class LibraryPhotoFactsCache {
     /// Made again on a reset, so a new time zone is the one it writes in.
     private var monthFormatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
 
-    /// How many photos were read from SwiftData since the cache was made;
-    /// for tests and the page probe.
+    /// How many photos were read since the cache was made, and how many of
+    /// them from the photo replica's records; for tests and the page probe.
     private(set) var readCount = 0
+    private(set) var readFromRecordsCount = 0
 
     /// Photos read between two yields: a few milliseconds of main-thread time.
     static let sliceSize = 2_000
@@ -142,6 +149,9 @@ final class LibraryPhotoFactsCache {
         var result: [LibraryPhotoFacts] = []
         result.reserveCapacity(ids.count)
         var readInSlice = 0
+        let replica: PhotoReplica = store.photoReplica
+        // Asked again after each yield: an edit may have been made meanwhile.
+        var fromRecords: Bool = replica.isReady && !store.hasUnsavedEdits
         #if DEBUG
         var sliceStarted: CFTimeInterval = CACurrentMediaTime()
         // The last, partial slice; nothing when the loop ended on a yield.
@@ -154,7 +164,17 @@ final class LibraryPhotoFactsCache {
                 continue
             }
             guard let item = store.liveItem(id: photoID) else { continue }
-            let facts = LibraryPhotoFacts(item: item, monthFormatter: monthFormatter)
+            let facts: LibraryPhotoFacts
+            if fromRecords, let record = replica.record(for: photoID) {
+                facts = LibraryPhotoFacts(record: record, monthFormatter: monthFormatter)
+                readFromRecordsCount += 1
+            } else {
+                facts = LibraryPhotoFacts(item: item, monthFormatter: monthFormatter)
+                #if DEBUG
+                // Counted (not timed) in the probe: how often the model was read.
+                if replica.isReady { PageProbe.tally(fromRecords ? "photo facts: record not current" : "photo facts: unsaved edit, model read") }
+                #endif
+            }
             byID[photoID] = facts
             result.append(facts)
             readCount += 1
@@ -169,6 +189,7 @@ final class LibraryPhotoFactsCache {
                 sliceStarted = CACurrentMediaTime()
                 #endif
                 if Task.isCancelled { return nil }
+                fromRecords = replica.isReady && !store.hasUnsavedEdits
             }
         }
         return result

@@ -403,6 +403,85 @@ final class LibraryRegroupEngineTests: XCTestCase {
         XCTAssertFalse(store.regularIDs.contains(removedID))
     }
 
+    // MARK: Facts from the photo replica's records
+
+    private func waitUntil(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// With the replica current, every photo comes from its record, and each
+    /// fact is the one its model gives.
+    func testFactsFromRecordsAreTheModelsFacts() async throws {
+        let wasEnabled: Bool = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasEnabled }
+        let context: ModelContext = try makeContext()
+        let fixture: Fixture = try makeFixture(context: context)
+        let store: LibraryStore = startStore(context)
+        let ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never became current")
+
+        let cache = LibraryPhotoFactsCache()
+        let fromRecords: [String: LibraryPhotoFacts] = try await facts(cache, store, context)
+        XCTAssertEqual(cache.readFromRecordsCount, fixture.all.count, "every photo came from its record")
+        let formatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
+        for item in fixture.all {
+            XCTAssertEqual(fromRecords[item.id], LibraryPhotoFacts(item: item, monthFormatter: formatter), item.id)
+        }
+    }
+
+    /// An edit not saved yet shows in the model, not in the record: the
+    /// photos are read from their models. A saved edit the replica has not
+    /// read yet is read from the model too, from the moment it is saved.
+    func testEditsTheRecordsDoNotHoldYetAreReadFromTheModels() async throws {
+        let wasEnabled: Bool = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasEnabled }
+        let context: ModelContext = try makeContext()
+        let fixture: Fixture = try makeFixture(context: context)
+        let store: LibraryStore = startStore(context)
+        var ready: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never became current")
+        let cache = LibraryPhotoFactsCache()
+        let before: [String: LibraryPhotoFacts] = try await facts(cache, store, context)
+        XCTAssertEqual(before["photo-2"]?.hasWrittenMemory, false)
+        var fromRecords: Int = cache.readFromRecordsCount
+
+        // Not saved: the memory stamps forget the photo, and it is read from its model.
+        context.insert(Memory(text: "Synthetic memory, not saved yet", mediaItem: fixture.all[2]))
+        XCTAssertTrue(store.hasUnsavedEdits)
+        let unsaved: [String: LibraryPhotoFacts] = try await facts(cache, store, context)
+        XCTAssertEqual(unsaved["photo-2"]?.hasWrittenMemory, true)
+        XCTAssertEqual(cache.readFromRecordsCount, fromRecords, "read from the model while the edit is not saved")
+        try context.save()
+        ready = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never read the saved memory")
+
+        // Saved, and read at once: the record is not current yet.
+        let moved: Date = base.addingTimeInterval(-40 * day)
+        fixture.all[8].captureDate = moved
+        try context.save()
+        XCTAssertFalse(store.hasUnsavedEdits)
+        let fresh = LibraryPhotoFactsCache()
+        let saved: [String: LibraryPhotoFacts] = try await facts(fresh, store, context)
+        XCTAssertEqual(saved["photo-8"]?.captureDate, fixture.all[8].effectiveCaptureDate)
+        XCTAssertEqual(fresh.readFromRecordsCount, fixture.all.count - 1, "only the saved photo came from its model")
+        fromRecords = fresh.readFromRecordsCount
+
+        // Once the replica has read it, a photo forgotten again comes from its record.
+        ready = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never read the saved date")
+        fresh.reset()
+        let later: [String: LibraryPhotoFacts] = try await facts(fresh, store, context)
+        XCTAssertEqual(later["photo-8"], saved["photo-8"])
+        XCTAssertEqual(fresh.readFromRecordsCount - fromRecords, fixture.all.count)
+    }
+
     func testCachedFactsGiveTheSameGridAsFreshOnes() async throws {
         let context = try makeContext()
         let fixture = try makeFixture(context: context)

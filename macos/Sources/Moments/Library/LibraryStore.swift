@@ -291,6 +291,10 @@ final class LibraryStore {
         removedSinceRebuild.contains(id)
     }
 
+    /// The main context holds an edit not saved yet: its models show it and
+    /// the photo replica (which holds saved values) does not, yet.
+    var hasUnsavedEdits: Bool { context?.hasChanges ?? false }
+
     var photoEditMark: PhotoEditMark {
         PhotoEditMark(generation: photoEditGeneration, position: photoEditLogStart + photoEditLog.count)
     }

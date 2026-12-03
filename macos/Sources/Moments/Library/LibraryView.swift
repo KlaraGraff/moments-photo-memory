@@ -170,6 +170,12 @@ struct LibraryView: View {
         return abs(query.count - previous.count) <= 1
     }
 
+    /// Whether a memory written, edited or removed can change the grouping:
+    /// only through the memory filter (has / has no memory).
+    nonisolated static func regroupsOnMemories(memoryFilterRaw: String) -> Bool {
+        (LibraryMemoryFilter(rawValue: memoryFilterRaw) ?? .all) != .all
+    }
+
     /// The chips' choices, hashed the same way for the regroup key and the probe.
     private func combineFilters(into hasher: inout Hasher) {
         hasher.combine(query)
@@ -257,10 +263,15 @@ struct LibraryView: View {
             hasher.combine(trip.name)
             hasher.combine(trip.overrideName)
         }
-        // Place overrides and memories, as the store's revision of them
-        // (moved by every save that touched one) instead of every row's
-        // fields read through its model on each body evaluation.
-        hasher.combine(store.libraryRowsRevision)
+        // Place overrides, and memories while the memory filter is on, as
+        // the store's revisions of them (moved by every save that touched
+        // one) instead of every row's fields read through its model on each
+        // body evaluation. With the filter off a memory changes no section
+        // or order: its photo's cell shows it from the model, and a search
+        // is keyed on written text above. So writing a memory no longer
+        // regroups the whole page.
+        hasher.combine(store.placeOverrideRowsRevision)
+        if Self.regroupsOnMemories(memoryFilterRaw: memoryFilterRaw) { hasher.combine(store.libraryRowsRevision) }
         // Bursts regroup when someone changes a stack or new analysis arrives.
         hasher.combine(stacks.generation)
         for record in stackRecords {
@@ -297,7 +308,8 @@ struct LibraryView: View {
             ("store.photoFaceRevision", store.photoFaceRevision),
             ("store.placeRevision", readsPlaceNames ? store.placeRevision : -1),
             ("written text", query.isEmpty ? -1 : written.finalize()),
-            ("store.libraryRowsRevision", store.libraryRowsRevision),
+            ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
+            ("store.libraryRowsRevision", Self.regroupsOnMemories(memoryFilterRaw: memoryFilterRaw) ? store.libraryRowsRevision : -1),
             ("trips", trips.finalize()),
             ("stacks.generation", stacks.generation),
             ("stack records", records.finalize())

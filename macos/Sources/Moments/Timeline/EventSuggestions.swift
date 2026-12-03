@@ -10,7 +10,6 @@ import SwiftData
 enum EventSuggestions {
     static let suggestedDaysKey = "moments.chapter.suggestedEventDays"
 
-    @MainActor
     @discardableResult
     static func suggest(
         in context: ModelContext,

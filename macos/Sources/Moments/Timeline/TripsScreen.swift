@@ -637,8 +637,9 @@ struct TripsScreen: View {
     }
 
     /// The same inputs as `buildInputs`, made for an app-level pre-build: the
-    /// snapshots are taken in slices with a yield between them, so a 20 000
-    /// photo library never means one long main-actor pass. A photo is only
+    /// snapshots are taken in slices, each waiting for the main thread's
+    /// shared budget (`MainThreadTurns`), so a 50 000 photo library never
+    /// means one long main-actor pass. A photo is only
     /// touched while the photos and places it was read for still stand;
     /// anything moving under the read returns nil.
     @MainActor
@@ -667,6 +668,11 @@ struct TripsScreen: View {
         var photoIDsByTrip: [String: [String]] = [:]
         var start = 0
         while start < items.count {
+            // The main thread's shared budget: each slice, the first too,
+            // waits for a later pass once the current one is used up.
+            await MainThreadTurns.waitForBudget()
+            // Checked after the wait and before any photo is read: nothing
+            // else runs between this and the slice.
             guard PagePrebuildSliceRule.readIsCurrent(
                 startedAtPhotoPlaceRevision: revisionAtStart,
                 photoPlaceRevision: store.photoPlaceRevision,
@@ -674,6 +680,7 @@ struct TripsScreen: View {
                 visibleGeneration: nil,
                 isCancelled: Task.isCancelled
             ) else { return nil }
+            guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
             let end = min(items.count, start + PagePrebuildSliceRule.sliceSize)
             for index in start..<end {
                 let item: MediaItem = items[index]
@@ -687,19 +694,16 @@ struct TripsScreen: View {
                 )
             }
             start = end
-            // A real pause, not `Task.yield()`: on the main actor a yield can
-            // resume at once, before the run loop draws or takes a click, so
-            // the slices ran back to back as one long stall.
-            try? await Task.sleep(for: .milliseconds(PagePrebuildSliceRule.pauseMilliseconds))
-            guard PagePrebuildSliceRule.readIsCurrent(
-                startedAtPhotoPlaceRevision: revisionAtStart,
-                photoPlaceRevision: store.photoPlaceRevision,
-                startedAtVisibleGeneration: nil,
-                visibleGeneration: nil,
-                isCancelled: Task.isCancelled
-            ) else { return nil }
-            guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
         }
+        // The trips and chapters below are read in a pass with budget too.
+        await MainThreadTurns.waitForBudget()
+        guard PagePrebuildSliceRule.readIsCurrent(
+            startedAtPhotoPlaceRevision: revisionAtStart,
+            photoPlaceRevision: store.photoPlaceRevision,
+            startedAtVisibleGeneration: nil,
+            visibleGeneration: nil,
+            isCancelled: Task.isCancelled
+        ) else { return nil }
         guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
         let sourceTrips: [TimelineSourceTrip] = rows.trips.map { (trip: Trip) -> TimelineSourceTrip in
             TimelineSourceTrip(
@@ -1028,6 +1032,15 @@ struct TripsScreen: View {
         undoManager?.removeAllActions(withTarget: selection)
         notice = nil
         let container: ModelContainer = modelContext.container
+        showWorking {
+            let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, change)
+            guard !undo.isEmpty else { return }
+            post(TripNotice(message: message, undo: undo))
+        }
+    }
+
+    /// Runs `work`, showing "Working…" when it takes longer than a moment.
+    private func showWorking(_ work: @escaping @MainActor () async -> Void) {
         let token = UUID()
         workingToken = token
         Task { @MainActor in
@@ -1035,15 +1048,20 @@ struct TripsScreen: View {
                 try? await Task.sleep(for: .milliseconds(300))
                 if !Task.isCancelled, workingToken == token { isWorking = true }
             }
-            let undo: TripEdits.Undo = await BackgroundTripEdits.edit(container: container, change)
+            await work()
             showing.cancel()
             if workingToken == token {
                 workingToken = nil
                 isWorking = false
             }
-            guard !undo.isEmpty else { return }
-            post(TripNotice(message: message, undo: undo))
         }
+    }
+
+    /// Shows "Working…" while the chapters are found again after a change
+    /// to the known places (`KnownPlaceStore.change`).
+    private func showRegrouping(since previous: Task<Void, Never>?) {
+        guard let regrouping = KnownPlaceStore.lastRegroup, regrouping != previous else { return }
+        showWorking { await regrouping.value }
     }
 
     /// Puts one change back on the edit worker, after any edit still running.
@@ -1517,6 +1535,7 @@ struct TripsScreen: View {
     }
 
     private func confirmPlaces(_ choices: [(FoundPlace, PlaceRole?)]) {
+        let previous = KnownPlaceStore.lastRegroup
         KnownPlaceStore.change(context: modelContext) { book in
             for (place, role) in choices {
                 if let role {
@@ -1527,25 +1546,30 @@ struct TripsScreen: View {
             }
             book.markAsked(choices.map(\.0.candidate.centre))
         }
+        showRegrouping(since: previous)
         placeBook = KnownPlaceStore.book()
         isConfirmingPlaces = false
     }
 
     /// The banner's answer: a work site, or `nil` to ask again only in Settings.
     private func answer(_ place: FoundPlace, role: PlaceRole?) {
+        let previous = KnownPlaceStore.lastRegroup
         KnownPlaceStore.change(context: modelContext) { book in
             if let role { book.confirm(place.candidate, name: place.name, role: role, now: .now) }
             book.markAsked([place.candidate.centre])
         }
+        showRegrouping(since: previous)
         placeBook = KnownPlaceStore.book()
     }
 
     /// "It was a trip": the place is no home, and its weeks become a trip.
     private func answerTrip(_ place: FoundPlace) {
+        let previous = KnownPlaceStore.lastRegroup
         KnownPlaceStore.change(context: modelContext) { book in
             book.decline(place.candidate.centre)
             book.markAsked([place.candidate.centre])
         }
+        showRegrouping(since: previous)
         placeBook = KnownPlaceStore.book()
         createTrip(named: place.name, start: place.candidate.firstDate, end: place.candidate.lastDate)
     }

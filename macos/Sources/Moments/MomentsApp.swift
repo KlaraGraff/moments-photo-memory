@@ -97,6 +97,13 @@ struct MomentsApp: App {
         PageProbe.startIfRequested()
         StressLibrary.prepareIfRequested()
         #endif
+        // One budget for background work on the main thread. Unit tests keep
+        // the plain yields their timings were written for.
+        #if DEBUG
+        if !UnitTestHostDelegate.isUnitTestHost { MainThreadTurns.start() }
+        #else
+        MainThreadTurns.start()
+        #endif
         let backups = BackupController()
         _backups = State(initialValue: backups)
         #if DEBUG

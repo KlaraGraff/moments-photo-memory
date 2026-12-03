@@ -25,10 +25,16 @@ enum PlaceDisplayName {
     /// The name this place has itself: this person's rename of it, else the
     /// name the import gave it, unless that is only a placeholder.
     static func ownName(of place: Place) -> String? {
-        if let corrected = place.correctedName { return corrected }
-        let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isPlaceholder(name, placeID: place.id), !importFallbackNames.contains(name) else { return nil }
-        return name
+        ownName(name: place.name, placeID: place.id, correctedName: place.correctedName)
+    }
+
+    /// The same from plain values: `correctedName` is the place's
+    /// `correctedName` (this person's rename, trimmed, nil when empty).
+    static func ownName(name: String, placeID: String, correctedName: String?) -> String? {
+        if let correctedName { return correctedName }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isPlaceholder(trimmed, placeID: placeID), !importFallbackNames.contains(trimmed) else { return nil }
+        return trimmed
     }
 
     /// Written by the import, in the language it ran in, when a reverse

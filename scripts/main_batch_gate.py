@@ -1,94 +1,207 @@
 #!/usr/bin/env python3
-"""Decide whether main's batched Mac checks are due, and start them.
+"""Check main's Mac workflows in batches of merges.
 
 main no longer runs the Mac workflows on every merge. This runs hourly on
-Linux (.github/workflows/main-batch.yml): it counts the merges on main since
-the last batch and starts macos.yml and ui-tests.yml (whole suite) on main
-when 3 or more merges touch the app, or when the oldest waiting one is 3
-hours old. A started batch is marked with the commit status
-"batch-checks/started" on the commit it ran on; that mark is where the next
-count begins.
+Linux (.github/workflows/main-batch.yml) and does two things:
 
-Usage: main_batch_gate.py [--dry-run] [--force]   (needs gh and GH_TOKEN)
+1. Closes the last batch: once the runs it started have finished, the batch
+   commit's status `batch-checks` turns from pending to success or failure,
+   so a red batch shows on main's commit list. A red batch also fails this
+   job.
+2. Starts the next batch on main once 3 merges since the last batch touch
+   the Mac workflows' files, or once the oldest of them has waited 3 hours.
+   Each workflow starts only when its own path filter (read from its
+   `pull_request` trigger) matches a waiting merge; ui-tests.yml runs its
+   whole suite. Only one batch runs at a time.
+
+Usage: main_batch_gate.py [--dry-run] [--force]   (needs gh; GH_TOKEN in CI)
 """
-import json, os, re, subprocess, sys
+import fnmatch, json, os, re, subprocess, sys
 from datetime import datetime, timezone
+from pathlib import Path
 
-REPO = os.environ.get('GITHUB_REPOSITORY', 'KlaraGraff/moments-photo-memory')
-CONTEXT = 'batch-checks/started'
+ROOT = Path(__file__).resolve().parents[1]
+CONTEXT = 'batch-checks'
+BOT = 'github-actions[bot]'
+WORKFLOWS = {'macos.yml': [], 'ui-tests.yml': ['-f', 'suite=smoke']}
 MIN_MERGES = 3
 MAX_WAIT_HOURS = 3
 LOOKBACK = 50
-# Files the Mac workflows depend on: everything except Markdown and docs/
-# (the same split the workflows' own path filters use).
-MAC_SKIP = re.compile(r'(\.md$|^docs/)')
 
 
-def gh(*args):
-    return subprocess.run(['gh', *args], capture_output=True, text=True, check=True).stdout
+def repo():
+    if os.environ.get('GITHUB_REPOSITORY'):
+        return os.environ['GITHUB_REPOSITORY']
+    url = subprocess.run(['git', '-C', str(ROOT), 'remote', 'get-url', 'origin'],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    match = re.search(r'github\.com[:/]+([^/]+/[^/.]+?)(\.git)?$', url)
+    if not match:
+        sys.exit(f'cannot tell the repository from {url!r}; set GITHUB_REPOSITORY')
+    return match.group(1)
 
 
-def api(path):
-    return json.loads(gh('api', path))
+def trigger_paths(text):
+    """The pull_request trigger's path filter of a workflow: ('paths' or
+    'paths-ignore', [patterns]). A small reader for this repo's layout."""
+    lines = text.splitlines()
+    start = next(i for i, l in enumerate(lines) if l.strip() == 'pull_request:')
+    kind, patterns = None, []
+    for line in lines[start + 1:]:
+        if line and not line.startswith('    '):
+            break
+        stripped = line.strip()
+        if stripped in ('paths:', 'paths-ignore:'):
+            kind = stripped[:-1]
+        elif kind and stripped.startswith('- '):
+            patterns.append(stripped[2:].strip().strip('\'"'))
+        elif kind and stripped and not stripped.startswith('#'):
+            break
+    return kind, patterns
 
 
-def touches_app(files):
-    return any(not MAC_SKIP.search(f) for f in files)
+def matches(path, pattern):
+    if pattern.endswith('/**'):
+        return path.startswith(pattern[:-2])
+    if pattern.startswith('**'):
+        return fnmatch.fnmatch(path, '*' + pattern[2:])
+    return fnmatch.fnmatch(path, pattern)
+
+
+def triggers(files, kind, patterns):
+    if kind == 'paths':
+        return any(matches(f, p) for f in files for p in patterns)
+    if kind == 'paths-ignore':
+        return any(not any(matches(f, p) for p in patterns) for f in files)
+    return bool(files)
 
 
 def is_due(app_merges, waited_hours, force=False):
-    return force or app_merges >= MIN_MERGES or (app_merges > 0 and waited_hours >= MAX_WAIT_HOURS)
+    return app_merges > 0 and (force or app_merges >= MIN_MERGES or waited_hours >= MAX_WAIT_HOURS)
 
 
-def main():
-    dry = '--dry-run' in sys.argv
-    force = '--force' in sys.argv or os.environ.get('FORCE') == 'true'
-    commits = api(f'repos/{REPO}/commits?sha=main&per_page={LOOKBACK}')
-    pending = []
+def batch_result(runs):
+    """None while any run is unfinished; else (state, description)."""
+    if any(r['status'] != 'completed' for r in runs):
+        return None
+    bad = [r for r in runs if r['conclusion'] not in ('success', 'skipped')]
+    if not bad:
+        return 'success', 'Mac batch passed'
+    names = ', '.join(f"{r['name']} {r['conclusion']}" for r in bad)
+    return 'failure', f'Mac batch: {names}'[:140]
+
+
+class GitHub:
+    def __init__(self, name, dry):
+        self.repo, self.dry = name, dry
+
+    def gh(self, *args):
+        return subprocess.run(['gh', *args], capture_output=True, text=True, check=True).stdout
+
+    def api(self, path):
+        return json.loads(self.gh('api', f'repos/{self.repo}/{path}'))
+
+    def status(self, sha, state, desc, url=None):
+        print(f'status {CONTEXT}={state} on {sha[:7]}: {desc}')
+        if self.dry:
+            return
+        args = ['api', '-X', 'POST', f'repos/{self.repo}/statuses/{sha}', '-f', f'state={state}',
+                '-f', f'context={CONTEXT}', '-f', f'description={desc[:140]}']
+        if url:
+            args += ['-f', f'target_url={url}']
+        self.gh(*args)
+
+    def dispatch(self, workflow, extra):
+        print(f'start {workflow} on main')
+        if not self.dry:
+            self.gh('workflow', 'run', workflow, '--repo', self.repo, '--ref', 'main', *extra)
+
+    def batch_runs(self, since):
+        runs = []
+        for workflow in WORKFLOWS:
+            data = self.api(f'actions/workflows/{workflow}/runs?event=workflow_dispatch&branch=main'
+                            f'&created=>={since}&per_page=20')
+            mine = [r for r in data.get('workflow_runs', [])
+                    if (r.get('triggering_actor') or r.get('actor') or {}).get('login') == BOT]
+            if mine:
+                runs.append(max(mine, key=lambda r: r['created_at']))
+        return runs
+
+
+def main(argv=None, hub=None):
+    argv = sys.argv[1:] if argv is None else argv
+    dry = '--dry-run' in argv
+    force = '--force' in argv or os.environ.get('FORCE') == 'true'
+    hub = hub or GitHub(repo(), dry)
+    filters = {w: trigger_paths((ROOT / '.github/workflows' / w).read_text()) for w in WORKFLOWS}
+    commits = hub.api(f'commits?sha=main&per_page={LOOKBACK}')
+    head = commits[0]['sha']
+    failed = False
+
+    # Walk back to the last batch: the newest commit whose latest
+    # batch-checks status is pending, success or failure.
+    pending, marker = [], None
     for c in commits:
-        statuses = api(f"repos/{REPO}/commits/{c['sha']}/statuses?per_page=100")
-        if any(s['context'] == CONTEXT for s in statuses):
+        mine = [s for s in hub.api(f"commits/{c['sha']}/statuses?per_page=100") if s['context'] == CONTEXT]
+        if mine and mine[0]['state'] in ('pending', 'success', 'failure'):
+            marker = (c, mine[0])
             break
         pending.append(c)
-    head = commits[0]['sha']
-    relevant = []
+
+    if marker and marker[1]['state'] == 'pending':
+        c, s = marker
+        runs = hub.batch_runs(s['created_at'])
+        result = batch_result(runs) if runs else None
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(s['created_at'].replace('Z', '+00:00'))).total_seconds() / 3600
+        if not runs and age > 0.5:
+            result = ('error', 'Mac batch: no runs were found for it')
+        if result is None:
+            print(f"the batch on {c['sha'][:7]} is still running; one batch at a time")
+            return 0
+        hub.status(c['sha'], *result, url=(runs[0]['html_url'] if runs else None))
+        failed = result[0] != 'success'
+    elif marker and marker[1]['state'] == 'failure':
+        print(f"the last batch, on {marker[0]['sha'][:7]}, is red: {marker[1]['description']}")
+
+    want, app = {}, []
     for c in pending:
-        files = [f['filename'] for f in api(f"repos/{REPO}/commits/{c['sha']}").get('files', [])]
-        if touches_app(files):
-            relevant.append(c)
+        files = [f['filename'] for f in hub.api(f"commits/{c['sha']}").get('files', [])]
+        hit = [w for w, (kind, pats) in filters.items() if triggers(files, kind, pats)]
+        for w in hit:
+            want[w] = True
+        if hit:
+            app.append(c)
     now = datetime.now(timezone.utc)
-    oldest = min((datetime.fromisoformat(c['commit']['committer']['date'].replace('Z', '+00:00'))
-                  for c in relevant), default=None)
+    oldest = min((datetime.fromisoformat(c['commit']['committer']['date'].replace('Z', '+00:00')) for c in app),
+                 default=None)
     waited = (now - oldest).total_seconds() / 3600 if oldest else 0.0
-    print(f'main {head[:7]}: {len(pending)} merges since the last batch, '
-          f'{len(relevant)} touch the app, oldest waiting {waited:.1f} h')
+    print(f'main {head[:7]}: {len(pending)} merges since the last batch, {len(app)} touch the Mac '
+          f'workflows, oldest waiting {waited:.1f} h')
     for c in pending:
-        mark = '*' if c in relevant else ' '
-        print(f"  {mark} {c['sha'][:7]} {c['commit']['message'].splitlines()[0][:72]}")
-    due = is_due(len(relevant), waited, force)
-    if not pending:
-        print('nothing new on main')
-        return 0
-    if not due:
-        print(f'not due: waiting for {MIN_MERGES} app merges or {MAX_WAIT_HOURS} h')
-        return 0
-    if relevant:
-        print('starting macos.yml and ui-tests.yml (whole suite) on main')
-        if not dry:
-            gh('workflow', 'run', 'macos.yml', '--repo', REPO, '--ref', 'main')
-            gh('workflow', 'run', 'ui-tests.yml', '--repo', REPO, '--ref', 'main', '-f', 'suite=smoke')
-        desc = f'Mac batch started for {len(relevant)} app merge(s)'
+        print(f"  {'*' if c in app else ' '} {c['sha'][:7]} {c['commit']['message'].splitlines()[0][:72]}")
+
+    if is_due(len(app), waited, force):
+        started = [w for w in WORKFLOWS if want.get(w)]
+        # The pending mark goes first, so a failed start is never repeated
+        # every hour; a failed start turns it into an error and the next
+        # run tries again.
+        hub.status(head, 'pending', f"Mac batch started for {len(app)} merge(s): {', '.join(started)}")
+        try:
+            for w in started:
+                hub.dispatch(w, WORKFLOWS[w])
+        except subprocess.CalledProcessError as e:
+            hub.status(head, 'error', f'Mac batch could not start: {e.stderr.strip()[:100]}')
+            return 1
+        line = f"Started {', '.join(started)} on `{head[:7]}` for {len(app)} merge(s)"
+    elif app:
+        line = f'Not due: {len(app)} merge(s) waiting, {waited:.1f} h; starts at {MIN_MERGES} or {MAX_WAIT_HOURS} h'
     else:
-        desc = 'Only docs changed since the last batch; no Mac run needed'
-    print(desc)
-    if not dry:
-        gh('api', '-X', 'POST', f'repos/{REPO}/statuses/{head}', '-f', 'state=success',
-           '-f', f'context={CONTEXT}', '-f', f'description={desc}')
+        line = 'Nothing for the Mac workflows since the last batch'
+    print(line)
     summary = os.environ.get('GITHUB_STEP_SUMMARY')
     if summary:
         with open(summary, 'a') as f:
-            f.write(f'{desc} on `{head[:7]}`; merges since the last batch: {len(pending)}\n')
-    return 0
+            f.write(line + '\n')
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':

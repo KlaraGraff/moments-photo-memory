@@ -1,17 +1,68 @@
 from pathlib import Path
 import importlib.util
-import re
+import os
 import subprocess
+import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('main_batch_gate', ROOT / 'scripts' / 'main_batch_gate.py')
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
+UI = (ROOT / '.github/workflows/ui-tests.yml').read_text()
+HIGH_RISK = ['macos/Sources/Moments/Models.swift',
+             'macos/Sources/Moments/SchemaV10Frozen.swift',
+             'macos/Sources/Moments/AppIdentityMigration.swift',
+             'macos/Sources/Moments/Sharing/SyncModelCoding.swift',
+             'macos/Sources/Moments/Sharing/CloudKitRecordCoding.swift',
+             'macos/Sources/Moments/Backup/LibraryBackup.swift',
+             'macos/Sources/Moments/Places/KnownPlaceStore.swift',
+             'macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift',
+             'macos/MomentsCore/Sources/MomentsCore/Backup/BackupPolicy.swift',
+             'macos/Config/CloudKitSchema.ckdb',
+             'macos/Config/Moments.entitlements',
+             'macos/Config/Signing.xcconfig',
+             'macos/Config/Moments-Info.plist',
+             'scripts/release_mac.sh']
+
+
+def step_script(text, name):
+    lines = text.splitlines()
+    i = next(n for n, l in enumerate(lines) if l.strip() == f'- name: {name}')
+    i = next(n for n in range(i, len(lines)) if lines[n].strip() == 'run: |')
+    indent = len(lines[i]) - len(lines[i].lstrip())
+    body = []
+    for line in lines[i + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        body.append(line)
+    return textwrap.dedent('\n'.join(body))
+
+
+def choose(files, contents=None, base_files=None):
+    """Run the workflow's own "Choose the UI tests" step on a throwaway
+    repository whose pull request changes `files`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        git = lambda *a: subprocess.run(['git', '-C', tmp, *a], check=True, capture_output=True, text=True).stdout.strip()
+        git('init', '-q'); git('config', 'user.email', 't@example.invalid'); git('config', 'user.name', 't')
+        for path, body in (base_files or {'README.txt': 'x'}).items():
+            p = Path(tmp, path); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(body)
+        git('add', '-A'); git('commit', '-qm', 'base'); base = git('rev-parse', 'HEAD')
+        for f in files:
+            p = Path(tmp, f); p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text((contents or {}).get(f, 'changed\n'))
+        git('add', '-A'); git('commit', '-qm', 'head'); head = git('rev-parse', 'HEAD')
+        out = Path(tmp, 'out.txt')
+        env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', BASE_SHA=base, HEAD_SHA=head,
+                   ONLY_TESTING='', GITHUB_OUTPUT=str(out))
+        subprocess.run(['bash', '-c', step_script(UI, 'Choose the UI tests')], cwd=tmp, env=env,
+                       check=True, capture_output=True, text=True)
+        return dict(l.split('=', 1) for l in out.read_text().splitlines())['mode']
 
 
 class GateDecision(unittest.TestCase):
-    def test_three_app_merges_start_a_batch(self):
+    def test_three_merges_start_a_batch(self):
         self.assertFalse(gate.is_due(2, 0.5))
         self.assertTrue(gate.is_due(3, 0.0))
 
@@ -19,50 +70,134 @@ class GateDecision(unittest.TestCase):
         self.assertFalse(gate.is_due(1, 2.9))
         self.assertTrue(gate.is_due(1, 3.0))
 
-    def test_nothing_waiting_never_starts_unless_forced(self):
-        self.assertFalse(gate.is_due(0, 10.0))
-        self.assertTrue(gate.is_due(0, 0.0, force=True))
+    def test_force_needs_something_to_check(self):
+        self.assertFalse(gate.is_due(0, 10.0, force=True))
+        self.assertTrue(gate.is_due(1, 0.0, force=True))
 
-    def test_docs_only_merges_do_not_count(self):
-        self.assertFalse(gate.touches_app(['AGENTS.md', 'docs/notes.txt', 'macos/README.md']))
-        self.assertTrue(gate.touches_app(['AGENTS.md', 'macos/Sources/Moments/Models.swift']))
-        self.assertTrue(gate.touches_app(['.github/workflows/macos.yml']))
+    def test_each_workflow_follows_its_own_pull_request_filter(self):
+        mac = gate.trigger_paths((ROOT / '.github/workflows/macos.yml').read_text())
+        ui = gate.trigger_paths(UI)
+        self.assertFalse(gate.triggers(['AGENTS.md', 'docs/a.txt'], *mac))
+        self.assertTrue(gate.triggers(['AGENTS.md', 'macos/Sources/Moments/Models.swift'], *mac))
+        self.assertFalse(gate.triggers(['scripts/page_probe_summary.py', 'src/app.js'], *ui))
+        self.assertTrue(gate.triggers(['macos/Sources/Moments/Models.swift'], *ui))
+
+    def test_batch_result(self):
+        run = lambda status, conclusion, name='macOS': dict(status=status, conclusion=conclusion, name=name)
+        self.assertIsNone(gate.batch_result([run('completed', 'success'), run('in_progress', None)]))
+        self.assertEqual(gate.batch_result([run('completed', 'success'), run('completed', 'skipped')])[0], 'success')
+        state, desc = gate.batch_result([run('completed', 'success'), run('completed', 'failure', 'macOS UI tests')])
+        self.assertEqual(state, 'failure'); self.assertIn('macOS UI tests failure', desc)
+
+
+class FakeHub:
+    """main() against a scripted GitHub: commits newest first, each with
+    files, an optional batch status, and the batch runs found."""
+
+    def __init__(self, commits, runs=()):
+        self.commits, self.runs, self.calls = commits, list(runs), []
+
+    def api(self, path):
+        if path.startswith('commits?'):
+            return [dict(sha=c['sha'], commit=dict(message=c['sha'], committer=dict(date=c.get('date', '2026-12-03T00:00:00Z'))))
+                    for c in self.commits]
+        sha = path.split('/')[1]
+        c = next(c for c in self.commits if c['sha'] == sha)
+        if '/statuses' in path:
+            return [dict(context='batch-checks', state=c['status'], created_at='2026-12-03T00:00:00Z',
+                         description='d')] if c.get('status') else []
+        return dict(files=[dict(filename=f) for f in c['files']])
+
+    def status(self, sha, state, desc, url=None):
+        self.calls.append(('status', sha, state))
+
+    def dispatch(self, workflow, extra):
+        self.calls.append(('dispatch', workflow))
+
+    def batch_runs(self, since):
+        return self.runs
+
+
+APP = 'macos/Sources/Moments/Models.swift'
+
+
+class GateRun(unittest.TestCase):
+    def run_gate(self, hub, *args):
+        return gate.main(list(args), hub=hub)
+
+    def test_counts_back_to_the_last_batch_and_starts_both(self):
+        hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
+                       dict(sha='c0', files=[APP], status='success')])
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml')])
+
+    def test_two_recent_merges_wait(self):
+        hub = FakeHub([dict(sha='c2', files=[APP], date='2099-01-01T00:00:00Z'),
+                       dict(sha='c1', files=[APP], date='2099-01-01T00:00:00Z'),
+                       dict(sha='c0', files=[APP], status='success')])
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [])
+
+    def test_docs_only_merges_start_nothing(self):
+        hub = FakeHub([dict(sha='c3', files=['AGENTS.md']), dict(sha='c2', files=['docs/x.txt']),
+                       dict(sha='c1', files=['README.md']), dict(sha='c0', files=[APP], status='success')])
+        self.assertEqual(self.run_gate(hub, '--force'), 0)
+        self.assertEqual(hub.calls, [])
+
+    def test_ui_suite_only_for_its_own_paths(self):
+        hub = FakeHub([dict(sha='c2', files=['scripts/page_probe_summary.py']), dict(sha='c1', files=['src/a.js']),
+                       dict(sha='c0', files=[APP], status='success')])
+        self.run_gate(hub, '--force')
+        self.assertEqual([c for c in hub.calls if c[0] == 'dispatch'], [('dispatch', 'macos.yml')])
+
+    def test_one_batch_at_a_time(self):
+        hub = FakeHub([dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]), dict(sha='c0', files=[APP]),
+                       dict(sha='b', files=[APP], status='pending')],
+                      runs=[dict(status='in_progress', conclusion=None, name='macOS', html_url='u')])
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [])
+
+    def test_a_red_batch_is_marked_and_fails_the_job(self):
+        hub = FakeHub([dict(sha='b', files=[APP], status='pending')],
+                      runs=[dict(status='completed', conclusion='failure', name='macOS', html_url='u')])
+        self.assertEqual(self.run_gate(hub), 1)
+        self.assertEqual(hub.calls, [('status', 'b', 'failure')])
+
+    def test_an_errored_start_is_not_a_batch(self):
+        hub = FakeHub([dict(sha='c1', files=[APP], status='error'), dict(sha='c0', files=[APP], status='success')])
+        self.run_gate(hub, '--force')
+        self.assertIn(('dispatch', 'macos.yml'), hub.calls)
 
 
 class HighRiskPullRequests(unittest.TestCase):
-    """The UI-test chooser runs the whole suite on high-risk pull requests."""
-
-    @classmethod
-    def setUpClass(cls):
-        text = (ROOT / '.github/workflows/ui-tests.yml').read_text()
-        match = re.search(r"if \[ \"\$mode\" = core \] && printf '%s\\n' \"\$changed\" \| grep -Eq '([^']+)'", text)
-        assert match, 'high-risk pattern not found in ui-tests.yml'
-        cls.pattern = match.group(1)
-
-    def full(self, path):
-        return subprocess.run(['grep', '-Eq', self.pattern], input=path + '\n', text=True).returncode == 0
+    def test_every_high_risk_path_starts_the_ui_workflow(self):
+        kind, patterns = gate.trigger_paths(UI)
+        for path in HIGH_RISK:
+            with self.subTest(path=path):
+                self.assertTrue(gate.triggers([path], kind, patterns))
 
     def test_high_risk_paths_run_the_whole_suite(self):
-        for path in ['macos/Sources/Moments/Models.swift',
-                     'macos/Sources/Moments/SchemaV10Frozen.swift',
-                     'macos/Sources/Moments/AppIdentityMigration.swift',
-                     'macos/Sources/Moments/Sharing/SyncModelCoding.swift',
-                     'macos/Sources/Moments/Backup/LibraryBackup.swift',
-                     'macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift',
-                     'macos/MomentsCore/Sources/MomentsCore/Backup/BackupPolicy.swift',
-                     'macos/Config/CloudKitSchema.ckdb',
-                     'macos/Config/Moments.entitlements',
-                     'scripts/release_mac.sh']:
+        for path in HIGH_RISK:
             with self.subTest(path=path):
-                self.assertTrue(self.full(path))
+                self.assertEqual(choose([path]), 'full')
 
-    def test_ordinary_paths_keep_the_core_list(self):
-        for path in ['macos/Sources/Moments/Library/LibraryModel.swift',
-                     'macos/Sources/Moments/Sharing/ShareView.swift',
+    def test_a_file_declaring_stored_data_runs_the_whole_suite(self):
+        f = 'macos/Sources/Moments/Notes/NoteRecords.swift'
+        self.assertEqual(choose([f], {f: 'import SwiftData\n\n@Model\nfinal class PhotoNote {}\n'}), 'full')
+
+    def test_a_version_bump_runs_the_whole_suite(self):
+        base = {'macos/project.yml': '        # Bump MARKETING_VERSION by hand\n        MARKETING_VERSION: "0.10.0"\n'}
+        bumped = {'macos/project.yml': '        # Bump MARKETING_VERSION by hand\n        MARKETING_VERSION: "0.11.0"\n'}
+        comment = {'macos/project.yml': '        # Bump MARKETING_VERSION for each release\n        MARKETING_VERSION: "0.10.0"\n'}
+        self.assertEqual(choose(['macos/project.yml'], bumped, base), 'full')
+        self.assertEqual(choose(['macos/project.yml'], comment, base), 'core')
+
+    def test_ordinary_changes_keep_the_core_list(self):
+        for path in ['macos/Sources/Moments/Library/LibraryView.swift',
                      'macos/Sources/Moments/Chapters/ChaptersView.swift',
                      'macos/MomentsCore/Sources/MomentsCore/Trips/TripRules.swift']:
             with self.subTest(path=path):
-                self.assertFalse(self.full(path))
+                self.assertEqual(choose([path]), 'core')
 
 
 if __name__ == '__main__':

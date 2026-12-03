@@ -33,11 +33,10 @@ on:
         default: ''
 
 # A new push to a pull request cancels that pull request's older run, so
-# superseded runs never hold one of the few hosted Macs; on main only the
-# newest commit is checked. Manual runs (probes, benchmarks) are never
-# cancelled.
+# superseded runs never hold one of the few hosted Macs. Manual runs (main's
+# batches, probes, benchmarks) are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -79,8 +78,9 @@ jobs:
       - name: Read the Xcode version
         id: xcode
         run: echo "version=$(xcodebuild -version | tr -s ' \n' '-' | sed 's/-$//')" >> "$GITHUB_OUTPUT"
-      # Build cache: restored on every run, saved only from main and manual
-      # runs (caches saved on main are visible to every pull request).
+      # Build cache: restored on every run, saved only from manual runs, which
+      # include main's batches (caches saved on main are visible to every
+      # pull request).
       - name: Restore the build cache
         id: build-cache
         uses: actions/cache/restore@v4.2.4
@@ -132,7 +132,7 @@ jobs:
       - name: Compile native UI smoke tests
         run: xcodebuild -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Save the build cache
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
         uses: actions/cache/save@v4.2.4
         with:
           # Logs and the index only grow from run to run and are never read.

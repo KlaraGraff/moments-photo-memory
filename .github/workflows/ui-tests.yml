@@ -1,6 +1,7 @@
 name: macOS UI tests
 
-# UI tests drive the app on a hosted Mac, never on a developer's screen.
+# UI tests drive the app on a hosted Mac, never on a developer's screen
+# (the owner's Mac runs them only through its own sessions, see AGENTS.md).
 # Synthetic data only: demo seed plus generated fixture photos.
 # Pull requests run the core list in scripts/ui_core_tests.txt; main runs the
 # whole suite in batches (main-batch.yml). A pull request touching the UI
@@ -27,6 +28,7 @@ on:
       - 'macos/Config/**'
       - 'demo/sample-data.json'
       - 'scripts/make_synthetic_import_fixtures.swift'
+      - 'scripts/release_mac.sh'
       - '.github/workflows/ui-tests.yml'
   # main runs the whole suite in batches of a few merges, started by
   # main-batch.yml, not on every push.
@@ -67,11 +69,10 @@ on:
         default: '2000'
 
 # A new push to a pull request cancels that pull request's older run, so
-# superseded runs never hold one of the few hosted Macs; on main only the
-# newest commit is checked. Manual runs (probes, benchmarks) are never
-# cancelled.
+# superseded runs never hold one of the few hosted Macs. Manual runs (main's
+# batches, probes, benchmarks) are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -107,14 +108,26 @@ jobs:
                 mode=full
                 reason="pull request changes the UI tests, core list, or workflow"
               fi
-              # High-risk changes never wait for main's batch: stored data and
-              # its migrations, the sync format and CloudKit schema, backups,
-              # entitlements, signing, or a version bump.
-              if [ "$mode" = core ] && printf '%s\n' "$changed" | grep -Eq '^(macos/Sources/Moments/(Models\.swift|Schema[^/]*\.swift|AppIdentityMigration\.swift|Sharing/Sync[^/]*\.swift|Backup/)|macos/MomentsCore/Sources/MomentsCore/(Sync|Backup)/|macos/Config/(CloudKitSchema\.ckdb|[^/]*\.entitlements)$|scripts/release_mac\.sh$)'; then
+              # High-risk changes never wait for main's batch: stored data
+              # (any file declaring a SwiftData @Model, the schema versions and
+              # migrations), sharing and the sync format, backups and the
+              # stores they carry, the app's identity and signing, or a
+              # version bump.
+              high_risk='^(macos/Sources/Moments/(Models\.swift|Schema[^/]*\.swift|AppIdentityMigration\.swift|Sharing/|Backup/|Places/KnownPlaceStore\.swift|Import/ImportResumeStore\.swift|Import/ScreenImageRecordStore\.swift)|macos/MomentsCore/Sources/MomentsCore/(Sync|Backup)/|macos/Config/(CloudKitSchema\.ckdb|Signing\.xcconfig|Moments-Info\.plist|[^/]*\.entitlements)$|scripts/release_mac\.sh$)'
+              if [ "$mode" = core ] && printf '%s\n' "$changed" | grep -Eq "$high_risk"; then
                 mode=full
-                reason="pull request changes stored data, sync, backups, entitlements or signing"
+                reason="pull request changes stored data, sharing and sync, backups, identity or signing"
               fi
-              if [ "$mode" = core ] && git diff "$BASE_SHA" "$HEAD_SHA" -- macos/project.yml | grep -Eq '^[+-].*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)'; then
+              if [ "$mode" = core ]; then
+                for f in $(printf '%s\n' "$changed" | grep -E '^macos/.*\.swift$'); do
+                  if { git show "$HEAD_SHA:$f" 2>/dev/null; git show "$BASE_SHA:$f" 2>/dev/null; } | grep -Eq '^[[:space:]]*@Model([^[:alnum:]_]|$)'; then
+                    mode=full
+                    reason="pull request changes $f, which declares stored data (@Model)"
+                    break
+                  fi
+                done
+              fi
+              if [ "$mode" = core ] && git diff "$BASE_SHA" "$HEAD_SHA" -- macos/project.yml | grep -Eq '^[+-][[:space:]]*(MARKETING_VERSION|CURRENT_PROJECT_VERSION):'; then
                 mode=full
                 reason="pull request changes the app version"
               fi

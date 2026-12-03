@@ -16,8 +16,9 @@ import SwiftData
 /// old trip that keeps most of its photos keeps its id, and empty old trips
 /// go away. Shared trips are never regrouped: neither one this Mac shares
 /// nor one that arrived from the other person's Mac, whose photos stay in
-/// it. It runs on the main context before importing can start, so it never
-/// races an import or an edit.
+/// it. At launch it runs on the main context before importing can start;
+/// after a known-place change it runs on the trip edit worker, in turn with
+/// the Chapters page's edits (`KnownPlaceStore.regroupInBackground`).
 enum TripRegrouping {
     static let versionKey = "moments.trip.groupingVersion"
     static let currentVersion = TripSegmenter.rulesVersion

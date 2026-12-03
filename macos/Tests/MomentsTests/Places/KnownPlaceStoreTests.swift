@@ -52,11 +52,22 @@ final class KnownPlaceStoreTests: XCTestCase {
         return context
     }
 
-    func testNamingAPlaceSortsUntouchedTripsAgain() throws {
+    func testNamingAPlaceSortsUntouchedTripsAgain() async throws {
         let context = try seed()
         let before = KnownPlaceStore.change(context: context, defaults: defaults) { book in
             book.add(KnownPlace(name: "Site", role: .work, centre: GeoPoint(latitude: 15.0, longitude: 25.0), addedAt: origin))
         }
+        // Queued on the edit worker before `change` returns: edits asked
+        // for now wait for it.
+        XCTAssertFalse(BackgroundTripEdits.isIdle)
+        // Found again on the edit worker; the main context sees its save.
+        await KnownPlaceStore.lastRegroup?.value
+        let settled: Bool = await eventually { () -> Bool in
+            let trips: Int = (try? context.fetchCount(FetchDescriptor<Trip>())) ?? 1
+            let items: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
+            return trips == 0 && items.allSatisfy { (item: MediaItem) -> Bool in item.tripID == nil && item.trip == nil }
+        }
+        XCTAssertTrue(settled)
         XCTAssertTrue(before.places.isEmpty)
         XCTAssertEqual(KnownPlaceStore.book(defaults: defaults).places.map(\.name), ["Site"])
         let items = try context.fetch(FetchDescriptor<MediaItem>())
@@ -66,10 +77,12 @@ final class KnownPlaceStoreTests: XCTestCase {
 
     func testAnswersThatChangeNoPlaceLeaveTripsAlone() throws {
         let context = try seed()
+        let previous = KnownPlaceStore.lastRegroup
         KnownPlaceStore.change(context: context, defaults: defaults) { book in
             book.markAsked([GeoPoint(latitude: 15.0, longitude: 25.0)])
             book.decline(GeoPoint(latitude: 40.0, longitude: 40.0))
         }
+        XCTAssertEqual(KnownPlaceStore.lastRegroup, previous, "nothing the trip finder reads changed")
         XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>()).map(\.id), ["away"])
         XCTAssertEqual(KnownPlaceStore.book(defaults: defaults).asked.count, 1)
     }
@@ -81,6 +94,16 @@ final class KnownPlaceStoreTests: XCTestCase {
         }
         XCTAssertEqual(try context.fetch(FetchDescriptor<Trip>()).map(\.id), ["away"], "chapters already made stay")
         XCTAssertEqual(KnownPlaceStore.book(defaults: defaults).places.first?.role, .notTrip)
+    }
+
+    /// Waits up to two seconds for `condition`, letting the main run loop
+    /// take in the edit worker's save meanwhile.
+    private func eventually(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<200 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
     }
 
     func testStayLengthCountsAsAChange() {

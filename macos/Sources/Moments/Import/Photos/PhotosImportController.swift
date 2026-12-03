@@ -217,7 +217,11 @@ public final class PhotosImportController {
                 showsResult = true
                 saveChangeTokenIfCaughtUp()
                 refreshMissingCount()
-                EventSuggestions.suggest(in: container.mainContext)
+                // After a regroup still running on the edit worker; the
+                // library may be closed by then: nothing to suggest.
+                BackgroundTripEdits.whenIdle { [weak container] in
+                    if let context = container?.mainContext { EventSuggestions.suggest(in: context) }
+                }
                 NotificationCenter.default.post(name: .momentsPeopleScanRequested, object: nil)
             } catch is CancellationError {
                 progress = ImportProgress(phase: .cancelled, completed: progress.completed, total: progress.total, message: String(localized: "Apple Photos import cancelled"))

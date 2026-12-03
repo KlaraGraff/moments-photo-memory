@@ -470,11 +470,11 @@ final class TripCorrectionSnapshotBuilder {
         // corrected dates.
         let byCamera: Predicate<MediaItem> = #Predicate<MediaItem> { (item: MediaItem) -> Bool in
             item.deletedAt == nil && item.trip == nil && item.userCorrectedCaptureDateUTC == nil
-                && (item.captureDate ?? far) >= from && (item.captureDate ?? far) <= to
+                && !((item.captureDate ?? far) < from) && !(to < (item.captureDate ?? far))
         }
         let byCorrection: Predicate<MediaItem> = #Predicate<MediaItem> { (item: MediaItem) -> Bool in
             item.deletedAt == nil && item.trip == nil
-                && (item.userCorrectedCaptureDateUTC ?? far) >= from && (item.userCorrectedCaptureDateUTC ?? far) <= to
+                && !((item.userCorrectedCaptureDateUTC ?? far) < from) && !(to < (item.userCorrectedCaptureDateUTC ?? far))
         }
         let camera: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: byCamera))) ?? []
         let corrected: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: byCorrection))) ?? []

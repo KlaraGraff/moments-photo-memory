@@ -2,19 +2,17 @@ name: macOS
 
 # The native build, XCTest suite and translation check on a hosted Mac. Runs
 # once a pull request is ready for review (drafts get only the Linux checks)
-# and again on main after each merge. Package logic tests and repository
-# checks run on Linux (linux.yml); the UI suite is ui-tests.yml.
+# and on main in batches of a few merges (main-batch.yml). Package logic
+# tests and repository checks run on Linux (linux.yml); the UI suite is
+# ui-tests.yml.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore:
       - '**.md'
       - 'docs/**'
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
+  # main runs in batches: main-batch.yml starts a manual run on main once a
+  # few merges are waiting, not on every push.
   workflow_dispatch:
     inputs:
       runner:

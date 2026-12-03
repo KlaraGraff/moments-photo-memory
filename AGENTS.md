@@ -21,7 +21,8 @@ Moments is a private macOS app for two people to organize photos, places and sha
 ## Threads and work split
 
 - The project coordinator talks with the owner and starts threads with a brief: the owner's words, done criteria, background and hard limits. Threads message each other only when their work depends on each other.
-- A large request gets a planning thread first. The planning thread only plans. The plan is split into work packages that do not overlap (different screens, files or modules); each package gets its own thread and branch. Run 2 to 4 code threads at a time, and never give one module to two threads at once.
+- A large request gets a planning thread first. The planning thread only plans. The plan is split into work packages that do not overlap (different screens, files or modules); each package gets its own thread and branch. Cloud threads have no fixed limit: open another whenever its work is independent. Before opening one, compare its files with every open PR and every working thread; if they would change the same files or the same PR, queue it behind that thread instead. Never give one module to two threads at once.
+- Sessions on the owner's Mac (started by the coordinator; cloud threads reach them only through it): at most 3 at a time, so one can stay free for the owner's own requests. Only one at a time runs anything that opens a window or measures speed (UI tests, the page probe, timing runs), because the Mac runs one UI test at a time and a second build skews the numbers; the others do only work that opens no window, and pause builds while a measurement runs. While the owner is using the Mac, nothing takes the foreground.
 - Model and effort when starting a thread: lookups, checks and setup guidance: Sonnet 5.5 medium; documentation and copy: Sonnet 5.5 high; ordinary bug fixes and small features: Opus 5.5 medium; cross-module work, performance, algorithms and planning: Opus 5.5 xhigh. A mixed task takes the highest tier it needs. The independent review (see Review) is a separate job at Opus 5.5 high. Do not use Fable unless the owner names it.
 - After a thread's PR merges, reset its branch to the latest `main` before the next PR on that branch.
 - Each thread writes, tests and checks its own code; work is not handed to coding agents or services outside the project. Should any outside service ever see project content, it may only receive what is already in this public repository: never photos, EXIF, GPS, real paths, Apple Photos data, personal memories or credentials, and never gitignored files such as `macos/Config/Local.xcconfig`.
@@ -42,7 +43,7 @@ Moments is a private macOS app for two people to organize photos, places and sha
 - Before merging confirm that the `macOS` run, and the `macOS UI tests` run when the PR touches the app, finished successfully on the head commit **after** the PR was marked ready. Docs-only PRs need only the Linux checks.
 - PRs that wait for the owner: anything that is a product decision (see Who decides) and any release step.
 - **Docs-only small edits** (this file, comments, notes): run the privacy and whitespace checks locally, then push straight to `main`; no PR.
-- Red CI: first check whether `main` is red too. If so, fix `main` in its own small PR instead of working around it. Otherwise the author reads the log, fixes and pushes until green.
+- Red CI: first check whether `main` is red too (its latest batch, see CI). If so, fix `main` in its own small PR instead of working around it. Otherwise the author reads the log, fixes and pushes until green.
 - A job that died before any test ran (checkout, install, runner loss) may be re-run once ("Re-run failed jobs"). A second failure is real.
 - Never skip, disable or quarantine a test to get green; never push an empty commit or close and reopen a PR to re-run CI; never rewrite history on someone else's branch.
 - Tagging and releases always need the owner's go-ahead (see Releases).
@@ -56,10 +57,13 @@ Default quality comes from the author's self-test plus CI. An extra independent 
 | Workflow | Runs on | When | What |
 |---|---|---|---|
 | `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; prototype build, Node checks, privacy check, whitespace check |
-| `macos.yml` | hosted Mac | ready (non-draft) PRs and `main`; not for docs-only changes | app build + `MomentsTests`, UI test compile, `MomentsCore` tests, Apple Photos bridge checks, translation check |
-| `ui-tests.yml` | hosted Mac | ready PRs touching the app and `main` | the whole UI suite with synthetic data |
+| `macos.yml` | hosted Mac | ready (non-draft) PRs, and `main` in batches; not for docs-only changes | app build + `MomentsTests`, UI test compile, `MomentsCore` tests, Apple Photos bridge checks, translation check |
+| `ui-tests.yml` | hosted Mac | ready PRs touching the app (the core list in `scripts/ui_core_tests.txt`), and `main` in batches (the whole suite) | UI tests with synthetic data |
+| `main-batch.yml` | ubuntu | hourly, or by hand with `force` | starts `macos.yml` and the whole UI suite on `main` once 3 merges touch the app or the oldest has waited 3 hours (`scripts/main_batch_gate.py`) |
 
-- A new push cancels the older run of the same PR, so each PR head is checked once. On `main` only the newest commit is checked.
+- A new push cancels the older run of the same PR, so each PR head is checked once.
+- **`main` is checked in batches, not after every merge:** each PR already passes the Mac build, unit tests and core UI tests before it merges, and the hosted Macs are shared with every open PR. A started batch marks its commit with the status `batch-checks/started`; the next count starts there. Before merging, look at the latest batch on `main` (Actions › macOS and macOS UI tests, branch `main`). A red batch blocks further merges until it is located: run the failing check on the merges in between, halving the range each time (dispatch on your own branch reset to that commit, or on the owner's Mac at night), then fix it in its own small PR.
+- **High-risk PRs run the whole UI suite themselves** and never wait for a batch: stored data and its migrations (`Models.swift`, `Schema*.swift`, `AppIdentityMigration.swift`), the sync format and CloudKit schema, backups, entitlements, `scripts/release_mac.sh`, and a version bump. `ui-tests.yml` picks the whole suite for these on its own.
 - For a quick UI probe, dispatch `ui-tests.yml` by hand with `only_testing` (for example `MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace`). Manual runs are never cancelled.
 - The log API returns only about the last 5,000 lines: look for the `FAILURES-BEGIN`/`FAILURES-END` block, and rerun a single test with `only_testing`. Artifact zips may fail to download.
 - Logic that needs no AppKit, SwiftUI, SwiftData, CoreGraphics or ImageIO belongs in the `MomentsCore` package (`macos/MomentsCore`) with its tests there, so Linux checks it in minutes. Guard any Apple-only API in the package with `#if canImport(...)`.
@@ -71,7 +75,7 @@ Default quality comes from the author's self-test plus CI. An extra independent 
 
 ## Verification before handing over
 
-Every check runs in the cheapest, fastest place that can prove it, and moves to a later tier only when the earlier one truly cannot. Threads cannot reach the owner's Mac, so there is no local-machine tier.
+Every check runs in the cheapest, fastest place that can prove it, and moves to a later tier only when the earlier one truly cannot. Cloud threads cannot reach the owner's Mac themselves; work for it goes through the coordinator to the Mac sessions (see Threads and work split).
 
 1. **The thread's own cloud container (default, no queue):** the `MomentsCore` package tests (`swift test`), the web prototype and Node checks, the privacy and repository checks, scripts and their tests. New logic goes into `MomentsCore` so that it is checked here.
 2. **GitHub hosted Mac (on demand):** whatever needs AppKit, SwiftUI, SwiftData, Vision, MapKit or PhotoKit: the app build, `MomentsTests`, the UI suite on synthetic data, the Release build and its architecture check, translations. The app ships for macOS on Apple silicon only, so `macos-latest` covers every shipped platform.
@@ -93,7 +97,8 @@ The owner's description is a hint for locating the bug, not a diagnosis. If what
 
 - Evidence first: finish the measurement harness and record each phase before choosing fixes. Suspects (loading every photo at once, database queries or image decoding on the main thread, grids without on-demand loading, whole-page recomputation on every change, background work after import saturating the main thread) are directions, not conclusions.
 - The page probe measures, on synthetic libraries of 5,000, 20,000 and 50,000 items: first import, post-import work, the large map, Chapters, Library, viewer open/close, chapter open/close, repeat navigation, one person's photos, a Library search (pasted and typed), and the refresh after a memory is written. Each report gives ready time, longest main-thread stall, count of stalls over 100 ms, main-thread busy time, memory and a stack sample.
-- Each performance fix carries a before/after report from the same probe and a focused test, and fixes the shared mechanism when the same slowness appears on several pages. Performance PRs get the independent review.
+- Each performance fix carries a focused test and the independent review, and fixes the shared mechanism when the same slowness appears on several pages. It merges once its unit tests and core UI tests pass; speed is measured in batches: after every 3 to 5 merged performance PRs, one before/after page-probe run on `main` (batch before against batch after). Only when the batch is slower are its PRs measured one by one. A high-risk change (for example opening a copy of the real store) is measured on its own before merging.
+- Page-probe and timing runs go to the owner's Mac at night (it is the checking machine then), not to the hosted Macs, which the PRs need; the large map is measured only there. A hosted-Mac probe is for when the owner's Mac is unavailable.
 - The responsiveness threshold is the owner's decision (see Who decides).
 
 ## People and iCloud

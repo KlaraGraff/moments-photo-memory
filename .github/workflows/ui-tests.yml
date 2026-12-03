@@ -3,8 +3,10 @@ name: macOS UI tests
 # UI tests drive the app on a hosted Mac, never on a developer's screen.
 # Synthetic data only: demo seed plus generated fixture photos.
 # Pull requests run the core list in scripts/ui_core_tests.txt; main runs the
-# whole suite. A pull request touching the UI tests or this workflow also runs
-# the whole suite.
+# whole suite in batches (main-batch.yml). A pull request touching the UI
+# tests or this workflow, or a high-risk one (stored data and its migrations,
+# the sync format and CloudKit schema, backups, entitlements, signing, a
+# version bump), also runs the whole suite.
 #
 # The page probe (MomentsPageProbeUITests: a first import of a large
 # synthetic library, then every page) is its own job and runs only by hand:
@@ -26,17 +28,8 @@ on:
       - 'demo/sample-data.json'
       - 'scripts/make_synthetic_import_fixtures.swift'
       - '.github/workflows/ui-tests.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'macos/Sources/**'
-      - 'macos/MomentsCore/**'
-      - 'macos/Tests/MomentsUITests/**'
-      - 'macos/project.yml'
-      - 'macos/Config/**'
-      - 'demo/sample-data.json'
-      - 'scripts/make_synthetic_import_fixtures.swift'
-      - '.github/workflows/ui-tests.yml'
+  # main runs the whole suite in batches of a few merges, started by
+  # main-batch.yml, not on every push.
   workflow_dispatch:
     inputs:
       suite:
@@ -102,7 +95,7 @@ jobs:
         run: |
           set -f
           mode=full
-          reason="push to main or a manual run of the whole suite"
+          reason="main batch or a manual run of the whole suite"
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$ONLY_TESTING" ]; then
             mode=only
             reason="workflow_dispatch set only_testing"
@@ -113,6 +106,17 @@ jobs:
               if printf '%s\n' "$changed" | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
                 mode=full
                 reason="pull request changes the UI tests, core list, or workflow"
+              fi
+              # High-risk changes never wait for main's batch: stored data and
+              # its migrations, the sync format and CloudKit schema, backups,
+              # entitlements, signing, or a version bump.
+              if [ "$mode" = core ] && printf '%s\n' "$changed" | grep -Eq '^(macos/Sources/Moments/(Models\.swift|Schema[^/]*\.swift|AppIdentityMigration\.swift|Sharing/Sync[^/]*\.swift|Backup/)|macos/MomentsCore/Sources/MomentsCore/(Sync|Backup)/|macos/Config/(CloudKitSchema\.ckdb|[^/]*\.entitlements)$|scripts/release_mac\.sh$)'; then
+                mode=full
+                reason="pull request changes stored data, sync, backups, entitlements or signing"
+              fi
+              if [ "$mode" = core ] && git diff "$BASE_SHA" "$HEAD_SHA" -- macos/project.yml | grep -Eq '^[+-].*(MARKETING_VERSION|CURRENT_PROJECT_VERSION)'; then
+                mode=full
+                reason="pull request changes the app version"
               fi
             else
               mode=full

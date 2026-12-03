@@ -49,19 +49,19 @@ enum ChaptersPhotoSource {
         #endif
         let replica: PhotoReplica = store.photoReplica
         guard replica.isReady else { return nil }
-        if !replica.isCurrent, waitForCurrent > .zero {
+        if !replica.photosAreCurrent, waitForCurrent > .zero {
             let clock: ContinuousClock = ContinuousClock()
             let deadline: ContinuousClock.Instant = clock.now.advanced(by: waitForCurrent)
             #if DEBUG
             let waitStarted: CFTimeInterval = CACurrentMediaTime()
             #endif
-            while !replica.isCurrent, clock.now < deadline {
+            while !replica.photosAreCurrent, clock.now < deadline {
                 try? await Task.sleep(for: .milliseconds(20))
                 if Task.isCancelled || !isStillWanted() { return nil }
             }
             #if DEBUG
             // Not main-thread time: how long builds wait, and how often in vain.
-            PageProbe.tally(replica.isCurrent ? "chapters: waited for replica (caught up)" : "chapters: waited for replica (timed out)", seconds: CACurrentMediaTime() - waitStarted)
+            PageProbe.tally(replica.photosAreCurrent ? "chapters: waited for replica (caught up)" : "chapters: waited for replica (timed out)", seconds: CACurrentMediaTime() - waitStarted)
             #endif
         }
         guard !Task.isCancelled, isStillWanted() else { return nil }
@@ -70,7 +70,7 @@ enum ChaptersPhotoSource {
         let revision: Int = store.revision
         // Into a box straight away, so the background task drops the last
         // reference to it (a copy of every record), not the main thread.
-        guard let handOff: SnapshotHandOff = replica.snapshot().map(SnapshotHandOff.init) else {
+        guard let handOff: SnapshotHandOff = replica.photosSnapshot().map(SnapshotHandOff.init) else {
             #if DEBUG
             PageProbe.tally("chapters: replica not current, models read")
             #endif

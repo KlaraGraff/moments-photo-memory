@@ -694,8 +694,9 @@ struct TripsScreen: View {
     }
 
     /// The same inputs as `buildInputs`, made for an app-level pre-build: the
-    /// snapshots are taken in slices with a yield between them, so a 20 000
-    /// photo library never means one long main-actor pass. A photo is only
+    /// snapshots are taken in slices, each waiting for the main thread's
+    /// shared budget (`MainThreadTurns`), so a 50 000 photo library never
+    /// means one long main-actor pass. A photo is only
     /// touched while the photos and places it was read for still stand;
     /// anything moving under the read returns nil.
     @MainActor
@@ -724,6 +725,11 @@ struct TripsScreen: View {
         var photoIDsByTrip: [String: [String]] = [:]
         var start = 0
         while start < items.count {
+            // The main thread's shared budget: each slice, the first too,
+            // waits for a later pass once the current one is used up.
+            await MainThreadTurns.waitForBudget()
+            // Checked after the wait and before any photo is read: nothing
+            // else runs between this and the slice.
             guard PagePrebuildSliceRule.readIsCurrent(
                 startedAtPhotoPlaceRevision: revisionAtStart,
                 photoPlaceRevision: store.photoPlaceRevision,
@@ -731,6 +737,7 @@ struct TripsScreen: View {
                 visibleGeneration: nil,
                 isCancelled: Task.isCancelled
             ) else { return nil }
+            guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
             let end = min(items.count, start + PagePrebuildSliceRule.sliceSize)
             for index in start..<end {
                 let item: MediaItem = items[index]
@@ -744,19 +751,16 @@ struct TripsScreen: View {
                 )
             }
             start = end
-            // A real pause, not `Task.yield()`: on the main actor a yield can
-            // resume at once, before the run loop draws or takes a click, so
-            // the slices ran back to back as one long stall.
-            try? await Task.sleep(for: .milliseconds(PagePrebuildSliceRule.pauseMilliseconds))
-            guard PagePrebuildSliceRule.readIsCurrent(
-                startedAtPhotoPlaceRevision: revisionAtStart,
-                photoPlaceRevision: store.photoPlaceRevision,
-                startedAtVisibleGeneration: nil,
-                visibleGeneration: nil,
-                isCancelled: Task.isCancelled
-            ) else { return nil }
-            guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
         }
+        // The trips and chapters below are read in a pass with budget too.
+        await MainThreadTurns.waitForBudget()
+        guard PagePrebuildSliceRule.readIsCurrent(
+            startedAtPhotoPlaceRevision: revisionAtStart,
+            photoPlaceRevision: store.photoPlaceRevision,
+            startedAtVisibleGeneration: nil,
+            visibleGeneration: nil,
+            isCancelled: Task.isCancelled
+        ) else { return nil }
         guard store.chapterSourcesRevision == chaptersAtStart else { return nil }
         let sourceTrips: [TimelineSourceTrip] = rows.trips.map { (trip: Trip) -> TimelineSourceTrip in
             TimelineSourceTrip(

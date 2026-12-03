@@ -115,6 +115,12 @@ enum LibrarySearchIndex {
         if state.fullReadRequested { state.queueFullRead() }
         state.readPending(budget: .infinity)
     }
+
+    /// Brings the index up to date with the store without reading any
+    /// photo, so a timing test can time `finishReading` alone. Tests only.
+    static func prepareWithoutReading(store: LibraryStore, context: ModelContext, calendar: Calendar) {
+        _ = prepare(store: store, people: [], personIndex: [:], context: context, calendar: calendar)
+    }
     #endif
 
     // MARK: State

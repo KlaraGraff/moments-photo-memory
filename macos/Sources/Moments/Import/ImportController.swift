@@ -160,8 +160,11 @@ final class ImportController {
                 self?.finishedImportCount += 1
                 // After a regroup still running on the edit worker, which
                 // suggests events too: the two never read the same days at once.
-                if let context = self?.modelContainer?.mainContext {
-                    BackgroundTripEdits.whenIdle { EventSuggestions.suggest(in: context) }
+                // The library may be closed by then: nothing to suggest.
+                if let container = self?.modelContainer {
+                    BackgroundTripEdits.whenIdle { [weak container] in
+                        if let context = container?.mainContext { EventSuggestions.suggest(in: context) }
+                    }
                 }
                 NotificationCenter.default.post(name: .momentsPeopleScanRequested, object: nil)
                 // A relocated folder is found again.

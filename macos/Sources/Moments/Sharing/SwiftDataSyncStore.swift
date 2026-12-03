@@ -83,27 +83,65 @@ final class SwiftDataSyncStore: SyncLocalStore {
     }
 
     func apply(_ record: SyncRecord) {
+        // Sync writes the library itself: the kept copy reads whole next time.
+        snapshot.invalidate()
         perform { try applier.apply(record) }
     }
 
     func applyDeletion(_ key: SyncRecordKey) {
         if key.type == .previewAsset {
-            if let mediaID = Self.mediaID(previewID: key.id) { previews?.remove(mediaID: mediaID) }
+            if let mediaID = Self.mediaID(previewID: key.id) {
+                previews?.remove(mediaID: mediaID)
+                refreshPreviews(mediaIDs: [mediaID])
+            }
             return
         }
+        snapshot.invalidate()
         perform { try applier.delete(key) }
+    }
+
+    /// The library as sync records, read whole once and then only where a
+    /// save changed it (``noteLocalChanges(_:)``).
+    let snapshot = SyncLibrarySnapshot()
+    /// The preview record of each photo with a preview file, by photo id,
+    /// kept with the snapshot; nil until the first whole read.
+    private var previewByMedia: [String: SyncRecord]?
+
+    /// Rows another context saved or deleted since the last read.
+    func noteLocalChanges(_ changes: SyncLocalChanges) {
+        snapshot.note(changes)
     }
 
     /// Every syncable record, with links still waiting for their place, and
     /// a preview record for each photo that has a preview file.
     func allRecords() throws -> [SyncRecord] {
-        let records = try SyncModelCoding.allRecords(in: context).map { self.withOrphanLinks($0) }
+        let read = try snapshot.read(in: context)
+        let records = read.records.map { self.withOrphanLinks($0) }
         guard previews != nil else { return records }
-        let previewRecords = records.compactMap { record -> SyncRecord? in
-            guard record.type == .mediaItem else { return nil }
-            return previewRecord(id: SharedPreview.recordID(mediaID: record.id))
+        if read.wasWhole || previewByMedia == nil {
+            var found: [String: SyncRecord] = [:]
+            for record in records where record.type == .mediaItem {
+                if let preview = previewRecord(id: SharedPreview.recordID(mediaID: record.id)) { found[record.id] = preview }
+            }
+            previewByMedia = found
+        } else {
+            refreshPreviews(mediaIDs: read.touchedMediaIDs)
+        }
+        let byMedia = previewByMedia ?? [:]
+        var previewRecords: [SyncRecord] = []
+        for record in records where record.type == .mediaItem {
+            if let preview = byMedia[record.id] { previewRecords.append(preview) }
         }
         return records + previewRecords
+    }
+
+    /// Looks at these photos' preview files again (made, replaced or
+    /// removed since the last read).
+    func refreshPreviews(mediaIDs: Set<String>) {
+        guard previewByMedia != nil else { return }
+        for mediaID in mediaIDs {
+            previewByMedia?[mediaID] = previewRecord(id: SharedPreview.recordID(mediaID: mediaID))
+        }
     }
 
     /// A preview is described by its file: checksum and size. Pixel sizes and

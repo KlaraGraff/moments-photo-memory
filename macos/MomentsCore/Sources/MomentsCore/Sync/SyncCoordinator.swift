@@ -861,8 +861,21 @@ public final class SyncCoordinator {
     public func fetched(_ serverRecord: SyncRecord, recordName: String, systemFields: Data?) -> SyncMergeResult? {
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
-        if landsOnOwnUnsharedPhoto(server) { return nil }
         let base = state.base(for: key)
+        // The zone sending back what this device already holds as the
+        // server's copy (most often its own save, echoed by the next fetch):
+        // only the server's bookkeeping is new. Nothing here is read or
+        // written: an edit made here since is still different from the
+        // base, so the next reconcile queues it as before. Without this,
+        // every record of a first sync came back through the store one by
+        // one on the next fetch.
+        if let base, pending.pending(key) == nil, !setAsideKeys.contains(key),
+           Self.comparable(server).digest == Self.comparable(base).digest {
+            state.setBase(server, recordName: recordName, systemFields: systemFields)
+            sharedKeys?.insert(key)
+            return nil
+        }
+        if landsOnOwnUnsharedPhoto(server) { return nil }
         // Edited here but not queued yet (reconcile runs a moment after
         // saves settle): treat it as a pending edit, so the fetch merges
         // instead of overwriting it. Checked against the zone's copy from

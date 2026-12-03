@@ -42,6 +42,15 @@ xcrun swiftc -emit-module -parse-as-library -module-name MomentsCore -swift-vers
 
 app_files=()
 if [[ "$mode" == "--survey" ]]; then
+  # A missing module stops the type checker at the first file, so the survey
+  # checks a copy in which `import AppKit` reads `import UIKit`: every use of
+  # an AppKit-only type then shows up as its own error.
+  mkdir -p "$work/app"
+  (cd "$app" && find . -name '*.swift' -print) | while IFS= read -r rel; do
+    mkdir -p "$work/app/$(dirname "$rel")"
+    sed -E 's/^import (AppKit|Cocoa)$/import UIKit/' "$app/$rel" > "$work/app/$rel"
+  done
+  app="$work/app"
   while IFS= read -r file; do app_files+=("$file"); done < <(find "$app" -name '*.swift' -print | sort)
 else
   while IFS= read -r line; do

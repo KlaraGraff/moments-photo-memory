@@ -1130,7 +1130,10 @@ struct FaceCropView: View {
         cache.countLimit = 256
         return cache
     }()
-    let data: Data
+    /// The crop when the caller holds it. Without it the crop is read by
+    /// `cacheKey` from the store, off the main thread: the library store's
+    /// faces are read without their crops (see `FaceBlobs`).
+    private let data: Data?
     /// The face's own ID. `Data` hashes only its first 80 bytes, which are the
     /// same JPEG header for every crop, so a data-derived key could show one
     /// person's face in another person's slot.
@@ -1138,7 +1141,22 @@ struct FaceCropView: View {
     let size: CGFloat
     /// The page probe phase this crop was built in (DEBUG only).
     var probeToken: UInt64? = nil
+    @Environment(\.modelContext) private var modelContext
     @State private var image: NSImage?
+
+    init(data: Data, cacheKey: String, size: CGFloat, probeToken: UInt64? = nil) {
+        self.data = data
+        self.cacheKey = cacheKey
+        self.size = size
+        self.probeToken = probeToken
+    }
+
+    /// The crop of `face`, read only when it is not in the cache.
+    init(face: FaceObservation, size: CGFloat) {
+        self.data = nil
+        self.cacheKey = face.id
+        self.size = size
+    }
 
     var body: some View {
         Group {
@@ -1162,9 +1180,14 @@ struct FaceCropView: View {
             }
             // Decoded once, off the main thread, straight into an image that
             // draws without decoding again.
+            let given: Data? = data
+            let faceID: String = cacheKey
+            let container: ModelContainer = modelContext.container
             let decodeTask = Task.detached(priority: .utility) { () -> CGImage? in
                 guard !Task.isCancelled else { return nil }
-                return ImageDecoding.image(from: data)
+                guard let crop = given ?? FaceBlobs.crop(of: faceID, container: container) else { return nil }
+                guard !Task.isCancelled else { return nil }
+                return ImageDecoding.image(from: crop)
             }
             let decodedImage = await withTaskCancellationHandler(operation: {
                 await decodeTask.value

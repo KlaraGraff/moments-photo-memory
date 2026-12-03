@@ -384,11 +384,22 @@ final class LibraryStore {
                 automatic[personID, default: []].append(face)
             }
         }
+        var samples: [String: [String]] = [:]
+        for personID in photos.keys {
+            let sample: [FaceObservation] = Array(((confirmed[personID] ?? []) + (automatic[personID] ?? [])).prefix(limit))
+            samples[personID] = sample.map(\.id)
+        }
+        // The store's faces are read without embeddings: the samples' are
+        // read here in one batch.
+        let stored: [String: Data] = context.map { (context: ModelContext) -> [String: Data] in
+            FaceBlobs.embeddings(of: samples.values.joined(), container: context.container)
+        } ?? [:]
         var index = PersonFaceIndex()
         for (personID, mediaIDs) in photos {
             index.photoCounts[personID] = mediaIDs.count
-            let sample: [FaceObservation] = Array(((confirmed[personID] ?? []) + (automatic[personID] ?? [])).prefix(limit))
-            let embeddings: [[Float]] = sample.compactMap { (face: FaceObservation) -> [Float]? in Self.embedding(of: face) }
+            let embeddings: [[Float]] = (samples[personID] ?? []).compactMap { (faceID: String) -> [Float]? in
+                stored[faceID].flatMap(FaceBlobs.vector)
+            }
             let centre: [Double] = FaceSuggestions.centre(of: embeddings)
             if !centre.isEmpty { index.centres[personID] = centre }
         }
@@ -399,19 +410,15 @@ final class LibraryStore {
     /// The people `face` most looks like, closest first, leaving out the
     /// person it is now and anyone it was said not to be.
     func likelyPeople(for face: FaceObservation, among personIDs: Set<String>, limit: Int = 3) -> [String] {
-        guard let embedding = Self.embedding(of: face) else { return [] }
+        guard let container = context?.container,
+              let data = FaceBlobs.embeddings(of: [face.id], container: container)[face.id],
+              let embedding = FaceBlobs.vector(data) else { return [] }
         let centres: [String: [Double]] = personFaceIndex().centres.filter { (entry: (key: String, value: [Double])) -> Bool in
             personIDs.contains(entry.key)
         }
         var excluded: Set<String> = face.rejectedPersonIDSet
         if let current = face.personID { excluded.insert(current) }
         return FaceSuggestions.closest(to: embedding, centres: centres, excluding: excluded, limit: limit)
-    }
-
-    private static func embedding(of face: FaceObservation) -> [Float]? {
-        let data: Data = face.embedding
-        guard !data.isEmpty, data.count % MemoryLayout<Float>.size == 0 else { return nil }
-        return data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> [Float] in Array(buffer.bindMemory(to: Float.self)) }
     }
 
     /// How many times the whole library was fetched again from scratch. Only
@@ -642,7 +649,10 @@ final class LibraryStore {
             predicate: #Predicate<MediaItem> { $0.deletedAt != nil }
         )
         let deleted: [MediaItem] = (try? context.fetch(deletedDescriptor)) ?? []
-        let facesDescriptor = FetchDescriptor<FaceObservation>()
+        // Faces without their embeddings and crops: the few that are drawn or
+        // compared read them from `FaceBlobs`.
+        var facesDescriptor = FetchDescriptor<FaceObservation>()
+        facesDescriptor.propertiesToFetch = FaceBlobs.listedProperties
         let allFaces: [FaceObservation] = (try? context.fetch(facesDescriptor)) ?? []
 
         itemByPID = [:]
@@ -1619,7 +1629,8 @@ final class LibraryStore {
             }
         }
         let newFaces: [PersistentIdentifier: FaceObservation] = Self.newModels(newPIDs, in: context) { (chunk: [PersistentIdentifier]) throws -> [FaceObservation] in
-            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            descriptor.propertiesToFetch = FaceBlobs.listedProperties
             let found: [FaceObservation] = try context.fetch(descriptor)
             return found
         }

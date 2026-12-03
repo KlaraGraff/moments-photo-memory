@@ -10,7 +10,8 @@ import XCTest
 /// and its neighbours, a face correction checking the old person's faces,
 /// undo and the correction log finding their photos, removing a folder
 /// source, decoding a face crop and a partner's preview, and asking whether
-/// a partner's preview is on disk. Each pair also checks both ways agree.
+/// a partner's preview is on disk, and reading every face at launch.
+/// Each pair also checks both ways agree.
 ///
 /// Only when asked: `MOMENTS_LOOKUP_TIMING_COUNT=<photos>` (xcodebuild passes
 /// `TEST_RUNNER_MOMENTS_LOOKUP_TIMING_COUNT` through), as the manual macOS
@@ -49,6 +50,7 @@ final class LookupTimingTests: XCTestCase {
         try await timeFaceCrops(faces: faces)
         try await timePartnerPreview(folder: folder)
         try timePreviewPresence(folder: folder)
+        try await timeLaunchFaceRead(storeURL: storeURL, store: store, container: container)
 
         let report: String = (["LOOKUP-TIMING-BEGIN (\(count) photos; median of 5, milliseconds)"] + lines + ["LOOKUP-TIMING-END"]).joined(separator: "\n")
         print(report)
@@ -267,7 +269,112 @@ final class LookupTimingTests: XCTestCase {
         record("1-8 2,000 cell refreshes: is the partner's preview here", old: old, new: new)
     }
 
+    // MARK: 1-9 Faces at launch
+
+    /// The store's face read at launch: every face with its embedding and
+    /// crop, against every face without them. Real crops are 112-pixel JPEGs
+    /// of a face; the synthetic ones are flat 64-pixel squares, so each face
+    /// first gets a crop of a real crop's size. Each read is in a container
+    /// of its own, as at launch, so no row is served from an earlier read.
+    private func timeLaunchFaceRead(storeURL: URL, store: LibraryStore, container storeContainer: ModelContainer) async throws {
+        let crops: [Data] = try (0..<8).map { (seed: Int) -> Data in try Self.noisyJPEG(side: 112, seed: UInt64(seed + 1)) }
+        let cropBytes: Int = crops.reduce(0) { $0 + $1.count } / crops.count
+        let writer: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
+        try await Task.detached(priority: .utility) { () throws -> Void in
+            let context = ModelContext(writer)
+            context.autosaveEnabled = false
+            let faces: [FaceObservation] = try context.fetch(FetchDescriptor<FaceObservation>(sortBy: [SortDescriptor(\.id)]))
+            for (index, face) in faces.enumerated() { face.cropData = crops[index % crops.count] }
+            try context.save()
+        }.value
+
+        func read(listed: Bool) throws -> (ms: Double, megabytes: Double, count: Int) {
+            let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
+            let context = ModelContext(container)
+            var descriptor = FetchDescriptor<FaceObservation>()
+            if listed { descriptor.propertiesToFetch = FaceBlobs.listedProperties }
+            let before: Double = Self.footprintMegabytes()
+            let started: CFTimeInterval = CACurrentMediaTime()
+            let faces: [FaceObservation] = try context.fetch(descriptor)
+            // What the store reads of every face while it builds its tables.
+            var touched = 0
+            for face in faces where face.personID != nil || face.clusterID != nil || face.confirmed || !face.mediaID.isEmpty {
+                touched &+= face.assignmentSource.count
+            }
+            let ms: Double = (CACurrentMediaTime() - started) * 1_000
+            let megabytes: Double = Self.footprintMegabytes() - before
+            withExtendedLifetime((container, faces, touched)) {}
+            return (ms, megabytes, faces.count)
+        }
+        // Without first: memory once taken is not always given back, which
+        // would flatter whichever ran second.
+        var newRuns: [(ms: Double, megabytes: Double, count: Int)] = []
+        var oldRuns: [(ms: Double, megabytes: Double, count: Int)] = []
+        for _ in 0..<6 { newRuns.append(try read(listed: true)) }
+        for _ in 0..<6 { oldRuns.append(try read(listed: false)) }
+        XCTAssertEqual(newRuns.last?.count, oldRuns.last?.count)
+        func middle(_ values: [Double]) -> Double { Array(values.dropFirst()).sorted()[2] }
+        record("1-9 launch: read every face (\(oldRuns.last?.count ?? 0) faces, \(cropBytes / 1_024) KB crops)",
+               old: middle(oldRuns.map(\.ms)), new: middle(newRuns.map(\.ms)))
+        lines.append(String(format: "1-9 launch: memory taken by that read, MB | %.1f | %.1f",
+                            middle(oldRuns.map(\.megabytes)), middle(newRuns.map(\.megabytes))))
+
+        // What the read leaves for later: each person's sample embeddings,
+        // now one batched read when the viewer's face menu first asks.
+        let container: ModelContainer = storeContainer
+        var sampleIDs: [String: [String]] = [:]
+        for face in store.faces {
+            guard let personID = face.personID, sampleIDs[personID, default: []].count < LibraryStore.faceSampleSize else { continue }
+            sampleIDs[personID, default: []].append(face.id)
+        }
+        let allSampleIDs: [String] = sampleIDs.values.flatMap { $0 }
+        var found = 0
+        let batch: Double = median {
+            found = FaceBlobs.embeddings(of: allSampleIDs, container: container).count
+        }
+        XCTAssertEqual(found, allSampleIDs.count)
+        lines.append(String(format: "1-9 later: sample embeddings for %d people (%d faces), one batch | - | %.2f", sampleIDs.count, allSampleIDs.count, batch))
+        let crop: Double = median {
+            for faceID in allSampleIDs.prefix(50) { _ = FaceBlobs.crop(of: faceID, container: container) }
+        }
+        lines.append(String(format: "1-9 later: 50 face crops read by id, off the main thread | - | %.2f", crop))
+    }
+
     // MARK: Helpers
+
+    /// This process's memory footprint, as Activity Monitor counts it.
+    private static func footprintMegabytes() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result: kern_return_t = withUnsafeMutablePointer(to: &info) { (pointer: UnsafeMutablePointer<task_vm_info_data_t>) -> kern_return_t in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { (raw: UnsafeMutablePointer<integer_t>) -> kern_return_t in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), raw, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        return Double(info.phys_footprint) / 1_048_576
+    }
+
+    /// A JPEG of noise, which compresses about as badly as a real face.
+    private static func noisyJPEG(side: Int, seed: UInt64) throws -> Data {
+        var state: UInt64 = seed &* 0x9E37_79B9_7F4A_7C15
+        var pixels = [UInt8](repeating: 255, count: side * side * 4)
+        for index in 0..<(side * side) {
+            for channel in 0..<3 {
+                state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+                pixels[index * 4 + channel] = UInt8(truncatingIfNeeded: state >> 56)
+            }
+        }
+        let space: CGColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let provider: CGDataProvider = try XCTUnwrap(CGDataProvider(data: Data(pixels) as CFData))
+        let image: CGImage = try XCTUnwrap(CGImage(
+            width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: space,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider,
+            decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        ))
+        return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.86]))
+    }
+
 
     private func record(_ name: String, old: Double, new: Double) {
         lines.append(String(format: "%@ | %.2f | %.2f", name, old, new))

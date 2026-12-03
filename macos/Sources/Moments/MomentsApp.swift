@@ -12,7 +12,11 @@ struct MomentsApp: App {
     private let storeError: MomentsStoreError?
     @State private var selection = SelectionModel()
     @State private var libraryState = LibraryViewState()
+    #if DEBUG
+    @State private var importController = PageProbe.makeImportController()
+    #else
     @State private var importController = ImportController()
+    #endif
     @State private var noteService: PhotoNoteService
     @State private var peopleController = PeopleScanController()
     @State private var photoStacks = PhotoStackModel()
@@ -273,7 +277,7 @@ struct MomentsApp: App {
                         peopleController.resumeIfInterrupted()
                         photoStacks.refresh(container: modelContainer)
                         #if DEBUG
-                        PageProbe.attach(container: modelContainer, selection: selection, people: peopleController, stacks: stackAnalyzer)
+                        PageProbe.attach(container: modelContainer, selection: selection, people: peopleController, stacks: stackAnalyzer, importer: importController)
                         StressLibrary.startIfRequested(container: modelContainer)
                         #endif
                     }

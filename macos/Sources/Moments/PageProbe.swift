@@ -64,6 +64,10 @@ enum PageProbe {
     /// Launch mode (`-MomentsUITestPageProbeLaunch`): the phase begun when
     /// the app started, measured from the process's start.
     private static var launchPhase: Phase?
+    /// Folder import mode (`-MomentsUITestPageProbeImportFolder <folder>`):
+    /// the folder of photo files imported the way Import Folder imports it.
+    private static var importFolder: URL?
+    private static weak var importer: ImportController?
     private static var reportName = "page-report"
     /// "viewer paging": set when the last page was turned.
     private static var pagingFinished = false
@@ -184,6 +188,9 @@ enum PageProbe {
         self.commitObserver = commitObserver
         if arguments.contains("-MomentsUITestPageProbeLaunch") {
             beginLaunch()
+        } else if let index = arguments.firstIndex(of: "-MomentsUITestPageProbeImportFolder"), index + 1 < arguments.count {
+            importFolder = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+            reportName = "import-report"
         }
     }
 
@@ -225,9 +232,10 @@ enum PageProbe {
     }
 
     /// The window is up; without a stress import the pages are measured now.
-    static func attach(container: ModelContainer, selection: SelectionModel, people: PeopleScanController, stacks: PhotoStackAnalyzer) {
+    static func attach(container: ModelContainer, selection: SelectionModel, people: PeopleScanController, stacks: PhotoStackAnalyzer, importer: ImportController? = nil) {
         guard isEnabled, !started else { return }
         started = true
+        self.importer = importer
         self.container = container
         self.selection = selection
         self.people = people
@@ -236,8 +244,8 @@ enum PageProbe {
         // on-disk store are not compared as like for like. The launch run
         // has its own label: the combined report holds both headers.
         let inMemory: Bool = container.configurations.contains { (configuration: ModelConfiguration) -> Bool in configuration.isStoredInMemoryOnly }
-        let label: String = launchPhase == nil ? "page probe" : "launch probe"
-        // Notes written before the window (a fallback the launch noted) stay
+        let label: String = launchPhase != nil ? "launch probe" : importFolder != nil ? "import probe" : "page probe"
+        // Notes written before the window (the launch's notes and memory steps) stay
         // after the header.
         report = "\(label): \(ProcessInfo.processInfo.processorCount) cores, \(StressLibrary.requestedCount.map { "\($0) synthetic photos" } ?? "no stress library"), store \(inMemory ? "in memory" : "on disk")\n" + report
         // Lets a log taken beside the probe (Core Data's SQL log) be cut down
@@ -246,8 +254,17 @@ enum PageProbe {
         pthread_threadid_np(nil, &threadID)
         report += "\(label) main thread id: \(threadID) (0x\(String(threadID, radix: 16)))\n"
         if !skipped.isEmpty { report += "skipped: \(skipped.sorted().joined(separator: ", "))\n" }
+        // The bulk edits write the chapters' correction log: into the probe's
+        // folder, never the app's own, and with no country lookup in the
+        // app's caches.
+        TripCorrectionRecorder.log = TripCorrectionLog(fileURL: folder?.appending(path: "trip-corrections.jsonl"))
+        TripCorrectionRecorder.countryLookup = { _ in nil }
         if let launchPhase {
             Task { await runLaunch(launchPhase) }
+            return
+        }
+        if let importFolder {
+            Task { await runFolderImport(importFolder) }
             return
         }
         status.begin("waiting for the window")
@@ -259,6 +276,72 @@ enum PageProbe {
     private static func runLaunch(_ phase: Phase) async {
         let ending = await settle(phase, timeout: 180, quiet: 3, waitsForContent: true, until: { true }, describe: { "" })
         finish(phase, settled: ending.settled, timedOut: ending.timedOut)
+        write()
+        appendToPageReport()
+        status.begin("done")
+        if let folder { FileManager.default.createFile(atPath: folder.appending(path: "\(reportName)-done").path, contents: nil) }
+    }
+
+    /// The app's import controller. In folder import mode its imports and
+    /// the place-name backfill after them name places with the synthetic
+    /// geocoder and keep no geocode cache on disk, as the stress import
+    /// does: no network lookups to time, nothing written to the user's
+    /// Application Support.
+    static func makeImportController() -> ImportController {
+        let arguments: [String] = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-MomentsUITestPageProbeImportFolder"),
+              arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") else {
+            return ImportController()
+        }
+        PlaceNameBackfillScheduler.shared.makeBackfill = { () -> PlaceNameBackfill in
+            PlaceNameBackfill(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+        }
+        return ImportController(makeImporter: { () -> FolderImporter in
+            FolderImporter(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+        })
+    }
+
+    /// Folder import mode: the folder imported as Import Folder imports it
+    /// (files read, thumbnails, places, trips), then the face scan and burst
+    /// search it sets off, each timed, with photos a second.
+    private static func runFolderImport(_ source: URL) async {
+        status.begin("waiting for the window")
+        try? await Task.sleep(for: .seconds(2))
+        let names: [String] = (try? FileManager.default.contentsOfDirectory(atPath: source.path)) ?? []
+        let files: Int = names.filter { (name: String) -> Bool in name.lowercased().hasSuffix(".jpg") }.count
+        report += "folder import: \(files) photo files\n"
+        var started: CFTimeInterval = 0
+        var ended: CFTimeInterval?
+        var imported = 0
+        await measure("folder import", timeout: 1800, quiet: 3, waitsForContent: false, sampleInterval: 4_000, keepingOnlyStretchesOf: 0.1) {
+            started = CACurrentMediaTime()
+            importer?.start(folder: source)
+        } until: {
+            guard let importer else { return true }
+            if ended == nil, importer.state != .importing {
+                let now: CFTimeInterval = CACurrentMediaTime()
+                ended = now
+                imported = importer.progress.completed
+                let seconds: Double = max(now - started, 0.001)
+                note(String(format: "folder import: %@, %d photos in %.1f s, %.1f photos a second", "\(importer.state)", imported, seconds, Double(imported) / seconds))
+            }
+            return ended != nil
+        } describe: {
+            "importing \(importer?.progress.completed ?? 0) of \(importer?.progress.total ?? 0)"
+        }
+        // Timed from the import's end to the last moment either was busy.
+        let importEnded: CFTimeInterval = ended ?? CACurrentMediaTime()
+        var lastBusy: CFTimeInterval = importEnded
+        await measure("faces and bursts after folder import", timeout: 1800, quiet: 3, waitsForContent: false, sampleInterval: 4_000, keepingOnlyStretchesOf: 0.1) {} until: {
+            let busy: Bool = people?.isScanning == true || stacks?.isRunning == true
+            if busy { lastBusy = CACurrentMediaTime() }
+            return !busy
+        } describe: {
+            "faces scanning \(people?.isScanning == true ? "yes" : "no"), bursts \(stacks?.isRunning == true ? "yes" : "no")"
+        }
+        let seconds: Double = max(lastBusy - importEnded, 0.001)
+        let faces: Int = (try? container?.mainContext.fetchCount(FetchDescriptor<FaceObservation>())) ?? 0
+        report += String(format: "note: after folder import: faces and bursts took %.1f s for %d photos (%.1f photos a second), %d faces found\n", seconds, imported, Double(imported) / seconds, faces)
         write()
         appendToPageReport()
         status.begin("done")
@@ -474,10 +557,264 @@ enum PageProbe {
                 "scrolling"
             }
         }
+        // Bulk edits and face corrections, each through the calls the app's
+        // own commands make, with the Library on screen.
+        if let context = container?.mainContext {
+            selection?.libraryScope = nil
+            selection?.requestedDestination = .library
+            try? await Task.sleep(for: .seconds(1))
+            await bulkEdits(context: context)
+            await faceEdits(context: context)
+        }
+        if let container {
+            await sharingPhases(container: container)
+        }
+        // Last: it drops the thumbnails and the search index to weigh them.
+        memoryWeighed = false
+        await measure("memory by part", waitsForContent: false) {
+            Task { @MainActor in
+                await memoryByPart()
+                PageProbe.memoryWeighed = true
+            }
+        } until: {
+            memoryWeighed
+        } describe: {
+            "weighing"
+        }
         write()
         status.begin("done")
         if let folder { FileManager.default.createFile(atPath: folder.appending(path: "\(reportName)-done").path, contents: nil) }
     }
+
+    /// 500 photos moved into another chapter as "Add photos" moves them, and
+    /// the move undone; 200 photos deleted as the Delete key deletes them,
+    /// and the delete undone; then the chapters found again, as a change to
+    /// the known places sets off. The photos are picked before each phase.
+    private static func bulkEdits(context: ModelContext) async {
+        let allTrips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        let trips: [Trip] = allTrips.sorted { (left: Trip, right: Trip) -> Bool in left.items.count > right.items.count }
+        if trips.count >= 2, ran("move 500 photos to another chapter") || ran("undo the move") {
+            let target: Trip = trips[1]
+            var moving: [String] = []
+            for trip in trips where trip.id != target.id && moving.count < 500 {
+                for item in trip.items where item.deletedAt == nil && !item.isScreenshot && moving.count < 500 {
+                    moving.append(item.id)
+                }
+            }
+            let session = TripEdits.Session(context: context)
+            report += "note: moving \(moving.count) photos into a chapter of \(target.items.count)\n"
+            await measure("move 500 photos to another chapter", waitsForContent: false) {
+                TripEdits.add(moving, to: target, session: session)
+            }
+            let undo: TripEdits.Undo = session.undo
+            await measure("undo the move", waitsForContent: false) {
+                TripEdits.undo(undo, context: context)
+            }
+        }
+        let deleting: [String] = newestPhotoIDs(limit: 200)
+        if !deleting.isEmpty, let selection {
+            await measure("delete 200 photos", waitsForContent: false) {
+                PhotoDeletion.perform(deleting, selection: selection, context: context, undoManager: nil)
+            }
+            let notice: DeletionNotice? = selection.lastDeletion
+            await measure("undo the delete", waitsForContent: false) {
+                if let notice {
+                    PhotoDeletion.undo(notice, selection: selection, context: context, undoManager: nil)
+                } else {
+                    // The delete phase was skipped: nothing to bring back.
+                    note("nothing was deleted")
+                }
+            }
+        }
+        await measure("regroup chapters", waitsForContent: false) {
+            KnownPlaceStore.regroup(context: context)
+        }
+    }
+
+    /// A face moved from the person on the most photos to another named
+    /// person, and undone; another of their faces given a new name, and
+    /// undone. Each saves as the viewer's face menu does.
+    private static func faceEdits(context: ModelContext) async {
+        guard let first = mostPhotographedPerson() else {
+            report += "note: no person with photos, so no face corrections\n"
+            return
+        }
+        let firstID: String? = first.id
+        var facesDescriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID == firstID })
+        facesDescriptor.fetchLimit = 2
+        let faces: [FaceObservation] = (try? context.fetch(facesDescriptor)) ?? []
+        let people: [Person] = (try? context.fetch(FetchDescriptor<Person>())) ?? []
+        let other: Person? = people.first { (person: Person) -> Bool in
+            person.id != first.id && !person.hidden && !(person.name ?? "").isEmpty
+        }
+        if let face = faces.first, let other {
+            var moved: FaceCorrection.Snapshot?
+            await measure("move a face to another person", waitsForContent: false) {
+                moved = FaceCorrection.reassign(face, to: other)
+                context.saveOrReport()
+            }
+            let snapshot: FaceCorrection.Snapshot? = moved
+            await measure("undo the face move", waitsForContent: false) {
+                if let snapshot {
+                    FaceCorrection.restore(snapshot, context: context)
+                    context.saveOrReport()
+                }
+            }
+        } else {
+            report += "note: no second named person, so no face move\n"
+        }
+        if let face = faces.last {
+            var named: FaceCorrection.Snapshot?
+            await measure("name a face", waitsForContent: false) {
+                named = FaceCorrection.reassign(face, toName: "Probe Person", people: people, context: context)
+                context.saveOrReport()
+            }
+            let snapshot: FaceCorrection.Snapshot? = named
+            await measure("undo the naming", waitsForContent: false) {
+                if let snapshot {
+                    FaceCorrection.restore(snapshot, context: context)
+                    context.saveOrReport()
+                }
+            }
+        }
+    }
+
+    // MARK: Sharing on (simulated)
+
+    private static var probeSync: PageProbeSync?
+    private static var syncWait: Task<Void, Never>?
+    private static var syncRunning: Task<Void, Never>?
+    private static var syncGeneration = 0
+    private static var syncPassPending = false
+    private static var syncPassesDone = 0
+
+    /// Sharing on, without iCloud (`PageProbeSync`): the twenty chapters
+    /// with the most photos shared, the first sync, then a memory written on
+    /// a shared photo and the sync pass its save sets off. As in
+    /// `SharingController`, any save of synced records from another context starts a pass two
+    /// seconds later, one pass at a time.
+    private static func sharingPhases(container: ModelContainer) async {
+        guard ran("sharing on: first sync") || ran("sharing on: write a memory"), let folder else { return }
+        let context: ModelContext = container.mainContext
+        let allTrips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        let shared: [Trip] = Array(allTrips.sorted { (left: Trip, right: Trip) -> Bool in left.items.count > right.items.count }.prefix(20))
+        let sharedIDs: Set<String> = Set(shared.map { (trip: Trip) -> String in trip.id })
+        let sharedPhotos: Int = shared.reduce(0) { (sum: Int, trip: Trip) -> Int in sum + trip.items.count }
+        let sync: PageProbeSync
+        do {
+            sync = try PageProbeSync(container: container, folder: folder.appending(path: "sync-state", directoryHint: .isDirectory), scope: .selectedTrips(sharedIDs))
+        } catch {
+            report += "note: simulated sharing could not start: \(error)\n"
+            return
+        }
+        report += "note: sharing \(shared.count) chapters with \(sharedPhotos) photos (simulated, no iCloud)\n"
+        probeSync = sync
+        syncPassesDone = 0
+        let syncContext: ObjectIdentifier = sync.contextID
+        let observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { (notification: Notification) in
+            // Faces, scan records and the like never leave this Mac.
+            guard SyncSaveFilter.touchesSyncedRecords(notification.userInfo) else { return }
+            let source: ObjectIdentifier? = notification.object.map { (object: Any) -> ObjectIdentifier in ObjectIdentifier(object as AnyObject) }
+            guard source != syncContext else { return }
+            MainActor.assumeIsolated { PageProbe.scheduleSyncPass(after: 2) }
+        }
+        await measure("sharing on: first sync", timeout: 600, waitsForContent: false) {
+            scheduleSyncPass(after: 0)
+        } until: {
+            syncPassesDone >= 1 && !syncPassPending
+        } describe: {
+            "syncing"
+        }
+        if let photo = shared.first?.items.first(where: { (item: MediaItem) -> Bool in item.deletedAt == nil && item.memories.isEmpty }) {
+            let expected: Int = syncPassesDone + 1
+            await measure("sharing on: write a memory", timeout: 180, waitsForContent: false) {
+                writeMemory(on: photo)
+            } until: {
+                syncPassesDone >= expected && !syncPassPending
+            } describe: {
+                "waiting for the sync pass"
+            }
+        }
+        NotificationCenter.default.removeObserver(observer)
+        syncWait?.cancel()
+        await syncRunning?.value
+        probeSync = nil
+    }
+
+    private static func scheduleSyncPass(after seconds: Double) {
+        guard let sync = probeSync else { return }
+        syncWait?.cancel()
+        syncGeneration += 1
+        let generation: Int = syncGeneration
+        syncPassPending = true
+        syncWait = Task { @MainActor in
+            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+            guard !Task.isCancelled else { return }
+            let previous: Task<Void, Never>? = PageProbe.syncRunning
+            let run = Task { @MainActor in
+                await previous?.value
+                let pass: PageProbeSync.Pass = await sync.pass()
+                PageProbe.syncPassFinished(pass)
+            }
+            PageProbe.syncRunning = run
+            await run.value
+            if generation == PageProbe.syncGeneration { PageProbe.syncPassPending = false }
+        }
+    }
+
+    private static func syncPassFinished(_ pass: PageProbeSync.Pass) {
+        syncPassesDone += 1
+        tally("sync pass (off main)", seconds: pass.seconds)
+        let megabyte: Double = 1_048_576
+        note(String(
+            format: "sync pass: %d records read, %d shared, %d sent, %.2f s (CPU %.2f s), memory %.0f MB to %.0f MB (%+.0f, with the stand-in server's copies)",
+            pass.records, pass.shared, pass.sent, pass.seconds, pass.cpuSeconds,
+            Double(pass.footprintBefore) / megabyte, Double(pass.footprintAfter) / megabyte,
+            (Double(pass.footprintAfter) - Double(pass.footprintBefore)) / megabyte
+        ))
+    }
+
+    /// The thumbnails held in memory and the search index, each weighed by
+    /// dropping it and asking malloc to hand the freed pages back. The store's
+    /// photos and faces are weighed while a launch reads them ("memory
+    /// step" notes of "open a large library").
+    private static func memoryByPart() async {
+        let start: UInt64 = relievedFootprint()
+        ThumbnailCache.shared.dropMemoryForProbe()
+        // Let views and autorelease pools let go of what they held.
+        try? await Task.sleep(for: .seconds(1))
+        let afterThumbnails: UInt64 = relievedFootprint()
+        LibrarySearchIndex.reset()
+        try? await Task.sleep(for: .seconds(1))
+        let afterSearch: UInt64 = relievedFootprint()
+        let megabyte: Double = 1_048_576
+        note(String(
+            format: "memory by part: thumbnails in memory %.0f MB (images still on screen stay held), search index %.0f MB, the rest %.0f MB (of %.0f MB)",
+            (Double(start) - Double(afterThumbnails)) / megabyte,
+            (Double(afterThumbnails) - Double(afterSearch)) / megabyte,
+            Double(afterSearch) / megabyte,
+            Double(start) / megabyte
+        ))
+    }
+
+    /// The footprint once malloc has given back the pages it holds free.
+    private static func relievedFootprint() -> UInt64 {
+        _ = malloc_zone_pressure_relief(nil, 0)
+        return footprint()
+    }
+
+    /// The footprint at a step of the launch's store read, with the change
+    /// since the step before. Only in "open a large library".
+    static func memoryStep(_ label: String) {
+        guard let launchPhase, activePhaseToken == launchPhase.token else { return }
+        let now: UInt64 = footprint()
+        let before: UInt64 = lastMemoryStep ?? now
+        lastMemoryStep = now
+        note(String(format: "memory step: %@ %.0f MB (%+.0f)", label, Double(now) / 1_048_576, (Double(now) - Double(before)) / 1_048_576))
+    }
+
+    private static var lastMemoryStep: UInt64?
+    private static var memoryWeighed = false
 
     /// Runs `action`, then waits until the main thread has been quiet for
     /// `quiet` seconds (and `until` holds, and — with `waitsForContent` — the
@@ -543,6 +880,13 @@ enum PageProbe {
                 status.set(detail: ready ? "waiting for a quiet main thread" : "waiting for background work: \(describe())")
             }
             guard now - phase.start > quiet, ready, hasContent else { continue }
+            // A main run loop that has not gone to sleep since it last woke
+            // is busy however short its recorded stretches are: it never
+            // reaches the observer that would record this one.
+            if wokeAt > 0, now - wokeAt > 0.5 {
+                status.set(detail: String(format: "the main run loop has not slept for %.1f s", now - wokeAt))
+                continue
+            }
             let recent = stretches.filter { $0.end > now - quiet }
             let busy = recent.reduce(0) { $0 + $1.length }
             if recent.allSatisfy({ $0.length < 0.05 }) && busy < quiet * 0.2 { break }
@@ -553,7 +897,23 @@ enum PageProbe {
 
     private static func finish(_ phase: Phase, settled: CFTimeInterval, timedOut: Bool) {
         let metrics = activeMetrics
-        let mine = stretches.filter { $0.end >= phase.start }
+        // A stretch that began before the phase (the run loop stayed awake
+        // across its start) counts only from the start, so the phase before,
+        // which counted it up to its own end, does not share it.
+        var mine: [Stretch] = stretches.filter { $0.end >= phase.start }.map { (stretch: Stretch) -> Stretch in
+            let length: CFTimeInterval = min(stretch.length, stretch.end - phase.start)
+            return Stretch(end: stretch.end, length: length, withCommit: stretch.withCommit - (stretch.length - length))
+        }
+        // A stretch still open (the run loop never slept: a phase that timed
+        // out while it spun) counts up to now, and is named.
+        let now: CFTimeInterval = CACurrentMediaTime()
+        if wokeAt > 0, now - wokeAt > 0.5 {
+            // From the phase's start at the earliest: the phase before may
+            // have counted the earlier part of the same stretch.
+            let open: CFTimeInterval = now - max(wokeAt, phase.start)
+            mine.append(Stretch(end: now, length: open, withCommit: open))
+            report += String(format: "note (%@): the main run loop had not slept for %.2f s when the phase ended\n", phase.name, now - wokeAt)
+        }
         let longest = mine.map(\.length).max() ?? 0
         let longestWithCommit: CFTimeInterval = mine.map(\.withCommit).max() ?? 0
         let busy = mine.reduce(0) { $0 + $1.length }

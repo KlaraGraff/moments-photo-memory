@@ -16,7 +16,7 @@
     {
       "layers" : [
         {
-          "glass" : false,
+          "glass" : true,
           "image-name-specializations" : [
             {
               "value" : "art-light.svg"

@@ -938,9 +938,11 @@ struct LibraryView: View {
 
     /// The first grid from each photo's facts, at once on the main thread
     /// (see `regroup`). The facts come from the photo replica's records
-    /// when it is current, so the photos' models are not read; they stay
-    /// for the background passes after it. False when the filters ask for
-    /// something only the model pass knows (`LibraryRegroupEngine.canRun`).
+    /// when it answers, so the photos' models are not read; they stay for
+    /// the background passes after it. False when the filters ask for
+    /// something only the model pass knows (`LibraryRegroupEngine.canRun`),
+    /// or when the facts would have to come from the models
+    /// (`LibraryPhotoFactsCache.factsNow`).
     private func regroupFirstGridFromFacts(
         key: Int,
         baseKey: Int,
@@ -957,6 +959,20 @@ struct LibraryView: View {
             stepStarted = CACurrentMediaTime()
         }
         #endif
+        guard let facts = LibraryPhotoFactsCache.shared.factsNow(
+            store: store,
+            memories: memoryRecords,
+            overrides: placeOverrides,
+            favoritesMatter: currentCriteria.favoritesOnly
+        ) else {
+            #if DEBUG
+            PageProbe.tally("regroup step: first grid on the models (replica not answering)")
+            #endif
+            return false
+        }
+        #if DEBUG
+        step("photo facts")
+        #endif
         let stackIndex = stacks.update(
             items: allItems,
             decisions: stackRecords,
@@ -966,15 +982,6 @@ struct LibraryView: View {
         )
         #if DEBUG
         step("stacks update")
-        #endif
-        let facts = LibraryPhotoFactsCache.shared.factsNow(
-            store: store,
-            memories: memoryRecords,
-            overrides: placeOverrides,
-            favoritesMatter: currentCriteria.favoritesOnly
-        )
-        #if DEBUG
-        step("photo facts")
         #endif
         let input: LibraryRegroupEngine.Input = regroupInput(
             facts: facts,

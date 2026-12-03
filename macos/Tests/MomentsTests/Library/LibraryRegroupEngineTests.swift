@@ -476,7 +476,7 @@ final class LibraryRegroupEngineTests: XCTestCase {
         let overrides: [Moments.PlaceOverride] = try context.fetch(FetchDescriptor<Moments.PlaceOverride>())
 
         let atOnce = LibraryPhotoFactsCache()
-        let now = atOnce.factsNow(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
+        let now = try XCTUnwrap(atOnce.factsNow(store: store, memories: memories, overrides: overrides, favoritesMatter: false))
         XCTAssertEqual(atOnce.readFromRecordsCount, fixture.all.count, "every photo came from its record")
         XCTAssertEqual(now.regular.map(\.id), store.regularIDs)
         XCTAssertEqual(now.screenshots.map(\.id), store.screenshotIDs)
@@ -494,7 +494,11 @@ final class LibraryRegroupEngineTests: XCTestCase {
         redated.captureDate = base.addingTimeInterval(-500 * day)
         XCTAssertTrue(store.hasUnsavedEdits)
         let fresh = LibraryPhotoFactsCache()
-        let unsaved = fresh.factsNow(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
+        // More photos to read from their models than the first grid takes:
+        // nothing is read, and the grid's own pass runs instead.
+        XCTAssertNil(fresh.factsNow(store: store, memories: memories, overrides: overrides, favoritesMatter: false, modelReadLimit: 10))
+        XCTAssertEqual(fresh.readCount, 0)
+        let unsaved = try XCTUnwrap(fresh.factsNow(store: store, memories: memories, overrides: overrides, favoritesMatter: false))
         XCTAssertEqual(fresh.readFromRecordsCount, 0, "an unsaved edit sends every read to the models")
         XCTAssertEqual(unsaved.regular.first { (facts: LibraryPhotoFacts) -> Bool in facts.id == redated.id }?.captureDate, redated.effectiveCaptureDate)
         try context.save()

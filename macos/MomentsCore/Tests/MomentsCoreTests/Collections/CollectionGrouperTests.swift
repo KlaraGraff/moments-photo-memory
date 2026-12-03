@@ -6,12 +6,14 @@ final class CollectionGrouperTests: XCTestCase {
     private let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
 
     func testEightItemBurstProducesOneCollectionAndPicksLargestCover() {
-        let items = (0..<8).map { index in
-            MediaDescriptor(
+        let items: [MediaDescriptor] = (0..<8).map { (index: Int) -> MediaDescriptor in
+            let offset: TimeInterval = Double(index) * 5
+            let isLargest: Bool = index == 4
+            return MediaDescriptor(
                 id: "burst-\(index)",
-                captureDate: baseDate.addingTimeInterval(Double(index) * 5),
-                pixelWidth: index == 4 ? 4_000 : 1_600,
-                pixelHeight: index == 4 ? 3_000 : 1_000
+                captureDate: baseDate.addingTimeInterval(offset),
+                pixelWidth: isLargest ? 4_000 : 1_600,
+                pixelHeight: isLargest ? 3_000 : 1_000
             )
         }
 

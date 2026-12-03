@@ -29,10 +29,10 @@ final class LibraryDecisionsTests: XCTestCase {
     func testV8StoreWithDataOpensAsV9() throws {
         do {
             let old: ModelContainer = try MomentsPersistence.makeV8Container(url: storeURL)
-            let item = MediaItem(id: "synthetic-v8-photo")
+            let item = SchemaV10.MediaItem(id: "synthetic-v8-photo")
             old.mainContext.insert(item)
-            old.mainContext.insert(Memory(text: "synthetic v8 memory", mediaItem: item))
-            old.mainContext.insert(Trip(id: "synthetic-v8-trip", name: "Synthetic trip"))
+            old.mainContext.insert(SchemaV10.Memory(text: "synthetic v8 memory", mediaItem: item))
+            old.mainContext.insert(SchemaV10.Trip(id: "synthetic-v8-trip", name: "Synthetic trip"))
             try old.mainContext.save()
         }
         let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
@@ -49,14 +49,14 @@ final class LibraryDecisionsTests: XCTestCase {
         XCTAssertNoThrow(try context.save())
     }
 
-    /// Comments (issue #28) add a table: a V9 store with data opens as V10
-    /// with nothing lost, and a comment can be saved.
+    /// Comments (issue #28) add a table: a V9 store with data opens with the
+    /// current schema (through V10) with nothing lost, and a comment can be saved.
     func testV9StoreWithDataOpensAsV10() throws {
         do {
             let old: ModelContainer = try MomentsPersistence.makeV9Container(url: storeURL)
-            let item = MediaItem(id: "synthetic-v9-photo")
+            let item = SchemaV10.MediaItem(id: "synthetic-v9-photo")
             old.mainContext.insert(item)
-            old.mainContext.insert(Memory(text: "synthetic v9 memory", mediaItem: item))
+            old.mainContext.insert(SchemaV10.Memory(text: "synthetic v9 memory", mediaItem: item))
             old.mainContext.insert(LocalDecision(key: "synthetic.v9.key", value: Data([9])))
             try old.mainContext.save()
         }

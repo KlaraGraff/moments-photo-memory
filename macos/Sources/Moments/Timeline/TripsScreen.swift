@@ -1337,7 +1337,7 @@ struct TripsScreen: View {
             askAboutNewestChapterForUITests()
             return
         }
-        await judge.run(trips: trips, places: KnownPlaceStore.book(), found: foundPlaces)
+        await judge.run(trips: trips, places: KnownPlaceStore.book(), found: foundPlaces, store: store)
         guard !Task.isCancelled else { return }
         settleOrdinaryDays()
     }
@@ -1501,12 +1501,21 @@ struct TripsScreen: View {
             return
         }
         let found = finds
-        let byID = store.itemsByID
-        func name(of ids: [String]) -> String {
-            KnownPlaceStore.cityName(of: ids.compactMap { (id: String) -> MediaItem? in byID[id] })
+        // The city names from the photo replica off the main thread when it
+        // can answer, else from the models here, as before.
+        let groups: [[String]] = found.stays.map(\.photoIDs) + found.frequentPlaceIDs
+        let names: [String]
+        if let fromReplica: [String] = await PlacePhotoSource.cityNames(ofPhotoGroups: groups, store: store) {
+            guard !Task.isCancelled else { return }
+            names = fromReplica
+        } else {
+            let byID = store.itemsByID
+            names = groups.map { (ids: [String]) -> String in
+                KnownPlaceStore.cityName(of: ids.compactMap { (id: String) -> MediaItem? in byID[id] })
+            }
         }
-        let stayNames: [String] = found.stays.map { (stay: TripSegmenter.Stay) -> String in name(of: stay.photoIDs) }
-        let placeNames: [String] = found.frequentPlaceIDs.map { (ids: [String]) -> String in name(of: ids) }
+        let stayNames: [String] = Array(names.prefix(found.stays.count))
+        let placeNames: [String] = Array(names.dropFirst(found.stays.count))
         let receivedIDs: Set<String> = found.receivedIDs
         let ownChapters = Set(frequentBook.ownChapters)
         let shown = document
@@ -1603,7 +1612,7 @@ struct TripsScreen: View {
         // An import saves in steps; look once it is done.
         try? await Task.sleep(for: .seconds(3))
         guard !Task.isCancelled else { return }
-        let found = await KnownPlaceStore.findPlaces(items: items, book: KnownPlaceStore.book())
+        let found = await KnownPlaceStore.findPlaces(store: store, book: KnownPlaceStore.book())
         guard !Task.isCancelled else { return }
         placeBook = KnownPlaceStore.book()
         foundPlaces = found

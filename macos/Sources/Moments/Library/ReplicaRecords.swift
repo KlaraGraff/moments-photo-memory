@@ -54,13 +54,28 @@ struct PhotoRecord: Sendable, Equatable {
     // Stacks.
     let perceptualHash: String?
 
+    // Where it came from and whose it is.
+    /// `MediaItem.sourceRaw`: folder, Apple Photos, a partner's share.
+    let sourceRaw: String
+    /// Who added it; nil is this Mac's person.
+    let ownerAccountID: String?
+
+    // The capture's own time zone, for its local day and time.
+    let timeZoneIdentifier: String?
+    let localTimeZoneOffsetMinutes: Int?
+
+    /// The ids of its tags (`mediaTags` → `tag?.id`), sorted.
+    let tagIDs: [String]
+
     /// The photo's place and its parents (the ones its names come from), so
     /// a renamed place reaches every photo under it.
     let placeRows: [PersistentIdentifier]
     /// The other rows it was read with: its own place overrides, its
-    /// places' overrides, its favorites and its memories. A save to any of
-    /// them makes it stale. (A set: a to-many relationship lists its rows
-    /// in no fixed order, and two reads of one photo must be equal.)
+    /// places' overrides, its favorites, its memories, its tag links and
+    /// their tags. A save to any of them makes it stale (a tag only when
+    /// deleted: a rename changes the tag table, not the photo). A set: a
+    /// to-many relationship lists its rows in no fixed order, and two reads
+    /// of one photo must be equal.
     let relatedRows: Set<PersistentIdentifier>
 
     var isDeleted: Bool { deletedAt != nil }
@@ -103,8 +118,23 @@ struct PhotoRecord: Sendable, Equatable {
         tripID = item.tripID
         tripRelationID = item.trip?.id
         perceptualHash = item.perceptualHash
+        sourceRaw = item.sourceRaw
+        ownerAccountID = item.ownerAccountID
+        timeZoneIdentifier = item.timeZoneIdentifier
+        localTimeZoneOffsetMinutes = item.localTimeZoneOffsetMinutes
 
         var related: Set<PersistentIdentifier> = []
+        let links: [MediaTag] = item.mediaTags
+        var tags: [String] = []
+        for link in links {
+            related.insert(link.persistentModelID)
+            // The tag too: a tag deleted leaves the photo without it.
+            if let tag = link.tag {
+                related.insert(tag.persistentModelID)
+                tags.append(tag.id)
+            }
+        }
+        tagIDs = tags.sorted()
         let overrides: [PlaceOverride] = item.placeOverrides
         for row in overrides { related.insert(row.persistentModelID) }
         let local: PlaceOverride? = overrides.first { (row: PlaceOverride) -> Bool in row.accountID == MomentsAccount.localID }
@@ -243,4 +273,130 @@ struct FaceRecord: Sendable, Equatable {
         createdAt = face.createdAt
         updatedAt = face.updatedAt
     }
+}
+
+/// One place as plain values, with the names the pages show for it. A
+/// small table: every place is read again when any place, or any place
+/// override (a rename), is saved.
+struct PlaceRecord: Sendable, Equatable {
+    let id: String
+    let name: String
+    let kindRaw: String
+    /// The id of the place it sits in (`parent?.id`).
+    let parentID: String?
+    let latitude: Double?
+    let longitude: Double?
+    /// `Place.correctedName`: this person's rename of it.
+    let correctedName: String?
+    /// `PlaceDisplayName.ownName(of:)`: that rename, else a real name of its
+    /// own; nil for a placeholder.
+    let ownName: String?
+    /// `PlaceDisplayName.resolvedName(of:)`: its own name, else its closest
+    /// named parent's.
+    fileprivate(set) var resolvedName: String?
+    /// `Place.displayName`.
+    fileprivate(set) var displayName: String
+
+    var kind: PlaceKind { PlaceKind(rawValue: kindRaw) ?? .spot }
+
+    /// Without the names its parents give it: `placeTable` fills those in
+    /// once every place is read.
+    fileprivate init(_ place: Place, correctedName: String?) {
+        id = place.id
+        name = place.name
+        kindRaw = place.kindRaw
+        parentID = place.parent?.id
+        latitude = place.latitude
+        longitude = place.longitude
+        self.correctedName = correctedName
+        ownName = PlaceDisplayName.ownName(name: place.name, placeID: place.id, correctedName: correctedName)
+        resolvedName = nil
+        displayName = ""
+    }
+
+    /// Every place, by id, from the models and this person's renames of
+    /// them (`correctedNames`, by the place's row). The names a place takes
+    /// from its parents are worked out on the table, walking up as far as
+    /// `PlaceDisplayName.namingPlace(of:)` does. Two rows sharing an id
+    /// give one entry, either of them.
+    static func placeTable(
+        _ places: [Place],
+        correctedNames: [PersistentIdentifier: String]
+    ) -> [String: PlaceRecord] {
+        var byRow: [PersistentIdentifier: PlaceRecord] = [:]
+        var parentRow: [PersistentIdentifier: PersistentIdentifier] = [:]
+        byRow.reserveCapacity(places.count)
+        for place in places {
+            let row: PersistentIdentifier = place.persistentModelID
+            byRow[row] = PlaceRecord(place, correctedName: correctedNames[row])
+            if let parent = place.parent { parentRow[row] = parent.persistentModelID }
+        }
+        let unknown: String = String(localized: "Unknown place")
+        var table: [String: PlaceRecord] = [:]
+        table.reserveCapacity(byRow.count)
+        for (row, record) in byRow {
+            var named: String?
+            var current: PersistentIdentifier? = row
+            var depth = 0
+            while let candidate = current, let place = byRow[candidate], depth < 4 {
+                if let own = place.ownName {
+                    named = own
+                    break
+                }
+                current = parentRow[candidate]
+                depth += 1
+            }
+            var finished: PlaceRecord = record
+            finished.resolvedName = named
+            finished.displayName = named ?? unknown
+            table[record.id] = finished
+        }
+        return table
+    }
+}
+
+/// One chapter as plain values: what pages show and filter it by. A small
+/// table, read again whole when any chapter is saved.
+struct TripRecord: Sendable, Equatable {
+    let id: String
+    let name: String
+    /// `Trip.effectiveName`: this person's name for it, else its own.
+    let effectiveName: String
+    let startDate: Date?
+    let endDate: Date?
+    let suggestionStatusRaw: String?
+    let updatedAt: Date
+
+    init(_ trip: Trip) {
+        id = trip.id
+        name = trip.name
+        effectiveName = trip.effectiveName
+        startDate = trip.startDate
+        endDate = trip.endDate
+        suggestionStatusRaw = trip.suggestionStatusRaw
+        updatedAt = trip.updatedAt
+    }
+}
+
+/// One tag as plain values. A small table, read again whole when any tag is
+/// saved.
+struct TagRecord: Sendable, Equatable {
+    let id: String
+    let normalizedName: String
+    let displayName: String
+
+    init(_ tag: Tag) {
+        id = tag.id
+        normalizedName = tag.normalizedName
+        displayName = tag.displayName
+    }
+}
+
+/// The small tables, each read whole: places, chapters and tags. A nil
+/// table was not read.
+struct SmallTablesRead: Sendable {
+    var places: [String: PlaceRecord]?
+    var trips: [String: TripRecord]?
+    var tags: [String: TagRecord]?
+    var failed = false
 }

@@ -313,6 +313,31 @@ final class PhotoReplicaTimingTests: XCTestCase {
             lines.append(String(format: "%@ | %.0f (%@; longest main gap %.0f)", label, Self.median(renames), Self.list(renames), gaps.max() ?? 0))
         }
 
+        // The small tables: how big they are, and a chapter renamed (the
+        // whole chapter table read again).
+        let placeCount: Int = replica.places()?.count ?? -1
+        let tripCount: Int = replica.trips()?.count ?? -1
+        let tagCount: Int = replica.tags()?.count ?? -1
+        lines.append("small tables: \(placeCount) places, \(tripCount) chapters, \(tagCount) tags")
+        if let trip = try context.fetch(FetchDescriptor<Trip>()).first {
+            var chapterRenames: [Double] = []
+            var chapterGaps: [Double] = []
+            let id: String = trip.id
+            for round in 0..<5 {
+                let wanted: String = "Synthetic Renamed Chapter \(round)"
+                trip.overrideName = wanted
+                try context.save()
+                let wait: Wait = await waitTicking(timeout: 30) { () -> Bool in
+                    replica.isCurrent && replica.trips()?[id]?.effectiveName == wanted
+                }
+                XCTAssertTrue(wait.met, "a renamed chapter reached the chapter table")
+                chapterRenames.append(wait.seconds * 1_000)
+                chapterGaps.append(wait.longestGap * 1_000)
+            }
+            let label: String = "save to tables: a chapter renamed (median of 5)"
+            lines.append(String(format: "%@ | %.1f (%@; longest main gap %.0f)", label, Self.median(chapterRenames), Self.list(chapterRenames), chapterGaps.max() ?? 0))
+        }
+
         // A save that cannot say what it touched: everything read again.
         var full: [Double] = []
         var fullGaps: [Double] = []

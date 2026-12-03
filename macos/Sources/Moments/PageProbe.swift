@@ -664,8 +664,20 @@ enum PageProbe {
                 }
             }
         }
+        // As a change to the known places does it: on the edit worker; the
+        // phase lasts until the worker is done and the main thread settled.
+        bulkPhasesStarted += 1
+        let regroupPhase: Int = bulkPhasesStarted
         await measure("regroup chapters", waitsForContent: false) {
-            KnownPlaceStore.regroup(context: context)
+            let regrouping: Task<Void, Never> = KnownPlaceStore.regroupInBackground(context: context)
+            Task { @MainActor in
+                await regrouping.value
+                PageProbe.bulkPhaseFinished = max(PageProbe.bulkPhaseFinished, regroupPhase)
+            }
+        } until: {
+            bulkPhaseFinished >= regroupPhase
+        } describe: {
+            "regrouping on the edit worker"
         }
     }
 

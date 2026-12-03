@@ -158,7 +158,14 @@ final class ImportController {
                 // Library, sorted into trips, and people are found on their own.
                 self?.state = .finished
                 self?.finishedImportCount += 1
-                if let context = self?.modelContainer?.mainContext { EventSuggestions.suggest(in: context) }
+                // After a regroup still running on the edit worker, which
+                // suggests events too: the two never read the same days at once.
+                // The library may be closed by then: nothing to suggest.
+                if let container = self?.modelContainer {
+                    BackgroundTripEdits.whenIdle { [weak container] in
+                        if let context = container?.mainContext { EventSuggestions.suggest(in: context) }
+                    }
+                }
                 NotificationCenter.default.post(name: .momentsPeopleScanRequested, object: nil)
                 // A relocated folder is found again.
                 if jobs.contains(where: { if case .relocate = $0 { return true }; return false }) {

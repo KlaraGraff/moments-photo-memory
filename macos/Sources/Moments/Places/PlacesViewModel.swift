@@ -48,30 +48,14 @@ struct PlacesViewModel {
         return .spot
     }
 
-    /// Library owns the filter result. Places only applies that result and
-    /// never reconstructs trip, date, or favorite predicates independently.
-    func filteredItems(_ items: [MediaItem], visibleItemIDs: Set<String>?) -> [MediaItem] {
-        let filtered = items.filter { item in
-            visibleItemIDs?.contains(item.id) ?? true
-        }
-        return filtered.sorted { lhs, rhs in
-            let leftDate = lhs.effectiveCaptureDate ?? .distantPast
-            let rightDate = rhs.effectiveCaptureDate ?? .distantPast
-            if leftDate != rightDate { return leftDate < rightDate }
-            return lhs.id < rhs.id
-        }
-    }
-
     /// `manualCoordinates` are the hand-set locations
     /// (`ManualLocationIndex.coordinates`); they win over the camera's.
+    /// Library owns the filter result: Places only applies it and never
+    /// reconstructs trip, date, or favorite predicates independently.
     func photoStops(from items: [MediaItem], visibleItemIDs: Set<String>?, manualCoordinates: [String: GeoPoint] = [:]) -> [PhotoStop] {
-        filteredItems(items, visibleItemIDs: visibleItemIDs).map { item in
-            PhotoStop(
-                id: item.id,
-                date: item.effectiveCaptureDate ?? .distantPast,
-                coordinate: manualCoordinates[item.id] ?? coordinate(for: item)
-            )
-        }
+        // Each model is read once; the order is worked out on the values.
+        let ordered: [MapPhotoFacts] = MapPhotoStops.ordered(items.map(MapPhotoFacts.init(item:)), visibleIDs: visibleItemIDs)
+        return MapPhotoStops.stops(ordered, manualCoordinates: manualCoordinates)
     }
 
     func snapshot(

@@ -19,14 +19,14 @@ final class LibraryStoreRecordsTests: XCTestCase {
 
     override func setUp() async throws {
         wasEnabled = PhotoReplica.isEnabled
-        tookRecords = LibraryStore.takesNewPhotosFromRecords
+        tookRecords = LibraryStore.takesNewRowsFromRecords
         PhotoReplica.isEnabled = true
-        LibraryStore.takesNewPhotosFromRecords = true
+        LibraryStore.takesNewRowsFromRecords = true
     }
 
     override func tearDown() async throws {
         PhotoReplica.isEnabled = wasEnabled
-        LibraryStore.takesNewPhotosFromRecords = tookRecords
+        LibraryStore.takesNewRowsFromRecords = tookRecords
         container = nil
     }
 
@@ -208,7 +208,7 @@ final class LibraryStoreRecordsTests: XCTestCase {
 
     /// Switched off, every new row is fetched even when the replica has it.
     func testSwitchedOffEveryNewRowIsFetched() async throws {
-        LibraryStore.takesNewPhotosFromRecords = false
+        LibraryStore.takesNewRowsFromRecords = false
         let context: ModelContext = try makeContext()
         try seed(context)
         let store: LibraryStore = LibraryStore()
@@ -332,5 +332,148 @@ final class LibraryStoreRecordsTests: XCTestCase {
         XCTAssertEqual(model.captureDate, base.addingTimeInterval(-70_000))
         XCTAssertEqual(store.items.prefix(2).map(\.id), ["new-3", id], "a nil date first, then the moved photo")
         try assertMatchesAFreshFetch(store, context)
+    }
+
+    // MARK: Faces
+
+    /// A face scan's save from its own context: `count` faces on the seeded
+    /// photos, some named, some with rejected people, with `prefix` ids.
+    private func scanFaces(_ count: Int, into container: ModelContainer, prefix: String = "face") throws {
+        let other: ModelContext = ModelContext(container)
+        for index in 0..<count {
+            let face: FaceObservation = FaceObservation(
+                id: "\(prefix)-\(index)",
+                mediaID: "old-\(index % 20)",
+                rect: (x: 0.05 + Double(index % 5) * 0.15, y: 0.2, w: 0.1, h: 0.1),
+                embedding: Data([UInt8(index % 251), 2, 3]),
+                cropData: Data([UInt8(index % 251), 5]),
+                quality: 0.3 + Double(index % 7) / 10,
+                personID: index % 4 == 0 ? "person-\(index % 3)" : nil
+            )
+            face.clusterID = index % 4 == 0 ? nil : "pending-\(index % 9)"
+            if index % 10 == 3 { face.rejectedPersonIDs = "person-1,person-2" }
+            other.insert(face)
+        }
+        try other.save()
+    }
+
+    /// The faces the store lists match a fresh full fetch's, fact by fact.
+    private func assertFacesMatchAFreshFetch(_ store: LibraryStore, _ context: ModelContext, file: StaticString = #filePath, line: UInt = #line) {
+        let fresh: LibraryStore = LibraryStore()
+        fresh.start(context: context)
+        XCTAssertEqual(store.measures, fresh.measures, "signature", file: file, line: line)
+        XCTAssertEqual(store.faces.map(\.persistentModelID), fresh.faces.map(\.persistentModelID), "face list", file: file, line: line)
+        let all: (FaceFacts) -> Bool = { (_: FaceFacts) -> Bool in true }
+        XCTAssertEqual(
+            store.faces(where: all).map(\.persistentModelID), fresh.faces(where: all).map(\.persistentModelID),
+            "faces by facts", file: file, line: line
+        )
+        for person in ["person-0", "person-1", "person-2"] {
+            XCTAssertEqual(
+                Set(store.faces(mergingFrom: person).map(\.id)), Set(fresh.faces(mergingFrom: person).map(\.id)),
+                "faces named or rejected for \(person)", file: file, line: line
+            )
+        }
+        XCTAssertEqual(store.personIDsByPhoto(cached: false), fresh.personIDsByPhoto(cached: false), "people by photo", file: file, line: line)
+        for index in 0..<20 {
+            XCTAssertEqual(
+                store.faces(inPhoto: "old-\(index)").map(\.id), fresh.faces(inPhoto: "old-\(index)").map(\.id),
+                "faces in old-\(index)", file: file, line: line
+            )
+        }
+    }
+
+    /// New faces the replica has read are registered from their records.
+    func testNewFacesTheReplicaReadAreRegisteredFromTheirRecords() async throws {
+        let context: ModelContext = try makeContext()
+        try seed(context)
+        let store: LibraryStore = LibraryStore()
+        store.start(context: context)
+        let ready: Bool = await waitUntil { store.photoReplica.isReady && store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never read the library")
+
+        store.holdsApplies = true
+        let fetchedBefore: Int = LibraryStore.newModelsFetched
+        try scanFaces(700, into: try XCTUnwrap(container))
+        let read: Bool = await waitUntil { store.photoReplica.isCurrent }
+        XCTAssertTrue(read, "the replica never read the new faces")
+        store.holdsApplies = false
+
+        let listed: Bool = await waitUntil { store.faces.count == 700 }
+        XCTAssertTrue(listed, "the store never listed the new faces")
+        XCTAssertEqual(store.facesFromRecords, 700, "every new face should come from its record")
+        XCTAssertEqual(store.faceRecordMismatches, 0, "a face record differs from its model")
+        XCTAssertEqual(LibraryStore.newModelsFetched - fetchedBefore, 0, "no new face row should be fetched")
+        assertFacesMatchAFreshFetch(store, context)
+
+        // A later save to one of them is a known row: fetched by row.
+        let other: ModelContext = ModelContext(try XCTUnwrap(container))
+        let id: String = "face-5"
+        let found: [FaceObservation] = try other.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { $0.id == id }))
+        try XCTUnwrap(found.first).personID = "person-9"
+        try other.save()
+        let named: Bool = await waitUntil { store.faces(mergingFrom: "person-9").map(\.id) == [id] }
+        XCTAssertTrue(named, "the name never reached the store")
+        XCTAssertEqual(store.facesFromRecords, 700)
+        assertFacesMatchAFreshFetch(store, context)
+    }
+
+    /// A new face saved again after the replica read it, while that read is
+    /// not in, is fetched; so is one the main context already holds.
+    func testNewFacesWithOlderRecordsOrHeldModelsAreFetched() async throws {
+        let context: ModelContext = try makeContext()
+        try seed(context)
+        let store: LibraryStore = LibraryStore()
+        store.start(context: context)
+        let ready: Bool = await waitUntil { store.photoReplica.isReady && store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never read the library")
+
+        store.holdsApplies = true
+        let fetchedBefore: Int = LibraryStore.newModelsFetched
+        try scanFaces(40, into: try XCTUnwrap(container))
+        let read: Bool = await waitUntil { store.photoReplica.isCurrent }
+        XCTAssertTrue(read, "the replica never read the new faces")
+        // The main context holds one of them.
+        let heldID: String = "face-8"
+        let held: [FaceObservation] = try context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { $0.id == heldID }))
+        let heldModel: FaceObservation = try XCTUnwrap(held.first)
+        // Another is saved again; its read is held.
+        store.photoReplica.holdsReads = true
+        defer { store.photoReplica.holdsReads = false }
+        let other: ModelContext = ModelContext(try XCTUnwrap(container))
+        let savedID: String = "face-6"
+        let found: [FaceObservation] = try other.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { $0.id == savedID }))
+        try XCTUnwrap(found.first).personID = "person-7"
+        try other.save()
+        store.holdsApplies = false
+
+        let listed: Bool = await waitUntil { store.faces.count == 40 }
+        XCTAssertTrue(listed, "the store never listed the new faces")
+        XCTAssertEqual(store.facesFromRecords, 38, "the face saved again and the held face must be fetched")
+        XCTAssertEqual(LibraryStore.newModelsFetched - fetchedBefore, 2)
+        XCTAssertEqual(store.faceRecordMismatches, 0)
+        XCTAssertTrue(store.face(id: heldID) === heldModel)
+        XCTAssertEqual(store.faces(mergingFrom: "person-7").map(\.id), [savedID])
+        assertFacesMatchAFreshFetch(store, context)
+    }
+
+    /// Before the faces are read (the replica held), new faces are fetched.
+    func testFacesTheReplicaHasNotReadAreFetched() async throws {
+        let context: ModelContext = try makeContext()
+        try seed(context)
+        let store: LibraryStore = LibraryStore()
+        store.start(context: context)
+        let ready: Bool = await waitUntil { store.photoReplica.isReady && store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never read the library")
+
+        store.photoReplica.holdsReads = true
+        defer { store.photoReplica.holdsReads = false }
+        let fetchedBefore: Int = LibraryStore.newModelsFetched
+        try scanFaces(50, into: try XCTUnwrap(container))
+        let listed: Bool = await waitUntil { store.faces.count == 50 }
+        XCTAssertTrue(listed, "the store never listed the new faces")
+        XCTAssertEqual(store.facesFromRecords, 0)
+        XCTAssertEqual(LibraryStore.newModelsFetched - fetchedBefore, 50)
+        assertFacesMatchAFreshFetch(store, context)
     }
 }

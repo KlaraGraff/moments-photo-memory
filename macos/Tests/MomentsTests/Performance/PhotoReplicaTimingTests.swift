@@ -451,7 +451,7 @@ final class PhotoReplicaTimingTests: XCTestCase {
     }
 
     /// The memory macOS charges the process for, in MB.
-    static func footprintMB() -> Double {
+    private static func footprintMB() -> Double {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let result: kern_return_t = withUnsafeMutablePointer(to: &info) { (pointer: UnsafeMutablePointer<task_vm_info_data_t>) -> kern_return_t in
@@ -483,7 +483,7 @@ final class PhotoReplicaTimingTests: XCTestCase {
         return queries
     }
 
-    /// Also used by the snapshot spike.
+    /// Also used by `ReplicaSnapshotTimingTests`.
     static func makeLibrary(count: Int, at storeURL: URL) async throws -> String {
         let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
         typealias Shape = (assets: [PhotosAssetDescriptor], lookalikes: [String: String])

@@ -22,19 +22,23 @@ final class ReplicaSnapshotTimingTests: XCTestCase {
         guard let count = Int(environment["MOMENTS_REPLICA_TIMING_COUNT"] ?? ""), count > 0 else {
             throw XCTSkip("Set MOMENTS_REPLICA_TIMING_COUNT to time the replica's launch snapshot")
         }
-        let saved: (enabled: Bool, snapshot: Bool, quiet: Double, check: Double) = (
-            PhotoReplica.isEnabled, PhotoReplica.usesSnapshot, PhotoReplica.snapshotQuietSeconds, PhotoReplica.snapshotCheckDelaySeconds
+        let saved: (enabled: Bool, snapshot: Bool, quiet: Double, check: Double, settle: Double) = (
+            PhotoReplica.isEnabled, PhotoReplica.usesSnapshot, PhotoReplica.snapshotQuietSeconds, PhotoReplica.snapshotCheckDelaySeconds,
+            PhotoReplica.snapshotSettleSeconds
         )
         PhotoReplica.isEnabled = true
         PhotoReplica.usesSnapshot = true
         // Written when this test asks; checked when it waits for the check.
         PhotoReplica.snapshotQuietSeconds = 3_600
         PhotoReplica.snapshotCheckDelaySeconds = 3_600
+        // The library was just built: its saves are all noted by then.
+        PhotoReplica.snapshotSettleSeconds = 0
         defer {
             PhotoReplica.isEnabled = saved.enabled
             PhotoReplica.usesSnapshot = saved.snapshot
             PhotoReplica.snapshotQuietSeconds = saved.quiet
             PhotoReplica.snapshotCheckDelaySeconds = saved.check
+            PhotoReplica.snapshotSettleSeconds = saved.settle
         }
         let folder: URL = FileManager.default.temporaryDirectory.appending(path: "moments-replica-snapshot-timing-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

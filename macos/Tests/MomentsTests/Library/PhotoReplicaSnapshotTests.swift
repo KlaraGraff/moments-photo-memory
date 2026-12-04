@@ -13,12 +13,16 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
     private let base: Date = Date(timeIntervalSince1970: 1_715_947_200)
     private var folder: URL = FileManager.default.temporaryDirectory
     private var saved: (enabled: Bool, snapshot: Bool, quiet: Double, interval: Double, check: Double) = (false, false, 0, 0, 0)
+    private var savedSettle: Double = 0
+    private var savedLogLimit: Int = 0
 
     override func setUp() async throws {
         saved = (
             PhotoReplica.isEnabled, PhotoReplica.usesSnapshot, PhotoReplica.snapshotQuietSeconds,
             PhotoReplica.snapshotIntervalSeconds, PhotoReplica.snapshotCheckDelaySeconds
         )
+        savedSettle = PhotoReplica.snapshotSettleSeconds
+        savedLogLimit = PhotoReplica.changeLogLimit
         PhotoReplica.isEnabled = true
         PhotoReplica.usesSnapshot = true
         // Written only when a test asks, and checked only when it waits for
@@ -26,6 +30,9 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         PhotoReplica.snapshotQuietSeconds = 3_600
         PhotoReplica.snapshotIntervalSeconds = 0
         PhotoReplica.snapshotCheckDelaySeconds = 3_600
+        // A test writes right after its saves are read; only a save after
+        // the tables were taken keeps a snapshot from being written.
+        PhotoReplica.snapshotSettleSeconds = 0
         folder = FileManager.default.temporaryDirectory.appending(path: "moments-replica-snapshot-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
@@ -36,6 +43,10 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         PhotoReplica.snapshotQuietSeconds = saved.quiet
         PhotoReplica.snapshotIntervalSeconds = saved.interval
         PhotoReplica.snapshotCheckDelaySeconds = saved.check
+        PhotoReplica.snapshotSettleSeconds = savedSettle
+        PhotoReplica.changeLogLimit = savedLogLimit
+        PhotoReplica.afterSnapshotRowsListed = nil
+        PhotoReplica.beforeSnapshotMade = nil
         try? FileManager.default.removeItem(at: folder)
     }
 
@@ -122,6 +133,33 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: storeURL.path + ".replica"))
         withExtendedLifetime(library) {}
         return first
+    }
+
+    /// The snapshot beside the store, its photos changed by `change`.
+    private func rewriteSnapshot(at storeURL: URL, _ change: ([StoredPhoto]) throws -> [StoredPhoto]) throws {
+        let url = URL(fileURLWithPath: storeURL.path + ".replica")
+        let file: ReplicaSnapshotFile = try JSONDecoder().decode(ReplicaSnapshotFile.self, from: Data(contentsOf: url))
+        let photos: [StoredPhoto] = try change(file.photos)
+        let changed = ReplicaSnapshotFile(format: file.format, build: file.build, store: file.store, token: file.token, photos: photos)
+        try JSONEncoder().encode(changed).write(to: url)
+    }
+
+    /// The same photo with another title.
+    private func retitled(_ photo: StoredPhoto, _ title: String) throws -> StoredPhoto {
+        var fields: [String: Any] = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(photo)) as? [String: Any])
+        fields["n"] = title
+        return try JSONDecoder().decode(StoredPhoto.self, from: JSONSerialization.data(withJSONObject: fields))
+    }
+
+    /// A snapshot that holds a wrong title for photo-3, which nothing in the
+    /// store's history shows: as if a save had been missed when it was
+    /// written.
+    private func snapshotWithAStaleTitle(at storeURL: URL) throws {
+        try rewriteSnapshot(at: storeURL) { (photos: [StoredPhoto]) -> [StoredPhoto] in
+            try photos.map { (photo: StoredPhoto) -> StoredPhoto in
+                photo.id == "photo-3" ? try retitled(photo, "Synthetic stale title") : photo
+            }
+        }
     }
 
     // MARK: Starting from a snapshot
@@ -273,6 +311,121 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         withExtendedLifetime(library) {}
     }
 
+    func testPhotosOutOfTheStoresOrderDropTheSnapshot() async throws {
+        let storeURL: URL = storeURL(in: folder)
+        _ = try await libraryWithSnapshot(at: storeURL)
+        try rewriteSnapshot(at: storeURL) { (photos: [StoredPhoto]) -> [StoredPhoto] in
+            var swapped: [StoredPhoto] = photos
+            swapped.swapAt(0, swapped.count - 1)
+            return swapped
+        }
+
+        let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
+        let current: Bool = await waitUntil { () -> Bool in next.replica.isCurrent }
+        XCTAssertTrue(current)
+        XCTAssertEqual(next.replica.snapshotsRead, 0)
+        XCTAssertEqual(next.replica.lastSnapshotDropReason, "its photos are not in the store's order")
+        XCTAssertEqual(next.replica.record(for: "photo-0")?.id, "photo-0")
+    }
+
+    func testAPhotoAddedAndOneRemovedAsTheSnapshotIsReadDropIt() async throws {
+        let storeURL: URL = storeURL(in: folder)
+        _ = try await libraryWithSnapshot(at: storeURL)
+        // Saved in one go once the photo rows are listed: as many photos as
+        // before, every row after the new one moved by one.
+        let captured: Date = base
+        PhotoReplica.afterSnapshotRowsListed = { (container: ModelContainer) -> Void in
+            let context = ModelContext(container)
+            context.insert(MediaItem(id: "photo-10a", captureDate: captured))
+            let gone: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == "photo-8" }))) ?? []
+            for photo in gone { context.delete(photo) }
+            try? context.save()
+        }
+
+        let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
+        let current: Bool = await waitUntil { () -> Bool in next.replica.isCurrent }
+        PhotoReplica.afterSnapshotRowsListed = nil
+        XCTAssertTrue(current)
+        XCTAssertEqual(next.replica.snapshotsRead, 0)
+        XCTAssertEqual(next.replica.lastSnapshotDropReason, "a photo was added or removed since")
+        XCTAssertNotNil(next.replica.record(for: "photo-10a"))
+        XCTAssertNil(next.replica.record(for: "photo-8"))
+        XCTAssertEqual(next.replica.record(for: "photo-11")?.id, "photo-11")
+    }
+
+    // MARK: The check
+
+    func testTheCheckCorrectsAPhotoTheSnapshotHadWrong() async throws {
+        let storeURL: URL = storeURL(in: folder)
+        _ = try await libraryWithSnapshot(at: storeURL)
+        try snapshotWithAStaleTitle(at: storeURL)
+        // Room in the change log for a few ids only: the faces the check
+        // brings in must not push the correction out of it.
+        PhotoReplica.changeLogLimit = 5
+        PhotoReplica.snapshotCheckDelaySeconds = 0.3
+
+        let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
+        var corrected: Set<String> = []
+        next.replica.onSnapshotCorrected = { (ids: Set<String>) -> Void in corrected.formUnion(ids) }
+        let read: Bool = await waitUntil { () -> Bool in next.replica.snapshotsRead == 1 }
+        XCTAssertTrue(read, next.replica.lastSnapshotDropReason ?? "")
+        XCTAssertEqual(next.replica.record(for: "photo-3")?.title, "Synthetic stale title", "nothing at the launch can tell")
+        let generation: Int = next.replica.generation
+
+        let checked: Bool = await waitUntil { () -> Bool in next.replica.isCurrent }
+        XCTAssertTrue(checked)
+        XCTAssertNotEqual(next.replica.record(for: "photo-3")?.title, "Synthetic stale title", "the check reads the store's title")
+        XCTAssertEqual(corrected, ["photo-3"], "whoever kept the answers is told")
+        XCTAssertEqual(next.replica.changes(since: generation)?.photoIDs, ["photo-3"], "pages following the replica are told")
+        XCTAssertEqual(next.replica.changes(since: generation)?.faceIDs, [], "the faces were never answered from the snapshot")
+    }
+
+    func testTheStoreForgetsWhatTheCheckCorrected() async throws {
+        let storeURL: URL = storeURL(in: folder)
+        _ = try await libraryWithSnapshot(at: storeURL)
+        try snapshotWithAStaleTitle(at: storeURL)
+        PhotoReplica.snapshotCheckDelaySeconds = 0.3
+
+        let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
+        let store = LibraryStore()
+        store.start(context: container.mainContext)
+        let read: Bool = await waitUntil { () -> Bool in store.photoReplica.snapshotsRead == 1 }
+        XCTAssertTrue(read, store.photoReplica.lastSnapshotDropReason ?? "")
+        let mark: LibraryStore.PhotoEditMark = store.photoEditMark
+        let revision: Int = store.photoFaceRevision
+
+        let checked: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
+        XCTAssertTrue(checked)
+        // No save changed photo-3: without being told, the photo facts kept
+        // from the snapshot's answer would stay.
+        let edited: Set<String>? = store.photosEdited(since: mark)
+        XCTAssertTrue(edited?.contains("photo-3") ?? true, "the photo facts read photo-3 again")
+        XCTAssertGreaterThan(store.photoFaceRevision, revision, "pages and filter options built from photos rebuild")
+    }
+
+    func testAFullReadAlreadyInFlightIsTheCheck() async throws {
+        let storeURL: URL = storeURL(in: folder)
+        _ = try await libraryWithSnapshot(at: storeURL)
+        PhotoReplica.snapshotCheckDelaySeconds = 0.5
+        let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
+        let read: Bool = await waitUntil { () -> Bool in next.replica.snapshotsRead == 1 }
+        XCTAssertTrue(read)
+
+        // A save that could not say what it touched: a full read at once,
+        // held until the check is due.
+        next.replica.holdsReads = true
+        next.replica.noteUnknownSave()
+        let held: Bool = await waitUntil { () -> Bool in next.replica.heldReads == 1 }
+        XCTAssertTrue(held)
+        try? await Task.sleep(for: .seconds(1))
+        next.replica.holdsReads = false
+        let current: Bool = await waitUntil { () -> Bool in next.replica.isCurrent }
+        XCTAssertTrue(current)
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(next.replica.fullReads, 1, "the check does not read everything a second time")
+        XCTAssertTrue(next.replica.isCurrent)
+    }
+
     // MARK: Saves after starting from a snapshot
 
     func testAFavoriteRemovedBeforeTheFirstFullReadMakesEveryPhotoWait() async throws {
@@ -352,6 +505,62 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         let read: Bool = await waitUntil { () -> Bool in next.replica.snapshotsRead == 1 }
         XCTAssertTrue(read, next.replica.lastSnapshotDropReason ?? "")
         XCTAssertEqual(next.replica.record(for: "photo-5")?.title, "Synthetic title, saved")
+        withExtendedLifetime(library) {}
+    }
+
+    func testNoSnapshotIsWrittenBeforeTheCheckIsIn() async throws {
+        let storeURL: URL = storeURL(in: folder)
+        _ = try await libraryWithSnapshot(at: storeURL)
+        let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
+        let read: Bool = await waitUntil { () -> Bool in next.replica.snapshotsRead == 1 }
+        XCTAssertTrue(read)
+        XCTAssertTrue(next.replica.photosAreCurrent)
+        let written: Bool = await next.replica.writeSnapshotNow()
+        XCTAssertFalse(written, "what came from a snapshot is written again only once the check has read it")
+    }
+
+    func testNoSnapshotIsWrittenRightAfterAPhotoSave() async throws {
+        let storeURL: URL = storeURL(in: folder)
+        let library: ModelContainer = try makeLibrary(at: storeURL)
+        let first: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
+        let current: Bool = await waitUntil { () -> Bool in first.replica.isCurrent }
+        XCTAssertTrue(current)
+        // The library was saved a moment ago: its notice might still be on
+        // its way, as far as the history can tell.
+        PhotoReplica.snapshotSettleSeconds = 3_600
+        let early: Bool = await first.replica.writeSnapshotNow()
+        XCTAssertFalse(early)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storeURL.path + ".replica"))
+        PhotoReplica.snapshotSettleSeconds = 0
+        let settled: Bool = await first.replica.writeSnapshotNow()
+        XCTAssertTrue(settled)
+        withExtendedLifetime(library) {}
+    }
+
+    func testAPhotoSavedWhileTheSnapshotIsMadeKeepsItFromBeingWritten() async throws {
+        let storeURL: URL = storeURL(in: folder)
+        let library: ModelContainer = try makeLibrary(at: storeURL)
+        let first: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
+        let current: Bool = await waitUntil { () -> Bool in first.replica.isCurrent }
+        XCTAssertTrue(current)
+        // Saved after the tables were taken, before the history is read.
+        PhotoReplica.beforeSnapshotMade = { (container: ModelContainer) -> Void in
+            let context = ModelContext(container)
+            let photos: [MediaItem] = (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == "photo-6" }))) ?? []
+            for photo in photos { photo.title = "Synthetic title saved meanwhile" }
+            try? context.save()
+        }
+        let written: Bool = await first.replica.writeSnapshotNow()
+        PhotoReplica.beforeSnapshotMade = nil
+        XCTAssertFalse(written, "the tables taken do not hold that save")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storeURL.path + ".replica"))
+
+        let reread: Bool = await waitUntil { () -> Bool in
+            first.replica.isCurrent && first.replica.record(for: "photo-6")?.title == "Synthetic title saved meanwhile"
+        }
+        XCTAssertTrue(reread)
+        let again: Bool = await first.replica.writeSnapshotNow()
+        XCTAssertTrue(again, "written once the save is read")
         withExtendedLifetime(library) {}
     }
 

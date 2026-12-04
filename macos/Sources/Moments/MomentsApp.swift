@@ -96,6 +96,7 @@ struct MomentsApp: App {
         ResizeProbe.startIfRequested()
         PageProbe.startIfRequested()
         StressLibrary.prepareIfRequested()
+        SharingLab.restartHelperIfAsked()
         #endif
         // One budget for background work on the main thread. Unit tests keep
         // the plain yields their timings were written for.

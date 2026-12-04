@@ -287,6 +287,7 @@ class FakeLab:
         self.fail = fail or {}
         self.apps = []
         self.calls = []
+        self.older = set()
 
     def mailbox(self, role):
         return self.root / 'mailbox' / role
@@ -303,6 +304,12 @@ class FakeLab:
 
     def check_helper(self, role, wait=0):
         self._step('check_helper', role)
+        if role in self.older:
+            raise lab.OlderHelper(f'{role}: the helper is an older version')
+
+    def renew_helper(self, role):
+        self._step('renew_helper', role)
+        self.older.discard(role)
 
     def deploy(self):
         self._step('deploy')
@@ -390,6 +397,16 @@ class RunTests(unittest.TestCase):
         self.assertIn(('stop', 'owner'), self.lab.calls)
         self.assertIn(('stop', 'partner'), self.lab.calls)
         self.assertIn('FAILED', printed)
+
+    def test_an_older_helper_is_restarted_after_the_build_is_in_place(self):
+        self.lab = FakeLab(self.root)
+        self.lab.older = {'partner'}
+        code, printed = self.run_lab()
+        self.assertEqual(code, 0, printed)
+        names = [(name, role) for name, role in self.lab.calls]
+        self.assertLess(names.index(('deploy', None)), names.index(('renew_helper', 'partner')))
+        self.assertLess(names.index(('renew_helper', 'partner')), names.index(('launch', 'owner')))
+        self.assertNotIn(('renew_helper', 'owner'), names)
 
     def test_a_test_user_not_logged_in_stops_before_anything_starts(self):
         self.lab = FakeLab(self.root, fail={'check_helper': 'partner'})
@@ -588,9 +605,36 @@ class HelperTests(unittest.TestCase):
     def test_a_helper_started_before_an_update_is_not_ready(self):
         # A helper that predates the safety checks beats without "problem".
         (self.lab.mailbox('owner') / 'helper.json').write_text(json.dumps({'user': 'labowner', 'time': self.now[0]}))
-        with self.assertRaises(lab.LabError) as caught:
+        with self.assertRaises(lab.OlderHelper):
             self.lab.check_helper('owner')
+
+    def test_an_older_helper_is_asked_its_own_way_and_comes_back_new(self):
+        mailbox = self.lab.mailbox('owner')
+        seen = []
+        old_tick = self.tick
+
+        def older_helper(seconds):
+            self.now[0] += seconds
+            request = self.lab.control('owner') / 'launch.request'
+            if request.exists():
+                # The old helper starts the build, which restarts it
+                # because the mailbox asks for that.
+                seen.append((mailbox / 'restart-helper').exists())
+                request.unlink()
+                (mailbox / 'helper.json').write_text(
+                    json.dumps({'user': 'labowner', 'time': self.now[0], 'problem': ''}))
+
+        self.lab.sleep = older_helper
+        self.assertEqual(self.lab.renew_helper('owner')['problem'], '')
+        self.assertEqual(seen, [True])
+        self.assertFalse((mailbox / 'restart-helper').exists())
+        self.lab.sleep = lambda seconds: self.now.__setitem__(0, self.now[0] + seconds)
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.renew_helper('partner', timeout=10)
         self.assertIn('paste the install line again', str(caught.exception))
+        self.assertFalse((self.lab.control('partner') / 'launch.request').exists())
+        self.assertFalse((self.lab.mailbox('partner') / 'restart-helper').exists())
+        self.lab.sleep = old_tick
 
     def test_a_helper_with_a_problem_is_not_ready(self):
         (self.lab.mailbox('owner') / 'helper.json').write_text(json.dumps(

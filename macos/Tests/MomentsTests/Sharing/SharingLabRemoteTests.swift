@@ -159,6 +159,28 @@ final class SharingLabRemoteTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     }
 
+    /// A helper from before helpers updated themselves is restarted by the
+    /// build it starts, only when the mailbox asks and only in a lab user.
+    func testTheBuildRestartsAnOlderHelperWhenTheMailboxAsks() throws {
+        let folder: URL = FileManager.default.temporaryDirectory.appending(path: "lab-\(UUID().uuidString)", directoryHint: .isDirectory)
+        self.folder = folder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let marker: URL = folder.appending(path: "restart-helper")
+        var runs: [[String]] = []
+        let record: (String, [String]) -> Void = { (path: String, arguments: [String]) in runs.append([path] + arguments) }
+
+        SharingLab.restartHelperIfAsked(folder: folder, isLabUser: true, run: record)
+        XCTAssertEqual(runs.count, 0)
+        try Data().write(to: marker)
+        SharingLab.restartHelperIfAsked(folder: folder, isLabUser: false, run: record)
+        XCTAssertEqual(runs.count, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        SharingLab.restartHelperIfAsked(folder: folder, isLabUser: true, run: record)
+        XCTAssertEqual(runs.first?.prefix(3).map { (part: String) -> String in part }, ["/bin/launchctl", "kickstart", "-k"])
+        XCTAssertEqual(runs.first?.last?.hasSuffix("/com.momentsphotomemory.sharing-lab-helper"), true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
     func testTheEnvironmentIsReadFromTheEntitlements() {
         func environment(_ values: [String: Any]) -> String {
             SharingLab.cloudEnvironment(entitlement: { (key: String) -> Any? in values[key] })

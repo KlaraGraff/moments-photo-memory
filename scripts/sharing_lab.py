@@ -64,6 +64,11 @@ class LabError(Exception):
     """A step that cannot go on: the app said no, or nothing came in time."""
 
 
+class OlderHelper(LabError):
+    """A helper installed before helpers updated themselves: it runs its old
+    code until it restarts, and a run restarts it (`Lab.renew_helper`)."""
+
+
 class Device:
     """One Moments app, reached through its mailbox folder."""
 
@@ -675,8 +680,8 @@ class Lab:
         if beat.get("user") != self.user(role):
             raise LabError(f"{role}: the helper runs as {beat.get('user')!r}, not {self.user(role)!r}")
         if "problem" not in beat:
-            raise LabError(f"{role}: the helper in {self.user(role)!r} is an older version that started before the "
-                           "lab was updated: in that user, paste the install line again (or log it out and back in)")
+            raise OlderHelper(f"{role}: the helper in {self.user(role)!r} is an older version; the next run "
+                              "restarts it with the new one")
         if beat.get("problem"):
             raise LabError(f"{role}: the helper in {self.user(role)!r} will not run the lab: {beat['problem']}")
         return beat
@@ -701,6 +706,32 @@ class Lab:
                 return answer
             self.sleep(1)
         raise LabError(f"{role} helper, {request}: no answer within {timeout:.0f} s")
+
+    def renew_helper(self, role: str, *, timeout: float = 240.0) -> dict:
+        """Restarts a helper installed before helpers updated themselves,
+        with nobody in its user: it is asked, the way it understands, to
+        start the build from the shared folder, and the build restarts it
+        (SharingLab.restartHelperIfAsked) because the mailbox asks for that.
+        launchd then starts the helper that is in the shared folder now."""
+        marker = self.mailbox(role) / "restart-helper"
+        control = self.control(role)
+        marker.write_text("")
+        temp = control / ".launch.request.tmp"
+        temp.write_text("")
+        temp.rename(control / "launch.request")
+        deadline = self.clock() + timeout
+        try:
+            while self.clock() < deadline:
+                beat = self.helper(role)
+                if beat and "problem" in beat and self.clock() - float(beat.get("time", 0)) < 30:
+                    return beat
+                self.sleep(2)
+        finally:
+            for leftover in (marker, control / "launch.request", control / "launch.done"):
+                if leftover.exists():
+                    leftover.unlink()
+        raise LabError(f"{role}: the older helper in {self.user(role)!r} did not restart within {timeout:.0f} s; "
+                       "in that user, paste the install line again")
 
     def launch(self, role: str) -> None:
         """Moments from the build, from an empty library, listening."""
@@ -854,9 +885,16 @@ def prepare(lab, devices: dict[str, Device], *, launch: bool) -> str:
     hellos = {}
     if launch:
         lab.setup_shared()
+        older = []
         for role in ROLES:
-            lab.check_helper(role, wait=15)
+            try:
+                lab.check_helper(role, wait=15)
+            except OlderHelper:
+                older.append(role)
         lab.deploy()
+        for role in older:
+            lab.renew_helper(role)
+            lab.check_helper(role)
         for role in ROLES:
             devices[role].reset()
             lab.launch(role)

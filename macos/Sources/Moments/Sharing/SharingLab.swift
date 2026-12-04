@@ -72,6 +72,32 @@ enum SharingLab {
         FileManager.default.fileExists(atPath: labUserMark.path)
     }
 
+    /// The login agent the helper installs in each test user.
+    static let helperLabel = "com.momentsphotomemory.sharing-lab-helper"
+
+    /// A helper installed before helpers updated themselves keeps its old
+    /// code until it restarts, and nobody is in its user to restart it. It
+    /// can still start this build, so the script asks for a restart through
+    /// the mailbox (`restart-helper`) and has it start the build; launchd
+    /// then starts the helper that is in the shared folder now. Only in a
+    /// user set aside for the lab, and only for this agent.
+    static func restartHelperIfAsked(
+        folder: URL? = SharingLab.folder,
+        isLabUser: Bool = SharingLab.isLabUser,
+        run: (String, [String]) -> Void = { (path: String, arguments: [String]) in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = arguments
+            try? process.run()
+        }
+    ) {
+        guard let folder, isLabUser else { return }
+        let marker = folder.appending(path: "restart-helper")
+        guard FileManager.default.fileExists(atPath: marker.path) else { return }
+        try? FileManager.default.removeItem(at: marker)
+        run("/bin/launchctl", ["kickstart", "-k", "gui/\(getuid())/\(helperLabel)"])
+    }
+
     /// Why the lab must not start here, or nil. It writes synthetic trips
     /// into the library, and a debug build shares the release build's
     /// library folder, so it runs only in a macOS user set aside for it (or

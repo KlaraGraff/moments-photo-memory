@@ -130,11 +130,13 @@ power with its lid open.
 If a run stops at the first line because an app never started listening, a
 prompt may be waiting in that test user: switch to it once and look.
 
-`setup` (and each run) copies in the repository's helper; a helper from this
-version on restarts itself when it changes. A helper installed before these
-checks existed keeps its old code until it restarts: `status` names it, and
-pasting the install line again in that user (or logging it out and back in)
-replaces it.
+`setup` (and each run) copies in the repository's helper, and a running
+helper restarts itself when it changes, so nobody pastes the install line
+again. A helper installed before helpers did that (`status` calls it an
+older version) is restarted by the next run: it is asked to start the build,
+and the build, seeing `restart-helper` in its mailbox, restarts the helper's
+login agent. Only if that fails does the run ask for the install line to be
+pasted again in that user.
 
 ## What the lab does not prove
 

@@ -65,7 +65,6 @@ Import/TripRegrouping.swift
 # Library
 Library/ChunkedFetch.swift
 Library/ImageDecoding.swift
-Library/LibraryFilterOptionsCache.swift
 Library/LibraryModel.swift
 Library/LibraryRegroupEngine.swift
 Library/LibrarySectionMemories.swift

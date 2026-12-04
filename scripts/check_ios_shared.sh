@@ -20,6 +20,10 @@ app="$root/macos/Sources/Moments"
 core="$root/macos/MomentsCore/Sources/MomentsCore"
 list="$root/macos/ios-shared-sources.txt"
 mode="${1:-check}"
+if [[ "$mode" != "check" && "$mode" != "--survey" ]]; then
+  echo "usage: scripts/check_ios_shared.sh [--survey]" >&2
+  exit 2
+fi
 
 sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 target="arm64-apple-ios18.0-simulator"
@@ -87,7 +91,13 @@ for config in debug release; do
   if ! wait "${!config}"; then
     failed=1
     echo "iOS check ($config): errors" >&2
-    grep -E ': error: ' "$work/$config.log" | sed -E "s#^$app/##" | head -80 >&2 || true
+    # A compiler crash or a driver failure leaves no "error:" line: show
+    # the end of the log instead.
+    if grep -qE ': error: ' "$work/$config.log"; then
+      grep -E ': error: ' "$work/$config.log" | sed -E "s#^$app/##" | head -80 >&2 || true
+    else
+      tail -40 "$work/$config.log" >&2
+    fi
   fi
 done
 if [[ $failed -ne 0 ]]; then

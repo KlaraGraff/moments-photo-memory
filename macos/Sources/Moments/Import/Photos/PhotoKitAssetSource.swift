@@ -170,7 +170,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
             NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
         }
         #else
-        return image?.pngData()
+        return image.map(Self.upright)?.pngData()
         #endif
     }
 
@@ -189,9 +189,23 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         var proposedRect = CGRect(origin: .zero, size: image.size)
         return image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
         #else
-        return image.cgImage
+        return Self.upright(image).cgImage
         #endif
     }
+
+    #if !os(macOS)
+    /// PhotoKit can hand back a `UIImage` that is turned by its
+    /// `imageOrientation`; PNG data and `cgImage` drop that, so draw it
+    /// upright first, at the same pixel size.
+    private static func upright(_ image: UIImage) -> UIImage {
+        guard image.imageOrientation != .up else { return image }
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.scale = image.scale
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+            image.draw(at: .zero)
+        }
+    }
+    #endif
 
     /// Like Photos, only a photo someone opens is downloaded from iCloud.
     /// Without network access a photo whose full size is not on this Mac

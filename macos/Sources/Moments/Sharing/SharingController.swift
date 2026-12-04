@@ -93,8 +93,10 @@ final class SharingController {
               let containers = value as? [String] else { return false }
         return containers.contains(identifier)
         #else
-        // iOS has no public way to read the app's own entitlements, and an
-        // iOS app is always signed with them.
+        // iOS has no public way to read the app's own entitlements. An
+        // installed iOS app is signed with them, but an unsigned simulator
+        // build is not: the iPhone app must settle how it keeps such builds
+        // away from CloudKit before it uses the container.
         return true
         #endif
     }

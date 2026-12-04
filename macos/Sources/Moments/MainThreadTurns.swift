@@ -31,7 +31,8 @@ enum MainThreadTurns {
             let now: CFTimeInterval = CACurrentMediaTime()
             // A menu, a drag or a live resize runs its own tracking loop,
             // whose events the monitor below never sees: the person is
-            // active as long as it runs.
+            // active as long as it runs. iOS has no such monitor (yet), so
+            // there only a touch that scrolls or drags counts as input.
             let tracking: Bool = CFRunLoopCopyCurrentMode(CFRunLoopGetMain()).map { (mode: CFRunLoopMode) -> Bool in
                 mode.rawValue as String == trackingMode
             } ?? false

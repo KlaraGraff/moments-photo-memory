@@ -147,6 +147,10 @@ class FakeApp(threading.Thread):
                 c.accepted = True
             self.phase = 'sharedPartner'
             return self.status()
+        if op == 'pass' and 'forgets-full' in self.faults and self.storage_full and not self.full_switch:
+            # Says iCloud has room before trying; the memory stays unsent.
+            self.storage_full = False
+            return self.status()
         if op in ('sync', 'pass'):
             # Only the owner's page has Sync now, which tries at once.
             self.sync(trying=op == 'sync' and self.role == 'owner')
@@ -317,6 +321,9 @@ class ScenarioTests(unittest.TestCase):
 
     def test_a_hold_that_lets_the_memory_out_before_the_next_try_fails_that_step(self):
         self.full_step_fails('full-partner', "arrived before partner's next try", partner_faults={'hold-leaks'})
+
+    def test_an_app_that_stops_showing_full_before_its_next_try_fails_that_step(self):
+        self.full_step_fails('full-owner', 'before its next try it shows full False', owner_faults={'forgets-full'})
 
     def test_a_retry_that_sends_nothing_fails_the_owners_step(self):
         # Nothing but the retry may send it: a Sync now on his Mac would.

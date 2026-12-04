@@ -110,7 +110,7 @@ jobs:
     name: UI smoke suite
     needs: route
     # A manual run's runner input wins over the route.
-    runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || (inputs.runner || '') != '' && format('"{0}"', inputs.runner == 'hosted' && 'macos-latest' || inputs.runner) || needs.route.outputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || (inputs.runner || '') != '' && '"macos-latest"' || needs.route.outputs.runs-on) }}
     # On maple's Mac the wait in its queue counts toward this limit.
     timeout-minutes: ${{ (inputs.runner == 'self' || (inputs.runner || '') == '' && contains(needs.route.outputs.runs-on, 'self-hosted')) && 90 || 45 }}
     steps:

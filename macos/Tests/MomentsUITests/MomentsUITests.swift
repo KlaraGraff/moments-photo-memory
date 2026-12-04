@@ -1665,7 +1665,14 @@ final class MomentsUITests: XCTestCase {
 
     /// The Library restores where the user left it; a jump from a trip must still win.
     func testTripPlaceShowsItsPhotosInLibraryAfterScrolling() {
-        let app = launch(language: "en")
+        // Where the app was, if it stops answering (it did on macOS 27).
+        let stuckLog = "/tmp/moments-stuck-\(UUID().uuidString).log"
+        addTeardownBlock {
+            if let text = try? String(contentsOfFile: stuckLog, encoding: .utf8) {
+                print("STUCK-LOG-BEGIN\n\(text)\nSTUCK-LOG-END")
+            }
+        }
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestStuckLog", stuckLog])
         let photo = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
             .firstMatch

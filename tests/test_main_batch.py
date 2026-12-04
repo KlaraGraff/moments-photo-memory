@@ -161,7 +161,7 @@ class GateRun(unittest.TestCase):
         self.assertEqual(hub.calls, [])
 
     def test_ui_suite_only_for_its_own_paths(self):
-        hub = FakeHub([dict(sha='c2', files=['scripts/page_probe_summary.py']), dict(sha='c1', files=['src/a.js']),
+        hub = FakeHub([dict(sha='c2', files=['scripts/check_localization.py']), dict(sha='c1', files=['src/a.js']),
                        dict(sha='c0', files=[APP], status='success')])
         self.run_gate(hub, '--force')
         self.assertEqual([c for c in hub.calls if c[0] == 'dispatch'], [('dispatch', 'macos.yml')])

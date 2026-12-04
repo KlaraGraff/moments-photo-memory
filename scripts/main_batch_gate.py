@@ -61,8 +61,9 @@ def trigger_paths(text):
         if line and not line.startswith('    '):
             break
         stripped = line.strip()
-        if stripped in ('paths:', 'paths-ignore:'):
-            kind = stripped[:-1]
+        key = re.match(r'(paths|paths-ignore):(\s+&\S+)?$', stripped)
+        if key:
+            kind = key.group(1)
         elif kind and stripped.startswith('- '):
             patterns.append(stripped[2:].strip().strip('\'"'))
         elif kind and stripped and not stripped.startswith('#'):

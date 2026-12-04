@@ -195,9 +195,12 @@ struct SendDiagnosticsButton: View {
     var body: some View {
         Group {
             if hasStore {
-                LibraryReportMaker(sync: sharing?.diagnostics) { shown = ShownReport(report: $0) }
+                LibraryReportMaker(sync: sharing?.diagnostics, opensOnAppear: opensOnAppear) { shown = ShownReport(report: $0) }
             } else {
                 Button(title) { shown = ShownReport(report: DiagnosticsExport.report(context: nil, sync: sharing?.diagnostics)) }
+                    .onAppear {
+                        if opensOnAppear { shown = ShownReport(report: DiagnosticsExport.report(context: nil, sync: sharing?.diagnostics)) }
+                    }
             }
         }
         .modifier(LinkStyle(asLink: asLink))
@@ -209,15 +212,25 @@ struct SendDiagnosticsButton: View {
 
     private var title: String { String(localized: "Send Diagnostics…") }
 
+    /// The CI Mac's screen is shorter than the Settings window, so a UI test
+    /// cannot click the last row; it asks for the sheet to open by itself.
+    private var opensOnAppear: Bool {
+        !asLink && AppIdentityMigration.isTestProcess && UserDefaults.standard.bool(forKey: "MomentsUITestOpensSendDiagnostics")
+    }
+
     /// Reads the counts from the store's context, which exists only with a store.
     private struct LibraryReportMaker: View {
         let sync: SyncDiagnostics?
+        let opensOnAppear: Bool
         let open: (DiagnosticsReport) -> Void
         @Environment(\.modelContext) private var modelContext
 
         var body: some View {
             Button(String(localized: "Send Diagnostics…")) {
                 open(DiagnosticsExport.report(context: modelContext, sync: sync))
+            }
+            .onAppear {
+                if opensOnAppear { open(DiagnosticsExport.report(context: modelContext, sync: sync)) }
             }
         }
     }

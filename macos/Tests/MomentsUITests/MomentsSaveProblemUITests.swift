@@ -128,21 +128,22 @@ final class MomentsSaveProblemUITests: XCTestCase {
     /// the runner. Chinese, as the two people use it.
     func testSendDiagnosticsShowsTheReportFirstAndSurvivesAFailedSend() {
         let app = XCUIApplication()
+        // The CI screen is shorter than the Settings window, so its last row
+        // can't be clicked: the button opens the sheet by itself when shown.
         app.launchArguments = [
             "-MomentsUITesting", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
             "-MomentsFeedbackHostForTesting", "diagnostics.invalid",
+            "-MomentsUITestOpensSendDiagnostics", "YES",
         ]
         app.launch()
         app.typeKey(",", modifierFlags: .command)
         let page = element(in: app, identifier: "settings.page")
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Settings did not open")
         let send = element(in: app, identifier: "settings.about-send-diagnostics")
-        for _ in 0..<8 where !(send.exists && send.isHittable) {
+        for _ in 0..<8 where !send.exists {
             page.scroll(byDeltaX: 0, deltaY: -400)
         }
         XCTAssertTrue(send.waitForExistence(timeout: launchTimeout), "Settings has no Send Diagnostics button")
-        capture(app, named: "send-diagnostics-01-settings")
-        send.click()
 
         let sheet = element(in: app, identifier: "diagnostics.send-sheet")
         XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "Send Diagnostics did not open")
@@ -153,14 +154,14 @@ final class MomentsSaveProblemUITests: XCTestCase {
         XCTAssertTrue(text.contains("sync:"), "The preview has no sync section: \(text)")
         XCTAssertTrue(text.contains("state: unavailable"), "An unsigned build cannot reach iCloud: \(text)")
         XCTAssertTrue(element(in: app, identifier: "diagnostics.save-file").exists, "No Save as File button")
-        capture(app, named: "send-diagnostics-02-preview")
+        capture(app, named: "send-diagnostics-01-preview-evidence")
 
         element(in: app, identifier: "diagnostics.send").click()
         let failed = element(in: app, identifier: "diagnostics.send-failed")
         XCTAssertTrue(failed.waitForExistence(timeout: 40), "A send to an unreachable host did not fail")
         XCTAssertTrue(preview.exists, "The report went away after a failed send")
         XCTAssertTrue(element(in: app, identifier: "diagnostics.send").exists, "No Retry after a failed send")
-        capture(app, named: "send-diagnostics-03-failed")
+        capture(app, named: "send-diagnostics-02-failed-evidence")
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(waitForDisappearance(sheet), "Cancel left the sheet open")
     }

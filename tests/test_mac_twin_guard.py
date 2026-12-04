@@ -132,12 +132,10 @@ class Main(unittest.TestCase):
         runs = {1: self.full(run(1, **PR)), 2: self.full(run(2)), 3: self.full(run(3), sha='other00')}
         hub = FakeHub(runs)
         hub.started = lambda r: False
+        from unittest import mock
         with tempfile.NamedTemporaryFile('r') as f:
-            os.environ['GITHUB_STEP_SUMMARY'] = f.name
-            try:
+            with mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': f.name}):
                 self.assertEqual(guard.main(['1'], hub), [2])
-            finally:
-                del os.environ['GITHUB_STEP_SUMMARY']
             self.assertIn('cancel: run 2', f.read())
         self.assertEqual(hub.cancelled, [2])
 
@@ -163,6 +161,27 @@ class Main(unittest.TestCase):
                                   dict(labels=mac, status='queued', conclusion=None),
                                   dict(labels=mac, status='completed', conclusion='skipped')]))
         self.assertTrue(started([dict(labels=mac, status='in_progress', conclusion=None)]))
+
+
+    def test_ready_reads_the_draft_flag_once(self):
+        calls = []
+        class Pulls(guard.GitHub):
+            def api(self, path):
+                calls.append(path)
+                return {'draft': path.endswith('/9')}
+        hub = Pulls('o/r', True)
+        self.assertFalse(hub.ready({'pull_requests': []}))
+        self.assertFalse(hub.ready({'pull_requests': None}))
+        self.assertTrue(hub.ready({'pull_requests': [{'number': 8}]}))
+        self.assertTrue(hub.ready({'pull_requests': [{'number': 8}]}))
+        self.assertFalse(hub.ready({'pull_requests': [{'number': 9}]}))
+        self.assertEqual(calls, ['pulls/8', 'pulls/9'])
+
+    def test_run_names_mark_a_named_runner_as_decide_expects(self):
+        for name in ('macos.yml', 'ui-tests.yml'):
+            text = (ROOT / '.github/workflows' / name).read_text()
+            line = next(l for l in text.splitlines() if l.startswith('run-name:'))
+            self.assertIn("format(' (runner {0})', inputs.runner)", line)
 
 
 if __name__ == '__main__':

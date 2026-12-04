@@ -119,7 +119,7 @@ def main(argv=None, hub=None):
         data = hub.api(f"actions/workflows/{run['workflow_id']}/runs?head_sha={run['head_sha']}&per_page=100")
         others = [r for r in data.get('workflow_runs', []) if r['id'] != run['id']]
         cancel, reasons = decide(run, others, hub.started, workflow_file, hub.ready)
-    except (subprocess.CalledProcessError, KeyError, ValueError) as e:
+    except (subprocess.CalledProcessError, OSError, KeyError, TypeError, ValueError) as e:
         # Fail open: a red guard would show on main's latest commit.
         print(f'twin guard could not read run {run_id}, leaving everything running: {e}')
         return []

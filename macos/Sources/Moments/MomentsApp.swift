@@ -270,6 +270,11 @@ struct MomentsApp: App {
                         importController.configure(container: modelContainer)
                         peopleController.configure(container: modelContainer)
                         photosImportController.configure(container: modelContainer)
+                        // An import holds the main thread: decorations skip
+                        // straight to their result meanwhile.
+                        InkReveal.isBusy = { [importController, photosImportController] in
+                            importController.isRunning || photosImportController.isRunning
+                        }
                         // New and deleted photos in Apple Photos while Moments was closed.
                         if Self.checksApplePhotosAtLaunch {
                             Task { await photosImportController.catchUpAtLaunch() }

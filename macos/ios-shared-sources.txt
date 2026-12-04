@@ -74,6 +74,9 @@ Library/RecentlyDeleted.swift
 Library/ReplicaRecords.swift
 Library/UserGroupRules.swift
 
+# Map
+Map/MapPhotoFacts+Model.swift
+
 # Notes
 Notes/AuthorNames.swift
 Notes/NoteApplier.swift
@@ -117,6 +120,7 @@ Timeline/TimelineModels.swift
 Timeline/TripAssignmentLocks.swift
 Timeline/TripCorrectionLog.swift
 Timeline/TripCounts.swift
+Timeline/TripEditTimings.swift
 Timeline/TripEditWorker.swift
 Timeline/TripEdits.swift
 Timeline/WorldOutline.swift

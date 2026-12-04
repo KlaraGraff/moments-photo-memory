@@ -32,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: the runner image, e.g. macos-15 (default macos-latest; GitHub no longer offers macos-14)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac, or a GitHub image such as macos-15 (default: the MAC_RUNNER repository variable; GitHub no longer offers macos-14)'
         required: false
         default: ''
       backup_timing_count:
@@ -59,9 +59,16 @@ concurrency:
 jobs:
   native:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ github.event.inputs.runner || 'macos-latest' }}
-    timeout-minutes: 60
+    # The owner's Mac (self-hosted, labels below) when the repository variable
+    # MAC_RUNNER is "self" or a manual run asks for "self"; a GitHub Mac
+    # otherwise. Pull requests from forks never go to the owner's Mac.
+    runs-on: ${{ fromJSON((inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_RUNNER == 'self' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))) && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || format('"{0}"', ((inputs.runner || 'hosted') == 'hosted') && 'macos-latest' || inputs.runner)) }}
+    # The owner's Mac runs one job at a time for several repositories, and
+    # the wait for it counts toward this limit.
+    timeout-minutes: ${{ vars.MAC_RUNNER == 'self' && 120 || 60 }}
     steps:
+      - name: Mark the start of the job
+        run: touch "$RUNNER_TEMP/job-start"
       - uses: actions/checkout@v4
         with:
           # Full history so each file can get the time of the commit that last
@@ -89,6 +96,17 @@ jobs:
                   os.utime(line, (when, when))
           print(f"set the commit time on {len(seen)} of {len(tracked)} tracked files")
           PY
+      # On the owner's Mac the build folders outlive the job, outside the
+      # checkout (which is cleaned on every run so no file from another
+      # branch is built), and the Actions caches below are not used.
+      - name: Keep the build folders on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        run: |
+          keep="$HOME/ci/moments-photo-memory"
+          mkdir -p "$keep/DerivedData" "$keep/MomentsCore-build"
+          ln -sfn "$keep/DerivedData" macos/.derivedData
+          ln -sfn "$keep/MomentsCore-build" macos/MomentsCore/.build
+          echo "build folders kept in $keep"
       # Restored files get new inodes; without this Xcode reruns every task.
       - name: Let Xcode reuse restored build results
         run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
@@ -99,6 +117,7 @@ jobs:
       # runs (caches saved on main are visible to every pull request).
       - name: Restore the build cache
         id: build-cache
+        if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@v4.2.4
         with:
           # Logs and the index only grow from run to run and are never read.
@@ -163,7 +182,7 @@ jobs:
       - name: Compile native UI smoke tests
         run: xcodebuild -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Save the build cache
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         uses: actions/cache/save@v4.2.4
         with:
           # Logs and the index only grow from run to run and are never read.
@@ -178,6 +197,7 @@ jobs:
       # only runs the tests.
       - name: Restore the MomentsCore build
         id: core-cache
+        if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@v4.2.4
         with:
           path: macos/MomentsCore/.build
@@ -188,7 +208,7 @@ jobs:
         id: core-test
         run: swift test --package-path macos/MomentsCore
       - name: Save the MomentsCore build
-        if: ${{ !cancelled() && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         uses: actions/cache/save@v4.2.4
         with:
           path: macos/MomentsCore/.build
@@ -220,7 +240,9 @@ jobs:
         run: |
           python3 - <<'PY'
           import glob, json, os
-          paths = sorted(glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/Moments*.ips')))
+          # Only this job's reports: the owner's Mac keeps older ones.
+          start = os.path.getmtime(os.path.join(os.environ['RUNNER_TEMP'], 'job-start'))
+          paths = sorted(p for p in glob.glob(os.path.expanduser('~/Library/Logs/DiagnosticReports/Moments*.ips')) if os.path.getmtime(p) >= start)
           print(f'{len(paths)} crash report(s)')
           for path in paths[-4:]:
               text = open(path).read()
@@ -247,6 +269,8 @@ jobs:
           CORE_KEY: ${{ steps.core-cache.outputs.cache-matched-key }}
           CORE_HIT: ${{ steps.core-cache.outputs.cache-hit }}
         run: |
+          echo "RUNNER $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then echo "CACHE build folders: kept on the owner's Mac"; fi
           echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
           echo "CACHE deriveddata: $([ -n "$BUILD_KEY" ] && echo "hit ($BUILD_KEY)" || echo miss)"
           echo "CACHE momentscore: $([ "$CORE_HIT" = true ] && echo "hit ($CORE_KEY)" || { [ -n "$CORE_KEY" ] && echo "partial ($CORE_KEY)" || echo miss; })"

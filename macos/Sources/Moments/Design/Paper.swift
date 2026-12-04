@@ -430,30 +430,74 @@ struct TransientCheckmark: View {
 /// apart, so the line resolves as a soft wave. Plays once per `id`.
 struct InkRevealText: View {
     let text: String
-    @State private var progress: Double = 0
+    /// Plays only if `InkReveal.arm` was called for this key, and only once:
+    /// scrolled away and back, the words simply stand there. Without a key
+    /// it plays every time it appears.
+    let once: String?
+    @State private var progress: Double
+    /// With Reduce Motion the words only fade in.
+    @State private var fade: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        if #available(macOS 15.0, *) {
-            Text(text)
-                .textRenderer(InkRevealRenderer(progress: progress))
-                .onAppear { play() }
+    init(text: String, once: String? = nil) {
+        self.text = text
+        self.once = once
+        // Words that will not play stand there from the first frame.
+        let plays: Bool = once.map { InkReveal.isArmed($0) } ?? true
+        _progress = State(initialValue: plays ? 0 : 1)
+        _fade = State(initialValue: plays ? 0 : 1)
+    }
 
-        } else {
-            Text(text)
-                .blur(radius: (1 - progress) * 4)
-                .opacity(progress)
-                .onAppear { play() }
+    var body: some View {
+        Group {
+            if #available(macOS 15.0, *) {
+                Text(text)
+                    .textRenderer(InkRevealRenderer(progress: progress))
+            } else {
+                Text(text)
+                    .blur(radius: (1 - progress) * 4)
+                    .opacity(progress)
+            }
         }
+        .opacity(fade)
+        .onAppear { play() }
     }
 
     private func play() {
-        guard !reduceMotion else {
+        let fresh: Bool = once.map { InkReveal.consume($0) } ?? true
+        guard fresh else {
             progress = 1
+            fade = 1
             return
         }
+        if reduceMotion {
+            progress = 1
+            withAnimation(.easeOut(duration: 0.15)) { fade = 1 }
+            return
+        }
+        fade = 1
         let duration = MotionTiming.inkRevealDuration(characters: text.count)
         withAnimation(.easeOut(duration: duration)) { progress = 1 }
+    }
+}
+
+/// Words that have just been written for someone and have not been seen
+/// yet: each plays its ink reveal once.
+@MainActor
+enum InkReveal {
+    private static var armed: Set<String> = []
+
+    static func arm(_ key: String) {
+        armed.insert(key)
+    }
+
+    static func isArmed(_ key: String) -> Bool {
+        armed.contains(key)
+    }
+
+    /// Whether `key` was armed; disarms it.
+    static func consume(_ key: String) -> Bool {
+        armed.remove(key) != nil
     }
 }
 

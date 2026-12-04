@@ -4,6 +4,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import MomentsCore
+import OSLog
 import Security
 import SwiftData
 import UniformTypeIdentifiers
@@ -102,6 +103,9 @@ final class SharingLabRemote {
     /// The CloudKit environment of this build; tests set it.
     private let environment: () -> String
     private var loop: Task<Void, Never>?
+    /// Keeps the Mac awake and the app out of App Nap while the lab runs:
+    /// its user is in the background, where macOS would otherwise slow it.
+    private var activity: NSObjectProtocol?
 
     static func startIfRequested(sharing: SharingController, container: ModelContainer) {
         guard current == nil, let folder = SharingLab.folder else { return }
@@ -139,6 +143,10 @@ final class SharingLabRemote {
     }
 
     private func start() {
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleSystemSleepDisabled],
+            reason: "Moments sharing lab"
+        )
         loop = Task { [weak self] in
             // iCloud answers the controller's first look within moments;
             // the script waits for hello before its first command.
@@ -208,9 +216,33 @@ final class SharingLabRemote {
             try requireDevelopment()
             try await sharing.labWipeCloud()
             return status()
+        case "saveLog":
+            let minutes = Int((try? command.argument("minutes")) ?? "") ?? 30
+            return try saveLog(minutes: minutes)
         default:
             throw SharingLabError.unknownOperation(command.op)
         }
+    }
+
+    /// Writes this app's own log of the last minutes to `logs/app.log` in
+    /// the mailbox. A process may always read its own log, which a standard
+    /// user's `log show` may not.
+    private func saveLog(minutes: Int) throws -> [String: SharingLabValue] {
+        let store = try OSLogStore(scope: .currentProcessIdentifier)
+        let since = Date().addingTimeInterval(-Double(min(max(minutes, 1), 24 * 60)) * 60)
+        let entries = try store.getEntries(at: store.position(date: since))
+        var lines: [String] = []
+        let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        for entry in entries {
+            guard let log = entry as? OSLogEntryLog else { continue }
+            let date: String = log.date.formatted(format)
+            lines.append("\(date) [\(log.subsystem):\(log.category)] \(log.composedMessage)")
+        }
+        let folder = mailbox.folder.appending(path: "logs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "app.log")
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file, options: .atomic)
+        return ["lines": .int(lines.count)]
     }
 
     private func requireDevelopment() throws {

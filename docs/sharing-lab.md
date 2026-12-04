@@ -13,9 +13,9 @@ wrong" for everything except one final check with the real accounts.
 |---|---|---|
 | `SharingLabMailbox` (`macos/MomentsCore/Sources/MomentsCore/SharingLab/`) | the app, tested on Linux | the folder the script and the app talk through: `inbox/<n>.json` commands, `outbox/<n>.json` answers (named after the command's file), `hello.json` once the app listens |
 | `SharingLabRemote` (`macos/Sources/Moments/Sharing/SharingLab.swift`, debug builds only) | the app in each test user | carries the commands out through the real `SharingController`, store and sync engine |
-| `scripts/sharing_lab_helper.sh` | each test user, as a login agent | on request, starts Moments from the lab's build with an empty library, quits it, or saves its log |
+| `scripts/sharing_lab_helper.sh` | each test user, as a login agent | on request, starts Moments from the lab's build with an empty library, quits it, or saves its log when the app cannot |
 | `scripts/sharing_lab.py` | the owner's own user | builds the app, has both helpers start it, runs the scenario, writes the report |
-| `/Users/Shared/MomentsLab` | shared | the build, the helper, and one folder per side (mailbox, helper requests, log); each side's folder is writable only by its test user |
+| `/Users/Shared/MomentsLab` | shared | owned by the user that runs the lab: the build and the helper (writable by that user only), and one folder per side (mailbox, helper requests, log) that only that user and the side's test user can open |
 
 The app's lab commands: `ping`, `seed` (synthetic trips with real JPEG files),
 `invite` (adds the partner to the share by the email address or phone number
@@ -23,7 +23,8 @@ of their Apple Account, as the sharing panel does), `accept` (opens the link
 in code: CloudKit supports this "in-process" acceptance), `shareTrip`,
 `unshareTrip`, `writeMemory`, `renameTrip`, `sync` (what the Sharing page's
 Sync now button does, nothing more), `snapshot`, `leave`, `stopSharing`,
-`wipeCloud`.
+`wipeCloud`, `saveLog` (the app's own log of the last minutes, into the
+mailbox's `logs/app.log`).
 
 The scenario: both signed in on the development environment → leftovers
 removed → synthetic trips on both sides → invite → accept in code → the owner
@@ -44,7 +45,13 @@ fails its step.
   into `hello.json` and the run stops there. A debug build shares the release
   build's library folder, so the owner's own user, where the real library
   lives, never runs it. The installer refuses to run in the user that runs
-  the lab.
+  the lab and in an administrator.
+- Before it starts or resets anything, the helper checks again, every time,
+  that its user carries the installer's mark, is not an administrator and
+  is not the user that owns the shared folder, and that nobody else can
+  change the shared folder or the helper. Otherwise it does nothing and its
+  heartbeat says why, which `status` and the first line of a run show. The
+  last run's library is moved aside (one copy), not deleted.
 - Every step that reaches iCloud is refused unless the build is signed for
   CloudKit's **development** environment, so the lab never touches the
   production data the real app uses.
@@ -55,10 +62,13 @@ fails its step.
 - The user that runs the CI runner is not one of the test users: UI tests
   start and quit Moments in that user, which would collide with the lab's.
 - The partner account's sign-in name is only in the local config file
-  (`~/Moments-Builds.noindex/sharing-lab/config.json`), never in the
-  repository. Every file a run writes (report, transcript, app logs, the copy
-  in `results_copy`) and what it prints show it as `<redacted>`. App logs are
-  read by the lab app's process id, so no other copy of Moments is read.
+  (`~/Moments-Builds.noindex/sharing-lab/config.json`, in a folder only that
+  user can open), never in the repository. Every file a run writes (report,
+  transcript, app logs, the copy in `results_copy`) and what it prints show
+  it as `<redacted>`; the commands and the raw logs are removed from the
+  shared folder at the end. Each app saves its own log; if it cannot, the
+  helper reads the log by the lab app's process id, so no other copy of
+  Moments is read.
 - Each run starts from an empty library in each test user and wipes the
   development zone and share at the end. Whatever goes wrong, a report is
   written and both apps are quit.
@@ -71,15 +81,23 @@ fails its step.
    and `team`. Then `python3 scripts/sharing_lab.py setup`, which makes the
    shared folder and prints one install line per test user. Both can run
    before the test users exist.
-2. Two standard (not administrator) macOS users for the lab, with the short
-   names the config expects: `momentsowner` and `momentspartner` (or change
-   `owner.user` and `partner.user`).
+2. Two standard (not administrator) macOS users for the lab. The script
+   finds them by the short names in the config's `owner.user` and
+   `partner.user` (the template suggests `momentsowner` and
+   `momentspartner`); a user made under another name only needs its short
+   name there (`dscl . -list /Users` lists them), then `setup` again.
 3. **The account's owner, once in each test user** (the only step that needs
    a person): sign in to that side's Apple Account; in iCloud settings turn
    off Photos, iCloud Drive, Passwords and Find My; open Terminal and paste
    the install line (`bash /Users/Shared/MomentsLab/helper.sh install owner`
    or `... partner`); switch back to the owner's own user without logging
    out.
+
+   The owner side's test user may sign in to the same Apple Account as the
+   owner's own user. People report that one account works in two macOS
+   users on one Mac, but Apple does not promise it, and Find My can be on in
+   only one of them: that is one more reason to turn it off in the test
+   user. If iCloud misbehaves in either user, sign the test user out first.
 4. `python3 scripts/sharing_lab.py status` lets both users into their
    folders and says whether both are ready.
 
@@ -105,8 +123,9 @@ users and apps ready), `report.json`, `transcript.json` (every command and
 answer), and each app's log. Nothing opens in the owner's own user, so a run
 never takes over the screen; it still builds and runs two copies of Moments,
 so it runs when the owner is not using the Mac. `build`, `run` and `scenario`
-keep the Mac awake while they last (`caffeinate`); a MacBook still has to be
-on power with its lid open.
+keep the Mac awake while they last (`caffeinate`), and the lab app keeps it
+awake and out of App Nap while it listens; a MacBook still has to be on
+power with its lid open.
 
 If a run stops at the first line because an app never started listening, a
 prompt may be waiting in that test user: switch to it once and look.

@@ -25,11 +25,13 @@ import argparse
 import datetime as _dt
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -89,11 +91,13 @@ class Device:
         return self.folder / "hello.json"
 
     def clear(self) -> None:
-        """Empties the inbox and outbox; an app already listening goes on."""
+        """Empties the inbox and outbox; an app already listening goes on.
+        The folders stay, with the rights setup gave them."""
         for sub in (self.inbox, self.outbox):
-            if sub.exists():
-                shutil.rmtree(sub)
-            sub.mkdir(parents=True)
+            sub.mkdir(parents=True, exist_ok=True)
+            for path in sub.iterdir():
+                if not path.is_dir() or path.is_symlink():
+                    path.unlink()
         self.sequence = 0
 
     def reset(self) -> None:
@@ -115,6 +119,13 @@ class Device:
             raise LabError(f"{self.name}: the app will not run the lab: {hello['refused']}")
         return hello
 
+    def listening(self) -> bool:
+        """Whether the app said hello and did not refuse the lab."""
+        try:
+            return self.read_hello() is not None
+        except LabError:
+            return False
+
     def wait_hello(self, timeout: float) -> dict:
         deadline = self.clock() + timeout
         while self.clock() < deadline:
@@ -125,9 +136,10 @@ class Device:
         raise LabError(f"{self.name}: the app did not start listening within {timeout:.0f} s. If this keeps "
                        "happening, a prompt may be waiting in that test user: switch to it once and look.")
 
-    def send(self, op: str, **args: str) -> dict:
-        """Sends one command and waits for its answer. A refused command
-        raises with the app's own words."""
+    def send(self, op: str, *, wait: float | None = None, **args: str) -> dict:
+        """Sends one command and waits for its answer (`wait` seconds, or
+        the device's usual time). A refused command raises with the app's
+        own words."""
         self.sequence += 1
         ident = f"{self.sequence:04d}"
         self.inbox.mkdir(parents=True, exist_ok=True)
@@ -136,7 +148,8 @@ class Device:
         temp.write_text(json.dumps(payload))
         temp.rename(self.inbox / f"{ident}.json")
         answer_path = self.outbox / f"{ident}.json"
-        deadline = self.clock() + self.answer_timeout
+        timeout = self.answer_timeout if wait is None else wait
+        deadline = self.clock() + timeout
         while self.clock() < deadline:
             if answer_path.exists():
                 try:
@@ -151,7 +164,7 @@ class Device:
                 return answer.get("result", {})
             self.sleep(self.poll)
         self.transcript.append({"op": op, "args": _redact(args), "ok": None, "error": "no answer"})
-        raise LabError(f"{self.name} {op}: no answer within {self.answer_timeout:.0f} s")
+        raise LabError(f"{self.name} {op}: no answer within {timeout:.0f} s")
 
 
 def _redact(args: dict) -> dict:
@@ -528,6 +541,9 @@ class Lab:
         if not path.exists():
             raise SystemExit(f"No config at {path}. Run: sharing_lab.py init")
         config = json.loads(path.read_text())
+        # The partner's sign-in name and every report stay this user's.
+        os.chmod(root, 0o700)
+        os.chmod(path, 0o600)
         missing = []
         if needs_account and (config.get("partner", {}).get("account") or "APPLE-ACCOUNT").startswith("APPLE-ACCOUNT"):
             missing.append("partner.account")
@@ -558,14 +574,23 @@ class Lab:
     # The shared folder
 
     def setup_shared(self, *, strict: bool = True) -> list[str]:
-        """Makes the shared folder: readable by everyone, each role's folder
-        writable by its test user only, and the helper beside them. A test
-        user that does not exist yet is skipped (and named) unless `strict`:
-        the folder can be made first, and the next run lets the user in."""
+        """Makes the shared folder, owned by this user: the build and the
+        helper readable by everyone and writable by this user only, each
+        role's folder open to its test user only. A test user that does not
+        exist yet is skipped (and named) unless `strict`: the folder can be
+        made first, and the next run lets the user in. Refused in a test
+        user, and when the folder belongs to someone else."""
+        me = pwd.getpwuid(os.getuid()).pw_name
+        if me in {self.user(role) for role in ROLES}:
+            raise LabError(f"{me} is one of the lab's test users; run the lab from your own user")
         self.shared.mkdir(parents=True, exist_ok=True)
+        owner = self.shared.stat().st_uid
+        if owner != os.getuid():
+            raise LabError(f"{self.shared} belongs to another user ({_user_name(owner)}); the lab needs it to be "
+                           f"{me}'s. Remove it, then run setup again.")
         os.chmod(self.shared, 0o755)
-        shutil.copyfile(HELPER, self.shared / "helper.sh")
-        os.chmod(self.shared / "helper.sh", 0o644)
+        run(["chmod", "-N", str(self.shared)], check=False, capture=True)
+        self.install_helper_script()
         skipped = []
         for role in ROLES:
             folder = self.mailbox(role)
@@ -577,15 +602,28 @@ class Lab:
                 skipped.append(user)
             for sub in (folder, folder / "inbox", folder / "outbox", folder / "control", folder / "logs"):
                 sub.mkdir(parents=True, exist_ok=True)
-                os.chmod(sub, 0o755)
+                os.chmod(sub, 0o700)
+                run(["chmod", "-N", str(sub)], check=False, capture=True)
                 if not exists:
                     continue
-                run(["chmod", "-N", str(sub)], check=False)
                 result = run(["chmod", "+a", f"user:{user} allow {ACL_RIGHTS}", str(sub)], check=False, capture=True)
                 if result.returncode != 0:
                     raise LabError(f"{role}: could not let the macOS user {user!r} write to {sub}: "
                                    f"{(result.stderr or '').strip()}")
         return skipped
+
+    def install_helper_script(self) -> None:
+        """The helper beside the mailboxes, replaced in one step and only
+        when it changed (a running helper restarts when it does)."""
+        target = self.shared / "helper.sh"
+        content = HELPER.read_bytes()
+        if not target.exists() or target.read_bytes() != content:
+            temp = self.shared / ".helper.sh.tmp"
+            temp.write_bytes(content)
+            os.chmod(temp, 0o644)
+            temp.replace(target)
+        os.chmod(target, 0o644)
+        run(["chmod", "-N", str(target)], check=False, capture=True)
 
     def deploy(self) -> None:
         """Puts the build where both helpers copy it from."""
@@ -607,9 +645,10 @@ class Lab:
         except (OSError, json.JSONDecodeError):
             return None
 
-    def check_helper(self, role: str, *, fresh: float = 30.0, wait: float = 0.0) -> dict:
-        """The helper's heartbeat: the test user is logged in and listening.
-        `wait` gives a helper just let in to its folder time for a beat."""
+    def check_helper(self, role: str, *, fresh: float = 90.0, wait: float = 0.0) -> dict:
+        """The helper's heartbeat: the test user is logged in and listening,
+        and set aside for the lab. `wait` gives a helper just let in to its
+        folder time for a beat."""
         deadline = self.clock() + wait
         beat = self.helper(role)
         while (not beat or self.clock() - float(beat.get("time", 0)) > fresh) and self.clock() < deadline:
@@ -620,17 +659,20 @@ class Lab:
                            "installed (log in to that user once, then switch back)")
         if beat.get("user") != self.user(role):
             raise LabError(f"{role}: the helper runs as {beat.get('user')!r}, not {self.user(role)!r}")
+        if beat.get("problem"):
+            raise LabError(f"{role}: the helper in {self.user(role)!r} will not run the lab: {beat['problem']}")
         return beat
 
     def ask(self, role: str, request: str, argument: str = "", *, timeout: float = 120.0) -> str:
-        """Leaves a request for the helper and waits for its answer."""
+        """Leaves a request for the helper and waits for its answer. Each
+        request has its own id, so a late answer to an earlier one is never
+        taken for this one's."""
         control = self.control(role)
-        done = control / f"{request}.done"
-        if done.exists():
-            done.unlink()
-        temp = control / f".{request}.request.tmp"
+        name = f"{request}.{uuid.uuid4().hex[:12]}"
+        done = control / f"{name}.done"
+        temp = control / f".{name}.request.tmp"
         temp.write_text(argument)
-        temp.rename(control / f"{request}.request")
+        temp.rename(control / f"{name}.request")
         deadline = self.clock() + timeout
         while self.clock() < deadline:
             if done.exists():
@@ -646,9 +688,27 @@ class Lab:
         """Moments from the build, from an empty library, listening."""
         self.ask(role, "launch", timeout=180)
 
-    def collect_logs(self, role: str, folder: Path, minutes: int) -> None:
-        self.ask(role, "logs", str(minutes), timeout=600)
-        shutil.copyfile(self.mailbox(role) / "logs" / "app.log", folder / f"{role}-app.log")
+    def collect_logs(self, role: str, folder: Path, minutes: int, device: Device | None = None) -> None:
+        """The app's own log: the app saves it if it still listens (macOS
+        lets a process read its own log), otherwise the helper tries. The
+        raw copy in the shared folder is removed once it is in `folder`."""
+        raw = self.mailbox(role) / "logs" / "app.log"
+        if raw.exists():
+            raw.unlink()
+        saved = False
+        if device is not None and device.listening():
+            try:
+                device.send("saveLog", wait=60, minutes=str(minutes))
+                saved = raw.exists()
+            except LabError:
+                saved = False
+        if not saved:
+            self.ask(role, "logs", str(minutes), timeout=600)
+        try:
+            shutil.copyfile(raw, folder / f"{role}-app.log")
+        finally:
+            if raw.exists():
+                raw.unlink()
 
     def stop(self, role: str) -> None:
         self.ask(role, "quit", timeout=60)
@@ -675,33 +735,51 @@ def build_command(repo: Path, derived: Path, team: str | None) -> list[str]:
 # MARK: Commands
 
 
+def _user_name(uid: int) -> str:
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+
 def cmd_init(args) -> None:
     root = args.root
     root.mkdir(parents=True, exist_ok=True)
+    os.chmod(root, 0o700)
     path = root / "config.json"
     if path.exists():
         print(f"{path} exists; left as it is")
         return
+    path.touch(mode=0o600)
     path.write_text(json.dumps(CONFIG_TEMPLATE, indent=2) + "\n")
     print(f"Wrote {path}. Fill in owner.user and partner.user (the macOS users set aside for the lab), "
           "partner.account (the email or phone number the partner's Apple Account signs in with) and team. "
           "Then run: sharing_lab.py setup")
 
 
-def cmd_setup(args) -> None:
+def cmd_setup(args) -> int:
     lab = Lab.load(args.root, needs_account=False)
-    skipped = lab.setup_shared(strict=False)
+    try:
+        skipped = lab.setup_shared(strict=False)
+    except (LabError, OSError, subprocess.SubprocessError) as error:
+        print(f"Setup failed: {error}", file=sys.stderr)
+        return 1
     print(f"Lab folder ready at {lab.shared}. In each test user, open Terminal and paste:")
     for role in ROLES:
         print(f"  {lab.user(role)}:  bash {lab.shared}/helper.sh install {role}")
     if skipped:
         print(f"Not on this Mac yet: {', '.join(skipped)}. Run setup again once they exist "
               "(each run also does it).")
+    return 0
 
 
 def cmd_status(args) -> int:
     lab = Lab.load(args.root, needs_account=False)
-    lab.setup_shared(strict=False)
+    try:
+        lab.setup_shared(strict=False)
+    except (LabError, OSError, subprocess.SubprocessError) as error:
+        print(f"Setup failed: {error}", file=sys.stderr)
+        return 1
     ready = True
     for role in ROLES:
         try:
@@ -788,7 +866,7 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
     if log_minutes is not None:
         for role in ROLES:
             try:
-                lab.collect_logs(role, out, log_minutes)
+                lab.collect_logs(role, out, log_minutes, devices[role])
             except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 (out / f"{role}-app.log").write_text(f"log collection failed: {error}\n")
     redactor.folder(out)
@@ -832,6 +910,13 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                         lab.stop(role)
                     except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                         print(redactor.text(f"stopping {role}: {error}"), file=sys.stderr)
+            # The commands (the invite names the partner's account) do not
+            # stay in the shared folder.
+            for role in ROLES:
+                try:
+                    devices[role].clear()
+                except OSError:
+                    pass
     print(redactor.text(report.to_markdown()))
     print(f"Report: {out}")
     return 0 if report.passed else 1

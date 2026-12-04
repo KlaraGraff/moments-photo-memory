@@ -10,9 +10,15 @@
 #       (once, in the test user: installs a login agent that runs `serve`)
 #   bash /Users/Shared/MomentsLab/helper.sh uninstall
 #
-# Requests: <shared>/<role>/control/<name>.request; the answer goes to
-# <name>.done, first line "ok" or "error: ...". A heartbeat in
-# <shared>/<role>/helper.json says the user is logged in and listening.
+# Requests: <shared>/<role>/control/<name>.<id>.request; the answer goes to
+# <name>.<id>.done, last line "ok" or "error: ...". A heartbeat in
+# <shared>/<role>/helper.json says the user is logged in and listening, and
+# names any problem that keeps the helper from working.
+#
+# Before it touches anything, the helper checks every time that this user
+# is set aside for the lab: marked by `install`, not an administrator, and
+# not the user that owns the lab's folder, which must be writable by that
+# user only. So a library is only ever reset in a test user.
 # macOS's bash 3.2: no associative arrays or other bash 4 features.
 set -u
 
@@ -34,6 +40,40 @@ check_role() {
   esac
 }
 
+# Whether group or others may write to a file or folder.
+writable_by_others() {
+  local mode
+  mode="$(stat -f %Lp "$1" 2>/dev/null || echo 777)"
+  mode="${mode: -2}"
+  [ $(( (${mode:0:1} | ${mode:1:1}) & 2 )) -ne 0 ]
+}
+
+# Prints why this user must not run the lab, or nothing.
+lab_problem() {
+  local me runner
+  me="$(id -un)"
+  if [ ! -f "$LAB_HOME/lab-user" ]; then
+    echo "$me is not marked as a lab user (run: helper.sh install owner|partner)"
+    return
+  fi
+  if id -Gn | tr ' ' '\n' | grep -qx admin; then
+    echo "$me is an administrator; the lab runs only in standard users"
+    return
+  fi
+  runner="$(stat -f %Su "$SHARED" 2>/dev/null || true)"
+  if [ -z "$runner" ] || [ "$runner" = "$me" ]; then
+    echo "$SHARED must belong to the user that runs the lab, not $me"
+    return
+  fi
+  # An access list entry could let someone else write there too.
+  if [ "$(stat -f %Su "$SHARED/helper.sh" 2>/dev/null || true)" != "$runner" ] \
+    || writable_by_others "$SHARED" || writable_by_others "$SHARED/helper.sh" \
+    || ls -led "$SHARED" "$SHARED/helper.sh" 2>/dev/null | grep -Eq ' allow .*(write|add_|delete|append)'; then
+    echo "$SHARED or its helper may be changed by someone other than $runner"
+    return
+  fi
+}
+
 install_helper() {
   local role="$1" shared_owner me
   check_role "$role"
@@ -45,6 +85,10 @@ install_helper() {
   fi
   if [ "$shared_owner" = "$me" ]; then
     echo "This is the user that runs the lab ($me). Install the helper in a user set aside for the lab." >&2
+    exit 1
+  fi
+  if id -Gn | tr ' ' '\n' | grep -qx admin; then
+    echo "$me is an administrator. Install the helper in a standard user set aside for the lab." >&2
     exit 1
   fi
   if [ ! -w "$SHARED/$role" ]; then
@@ -86,27 +130,38 @@ app_pid() {
   pgrep -U "$(id -u)" -x Moments | head -n 1
 }
 
+# A signal, not an Apple Event: nobody is in this session to allow one.
 quit_app() {
-  osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
   local i=0
+  pkill -TERM -U "$(id -u)" -x Moments >/dev/null 2>&1 || true
   while [ -n "$(app_pid)" ] && [ "$i" -lt 10 ]; do
     sleep 1
     i=$((i + 1))
   done
-  pkill -U "$(id -u)" -x Moments >/dev/null 2>&1 || true
+  pkill -KILL -U "$(id -u)" -x Moments >/dev/null 2>&1 || true
   echo "ok"
 }
 
 # Starts Moments from the lab's build with an empty library, settings and
-# sync state, listening to this role's mailbox.
+# sync state, listening to this role's mailbox. The last run's library is
+# kept aside (one copy), never just deleted.
 launch_app() {
-  local role="$1" i=0
+  local role="$1" i=0 problem
+  problem="$(lab_problem)"
+  if [ -n "$problem" ]; then
+    echo "error: $problem"
+    return
+  fi
   quit_app >/dev/null
   if [ ! -d "$SHARED/build/Moments.app" ]; then
     echo "error: no build at $SHARED/build/Moments.app"
     return
   fi
-  rm -rf "$HOME/Library/Application Support/Moments" "$LAB_HOME/originals" \
+  rm -rf "$LAB_HOME/previous-library"
+  if [ -d "$HOME/Library/Application Support/Moments" ]; then
+    mv "$HOME/Library/Application Support/Moments" "$LAB_HOME/previous-library"
+  fi
+  rm -rf "$LAB_HOME/originals" \
     "$HOME/Library/Saved Application State/$BUNDLE_ID.savedState" "$HOME/Library/Caches/$BUNDLE_ID"
   defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
   mkdir -p "$HOME/Applications"
@@ -115,7 +170,9 @@ launch_app() {
     echo "error: could not copy the build"
     return
   fi
-  open -n -g -j "$HOME/Applications/Moments.app" --args -MomentsSharingLab "$SHARED/$role"
+  # Not hidden (-j): its window must load for the app to start the lab.
+  # Nobody sees it; this session is in the background.
+  open -n -g "$HOME/Applications/Moments.app" --args -MomentsSharingLab "$SHARED/$role"
   while [ -z "$(app_pid)" ] && [ "$i" -lt 30 ]; do
     sleep 1
     i=$((i + 1))
@@ -127,8 +184,10 @@ launch_app() {
   echo "ok"
 }
 
-# Saves the last minutes of the lab app's own log (by its process id, so
-# no other copy of Moments on this Mac is read).
+# The fallback when the app cannot save its own log (sharing_lab.py asks
+# the app first): the last minutes by the lab app's process id, so no other
+# copy of Moments on this Mac is read. macOS may refuse this to a standard
+# user; the file then says so.
 save_log() {
   local role="$1" minutes="${2:-30}" pid
   pid="$(app_pid)"
@@ -145,28 +204,46 @@ save_log() {
   echo "ok"
 }
 
+beat() {
+  local role="$1" problem="$2"
+  printf '{"user": "%s", "role": "%s", "time": %s, "pid": "%s", "problem": "%s"}\n' \
+    "$(id -un)" "$role" "$(date +%s)" "$(app_pid)" "$problem" > "$SHARED/$role/.helper.tmp" 2>/dev/null \
+    && mv -f "$SHARED/$role/.helper.tmp" "$SHARED/$role/helper.json"
+}
+
 serve() {
-  local role="$1" box control request name argument result
+  local role="$1" control request base name argument result problem started beating
   check_role "$role"
-  box="$SHARED/$role"
-  control="$box/control"
-  while true; do
+  control="$SHARED/$role/control"
+  # A new helper (the lab copies it in on setup) takes over: launchd starts
+  # this again (KeepAlive) when it exits.
+  started="$(stat -f %m "$SHARED/helper.sh" 2>/dev/null || echo 0)"
+  while [ "$(stat -f %m "$SHARED/helper.sh" 2>/dev/null || echo 0)" = "$started" ]; do
     mkdir -p "$control" 2>/dev/null || true
-    printf '{"user": "%s", "role": "%s", "time": %s, "pid": "%s"}\n' \
-      "$(id -un)" "$role" "$(date +%s)" "$(app_pid)" > "$box/.helper.tmp" 2>/dev/null \
-      && mv -f "$box/.helper.tmp" "$box/helper.json"
+    problem="$(lab_problem)"
+    beat "$role" "$problem"
     for request in "$control"/*.request; do
       [ -e "$request" ] || continue
-      name="$(basename "$request" .request)"
+      base="$(basename "$request" .request)"
+      name="${base%%.*}"
       argument="$(cat "$request" 2>/dev/null || true)"
       rm -f "$request"
-      case "$name" in
-        launch) result="$(launch_app "$role" 2>&1)" ;;
-        quit) result="$(quit_app 2>&1)" ;;
-        logs) result="$(save_log "$role" "$argument" 2>&1)" ;;
-        *) result="error: unknown request $name" ;;
-      esac
-      printf '%s\n' "$result" > "$control/.$name.tmp" && mv -f "$control/.$name.tmp" "$control/$name.done"
+      if [ -n "$problem" ]; then
+        result="error: $problem"
+      else
+        # The heartbeat goes on while a request takes its time.
+        ( while true; do sleep 10; beat "$role" ""; done ) &
+        beating=$!
+        case "$name" in
+          launch) result="$(launch_app "$role" 2>&1)" ;;
+          quit) result="$(quit_app 2>&1)" ;;
+          logs) result="$(save_log "$role" "$argument" 2>&1)" ;;
+          *) result="error: unknown request $name" ;;
+        esac
+        kill "$beating" >/dev/null 2>&1 || true
+        wait "$beating" 2>/dev/null || true
+      fi
+      printf '%s\n' "$result" > "$control/.$base.tmp" && mv -f "$control/.$base.tmp" "$control/$base.done"
     done
     sleep 2
   done

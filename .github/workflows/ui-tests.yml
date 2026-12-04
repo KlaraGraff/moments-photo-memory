@@ -99,7 +99,9 @@ jobs:
     # MAC_RUNNER: UI tests there need the runner account allowed to drive
     # the UI while another user is at the screen (see AGENTS.md).
     runs-on: ${{ fromJSON((inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_UI_RUNNER == 'self' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))) && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-latest"') }}
-    timeout-minutes: ${{ (inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_UI_RUNNER == 'self')) && 90 || 45 }}
+    # A GitHub Mac takes about 45 minutes for the whole suite (81 tests on
+    # 12-04: build 5, tests 40), so 45 ended runs whose tests had all passed.
+    timeout-minutes: ${{ (inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_UI_RUNNER == 'self')) && 90 || 60 }}
     steps:
       - uses: actions/checkout@v4
         with:

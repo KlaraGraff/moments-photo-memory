@@ -160,13 +160,13 @@ struct SendDiagnosticsSheet: View {
     /// The relay's address from Info.plist (set from the gitignored
     /// Local.xcconfig); nil in builds without one.
     static var endpoint: URL? {
-        if let url = DiagnosticsUpload.endpoint(host: Bundle.main.object(forInfoDictionaryKey: DiagnosticsUpload.hostInfoKey) as? String) {
-            return url
+        // Tests never reach the real relay, even in a build signed with
+        // Local.xcconfig: UI tests point Send at a host that never answers
+        // (to see the failure state), and nothing else can set it.
+        if AppIdentityMigration.isTestProcess {
+            return DiagnosticsUpload.endpoint(host: UserDefaults.standard.string(forKey: "MomentsFeedbackHostForTesting"))
         }
-        // UI tests point Send at a host that never answers, to see the
-        // failure state; nothing else can set it.
-        guard AppIdentityMigration.isTestProcess else { return nil }
-        return DiagnosticsUpload.endpoint(host: UserDefaults.standard.string(forKey: "MomentsFeedbackHostForTesting"))
+        return DiagnosticsUpload.endpoint(host: Bundle.main.object(forInfoDictionaryKey: DiagnosticsUpload.hostInfoKey) as? String)
     }
 
     /// Version, system and language, which the report already shows.

@@ -201,8 +201,8 @@ final class SaveProblemsTests: XCTestCase {
     }
 
     func testSendDiagnosticsIsOfferedOnlyWithARelayAddress() {
-        // Committed builds carry no address; the unit-test host sets no
-        // testing host either.
+        // Tests never use the build's address (a build signed with
+        // Local.xcconfig has one), and the unit-test host sets no testing host.
         XCTAssertNil(SendDiagnosticsSheet.endpoint)
     }
 

@@ -1,4 +1,8 @@
 name: macOS UI tests
+# Manual runs are named "[plain]" (the smoke suite without only_testing) or
+# "[special]"; mac-twin-guard.yml cancels plain twins of a run that already
+# checks the same commit. Other events keep GitHub's usual name.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('macOS UI tests manual run {0}{1}', (inputs.suite == 'smoke' && inputs.only_testing == '') && '[plain]' || '[special]', inputs.runner != '' && format(' (runner {0})', inputs.runner) || '') || '' }}
 
 # UI tests drive the app on a hosted Mac, never on a developer's screen
 # (the owner's Mac runs them only through its own sessions, see AGENTS.md).
@@ -83,7 +87,8 @@ on:
 
 # A new push to a pull request cancels that pull request's older run, so
 # superseded runs never hold one of the few hosted Macs. Manual runs (main's
-# batches, probes, benchmarks) are never cancelled.
+# batches, probes, benchmarks) are never cancelled here; mac-twin-guard.yml
+# cancels only plain manual copies of a check already on its way.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -317,6 +322,10 @@ jobs:
           PY
       - name: Upload screenshots
         if: always()
+        # A slow upload from the owner's Mac must not hold the only Mac
+        # (12-04: one sat 25 minutes); the test result is already known.
+        timeout-minutes: 5
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: ui-screenshots
@@ -483,6 +492,10 @@ jobs:
           fi
       - name: Upload the probe's files
         if: always()
+        # A slow upload from the owner's Mac must not hold the only Mac
+        # (12-04: one sat 25 minutes); the test result is already known.
+        timeout-minutes: 15
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: page-probe

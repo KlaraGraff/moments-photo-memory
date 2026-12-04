@@ -74,6 +74,9 @@ Library/RecentlyDeleted.swift
 Library/ReplicaRecords.swift
 Library/UserGroupRules.swift
 
+# Map
+Map/MapPhotoFacts+Models.swift
+
 # Notes
 Notes/AuthorNames.swift
 Notes/NoteApplier.swift

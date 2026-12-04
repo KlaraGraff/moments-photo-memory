@@ -106,6 +106,9 @@ final class PagePrebuilder {
             tally("prebuild chapters skipped (cached)")
             return true
         }
+        #if DEBUG
+        PageProbe.event("prebuild chapters: reading inputs")
+        #endif
         let rows: TripsScreen.ChaptersRows = TripsScreen.chaptersRows(context: context)
         let cancelsAtStart: Int = cancelCount
         guard let inputs: ChaptersBuildInputs = await TripsScreen.buildInputsSliced(
@@ -161,6 +164,7 @@ final class PagePrebuilder {
     private func tally(_ name: String, seconds: Double = 0) {
         #if DEBUG
         PageProbe.tally(name, seconds: seconds)
+        PageProbe.event(name)
         #endif
     }
 }
@@ -189,9 +193,6 @@ enum PagePrebuildSliceRule {
     /// Photos per slice: small enough that one slice of a 20 000-photo
     /// library stays well under a frame.
     static let sliceSize = 500
-    /// The pause between slices, long enough for the run loop to draw a
-    /// frame and take input.
-    static let pauseMilliseconds = 4
 
     static func readIsCurrent(
         startedAtPhotoPlaceRevision: Int,

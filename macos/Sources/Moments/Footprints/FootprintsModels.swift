@@ -245,27 +245,8 @@ enum FootprintsCalculator {
     /// `manualCoordinates` are the hand-set locations, which win over the
     /// camera's, so a photo placed by hand counts toward its country and city.
     static func input(from items: [MediaItem], visibleItemIDs: Set<String>?, manualCoordinates: [String: GeoPoint] = [:]) -> FootprintsInput {
-        let stops = items.compactMap { item -> PhotoStop? in
-            guard visibleItemIDs?.contains(item.id) ?? true else { return nil }
-            let coordinate: GeoPoint
-            if let manual = manualCoordinates[item.id] {
-                coordinate = manual
-            } else if let latitude = item.latitude, let longitude = item.longitude, latitude.isFinite, longitude.isFinite {
-                coordinate = GeoPoint(latitude: latitude, longitude: longitude)
-            } else {
-                return nil
-            }
-            return PhotoStop(
-                id: item.id,
-                date: item.effectiveCaptureDate ?? .distantPast,
-                coordinate: coordinate
-            )
-        }
-        .sorted {
-            if $0.date != $1.date { return $0.date < $1.date }
-            return $0.id < $1.id
-        }
-        return FootprintsInput(stops: stops)
+        let ordered: [MapPhotoFacts] = MapPhotoStops.ordered(items.map(MapPhotoFacts.init(item:)), visibleIDs: visibleItemIDs)
+        return FootprintsInput(stops: MapPhotoStops.footprintStops(ordered, manualCoordinates: manualCoordinates))
     }
 
     static func snapshot(for input: FootprintsInput) -> FootprintsSnapshot {

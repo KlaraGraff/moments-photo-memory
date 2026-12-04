@@ -194,6 +194,12 @@ final class LibraryStore {
     /// every time the page's body runs, and the regroup fetches those rows
     /// again when it moved, so another context's save is read as saved.
     private(set) var libraryRowsRevision = 0
+    /// The part of `libraryRowsRevision` that place overrides move (or a
+    /// save that could not say what it touched). Overrides rename places, so
+    /// the Library regroups on it; memories alone change a grouping only
+    /// through the memory filter, so the regroup key reads `libraryRowsRevision`
+    /// itself only while that filter is on.
+    private(set) var placeOverrideRowsRevision = 0
     /// Every photo as plain values, read off the main thread (2-0). The
     /// search reads a photo from it when it is current.
     let photoReplica = PhotoReplica()
@@ -331,6 +337,10 @@ final class LibraryStore {
     func isRemovedPendingRebuild(_ id: String) -> Bool {
         removedSinceRebuild.contains(id)
     }
+
+    /// The main context holds an edit not saved yet: its models show it and
+    /// the photo replica (which holds saved values) does not, yet.
+    var hasUnsavedEdits: Bool { context?.hasChanges ?? false }
 
     var photoEditMark: PhotoEditMark {
         PhotoEditMark(generation: photoEditGeneration, position: photoEditLogStart + photoEditLog.count)
@@ -623,6 +633,13 @@ final class LibraryStore {
     /// so only saves to this store's own container count.
     private func received(_ changes: SavedChanges, from savedContext: ModelContext?) {
         guard let context, let container else { return }
+        #if DEBUG
+        if PageProbe.isEnabled, savedContext == nil || savedContext?.container === container {
+            let names: String = changes.touchedEntities.sorted().joined(separator: ",")
+            let count: Int = changes.inserted.count + changes.updated.count + changes.deleted.count
+            PageProbe.event("store: save seen, \(count) listed rows, \(changes.isKnown ? "" : "unknown, ")[\(names)]")
+        }
+        #endif
         // The sidebar reads groups, memberships, memories, tags and overrides
         // it is not told about by its own revisions, so any save that touched
         // one of them (or could not say what it touched) moves theirs.
@@ -644,6 +661,11 @@ final class LibraryStore {
         if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: libraryRowEntityNames) {
             if savedContext == nil || savedContext?.container === container {
                 libraryRowsRevision &+= 1
+            }
+        }
+        if !changes.isKnown || changes.touchedEntities.contains(String(describing: PlaceOverride.self)) {
+            if savedContext == nil || savedContext?.container === container {
+                placeOverrideRowsRevision &+= 1
             }
         }
         if !changes.touchedSearchSources.isEmpty || !changes.isKnown {
@@ -927,12 +949,18 @@ final class LibraryStore {
         let inserted: [PersistentIdentifier] = Self.photosFirst(changes.inserted.filter { !removed.contains($0) })
         let updated: [PersistentIdentifier] = Self.photosFirst(changes.updated.filter { !removed.contains($0) })
         guard !deleted.isEmpty || !inserted.isEmpty || !updated.isEmpty else { return }
+        #if DEBUG
+        PageProbe.event("store: slices begin, \(deleted.count + inserted.count + updated.count) rows")
+        #endif
 
         sliceTask = Task { [weak self] in
             guard let self else { return }
             var insertedAt = 0
             var updatedAt = 0
             var size: Int = Self.sliceSizer.first
+            // The pass may already be spent by other jobs: the first slice
+            // waits for budget like every later one.
+            var left: Double = await MainThreadTurns.waitForBudget()
             if !deleted.isEmpty {
                 // A full fetch since has applied these already.
                 if Task.isCancelled { return }
@@ -941,13 +969,20 @@ final class LibraryStore {
                 slice.isKnown = true
                 let isLast: Bool = inserted.isEmpty && updated.isEmpty
                 self.apply(slice, finish: isLast)
-                if !isLast { try? await Task.sleep(for: .milliseconds(10)) }
+                if !isLast { left = await Self.nextPass() }
             }
             while insertedAt < inserted.count || updatedAt < updated.count {
-                if Task.isCancelled { return }
+                if Task.isCancelled {
+                    #if DEBUG
+                    PageProbe.event("store: slices cancelled")
+                    #endif
+                    return
+                }
                 var slice = SavedChanges()
                 slice.isKnown = true
-                let rows: Int = max(Self.sliceSizer.minimum, size)
+                // Sized for the slice budget, and cut down to what the main
+                // thread's other jobs left of this pass.
+                let rows: Int = Self.sliceSizer.rows(size, left: left)
                 let fromInserted: Int = min(rows, inserted.count - insertedAt)
                 if fromInserted > 0 {
                     slice.inserted = Array(inserted[insertedAt..<(insertedAt + fromInserted)])
@@ -963,14 +998,33 @@ final class LibraryStore {
                 let started: CFTimeInterval = CACurrentMediaTime()
                 self.apply(current, finish: isLastSlice)
                 guard !isLastSlice else { break }
-                size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started)
+                // A slice cut down to the pass's remainder can only shrink the
+                // size (rows got costlier), never grow it.
+                size = Self.sliceSizer.next(after: fromInserted + fromUpdated, took: CACurrentMediaTime() - started, plannedSize: size)
                 // Let the run loop draw a frame between slices.
-                try? await Task.sleep(for: .milliseconds(10))
+                left = await Self.nextPass()
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                #if DEBUG
+                PageProbe.event("store: slices cancelled")
+                #endif
+                return
+            }
+            #if DEBUG
+            PageProbe.event("store: slices end")
+            #endif
             self.sliceTask = nil
             if self.pendingChanges != nil { self.applyPending() }
         }
+    }
+
+    /// Waits for a later pass of the run loop, so a frame is drawn between
+    /// two slices, then for budget the main thread's other jobs left in it
+    /// (`MainThreadTurns`). Returns the seconds left. In unit tests, where
+    /// the budget is not started, a 1 ms sleep and a yield.
+    private static func nextPass() async -> Double {
+        try? await Task.sleep(for: .milliseconds(1))
+        return await MainThreadTurns.waitForBudget()
     }
 
     /// `ids` with the photos ahead of every other row, each group in its
@@ -1053,13 +1107,12 @@ final class LibraryStore {
         defer { PageProbe.job(finish ? "store: apply" : "store: apply slice", since: probeStarted) }
         #endif
         guard let context else { return }
-        var touched = Touched()
         // What earlier slices of this batch touched joins this slice's; the
         // last slice rebuilds the lists and bumps `revision` once for all.
-        if let earlier = sliceTouched {
-            touched.merge(earlier)
-            sliceTouched = nil
-        }
+        // Taken over rather than merged into an empty one, so a batch of
+        // many slices does not copy everything before it on every slice.
+        var touched: Touched = sliceTouched ?? Touched()
+        sliceTouched = nil
 
         // A favorite alone changes what the Favorites filter and the sidebar
         // smart groups show, not how a page groups its photos; the batch's
@@ -2128,6 +2181,9 @@ final class LibraryStore {
             if previous == nil || photosMoved || placesMoved { photoPlaceRevision &+= 1 }
             applied = next
             revision &+= 1
+            #if DEBUG
+            PageProbe.event("store: revision \(revision) (photos \(photosMoved ? "moved" : "same"), faces \(facesMoved ? "moved" : "same"), places \(placesMoved ? "moved" : "same"))")
+            #endif
         }
         // Kept beside `applied`: a batch that only moved `updatedAt` records
         // its measures without a bump, and the next batch must compare

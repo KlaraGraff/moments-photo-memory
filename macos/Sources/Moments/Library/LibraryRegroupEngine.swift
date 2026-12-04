@@ -74,6 +74,26 @@ struct LibraryPhotoFacts: Equatable, Sendable {
             monthKey: date.map { monthFormatter.string(from: $0) }
         )
     }
+
+    /// The same from the photo's record in the photo replica: no model is
+    /// read. Each field reads as in `init(item:monthFormatter:)`.
+    init(record: PhotoRecord, monthFormatter: DateFormatter) {
+        let date: Date? = record.effectiveCaptureDate
+        let override: String? = record.placeOverrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(
+            id: record.id,
+            captureDate: date,
+            isScreenshot: record.isScreenshot,
+            kindRaw: record.kind.rawValue,
+            isFavorite: record.isFavorite,
+            tripID: record.tripID,
+            placeID: record.placeID,
+            placeOverrideName: override?.isEmpty == false ? override : nil,
+            hasWrittenMemory: record.hasWrittenMemory,
+            dayKey: record.dayKey,
+            monthKey: date.map { (day: Date) -> String in monthFormatter.string(from: day) }
+        )
+    }
 }
 
 /// One place as the filters see it, read once per change to the places
@@ -237,6 +257,21 @@ enum LibraryRegroupEngine {
             stackCounts: folded.stackCounts,
             sectionDayKeys: sectionDayKeys
         )
+    }
+
+    /// `LibraryFilterEngine.publishedItems` over the store's photos: the ids
+    /// the other pages narrow to. Screenshots never pass (the Screenshots
+    /// segment is a Library-only choice and counts as All here), so only
+    /// `input.items` is tested; scope, sections and stacks are not read.
+    static func publishedIDs(_ input: Input, cancellation: Cancellation? = nil) -> Set<String>? {
+        var criteria: LibraryFilterCriteria = input.criteria
+        if criteria.mediaType == .screenshot { criteria.mediaType = .all }
+        var result = Set<String>()
+        for (index, facts) in input.items.enumerated() {
+            if index % cancellationStride == 0, cancellation?.isCancelled == true { return nil }
+            if matches(facts, criteria: criteria, hidesScreenshots: true, input: input) { result.insert(facts.id) }
+        }
+        return result
     }
 
     /// `LibraryFilterEngine.matches` for one photo's facts.

@@ -14,8 +14,12 @@ outputs:
 runs:
   using: composite
   steps:
+    # The owner's Mac keeps its home folder between jobs, so it downloads
+    # once and skips the Actions cache: a cache saved on a GitHub Mac holds
+    # /Users/runner paths, which do not exist there.
     - name: Restore XcodeGen from the cache
       id: cache
+      if: runner.environment == 'github-hosted'
       uses: actions/cache/restore@v4
       with:
         path: ~/.xcodegen-${{ inputs.version }}
@@ -30,6 +34,10 @@ runs:
       run: |
         set -euo pipefail
         dest="$HOME/.xcodegen-$VERSION"
+        if [ -x "$dest/xcodegen/bin/xcodegen" ]; then
+          echo "XcodeGen $VERSION already in $dest"
+          exit 0
+        fi
         rm -rf "$dest" && mkdir -p "$dest"
         zip="$RUNNER_TEMP/xcodegen.zip"
         curl -fsSL --retry 3 -o "$zip" \
@@ -37,7 +45,7 @@ runs:
         unzip -q "$zip" -d "$dest"
     # Saved straight away, so a run that fails later still fills the cache.
     - name: Save XcodeGen to the cache
-      if: steps.cache.outputs.cache-hit != 'true'
+      if: runner.environment == 'github-hosted' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
         path: ~/.xcodegen-${{ inputs.version }}

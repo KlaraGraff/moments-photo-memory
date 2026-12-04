@@ -3,13 +3,19 @@ import SwiftData
 import QuartzCore
 
 /// Each photo's `LibraryPhotoFacts`, kept across regroups so a regroup reads
-/// from SwiftData only the photos that changed since the last one.
+/// only the photos that changed since the last one.
 ///
 /// A photo is read again when the store lists it as edited (its date, place,
 /// trip, kind, favorite or trash state moved), when one of its memories or
 /// its place correction changed, or when the Mac's time zone changed (the
 /// month and day keys depend on it). Places are a table of their own, read
 /// again when the store's places move. Everything else stays as it was read.
+///
+/// A photo is read from its record in the photo replica when the replica
+/// has it current, so no model is faulted in; otherwise from its model, as
+/// before. A record holds saved values, so while the main context has an
+/// edit not saved yet every photo is read from its model: a fact read then
+/// shows the edit, as the model does.
 @MainActor
 final class LibraryPhotoFactsCache {
     static let shared = LibraryPhotoFactsCache()
@@ -26,12 +32,23 @@ final class LibraryPhotoFactsCache {
     /// Made again on a reset, so a new time zone is the one it writes in.
     private var monthFormatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
 
-    /// How many photos were read from SwiftData since the cache was made;
-    /// for tests and the page probe.
+    /// How many photos were read since the cache was made, and how many of
+    /// them from the photo replica's records; for tests and the page probe.
     private(set) var readCount = 0
+    private(set) var readFromRecordsCount = 0
 
     /// Photos read between two yields: a few milliseconds of main-thread time.
+    /// Tests make it small.
+    #if DEBUG
+    static var sliceSize = 2_000
+    #else
     static let sliceSize = 2_000
+    #endif
+
+    #if DEBUG
+    /// Tests run this after each yield, to change something mid-read.
+    var afterEachYield: (() -> Void)?
+    #endif
 
     /// Forgets everything; the next call reads every photo.
     func reset() {
@@ -138,40 +155,143 @@ final class LibraryPhotoFactsCache {
         for photoID in old.keys where new[photoID] == nil { byID[photoID] = nil }
     }
 
+    /// The same as `facts`, read at once without a yield: for the Library's
+    /// first grid, which is built while the window opens. Only when at most
+    /// `modelReadLimit` photos need their model read (neither kept nor
+    /// answered by the photo replica's records), and never while an edit is
+    /// unsaved (kept facts may not show it; the grid's own pass on the
+    /// models does); nil otherwise, before anything is read. A facts read
+    /// from the models reads more of each photo (its memories, favorites and
+    /// corrections) than the grid's own pass on the models, so right after
+    /// launch, before the replica's first read, or while many new photos
+    /// wait to be read into it, the page keeps that pass. What is read stays
+    /// for the background passes after it.
+    func factsNow(
+        store: LibraryStore,
+        memories: [Memory],
+        overrides: [PlaceOverride],
+        favoritesMatter: Bool,
+        modelReadLimit: Int = 2_000
+    ) -> (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts])? {
+        if store.hasUnsavedEdits { return nil }
+        forgetStale(store: store, memories: memories, overrides: overrides, favoritesMatter: favoritesMatter)
+        let replica: PhotoReplica = store.photoReplica
+        let fromRecords: Bool = replica.answersRecords
+        var modelReads = 0
+        for ids in [store.regularIDs, store.screenshotIDs] {
+            for photoID in ids where byID[photoID] == nil {
+                if fromRecords, let item = store.liveItem(id: photoID), replica.record(at: item.persistentModelID) != nil { continue }
+                modelReads += 1
+                if modelReads > modelReadLimit { return nil }
+            }
+        }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("photo facts: read at once", since: probeStarted) }
+        #endif
+        let regular: [LibraryPhotoFacts] = readNow(store.regularIDs, store: store, fromRecords: fromRecords)
+        let screenshots: [LibraryPhotoFacts] = readNow(store.screenshotIDs, store: store, fromRecords: fromRecords)
+        return (regular, screenshots)
+    }
+
+    private func readNow(_ ids: [String], store: LibraryStore, fromRecords: Bool) -> [LibraryPhotoFacts] {
+        var result: [LibraryPhotoFacts] = []
+        result.reserveCapacity(ids.count)
+        for photoID in ids {
+            if let facts = factsOf(photoID, store: store, fromRecords: fromRecords) { result.append(facts) }
+        }
+        return result
+    }
+
     private func read(_ ids: [String], store: LibraryStore) async -> [LibraryPhotoFacts]? {
         var result: [LibraryPhotoFacts] = []
         result.reserveCapacity(ids.count)
         var readInSlice = 0
+        let replica: PhotoReplica = store.photoReplica
+        // Asked again after each yield: an edit may have been made meanwhile.
+        var fromRecords: Bool = replica.answersRecords && !store.hasUnsavedEdits
         #if DEBUG
         var sliceStarted: CFTimeInterval = CACurrentMediaTime()
         // The last, partial slice; nothing when the loop ended on a yield.
         defer { if readInSlice > 0 { PageProbe.job("photo facts: read slice", since: sliceStarted) } }
         #endif
+        // Like every user of the shared budget, the first slice waits too
+        // when the pass is already spent, but only once a photo has to be
+        // read: a regroup whose facts are all known never waits.
+        var waitedForFirstRead = false
         for photoID in ids {
             if store.isRemovedPendingRebuild(photoID) { continue }
             if let known = byID[photoID] {
                 result.append(known)
                 continue
             }
-            guard let item = store.liveItem(id: photoID) else { continue }
-            let facts = LibraryPhotoFacts(item: item, monthFormatter: monthFormatter)
-            byID[photoID] = facts
-            result.append(facts)
-            readCount += 1
-            readInSlice += 1
-            if readInSlice >= Self.sliceSize {
-                readInSlice = 0
-                #if DEBUG
-                PageProbe.job("photo facts: read slice", since: sliceStarted)
-                #endif
-                await Task.yield()
+            if !waitedForFirstRead {
+                waitedForFirstRead = true
+                await MainThreadTurns.waitForBudget()
                 #if DEBUG
                 sliceStarted = CACurrentMediaTime()
                 #endif
                 if Task.isCancelled { return nil }
+                fromRecords = replica.answersRecords && !store.hasUnsavedEdits
+                if store.isRemovedPendingRebuild(photoID) { continue }
+            }
+            guard let facts = factsOf(photoID, store: store, fromRecords: fromRecords) else { continue }
+            result.append(facts)
+            readInSlice += 1
+            // Ends the slice when the pass's shared budget is used up (asked
+            // every 32 rows), or at `sliceSize` rows at the most.
+            if readInSlice >= Self.sliceSize || (readInSlice % 32 == 0 && MainThreadTurns.mustWait) {
+                readInSlice = 0
+                #if DEBUG
+                PageProbe.job("photo facts: read slice", since: sliceStarted)
+                #endif
+                await MainThreadTurns.waitForBudget()
+                #if DEBUG
+                afterEachYield?()
+                sliceStarted = CACurrentMediaTime()
+                #endif
+                if Task.isCancelled { return nil }
+                fromRecords = replica.answersRecords && !store.hasUnsavedEdits
             }
         }
         return result
+    }
+
+    /// One photo's facts: the ones kept, else read from its record when
+    /// `fromRecords` and the replica has it current, else from its model.
+    /// Nil for a photo a batch removed or that is no longer live; it is
+    /// never read.
+    private func factsOf(_ photoID: String, store: LibraryStore, fromRecords: Bool) -> LibraryPhotoFacts? {
+        if store.isRemovedPendingRebuild(photoID) { return nil }
+        if let known = byID[photoID] { return known }
+        guard let item = store.liveItem(id: photoID) else { return nil }
+        let replica: PhotoReplica = store.photoReplica
+        let facts: LibraryPhotoFacts
+        if fromRecords, let record = replica.record(at: item.persistentModelID) {
+            facts = LibraryPhotoFacts(record: record, monthFormatter: monthFormatter)
+            readFromRecordsCount += 1
+            #if DEBUG
+            PageProbe.tally("photo facts: from a record")
+            #endif
+        } else {
+            facts = LibraryPhotoFacts(item: item, monthFormatter: monthFormatter)
+            #if DEBUG
+            // Counted (not timed) in the probe: how often the model was
+            // read, and why.
+            if !replica.isReady {
+                PageProbe.tally("photo facts: model read, replica not read yet")
+            } else if store.hasUnsavedEdits {
+                PageProbe.tally("photo facts: model read, unsaved edit")
+            } else if fromRecords {
+                PageProbe.tally("photo facts: model read, its record waits")
+            } else {
+                PageProbe.tally("photo facts: model read, replica waits")
+            }
+            #endif
+        }
+        byID[photoID] = facts
+        readCount += 1
+        return facts
     }
 
     /// One number per photo for the memories on it, so a change to any of

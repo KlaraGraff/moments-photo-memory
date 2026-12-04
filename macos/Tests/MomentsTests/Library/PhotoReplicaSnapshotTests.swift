@@ -144,11 +144,17 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         try JSONEncoder().encode(changed).write(to: url)
     }
 
-    /// The same photo with another title.
+    /// The same photo with another title, every other value exactly as it
+    /// was (the title is replaced in the encoded text).
     private func retitled(_ photo: StoredPhoto, _ title: String) throws -> StoredPhoto {
-        var fields: [String: Any] = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(photo)) as? [String: Any])
-        fields["n"] = title
-        return try JSONDecoder().decode(StoredPhoto.self, from: JSONSerialization.data(withJSONObject: fields))
+        let encoded: String = try XCTUnwrap(String(data: JSONEncoder().encode(photo), encoding: .utf8))
+        let old: String = try XCTUnwrap(String(data: JSONEncoder().encode(photo.title), encoding: .utf8))
+        let new: String = try XCTUnwrap(String(data: JSONEncoder().encode(title), encoding: .utf8))
+        XCTAssertTrue(encoded.contains("\"n\":" + old))
+        let changed: String = encoded.replacingOccurrences(of: "\"n\":" + old, with: "\"n\":" + new)
+        let result: StoredPhoto = try JSONDecoder().decode(StoredPhoto.self, from: Data(changed.utf8))
+        XCTAssertEqual(result.title, title)
+        return result
     }
 
     /// A snapshot that holds a wrong title for photo-3, which nothing in the
@@ -389,6 +395,14 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
         let store = LibraryStore()
         store.start(context: container.mainContext)
+        // What the store hears from the replica, passed on to it.
+        var told: Set<String> = []
+        let tell: (@MainActor (Set<String>) -> Void)? = store.photoReplica.onSnapshotCorrected
+        XCTAssertNotNil(tell, "the store listens")
+        store.photoReplica.onSnapshotCorrected = { (ids: Set<String>) -> Void in
+            told.formUnion(ids)
+            tell?(ids)
+        }
         let read: Bool = await waitUntil { () -> Bool in store.photoReplica.snapshotsRead == 1 }
         XCTAssertTrue(read, store.photoReplica.lastSnapshotDropReason ?? "")
         let mark: LibraryStore.PhotoEditMark = store.photoEditMark
@@ -396,17 +410,17 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
 
         let checked: Bool = await waitUntil { () -> Bool in store.photoReplica.isCurrent }
         XCTAssertTrue(checked)
+        XCTAssertEqual(told, ["photo-3"])
         // No save changed photo-3: without being told, the photo facts kept
         // from the snapshot's answer would stay.
-        let edited: Set<String>? = store.photosEdited(since: mark)
-        XCTAssertTrue(edited?.contains("photo-3") ?? true, "the photo facts read photo-3 again")
+        XCTAssertEqual(store.photosEdited(since: mark)?.contains("photo-3"), true, "the photo facts read photo-3 again")
         XCTAssertGreaterThan(store.photoFaceRevision, revision, "pages and filter options built from photos rebuild")
     }
 
     func testAFullReadAlreadyInFlightIsTheCheck() async throws {
         let storeURL: URL = storeURL(in: folder)
         _ = try await libraryWithSnapshot(at: storeURL)
-        PhotoReplica.snapshotCheckDelaySeconds = 0.5
+        PhotoReplica.snapshotCheckDelaySeconds = 2
         let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
         let read: Bool = await waitUntil { () -> Bool in next.replica.snapshotsRead == 1 }
         XCTAssertTrue(read)
@@ -417,7 +431,7 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         next.replica.noteUnknownSave()
         let held: Bool = await waitUntil { () -> Bool in next.replica.heldReads == 1 }
         XCTAssertTrue(held)
-        try? await Task.sleep(for: .seconds(1))
+        try? await Task.sleep(for: .seconds(2.5))
         next.replica.holdsReads = false
         let current: Bool = await waitUntil { () -> Bool in next.replica.isCurrent }
         XCTAssertTrue(current)

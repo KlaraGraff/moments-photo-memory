@@ -1668,7 +1668,7 @@ extension PhotoReplica {
             // gone.
             return .drop("its history position cannot be read")
         }
-        guard rowsMatch(rows, file.photos, in: context) else { return .drop("its photos are not in the store's order") }
+        if let mismatch = rowsMismatch(rows, file.photos, changed: changed, in: context) { return .drop(mismatch) }
 
         // The small tables and the memories are read again whole.
         let small: SmallTablesRead = autoreleasepool { () -> SmallTablesRead in
@@ -1769,21 +1769,34 @@ extension PhotoReplica {
         }
     }
 
-    /// The photos at about 256 positions (both ends and evenly between) are
-    /// the ones the snapshot has there: the history says no photo was added
-    /// or removed, and this checks that the order is the one it was
-    /// written in.
-    nonisolated private static func rowsMatch(_ rows: [PersistentIdentifier], _ photos: [StoredPhoto], in context: ModelContext) -> Bool {
+    /// Why the photos at about 256 positions (both ends and evenly between)
+    /// do not fit the snapshot, or nil when they do. The history says no
+    /// photo was added or removed: this checks that the order is the one it
+    /// was written in, and that a photo not saved since still has the dates
+    /// it was written with (a store put back from an older copy would not).
+    nonisolated private static func rowsMismatch(
+        _ rows: [PersistentIdentifier],
+        _ photos: [StoredPhoto],
+        changed: Set<PersistentIdentifier>,
+        in context: ModelContext
+    ) -> String? {
         var positions: Set<Int> = [0, rows.count - 1]
         let step: Int = max(1, rows.count / 254)
         for position in stride(from: 0, to: rows.count, by: step) { positions.insert(position) }
         let sample: [PersistentIdentifier] = positions.map { (position: Int) -> PersistentIdentifier in rows[position] }
         let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { sample.contains($0.persistentModelID) })
-        guard let models = try? context.fetch(descriptor) else { return false }
-        var idByRow: [PersistentIdentifier: String] = [:]
-        for model in models { idByRow[model.persistentModelID] = model.id }
-        for position in positions where idByRow[rows[position]] != photos[position].id { return false }
-        return true
+        guard let models = try? context.fetch(descriptor) else { return "the photos could not be read" }
+        var modelByRow: [PersistentIdentifier: MediaItem] = [:]
+        for model in models { modelByRow[model.persistentModelID] = model }
+        for position in positions {
+            let row: PersistentIdentifier = rows[position]
+            let stored: StoredPhoto = photos[position]
+            guard let model = modelByRow[row], model.id == stored.id else { return "its photos are not in the store's order" }
+            guard changed.contains(row) || (model.updatedAt == stored.updatedAt && model.deletedAt == stored.deletedAt) else {
+                return "a photo is not as it was written, and the history does not say why"
+            }
+        }
+        return nil
     }
 
     /// The snapshot of these tables with the newest history position, or

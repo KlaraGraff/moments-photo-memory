@@ -2275,6 +2275,9 @@ struct MemoryEditor: View {
         )
 
         var savedMemory: Memory?
+        defer {
+            keptPreviousText = LibraryMemoryPersistence.previousTextKept(after: decision, alreadyKept: keptPreviousText)
+        }
         switch decision {
         case .noChange:
             // The words may be in the context from a save that failed while

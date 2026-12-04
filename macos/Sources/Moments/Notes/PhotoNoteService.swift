@@ -24,6 +24,10 @@ final class PhotoNoteService {
     struct PlaceFix: Equatable {
         var noteID: String
         var writtenName: String
+
+        static func revealKey(noteID: String, mediaID: String) -> String {
+            "place.\(noteID).\(mediaID)"
+        }
     }
 
     private let makeOrganizers: () -> [any NoteOrganizing]
@@ -191,6 +195,8 @@ final class PhotoNoteService {
                     for change in note.undoRecord.overrides {
                         guard let name = change.writtenName else { continue }
                         placeFixes[change.mediaID] = PlaceFix(noteID: noteID, writtenName: name)
+                        // The corrected place comes in like ink, once.
+                        InkReveal.arm(PlaceFix.revealKey(noteID: noteID, mediaID: change.mediaID))
                     }
                 }
                 context.saveOrReport()

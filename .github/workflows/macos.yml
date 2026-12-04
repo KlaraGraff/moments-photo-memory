@@ -26,6 +26,7 @@ on:
       - 'tests/check-apple-host.py'
       - 'tests/check-apple-bridge.py'
       - '.github/workflows/macos.yml'
+      - '.github/workflows/mac-route.yml'
       - '.github/actions/**'
   push:
     branches: [main]
@@ -62,10 +63,10 @@ jobs:
     name: Pick the Mac
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # The Mac shared with Lantern and XL_Translator: one route for all of
-    # them, kept in the Lantern repository. maple's Mac when MAC_RUNNER is "self"
-    # and the Mac's health probe (Lantern's mac-health.yml) passed within the
+    # them, copied from the Lantern repository (mac-route.yml here). maple's Mac when MAC_RUNNER is "self"
+    # and the Mac's health probe (mac-health.yml) passed within the
     # hour; GitHub's Mac otherwise, and always for a fork's pull request.
-    uses: KlaraGraff/lantern/.github/workflows/mac-route.yml@main
+    uses: ./.github/workflows/mac-route.yml
     with:
       want: ${{ vars.MAC_RUNNER }}
       label: moments-photo-memory-mac

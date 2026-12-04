@@ -33,6 +33,7 @@ on:
       - 'scripts/ui_core_tests.txt'
       - 'scripts/check_ui_core_tests.py'
       - '.github/workflows/ui-tests.yml'
+      - '.github/workflows/mac-route.yml'
       - '.github/actions/**'
   push:
     branches: [main]
@@ -92,12 +93,12 @@ jobs:
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
     # The Mac shared with Lantern and XL_Translator: one route for all of
-    # them, kept in the Lantern repository. maple's Mac when MAC_UI_RUNNER is "self"
-    # and the Mac's health probe (Lantern's mac-health.yml) passed within the
+    # them, copied from the Lantern repository (mac-route.yml here). maple's Mac when MAC_UI_RUNNER is "self"
+    # and the Mac's health probe (mac-health.yml) passed within the
     # hour; GitHub's Mac otherwise, and always for a fork's pull request.
     # Its own switch, apart from MAC_RUNNER: UI tests there need the runner
     # account allowed to drive the UI while another user is at the screen.
-    uses: KlaraGraff/lantern/.github/workflows/mac-route.yml@main
+    uses: ./.github/workflows/mac-route.yml
     with:
       want: ${{ vars.MAC_UI_RUNNER }}
       label: moments-photo-memory-mac

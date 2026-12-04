@@ -183,12 +183,12 @@ struct ContentView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
             }
         }
-        .animation(reduceMotion ? nil : Motion.snap, value: shared.viewerRequest == nil)
+        .animation(reduceMotion ? nil : Motion.quick, value: shared.viewerRequest == nil)
         // "3 moved to Recently Deleted · Undo", over the viewer too.
         .overlay(alignment: .bottom) {
             DeletionUndoBar()
         }
-        .animation(reduceMotion ? nil : Motion.snap, value: shared.lastDeletion == nil)
+        .animation(reduceMotion ? nil : Motion.quick, value: shared.lastDeletion == nil)
         // "Couldn't save your latest changes", under everything, the viewer
         // included: below the pages, not over them, so it always takes clicks.
         .safeAreaInset(edge: .bottom, spacing: 0) { SaveProblemStrip() }

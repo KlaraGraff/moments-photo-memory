@@ -348,7 +348,7 @@ struct ManualLocationSheet: View {
         ManualLocationPin(size: 30)
             .shadow(color: Paper.shadow.opacity(0.3), radius: 3, y: 1)
             .scaleEffect(dragOffset == nil ? 1 : 1.12, anchor: .bottom)
-            .animation(Motion.animation(Motion.snap, reduceMotion: reduceMotion), value: dragOffset == nil)
+            .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: dragOffset == nil)
             .contentShape(Rectangle())
             // A click on the pin itself leaves it where it is.
             .onTapGesture {}
@@ -429,7 +429,7 @@ struct ManualLocationSheet: View {
             if reduceMotion {
                 camera = .region(region)
             } else {
-                withAnimation(Motion.snap) { camera = .region(region) }
+                withAnimation(Motion.quick) { camera = .region(region) }
             }
         }
     }

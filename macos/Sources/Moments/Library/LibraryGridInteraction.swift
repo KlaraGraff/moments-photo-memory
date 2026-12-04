@@ -109,7 +109,7 @@ private struct LibraryGridInteraction: ViewModifier {
         if reduceMotion {
             proxy.scrollTo("item:\(next)", anchor: nil)
         } else {
-            withAnimation(.snappy(duration: 0.18)) { proxy.scrollTo("item:\(next)", anchor: nil) }
+            withAnimation(Motion.quick) { proxy.scrollTo("item:\(next)", anchor: nil) }
         }
     }
 

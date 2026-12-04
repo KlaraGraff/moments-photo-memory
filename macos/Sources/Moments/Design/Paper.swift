@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftUI
 
 /// The B1 warm-paper palette, shared by every screen and sheet.
@@ -35,21 +36,43 @@ typealias LibraryPalette = Paper
 
 // MARK: - Motion
 
-/// Motion has a character per kind of interaction: dragging, snapping and
-/// expanding settle at once without overshoot; confirmations get one small,
-/// friendly bounce. Every helper honours Reduce Motion.
+/// Motion uses the app's eight tempos (`MotionStep` in MomentsCore, shared
+/// with the iPhone app), at their Mac durations. Photos, text and cards settle
+/// without overshoot; only something thrown, the success checkmark and glass
+/// bounce. Every helper honours Reduce Motion.
 enum Motion {
-    /// Drag release, snapping, panels and disclosure: fast, no bounce.
-    static let snap = Animation.snappy(duration: 0.22, extraBounce: 0)
-    /// Focus, hover and tone changes.
-    static let settle = Animation.easeOut(duration: 0.16)
-    /// Success feedback such as a checkmark: a little spring.
-    static let pop = Animation.spring(response: 0.32, dampingFraction: 0.58)
+    /// Field focus, button tint.
+    static let press = Animation.tempo(.press)
+    /// Toggles, ticks, notices sliding in and out, small label changes.
+    static let quick = Animation.tempo(.quick)
+    /// Panels, closing a gap, expand and collapse, paging.
+    static let move = Animation.tempo(.move)
+    /// A photo zooming open, a chapter opening.
+    static let open = Animation.tempo(.open)
+    /// Closing what `open` opened.
+    static let close = Animation.tempo(.close)
+    /// What a drag lets go of.
+    static let toss = Animation.tempo(.toss)
+    /// Success feedback such as a checkmark: the one visible bounce.
+    static let pop = Animation.tempo(.pop)
+    /// Focus, hover and tone changes, and changes to many things at once.
+    static let settle = Animation.easeOut(duration: MotionTiming.settle)
+    static let fadeIn = Animation.easeOut(duration: MotionTiming.fadeIn)
+    static let fadeOut = Animation.easeOut(duration: MotionTiming.fadeOut)
     /// How long a transient confirmation stays before it hides itself.
-    static let confirmationLifetime: Duration = .milliseconds(2500)
+    static let confirmationLifetime: Duration = .milliseconds(Int(MotionTiming.confirmationLifetime * 1000))
 
     static func animation(_ animation: Animation, reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : animation
+    }
+}
+
+extension Animation {
+    /// One of the shared tempos at its Mac duration; the system's own spring
+    /// where the Mac uses the system's (glass).
+    static func tempo(_ step: MotionStep) -> Animation {
+        guard let tempo = step.tempo(on: .mac) else { return .default }
+        return .spring(duration: tempo.duration, bounce: tempo.bounce)
     }
 }
 
@@ -359,7 +382,7 @@ struct InkRevealText: View {
             progress = 1
             return
         }
-        let duration = min(0.35 + Double(text.count) * 0.018, 1.4)
+        let duration = MotionTiming.inkRevealDuration(characters: text.count)
         withAnimation(.easeOut(duration: duration)) { progress = 1 }
     }
 }

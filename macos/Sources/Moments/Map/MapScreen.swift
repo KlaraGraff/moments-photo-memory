@@ -467,7 +467,7 @@ struct MapScreen: View {
             .compositingGroup()
             .shadow(color: Paper.shadow.opacity(0.28), radius: 4, y: 2)
             .scaleEffect(isSelected ? 1.08 : 1)
-            .animation(Motion.animation(Motion.snap, reduceMotion: reduceMotion), value: isSelected)
+            .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isSelected)
         }
         .buttonStyle(.plain)
         .contentShape(Rectangle())

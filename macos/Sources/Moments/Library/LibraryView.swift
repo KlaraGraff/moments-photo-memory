@@ -1242,7 +1242,7 @@ struct LibraryView: View {
         if reduceMotion {
             proxy.scrollTo(target, anchor: .center)
         } else {
-            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .center) }
+            withAnimation(Motion.move) { proxy.scrollTo(target, anchor: .center) }
         }
         state.pendingRevealItemID = nil
         state.appearedRevealItemID = nil

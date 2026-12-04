@@ -185,6 +185,6 @@ struct SaveProblemStrip: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(Motion.animation(Motion.snap, reduceMotion: reduceMotion), value: problems.visibleProblem?.revision)
+        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: problems.visibleProblem?.revision)
     }
 }

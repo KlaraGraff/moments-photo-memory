@@ -475,8 +475,8 @@ struct LibraryPeopleStrip: View {
                         pageButton(forward: true) { page(forward: true, proxy: proxy) }
                     }
                 }
-                .animation(.easeOut(duration: 0.15), value: hasEarlier)
-                .animation(.easeOut(duration: 0.15), value: hasLater)
+                .animation(Motion.settle, value: hasEarlier)
+                .animation(Motion.settle, value: hasLater)
             }
             .padding(.bottom, 22)
             .accessibilityElement(children: .contain)
@@ -525,7 +525,7 @@ struct LibraryPeopleStrip: View {
             : max(0, first - perPage)
         guard entries.indices.contains(target) else { return }
         let id: String = target == 0 ? Self.startID : entries[target].id
-        withAnimation(.easeInOut(duration: 0.3)) {
+        withAnimation(Motion.move) {
             proxy.scrollTo(id, anchor: .leading)
         }
     }

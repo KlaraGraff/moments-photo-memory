@@ -2,7 +2,8 @@ name: main batch
 
 # main's Mac checks run in batches, not after every merge: pull requests
 # already pass the Mac build, unit tests and core UI tests before they merge,
-# and the hosted Macs are shared with every open pull request. Hourly, this
+# and the hosted Macs are shared with every open pull request. On every
+# merge, when a batch's Mac run finishes, and hourly as a fallback, this
 # Linux job (scripts/main_batch_gate.py):
 # - closes the last batch: its commit's status `batch-checks` goes from
 #   pending to success or failure once its runs finish (a red batch also
@@ -13,6 +14,15 @@ name: main batch
 #   matches a waiting merge.
 # How a red batch is located: AGENTS.md, section CI.
 on:
+  # GitHub's schedule can start late or skip runs (the first two hourly runs
+  # after this workflow merged on 12-04 never started), so a merge and the end
+  # of a batch's run also start the gate. Each run reads main afresh.
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ['macOS', 'macOS UI tests']
+    types: [completed]
+    branches: [main]
   schedule:
     - cron: '23 * * * *'
   workflow_dispatch:

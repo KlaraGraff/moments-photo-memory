@@ -72,24 +72,29 @@ final class SyncSaveFilterTests: XCTestCase {
         XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(deletion))
     }
 
-    /// The main thread is held (a semaphore wait) while another thread
-    /// saves a scan record, then a photo: both saves end anyway, and once
-    /// the main thread is free sharing hears of the photo, with the context
-    /// that saved it. The scan record alone is not handed on.
+    /// The main thread is held (a semaphore wait) while a utility thread,
+    /// as an import's or the place-name backfill's, saves a scan record,
+    /// then a photo: both saves end anyway, and once the main thread is free
+    /// sharing hears of the photo, with the context that saved it, at the
+    /// main thread's priority rather than the saving thread's. The scan
+    /// record alone is not handed on.
     func testABackgroundSaveEndsWhileTheMainThreadIsHeldAndIsHandedOnAfter() throws {
         let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container
         let heard: Heard = Heard()
         let observer: NSObjectProtocol = SyncSaveFilter.observeSaves { (changes: SyncLocalChanges, source: ObjectIdentifier?) -> Void in
             heard.calls.append((changes, source))
+            heard.priorities.append(Task.currentPriority)
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
         let saved: DispatchSemaphore = DispatchSemaphore(value: 0)
         let outcome: BackgroundSaves = BackgroundSaves()
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .utility).async {
             let scans: ModelContext = ModelContext(container)
             let photos: ModelContext = ModelContext(container)
+            // Kept until the test ends, so no other context takes their identity.
+            outcome.contexts = [scans, photos]
             outcome.scans = ObjectIdentifier(scans)
             outcome.photos = ObjectIdentifier(photos)
             scans.insert(FaceScanRecord(id: "scanned"))
@@ -116,7 +121,12 @@ final class SyncSaveFilterTests: XCTestCase {
         }
         let savedNames: [String] = photoCall?.changes.saved.map(\.entityName) ?? []
         XCTAssertEqual(savedNames, ["MediaItem"])
-        // The scan record was saved first, so it would have come first.
+        for priority in heard.priorities {
+            XCTAssertGreaterThanOrEqual(priority.rawValue, TaskPriority.userInitiated.rawValue, "handed on at the saving thread's priority")
+        }
+        // Main-actor jobs needn't run in the order they were made: a little
+        // longer for one the scan record's save might have made.
+        _ = spin(timeout: 0.3) { () -> Bool in false }
         let scans: ObjectIdentifier? = outcome.scans
         XCTAssertFalse(heard.calls.contains { (call: (changes: SyncLocalChanges, source: ObjectIdentifier?)) -> Bool in call.source == scans })
     }
@@ -171,10 +181,12 @@ private final class Captured: @unchecked Sendable {
 @MainActor
 private final class Heard {
     var calls: [(changes: SyncLocalChanges, source: ObjectIdentifier?)] = []
+    var priorities: [TaskPriority] = []
 }
 
 /// Written by the saving thread, read after it signalled.
 private final class BackgroundSaves: @unchecked Sendable {
+    var contexts: [ModelContext] = []
     var scans: ObjectIdentifier?
     var photos: ObjectIdentifier?
     var failed = false

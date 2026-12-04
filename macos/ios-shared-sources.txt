@@ -75,7 +75,7 @@ Library/ReplicaRecords.swift
 Library/UserGroupRules.swift
 
 # Map
-Map/MapPhotoFacts+Model.swift
+Map/MapPhotoFacts+Models.swift
 
 # Notes
 Notes/AuthorNames.swift

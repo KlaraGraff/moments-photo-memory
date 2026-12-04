@@ -2,13 +2,6 @@ import Foundation
 import MomentsCore
 import QuartzCore
 
-extension MapPhotoFacts {
-    /// From the photo's record, which any thread can read.
-    init(record: PhotoRecord) {
-        self.init(id: record.id, date: record.effectiveCaptureDate, latitude: record.latitude, longitude: record.longitude)
-    }
-}
-
 /// Where the large map reads its photos from: the store's regular photos,
 /// each read once as plain values, so the order, pins and footprints are
 /// worked out on values off the main thread, not by reading models in a

@@ -40,4 +40,16 @@ final class PartnerNotifierTests: XCTestCase {
         XCTAssertFalse(body.contains("\n"))
         XCTAssertEqual(PartnerNotifier.shortened("one\ntwo"), "one two")
     }
+
+    func testHerNewMemoryComesInLikeInkButABatchDoesNot() {
+        let memoryID: String = "ink-\(UUID().uuidString)"
+        let commentID: String = "ink-\(UUID().uuidString)"
+        PartnerNotifier.armInk(for: [
+            .single(SyncArrival(kind: .memory, recordID: memoryID, memoryID: memoryID, text: "Synthetic words")),
+            .single(SyncArrival(kind: .comment, recordID: "c", memoryID: commentID, text: "Nice")),
+            .summary(count: 7),
+        ])
+        XCTAssertTrue(InkReveal.consume(InkReveal.memoryKey(memoryID)))
+        XCTAssertFalse(InkReveal.isArmed(InkReveal.memoryKey(commentID)), "A comment is not her memory")
+    }
 }

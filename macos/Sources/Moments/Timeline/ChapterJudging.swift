@@ -148,12 +148,47 @@ enum ChapterEvidenceBuilder {
 
     /// The calendar the trip's hours are read in: the photos' own time zone.
     static func calendar(for items: [MediaItem]) -> Calendar {
+        calendar(timeZoneOffsetMinutes: items.lazy.compactMap(\.localTimeZoneOffsetMinutes).first)
+    }
+
+    /// The same from the first photo's offset that has one. Any thread.
+    nonisolated static func calendar(timeZoneOffsetMinutes offset: Int?) -> Calendar {
         var calendar = Calendar.autoupdatingCurrent
-        if let offset = items.lazy.compactMap(\.localTimeZoneOffsetMinutes).first,
-           let zone = TimeZone(secondsFromGMT: offset * 60) {
+        if let offset, let zone = TimeZone(secondsFromGMT: offset * 60) {
             calendar.timeZone = zone
         }
         return calendar
+    }
+
+    /// Every trip's photos as the judge's first look reads them
+    /// (`orderedItems`, then `stops(of:)` and `calendar(for:)`), by the trip
+    /// their relationship points at, from the photo replica's records: every
+    /// row, deleted ones and screenshots too, as a trip's `items` lists
+    /// them. A trip without photos has no entry. Any thread.
+    nonisolated static func tripFacts(_ tables: ReplicaTables) -> [String: TripPhotoFacts] {
+        var byTrip: [String: [PhotoRecord]] = [:]
+        for (_, record) in tables.recordByRow {
+            guard let trip = record.tripRelationID else { continue }
+            byTrip[trip, default: []].append(record)
+        }
+        var facts: [String: TripPhotoFacts] = [:]
+        facts.reserveCapacity(byTrip.count)
+        for (trip, records) in byTrip {
+            let ordered: [PhotoRecord] = records.sorted { (lhs: PhotoRecord, rhs: PhotoRecord) -> Bool in
+                (lhs.effectiveCaptureDate ?? .distantPast, lhs.id) < (rhs.effectiveCaptureDate ?? .distantPast, rhs.id)
+            }
+            let stops: [PhotoStop] = ordered.compactMap { (record: PhotoRecord) -> PhotoStop? in
+                guard let date = record.effectiveCaptureDate else { return nil }
+                var point: GeoPoint?
+                if let latitude = record.latitude, let longitude = record.longitude, latitude != 0 || longitude != 0 {
+                    point = GeoPoint(latitude: latitude, longitude: longitude)
+                }
+                return PhotoStop(id: record.id, date: date, coordinate: point)
+            }
+            let offset: Int? = ordered.lazy.compactMap(\.localTimeZoneOffsetMinutes).first
+            facts[trip] = TripPhotoFacts(stops: stops, timeZoneOffsetMinutes: offset)
+        }
+        return facts
     }
 
     /// The city the photos were taken in, if they say.
@@ -306,6 +341,13 @@ enum ChapterJudgeModel {
     }
 }
 
+/// One trip's photos as the judge's first look reads them, as plain values.
+struct TripPhotoFacts: Sendable, Equatable {
+    let stops: [PhotoStop]
+    /// The first photo's time zone offset that has one, in photo order.
+    let timeZoneOffsetMinutes: Int?
+}
+
 // MARK: - Running
 
 /// Judges the trips that need it, one at a time, and keeps the page told.
@@ -341,9 +383,23 @@ final class ChapterJudgeRunner {
 
     /// Judges every trip that needs it. What to remove or ask about is the
     /// page's to decide afterwards, from the book.
-    func run(trips: [Trip], places: KnownPlaceBook, found: [FoundPlace]) async {
+    ///
+    /// With `store`, every trip's photos are read from the photo replica's
+    /// records off the main thread when it can answer, and only the trips
+    /// to judge read their photo models; otherwise every trip's models are
+    /// read here, as before.
+    func run(trips: [Trip], places: KnownPlaceBook, found: [FoundPlace], store: LibraryStore? = nil) async {
         var book = ChapterJudgeStore.book()
         guard book.enabled, !trips.isEmpty else { return }
+        // Read before the wait below: a trip deleted meanwhile is not read again.
+        let tripIDs: [String] = trips.map(\.id)
+        var tripFacts: [String: TripPhotoFacts]?
+        if let store {
+            tripFacts = await PlacePhotoSource.withSnapshot(from: store) { (tables: ReplicaTables, _: [String]) -> [String: TripPhotoFacts]? in
+                ChapterEvidenceBuilder.tripFacts(tables)
+            }
+            guard !Task.isCancelled else { return }
+        }
         let bases = ChapterEvidenceBuilder.bases(places: places, found: found)
         let names = ChapterEvidenceBuilder.privateNames(places: places, found: found)
         let engine = ChapterJudgeEngine.current()
@@ -351,22 +407,37 @@ final class ChapterJudgeRunner {
 
         struct Pending {
             let trip: Trip
-            let items: [MediaItem]
+            /// Nil when read from the records: read when it is judged.
+            let items: [MediaItem]?
             let stops: [PhotoStop]
             let calendar: Calendar
             let signature: String
         }
         var work: [Pending] = []
-        for trip in trips where !trip.items.isEmpty {
-            let items = trip.orderedItems
-            let stops = ChapterEvidenceBuilder.stops(of: items)
-            let calendar = ChapterEvidenceBuilder.calendar(for: items)
+        for trip in trips {
+            // A trip may have gone while the photos were read.
+            guard !trip.isDeleted, trip.modelContext != nil else { continue }
+            let items: [MediaItem]?
+            let stops: [PhotoStop]
+            let calendar: Calendar
+            if let tripFacts {
+                guard let facts = tripFacts[trip.id] else { continue }
+                items = nil
+                stops = facts.stops
+                calendar = ChapterEvidenceBuilder.calendar(timeZoneOffsetMinutes: facts.timeZoneOffsetMinutes)
+            } else {
+                guard !trip.items.isEmpty else { continue }
+                let ordered: [MediaItem] = trip.orderedItems
+                items = ordered
+                stops = ChapterEvidenceBuilder.stops(of: ordered)
+                calendar = ChapterEvidenceBuilder.calendar(for: ordered)
+            }
             guard let quick = SegmentEvidence.make(photos: stops, bases: bases, calendar: calendar) else { continue }
             let signature = quick.signature + "|" + context
             guard book.needsJudging(trip.id, signature: signature) else { continue }
             work.append(Pending(trip: trip, items: items, stops: stops, calendar: calendar, signature: signature))
         }
-        book.prune(keeping: Set(trips.map(\.id)))
+        book.prune(keeping: Set(tripIDs))
         ChapterJudgeStore.save(book)
         guard !work.isEmpty else { return }
         // Newest first: what was just imported is judged first.
@@ -383,7 +454,12 @@ final class ChapterJudgeRunner {
 
         for entry in work {
             guard !Task.isCancelled else { break }
-            let photos = ChapterEvidenceBuilder.scenePhotos(of: entry.items)
+            // The trip may have gone since the first look.
+            guard !entry.trip.isDeleted, entry.trip.modelContext != nil else { step(); continue }
+            let items: [MediaItem] = entry.items ?? entry.trip.orderedItems
+            let photos = ChapterEvidenceBuilder.scenePhotos(of: items)
+            // Read before the wait for the scenes, while the photos are known to stand.
+            let placeName: String? = ChapterEvidenceBuilder.placeName(of: items)
             let scenes = await Task.detached(priority: .utility) { await ChapterEvidenceBuilder.scenes(photos) }.value
             guard !Task.isCancelled else { break }
             // The trip may have gone while its photos were looked at.
@@ -393,7 +469,7 @@ final class ChapterJudgeRunner {
                       bases: bases,
                       scenes: scenes,
                       calendar: entry.calendar,
-                      placeName: ChapterEvidenceBuilder.placeName(of: entry.items),
+                      placeName: placeName,
                       title: entry.trip.overrideName
                   ) else { step(); continue }
             book = ChapterJudgeStore.book()

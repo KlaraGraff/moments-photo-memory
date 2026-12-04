@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import MomentsCore
 import Observation
 import SwiftData
@@ -98,6 +100,7 @@ final class SaveProblems {
         dismissedRevision = problem?.revision
     }
 
+    #if os(macOS)
     /// Before quitting: one more try, and if changes are still unsaved, ask
     /// whether to quit anyway, as they would be lost. Tests pass their own
     /// `quitAnyway` in place of the alert.
@@ -117,6 +120,7 @@ final class SaveProblems {
         alert.addButton(withTitle: String(localized: "Quit Anyway"))
         return alert.runModal() == .alertSecondButtonReturn
     }
+    #endif
 }
 
 #if DEBUG

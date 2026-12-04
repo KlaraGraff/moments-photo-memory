@@ -9,5 +9,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: xcodebuild -version
+      - name: Check the shared list for iOS
+        run: bash scripts/check_ios_shared.sh
       - name: Survey on iOS
+        if: ${{ !cancelled() }}
         run: bash scripts/check_ios_shared.sh --survey
+      - name: Check the shared list against macOS (control)
+        if: ${{ !cancelled() }}
+        run: MOMENTS_CHECK_PLATFORM=macos bash scripts/check_ios_shared.sh

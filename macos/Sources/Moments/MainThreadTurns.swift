@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import MomentsCore
 import QuartzCore
 
@@ -29,7 +33,7 @@ enum MainThreadTurns {
             // whose events the monitor below never sees: the person is
             // active as long as it runs.
             let tracking: Bool = CFRunLoopCopyCurrentMode(CFRunLoopGetMain()).map { (mode: CFRunLoopMode) -> Bool in
-                mode.rawValue as String == RunLoop.Mode.eventTracking.rawValue
+                mode.rawValue as String == trackingMode
             } ?? false
             MainActor.assumeIsolated {
                 MainThreadTurns.passStart = now
@@ -38,6 +42,7 @@ enum MainThreadTurns {
         }
         CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
         self.observer = observer
+        #if os(macOS)
         let input: NSEvent.EventTypeMask = [
             .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
             .leftMouseDragged, .rightMouseDragged, .scrollWheel,
@@ -48,7 +53,16 @@ enum MainThreadTurns {
             MainActor.assumeIsolated { MainThreadTurns.lastInput = now }
             return event
         }
+        #endif
     }
+
+    /// The run loop mode of a menu, a drag or a live resize on macOS, and of
+    /// a touch that scrolls or drags on iOS.
+    #if os(macOS)
+    private nonisolated static let trackingMode: String = RunLoop.Mode.eventTracking.rawValue
+    #else
+    private nonisolated static let trackingMode: String = RunLoop.Mode.tracking.rawValue
+    #endif
 
     /// Seconds of budget the current pass has left (0 when it is used up).
     /// Before `start()` the whole budget, as there is no pass to measure.

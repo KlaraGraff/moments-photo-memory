@@ -55,7 +55,8 @@ if [[ "$mode" == "--survey" ]]; then
 else
   while IFS= read -r line; do
     line="${line%%#*}"
-    line="$(echo "$line" | xargs)"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
     [[ -z "$line" ]] && continue
     if [[ ! -f "$app/$line" ]]; then
       echo "iOS check: $line is listed in ios-shared-sources.txt but does not exist" >&2
@@ -66,15 +67,15 @@ else
 fi
 echo "iOS check: type-checking ${#app_files[@]} app files for $target"
 
-log="$work/typecheck.log"
-status=0
-xcrun swiftc -typecheck -continue-building-after-errors -parse-as-library -module-name Moments -swift-version 5 \
-  -sdk "$sdk" -target "$target" -I "$work" -D DEBUG \
-  "${app_files[@]}" >"$log" 2>&1 || status=$?
+typecheck() {
+  xcrun swiftc -typecheck -continue-building-after-errors -parse-as-library -module-name Moments -swift-version 5 \
+    -sdk "$sdk" -target "$target" -I "$work" "$@" "${app_files[@]}"
+}
 
 if [[ "$mode" == "--survey" ]]; then
-  grep -E ': error: ' "$log" | sed -E "s#^$app/##" > "$work/errors.txt" || true
-  echo "iOS survey: $(wc -l < "$work/errors.txt") errors"
+  typecheck -D DEBUG > "$work/typecheck.log" 2>&1 || true
+  grep -E ': error: ' "$work/typecheck.log" | sed -E "s#^$app/##" > "$work/errors.txt" || true
+  echo "iOS survey: $(wc -l < "$work/errors.txt" | tr -d ' ') errors"
   echo "--- errors per file"
   cut -d: -f1 "$work/errors.txt" | sort | uniq -c | sort -rn
   echo "--- all errors"
@@ -82,10 +83,20 @@ if [[ "$mode" == "--survey" ]]; then
   exit 0
 fi
 
-if [[ $status -ne 0 ]]; then
-  grep -E ': error: ' "$log" | sed -E "s#^$app/##" | head -80 >&2 || true
+# Debug builds compile the test-only code under `#if DEBUG`; check both.
+failed=0
+for config in debug release; do
+  flags=()
+  [[ "$config" == "debug" ]] && flags=(-D DEBUG)
+  if ! typecheck ${flags[@]+"${flags[@]}"} > "$work/$config.log" 2>&1; then
+    failed=1
+    echo "iOS check ($config): errors" >&2
+    grep -E ': error: ' "$work/$config.log" | sed -E "s#^$app/##" | head -80 >&2 || true
+  fi
+done
+if [[ $failed -ne 0 ]]; then
   echo "iOS check: the shared sources do not type-check for iOS (see above)." >&2
   echo "Wrap the Mac-only part in #if os(macOS), or take the file off macos/ios-shared-sources.txt." >&2
   exit 1
 fi
-echo "iOS check: ${#app_files[@]} shared files type-check for iOS"
+echo "iOS check: ${#app_files[@]} shared files type-check for iOS (debug and release)"

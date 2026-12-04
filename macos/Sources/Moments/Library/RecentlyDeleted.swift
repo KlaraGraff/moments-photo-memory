@@ -120,7 +120,9 @@ enum RecentlyDeleted {
             context.delete(item)
         }
         context.saveOrReport()
+        #if os(macOS)
         ThumbnailCache.shared.removeFiles(for: idSet)
+        #endif
         return items.count
     }
 }

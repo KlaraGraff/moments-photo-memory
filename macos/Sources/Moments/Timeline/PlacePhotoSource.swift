@@ -174,3 +174,28 @@ enum PlacePhotoSource {
         }
     }
 }
+
+// Here, not in KnownPlaceStore.swift: that file is shared with the iPhone
+// app (ios-shared-sources.txt), and the store and the replica are not yet.
+extension KnownPlaceStore {
+    /// The places the photos call home, named after their most common city,
+    /// most photographed first. The search runs off the main thread.
+    @MainActor
+    static func findPlaces(store: LibraryStore, book: KnownPlaceBook) async -> [FoundPlace] {
+        // From the photo replica when it can answer: the stops, the search
+        // and the city names all off the main thread.
+        var segmenter = TripSegmenter()
+        book.apply(to: &segmenter)
+        let finder: TripSegmenter = segmenter
+        if let found: [FoundPlace] = await PlacePhotoSource.read(from: store, { (photos: PlacePhotoSource.Photos) -> [FoundPlace] in
+            guard !photos.stops.isEmpty else { return [] }
+            return finder.homeCandidates(photos.stops).map { (candidate: HomeCandidate) -> FoundPlace in
+                FoundPlace(candidate: candidate, name: PlacePhotoSource.cityName(ofPhotoIDs: candidate.photoIDs, tables: photos.tables))
+            }
+        }) {
+            return found
+        }
+        guard !Task.isCancelled else { return [] }
+        return await findPlaces(items: store.regularItems, book: book)
+    }
+}

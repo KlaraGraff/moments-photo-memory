@@ -707,8 +707,8 @@ enum LibrarySearchIndex {
 
     /// Reads which chapters each photo is in off the main thread, and writes
     /// the entries of the photos that moved once it is read. One read at a
-    /// time: when a newer save asked for another meanwhile, the read runs
-    /// again before anything is put in.
+    /// time: when a newer save asked for another meanwhile, what was read
+    /// is put in and the read runs again.
     private static func readMemberships(for state: State, key: Int, container: ModelContainer) {
         state.membershipsWanted = key
         state.membershipsContainer = container
@@ -726,14 +726,16 @@ enum LibrarySearchIndex {
                 #if DEBUG
                 PageProbe.tally("search: chapter members read (off main)", seconds: read.seconds)
                 #endif
+                // Put in each read, so saves that keep coming faster than a
+                // read never keep its result out.
+                state.refresh(state.takeMemberships(read.memberships, key: reading), budget: refreshBudget)
+                scheduleSlices(state)
                 if let wanted = state.membershipsWanted, wanted != reading {
                     reading = wanted
                     continue
                 }
                 state.membershipsTask = nil
                 state.membershipsWanted = nil
-                state.refresh(state.takeMemberships(read.memberships, key: reading), budget: refreshBudget)
-                scheduleSlices(state)
                 return
             }
         }

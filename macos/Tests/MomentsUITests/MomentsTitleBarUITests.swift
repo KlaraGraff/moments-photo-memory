@@ -17,7 +17,13 @@ final class MomentsTitleBarUITests: XCTestCase {
         if setting == "Minimize" || setting == "None" {
             throw XCTSkip("This Mac is set to \(setting ?? "") on a title bar double click")
         }
-        checkTopBar(extraArguments: [], expect: "left to AppKit")
+        // Either way the window zooms once and only once per double click:
+        // the frame checks in `checkTopBar` fail if both AppKit and the app
+        // acted (the second zoom undoes the first). On the GitHub Mac
+        // (macOS 15) AppKit zooms; on macOS 27 (maple's Mac and the
+        // self-hosted runner) AppKit leaves the page title alone and the
+        // app's own fallback zooms, which is what it is for.
+        checkTopBar(extraArguments: [], expect: nil)
     }
 
     /// As on maple's Mac, where AppKit's own title bar double click left the
@@ -26,7 +32,7 @@ final class MomentsTitleBarUITests: XCTestCase {
         checkTopBar(extraArguments: ["-AppleActionOnDoubleClick", "None", "-MomentsUITestTitleBarAction", "Maximize"], expect: "performed")
     }
 
-    private func checkTopBar(extraArguments: [String], expect: String) {
+    private func checkTopBar(extraArguments: [String], expect: String?) {
         let log = "/tmp/moments-titlebar-\(UUID().uuidString).log"
         let app = XCUIApplication()
         app.launchArguments = ["-MomentsUITesting", "-MomentsUITestPeople", "-MomentsUITestTitleBarLog", log, "-AppleLanguages", "(en)", "-AppleLocale", "en"] + extraArguments
@@ -72,9 +78,17 @@ final class MomentsTitleBarUITests: XCTestCase {
         let report = (try? String(contentsOfFile: log, encoding: .utf8)) ?? "(no log)"
         print("TITLEBAR-LOG-BEGIN\n\(report)\nTITLEBAR-LOG-END")
         if report != "(no log)" {
-            XCTAssertTrue(report.contains(expect), report)
-            // Where AppKit acted, the app must not act as well.
-            if expect != "performed" { XCTAssertFalse(report.contains("performed"), report) }
+            // Every double click on the bar that the app took ends in one
+            // outcome: AppKit acted, or the app did.
+            let lines: [Substring] = report.split(separator: "\n")
+            let taken: Int = lines.filter { (line: Substring) -> Bool in line.hasPrefix("handled ") }.count
+            let outcomes: [Substring] = lines.filter { (line: Substring) -> Bool in
+                line.hasPrefix("left to AppKit ") || line.hasPrefix("performed ")
+            }
+            XCTAssertEqual(outcomes.count, taken, report)
+            if let expect {
+                XCTAssertTrue(outcomes.allSatisfy { (line: Substring) -> Bool in line.hasPrefix(expect) }, report)
+            }
         }
     }
 

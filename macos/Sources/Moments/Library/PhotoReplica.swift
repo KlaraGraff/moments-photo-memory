@@ -407,10 +407,73 @@ final class PhotoReplica {
     /// reads everything again, which costs it about as much as this many.
     static var changeLogLimit = 20_000
 
+    /// Whether the replica keeps its photo records in a file beside the
+    /// store and starts from it at the next launch (`ReplicaSnapshotFile`).
+    /// Off in the unit-test host except where a test turns it on.
+    static var usesSnapshot: Bool = {
+        #if DEBUG
+        return !UnitTestHostDelegate.isUnitTestHost
+        #else
+        return true
+        #endif
+    }()
+    /// A snapshot is written once no photo record changed for this long,
+    /// and at most this often (writing one costs a fraction of a second
+    /// off the main thread at 50,000 photos).
+    static var snapshotQuietSeconds: Double = 10
+    static var snapshotIntervalSeconds: Double = 60
+    /// Started from a snapshot, everything (faces too) is read this much
+    /// later to check it, out of the way of the launch.
+    static var snapshotCheckDelaySeconds: Double = 5
+    /// A snapshot is not written while the store's history holds a save
+    /// that could change a photo record from less than this long before
+    /// its tables were taken: that save's notice may not have reached the
+    /// replica yet, and the snapshot would claim a save its tables lack.
+    static var snapshotSettleSeconds: Double = 5
+    /// More transactions than this since a snapshot was written, and the
+    /// next launch writes it again even if no photo changed.
+    static let snapshotHistoryLimit = 500
+
+    #if DEBUG
+    /// Tests save something at these moments, off the main thread: after
+    /// the snapshot read at launch has listed the photo rows, and before a
+    /// snapshot being written reads the history.
+    nonisolated(unsafe) static var afterSnapshotRowsListed: (@Sendable (ModelContainer) -> Void)?
+    nonisolated(unsafe) static var beforeSnapshotMade: (@Sendable (ModelContainer) -> Void)?
+    #endif
+
+    /// The build that runs (its version and when its executable was made)
+    /// and the system it runs on. A snapshot written by another build, which
+    /// may read photos differently, or under another system, which may list
+    /// them in another order, is dropped.
+    nonisolated static let buildStamp: String = {
+        let info: [String: Any] = Bundle.main.infoDictionary ?? [:]
+        let version: String = (info["CFBundleShortVersionString"] as? String ?? "?") + " (" + (info["CFBundleVersion"] as? String ?? "?") + ")"
+        var made: String = "?"
+        if let executable = Bundle.main.executableURL,
+           let date = try? executable.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+            made = String(Int(date.timeIntervalSince1970))
+        }
+        return version + " @" + made + " on " + ProcessInfo.processInfo.operatingSystemVersionString
+    }()
+
+    /// Beside the store: `<store file>.replica`. Nil for a store in memory.
+    nonisolated static func snapshotURL(for container: ModelContainer) -> URL? {
+        guard let configuration = container.configurations.first, !configuration.isStoredInMemoryOnly else { return nil }
+        let store: URL = configuration.url
+        guard store.isFileURL, store.path != "/dev/null" else { return nil }
+        return store.deletingLastPathComponent().appending(path: store.lastPathComponent + ".replica")
+    }
+
     /// Moves each time records are swapped in.
     private(set) var generation = 0
     /// True once the first full read is in.
     private(set) var isReady = false
+    /// Told the photos the full read that checks a snapshot found different
+    /// from what was answered from it. No save says they changed, so what
+    /// was kept from those answers (the store's caches of photo facts)
+    /// learns it here.
+    @ObservationIgnored var onSnapshotCorrected: (@MainActor (Set<String>) -> Void)?
 
     @ObservationIgnored private var container: ModelContainer?
     @ObservationIgnored private let inbox = SaveInbox()
@@ -473,6 +536,36 @@ final class PhotoReplica {
     /// The ids in the change log, counted.
     @ObservationIgnored private var changeLogCount = 0
 
+    /// Where the snapshot is written and read; nil when none is kept.
+    @ObservationIgnored private var snapshotURL: URL?
+    /// The newest history transaction the snapshot last written or read is
+    /// current as of: the next one reads the history after it.
+    @ObservationIgnored private var historyToken: DefaultHistoryToken?
+    /// A snapshot is being read, or the tables came from one, and no full
+    /// read is in since: which photo each override, favorite, tag link, tag
+    /// and memory row was read into is not known, so a save to one could
+    /// make any photo stale, and nothing is answered until a full read that
+    /// started after it is in.
+    @ObservationIgnored private var relatedRowsUnknown = false
+    /// The tables came from a snapshot and no full read is in since: no
+    /// face is read yet, so `isCurrent` is false.
+    @ObservationIgnored private var facesUnread = false
+    /// The next full read is wanted only to check a snapshot.
+    @ObservationIgnored private var checkingSnapshot = false
+    /// The read in flight reads everything.
+    @ObservationIgnored private var readIsFull = false
+    @ObservationIgnored private var snapshotWriting: Task<Void, Never>?
+    /// Moves each time photo records change; a snapshot is due while it is
+    /// not where it was when the last one was written (or read).
+    @ObservationIgnored private var photoChanges = 0
+    @ObservationIgnored private var photoChangesWritten = 0
+    @ObservationIgnored private var lastPhotoChangeAt: CFTimeInterval = 0
+    @ObservationIgnored private var lastSnapshotAttemptAt: CFTimeInterval?
+    /// Counts saves noted that could change a photo record: a snapshot
+    /// whose history position was read after one of them may be ahead of
+    /// its tables, so it is not written.
+    @ObservationIgnored private var photoSavesNoted = 0
+
     #if DEBUG
     /// For tests and the probe.
     @ObservationIgnored private(set) var fullReads = 0
@@ -483,6 +576,15 @@ final class PhotoReplica {
     /// something while it is in flight.
     @ObservationIgnored var holdsReads = false
     @ObservationIgnored private(set) var heldReads = 0
+    @ObservationIgnored private(set) var snapshotsRead = 0
+    @ObservationIgnored private(set) var snapshotsWritten = 0
+    @ObservationIgnored private(set) var snapshotsDropped = 0
+    @ObservationIgnored private(set) var lastSnapshotDropReason: String?
+    /// The error behind the last drop, when one did; for tests only (it
+    /// may name a path).
+    @ObservationIgnored private(set) var lastSnapshotDropDetail: String?
+    /// Why the last snapshot write did not happen; for tests.
+    @ObservationIgnored private(set) var lastSnapshotWriteFailure: String?
 
     private func waitWhileHeld() async {
         guard holdsReads else { return }
@@ -560,10 +662,13 @@ final class PhotoReplica {
 
     /// True while every record the replica holds is current: nothing waits
     /// and no read is in flight (a read in flight may bring a new row).
+    /// False after starting from a snapshot until the full read that
+    /// follows it is in, as faces are not in a snapshot.
     var isCurrent: Bool {
         takeSaves()
         return isReady && reading == nil && !everythingUncertain && !needsFullRead && unplacedRows.isEmpty && relatedToLocate.isEmpty
             && dirtyRows.isEmpty && dirtyIDs.isEmpty && dirtyMemoryRows.isEmpty && dirtyFaceRows.isEmpty && smallNoted == smallRead
+            && !facesUnread
     }
 
     /// True while every photo, memory and small-table record is current;
@@ -643,6 +748,15 @@ final class PhotoReplica {
         needsFullRead = true
         noteUncertain()
         oldestChangeAt = CACurrentMediaTime()
+        if Self.usesSnapshot, let url = Self.snapshotURL(for: container) {
+            snapshotURL = url
+            // The full read waits until the snapshot is in, or runs at once
+            // when it is dropped.
+            if FileManager.default.fileExists(atPath: url.path) {
+                readSnapshot(at: url, container: container)
+                return
+            }
+        }
         schedule()
     }
 
@@ -678,10 +792,12 @@ final class PhotoReplica {
         }
         let deleted: Set<PersistentIdentifier> = Set(changes.searchSourceDeleted + changes.deleted)
         var noted = false
+        var touchesPhotos = false
         for row in listed + searched {
             switch row.entityName {
             case photoEntity:
                 markDirty(row)
+                touchesPhotos = true
             case placeEntity:
                 smallNoted.places &+= 1
                 // A rename changes only the place table; a place gone leaves
@@ -689,8 +805,13 @@ final class PhotoReplica {
                 if deleted.contains(row) {
                     markDirty(tables.photosByPlaceRow[row] ?? [])
                     if reading != nil { placesNotedDuringRead.insert(row) }
+                    touchesPhotos = true
                 }
             case overrideEntity, favoriteEntity, linkEntity, memoryEntity:
+                touchesPhotos = true
+                // Which photo it was read into is not known yet (the tables
+                // came from a snapshot): any photo could be stale.
+                if relatedRowsUnknown { everythingWaitsForAFullRead() }
                 if let photos = tables.photosByRelatedRow[row] {
                     markDirty(photos)
                     if row.entityName != memoryEntity { relatedToLocate.insert(row) }
@@ -708,9 +829,13 @@ final class PhotoReplica {
                 if deleted.contains(row) {
                     markDirty(tables.photosByRelatedRow[row] ?? [])
                     if reading != nil { relatedNotedDuringRead.insert(row) }
+                    if relatedRowsUnknown { everythingWaitsForAFullRead() }
+                    touchesPhotos = true
                 }
             case tripEntity:
                 smallNoted.trips &+= 1
+                // A chapter gone leaves its photos without it.
+                if deleted.contains(row) { touchesPhotos = true }
             case faceEntity:
                 dirtyFaceRows.insert(row)
             default:
@@ -718,15 +843,23 @@ final class PhotoReplica {
             }
             noted = true
         }
+        if touchesPhotos { photoSavesNoted &+= 1 }
         guard noted else { return }
         if oldestChangeAt == nil { oldestChangeAt = CACurrentMediaTime() }
         if waitingRows > Self.fullReadThreshold { needsFullRead = true }
         schedule()
     }
 
+    /// Nothing is answered until a full read that starts after now is in.
+    private func everythingWaitsForAFullRead() {
+        noteUncertain()
+        needsFullRead = true
+    }
+
     /// A save that could not say what it touched: everything is read again.
     func noteUnknownSave() {
         guard container != nil else { return }
+        photoSavesNoted &+= 1
         needsFullRead = true
         noteUncertain()
         if oldestChangeAt == nil { oldestChangeAt = CACurrentMediaTime() }
@@ -761,6 +894,16 @@ final class PhotoReplica {
         guard reading == nil, let container else { return }
         if needsFullRead {
             needsFullRead = false
+            // Only checking a snapshot that nothing since has put in doubt:
+            // the photos are answered from it while this runs, and what the
+            // read finds different comes in as a change.
+            let onlyChecks: Bool = checkingSnapshot && !everythingUncertain && unplacedRows.isEmpty && relatedToLocate.isEmpty
+                && dirtyRows.isEmpty && dirtyMemoryRows.isEmpty && smallNoted == smallRead
+            checkingSnapshot = false
+            // The tables came from a snapshot: what this read finds different
+            // was answered from it.
+            let checksSnapshot: Bool = facesUnread
+            readIsFull = true
             // A row not placed yet could belong to any photo: until this read
             // is in, nothing is answered.
             if !unplacedRows.isEmpty { noteUncertain() }
@@ -769,7 +912,7 @@ final class PhotoReplica {
             // runs are read once more after it. Their ids stay unanswered
             // until then; every other photo is still answered.
             readLocatesRows = !dirtyMemoryRows.isEmpty || !relatedToLocate.isEmpty
-            readTouchesPhotos = true
+            readTouchesPhotos = !onlyChecks
             dirtyRows = []
             dirtyMemoryRows = []
             dirtyFaceRows = []
@@ -787,12 +930,14 @@ final class PhotoReplica {
             reading = Task { @MainActor [weak self] in
                 let started: CFTimeInterval = CACurrentMediaTime()
                 let read: ReplicaFullRead = await Task.detached(priority: .utility) { () -> ReplicaFullRead in
-                    PhotoReplica.readAll(container: container, previous: previous.take())
+                    PhotoReplica.readAll(container: container, previous: previous.take(), facesKnown: !checksSnapshot)
                 }.value
                 #if DEBUG
                 await self?.waitWhileHeld()
                 #endif
-                self?.applyFull(read, epoch: epoch, marks: marks, readSeconds: CACurrentMediaTime() - started)
+                self?.applyFull(
+                    read, epoch: epoch, marks: marks, correctsSnapshot: checksSnapshot, readSeconds: CACurrentMediaTime() - started
+                )
             }
             return
         }
@@ -839,7 +984,9 @@ final class PhotoReplica {
     /// Every photo, memory and face, a chunk at a time, each chunk in a
     /// context of its own so the models it read can go; what each place
     /// gives is read once for the whole read. Off the main thread.
-    nonisolated private static func readAll(container: ModelContainer, previous: ReplicaTables?) -> ReplicaFullRead {
+    /// `facesKnown` is false when the tables before came from a snapshot:
+    /// they hold no face, and none was answered from them.
+    nonisolated private static func readAll(container: ModelContainer, previous: ReplicaTables?, facesKnown: Bool) -> ReplicaFullRead {
         let listing = ModelContext(container)
         var failed = false
         var rows: [PersistentIdentifier] = []
@@ -888,17 +1035,29 @@ final class PhotoReplica {
         tables.placeTable = small.places ?? PlaceTable()
         tables.tripByID = small.trips ?? [:]
         tables.tagByID = small.tags ?? [:]
-        let changes: ReplicaChanges? = previous.map { (old: ReplicaTables) -> ReplicaChanges in Self.difference(from: old, to: tables) }
+        let changes: ReplicaChanges? = previous.map { (old: ReplicaTables) -> ReplicaChanges in
+            Self.difference(from: old, to: tables, facesKnown: facesKnown)
+        }
         return ReplicaFullRead(tables: tables, rows: rows.count + memoryRows.count + faceRows.count, changes: changes, failed: failed)
     }
 
     /// Which photos (their records or memories) and faces differ between
-    /// two sets of tables.
-    nonisolated private static func difference(from old: ReplicaTables, to new: ReplicaTables) -> ReplicaChanges {
+    /// two sets of tables. Without `facesKnown` the faces are left out: the
+    /// old tables came from a snapshot, which holds none, and `isCurrent`
+    /// was false until now, so no one holds faces from them; listing every
+    /// face would only overflow the change log.
+    nonisolated private static func difference(from old: ReplicaTables, to new: ReplicaTables, facesKnown: Bool) -> ReplicaChanges {
         var changes = ReplicaChanges()
-        for (row, record) in new.recordByRow where old.recordByRow[row] != record {
+        // By the values pages read: the rows a record was read with are not
+        // shown, and a record from a snapshot has none.
+        for (row, record) in new.recordByRow {
+            guard let previous = old.recordByRow[row] else {
+                changes.photoIDs.insert(record.id)
+                continue
+            }
+            guard !previous.sameValues(as: record) else { continue }
             changes.photoIDs.insert(record.id)
-            if let previous = old.recordByRow[row], previous.id != record.id { changes.photoIDs.insert(previous.id) }
+            if previous.id != record.id { changes.photoIDs.insert(previous.id) }
         }
         for (row, record) in old.recordByRow where new.recordByRow[row] == nil { changes.photoIDs.insert(record.id) }
         for (row, memory) in new.memoryByRow where old.memoryByRow[row] != memory {
@@ -908,11 +1067,13 @@ final class PhotoReplica {
         for (row, memory) in old.memoryByRow where new.memoryByRow[row] == nil {
             if let photoID = memory.photoID { changes.photoIDs.insert(photoID) }
         }
-        for (row, face) in new.faceByRow where old.faceByRow[row] != face {
-            changes.faceIDs.insert(face.id)
-            if let previous = old.faceByRow[row], previous.id != face.id { changes.faceIDs.insert(previous.id) }
+        if facesKnown {
+            for (row, face) in new.faceByRow where old.faceByRow[row] != face {
+                changes.faceIDs.insert(face.id)
+                if let previous = old.faceByRow[row], previous.id != face.id { changes.faceIDs.insert(previous.id) }
+            }
+            for (row, face) in old.faceByRow where new.faceByRow[row] == nil { changes.faceIDs.insert(face.id) }
         }
-        for (row, face) in old.faceByRow where new.faceByRow[row] == nil { changes.faceIDs.insert(face.id) }
         changes.placesChanged = old.placeTable != new.placeTable
         changes.tripsChanged = old.tripByID != new.tripByID
         changes.tagsChanged = old.tagByID != new.tagByID
@@ -1129,8 +1290,9 @@ final class PhotoReplica {
 
     // MARK: Swapping in
 
-    private func applyFull(_ read: ReplicaFullRead, epoch: Int, marks: SmallTableMarks, readSeconds: Double) {
+    private func applyFull(_ read: ReplicaFullRead, epoch: Int, marks: SmallTableMarks, correctsSnapshot: Bool, readSeconds: Double) {
         reading = nil
+        readIsFull = false
         readLocatesRows = false
         readTouchesPhotos = false
         #if DEBUG
@@ -1147,10 +1309,14 @@ final class PhotoReplica {
         dirtyIDs = Set(dirtyRows.compactMap { (row: PersistentIdentifier) -> String? in tables.recordByRow[row]?.id })
         markNotedDuringRead()
         generation &+= 1
+        var corrected: Set<String> = []
         if let changes = read.changes {
             // What the read changed is known: pages update only that.
             logChange(changes)
+            if !changes.photoIDs.isEmpty { notePhotosChanged() }
+            if correctsSnapshot { corrected = changes.photoIDs }
         } else {
+            notePhotosChanged()
             logStart = generation
             changeLog = []
             changeLogCount = 0
@@ -1166,6 +1332,8 @@ final class PhotoReplica {
             // Saves noted while it ran wait for the next read.
             smallRead = marks
             if uncertainEpoch == epoch { everythingUncertain = false }
+            relatedRowsUnknown = false
+            facesUnread = false
         }
         #if DEBUG
         fullReads += 1
@@ -1173,7 +1341,9 @@ final class PhotoReplica {
         PageProbe.tally("replica: full read (off main)", seconds: readSeconds)
         PageProbe.event(String(format: "replica: full read in (%.0f ms)", readSeconds * 1000))
         PageProbe.job("replica: swap in everything", since: probeStarted)
+        if !corrected.isEmpty { PageProbe.event("replica: the check found \(corrected.count) photos different from the snapshot") }
         #endif
+        if !corrected.isEmpty { onSnapshotCorrected?(corrected) }
         noteApplied()
         if !read.failed { schedule() }
     }
@@ -1281,6 +1451,7 @@ final class PhotoReplica {
             generation &+= 1
             logChange(changes)
         }
+        if !changes.photoIDs.isEmpty { notePhotosChanged() }
         #if DEBUG
         rowsRead += read.found.count + read.memoriesFound.count + read.facesFound.count
         lastSwapInSeconds = CACurrentMediaTime() - probeStarted
@@ -1302,10 +1473,544 @@ final class PhotoReplica {
 
     /// The time from the oldest change noted to its records being in.
     private func noteApplied() {
+        scheduleSnapshotWrite()
         guard isCurrent, let since = oldestChangeAt else { return }
         oldestChangeAt = nil
         #if DEBUG
         PageProbe.tally("replica: save to records in", seconds: CACurrentMediaTime() - since)
         #endif
+    }
+}
+
+// MARK: - Launch snapshot
+
+/// What reading a snapshot brought back: the tables, or why it was dropped.
+private struct ReplicaSnapshotRead: Sendable {
+    var tables: ReplicaTables?
+    /// Photos saved since it was written, to read again.
+    var changedRows: Set<PersistentIdentifier> = []
+    /// The newest history transaction it is now current as of.
+    var token: DefaultHistoryToken?
+    /// How many transactions the history held since it was written.
+    var transactionsSince = 0
+    var dropped: String?
+    /// The error behind it, for tests.
+    var detail: String?
+
+    static func drop(_ reason: String, detail: String? = nil) -> ReplicaSnapshotRead {
+        var read = ReplicaSnapshotRead()
+        read.dropped = reason
+        read.detail = detail
+        return read
+    }
+}
+
+/// What one change in the history since a snapshot does to it.
+private enum SnapshotEffect {
+    /// Nothing the snapshot holds: a face, a place, chapter or tag read
+    /// again whole, or a row the replica does not read.
+    case unaffected
+    /// A photo changed: it is read again.
+    case photoChanged(PersistentIdentifier)
+    /// The snapshot cannot be fitted to the store any more.
+    case drops(String)
+}
+
+/// A snapshot ready to write, and the history position it is current as of.
+private struct SnapshotMade: Sendable {
+    let data: Data
+    let token: DefaultHistoryToken
+}
+
+/// A snapshot made, or why none could be.
+private enum SnapshotAttempt: Sendable {
+    case made(SnapshotMade)
+    case notNow(String)
+}
+
+extension PhotoReplica {
+    #if DEBUG
+    /// Writes the snapshot now, without waiting for the photos to stay
+    /// unchanged; true when written. For tests.
+    func writeSnapshotNow() async -> Bool {
+        await writeSnapshot()
+    }
+    #endif
+
+    /// Reads the snapshot in the background; the full read waits for it.
+    fileprivate func readSnapshot(at url: URL, container: ModelContainer) {
+        relatedRowsUnknown = true
+        readTouchesPhotos = true
+        let epoch: Int = uncertainEpoch
+        let marks: SmallTableMarks = smallNoted
+        let build: String = Self.buildStamp
+        #if DEBUG
+        PageProbe.event("replica: snapshot read starts")
+        #endif
+        reading = Task { @MainActor [weak self] in
+            let started: CFTimeInterval = CACurrentMediaTime()
+            // On the way to the first screen: ahead of the background work.
+            let read: ReplicaSnapshotRead = await Task.detached(priority: .userInitiated) { () -> ReplicaSnapshotRead in
+                let read: ReplicaSnapshotRead = PhotoReplica.loadSnapshot(at: url, container: container, build: build)
+                // Gone before the full read that follows starts, so it can
+                // never remove a snapshot written after it.
+                if read.tables == nil { try? FileManager.default.removeItem(at: url) }
+                return read
+            }.value
+            #if DEBUG
+            await self?.waitWhileHeld()
+            #endif
+            self?.applySnapshot(read, epoch: epoch, marks: marks, readSeconds: CACurrentMediaTime() - started)
+        }
+    }
+
+    private func applySnapshot(_ read: ReplicaSnapshotRead, epoch: Int, marks: SmallTableMarks, readSeconds: Double) {
+        reading = nil
+        readTouchesPhotos = false
+        guard let loaded = read.tables else {
+            // As without one: everything is read, and saves during the read
+            // are followed as the full read follows them.
+            relatedRowsUnknown = false
+            #if DEBUG
+            snapshotsDropped += 1
+            lastSnapshotDropReason = read.dropped
+            lastSnapshotDropDetail = read.detail
+            PageProbe.event("replica: snapshot dropped (\(read.dropped ?? "no reason"))")
+            #endif
+            schedule()
+            return
+        }
+        let old = HandOff(tables)
+        tables = loaded
+        Task.detached(priority: .background) { () -> Void in old.release() }
+        historyToken = read.token
+        facesUnread = true
+        // Photos saved while it was read, and since it was written, are read
+        // again; their ids wait meanwhile.
+        dirtyIDs = Set(dirtyRows.compactMap { (row: PersistentIdentifier) -> String? in tables.recordByRow[row]?.id })
+        markDirty(read.changedRows)
+        markNotedDuringRead()
+        generation &+= 1
+        logStart = generation
+        changeLog = []
+        changeLogCount = 0
+        isReady = true
+        smallRead = marks
+        if uncertainEpoch == epoch { everythingUncertain = false }
+        needsFullRead = uncertainEpoch != epoch || waitingRows > Self.fullReadThreshold
+        // As the file has them. Photos saved since it was written leave it
+        // due: once checked, the next one is current as of a newer save. So
+        // do many saves of anything else (a face scan), so the history read
+        // at the next launch stays short.
+        photoChangesWritten = photoChanges
+        if !read.changedRows.isEmpty || read.transactionsSince > Self.snapshotHistoryLimit { notePhotosChanged() }
+        #if DEBUG
+        snapshotsRead += 1
+        rowsRead += loaded.recordByRow.count + loaded.memoryByRow.count
+        PageProbe.tally("replica: snapshot read (off main)", seconds: readSeconds)
+        PageProbe.event(String(format: "replica: snapshot in (%.0f ms)", readSeconds * 1000))
+        #endif
+        noteApplied()
+        schedule()
+        // Everything, faces too, is read a little later, out of the launch's
+        // way: until then `isCurrent` is false, and what the read finds
+        // different from the snapshot comes in as a change. A full read
+        // already in flight (a save asked for one) checks it as well.
+        let delay: Double = Self.snapshotCheckDelaySeconds
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, self.facesUnread, !self.readIsFull else { return }
+            self.checkingSnapshot = true
+            self.needsFullRead = true
+            self.schedule()
+        }
+    }
+
+    /// Reads the snapshot and fits it to the store as it is now, or says
+    /// why it does not fit. Off the main thread.
+    nonisolated fileprivate static func loadSnapshot(at url: URL, container: ModelContainer, build: String) -> ReplicaSnapshotRead {
+        let file: ReplicaSnapshotFile
+        do {
+            file = try JSONDecoder().decode(ReplicaSnapshotFile.self, from: Data(contentsOf: url))
+        } catch {
+            return .drop("unreadable", detail: "\(error)")
+        }
+        guard file.format == ReplicaSnapshotFile.formatVersion, file.build == build else { return .drop("written by another build") }
+        let context = ModelContext(container)
+
+        // Each photo's row, by position: the store lists its rows by id in
+        // the order they were written. Listed before the history is read,
+        // so a photo added or removed before the listing is in the history.
+        let rows: [PersistentIdentifier]
+        do {
+            rows = try photoRowsByID(in: context)
+        } catch {
+            return .drop("the photos could not be listed", detail: "\(error)")
+        }
+        guard !rows.isEmpty, rows.count == file.photos.count else { return .drop("the number of photos differs") }
+        guard rows[0].storeIdentifier == file.store else { return .drop("written for another store") }
+        #if DEBUG
+        afterSnapshotRowsListed?(container)
+        #endif
+
+        // What was saved since it was written. A photo changed is read
+        // again; a photo added or removed moves the rows' order.
+        var changed: Set<PersistentIdentifier> = []
+        var newest: DefaultHistoryToken = file.token
+        var transactionsSince = 0
+        do {
+            let token: DefaultHistoryToken = file.token
+            var since = HistoryDescriptor<DefaultHistoryTransaction>()
+            since.predicate = #Predicate<DefaultHistoryTransaction> { (transaction: DefaultHistoryTransaction) -> Bool in
+                transaction.token > token
+            }
+            for transaction in try context.fetchHistory(since) {
+                transactionsSince += 1
+                newest = max(newest, transaction.token)
+                for change in transaction.changes {
+                    switch snapshotEffect(of: change) {
+                    case .unaffected:
+                        continue
+                    case .photoChanged(let row):
+                        changed.insert(row)
+                    case .drops(let reason):
+                        return .drop(reason)
+                    }
+                }
+            }
+        } catch {
+            // `historyTokenExpired` when the history it was written at is
+            // gone.
+            return .drop("its history position cannot be read", detail: "\(error)")
+        }
+        if let mismatch = rowsMismatch(rows, file.photos, changed: changed, in: context) { return .drop(mismatch) }
+
+        // The small tables and the memories are read again whole.
+        let small: SmallTablesRead = autoreleasepool { () -> SmallTablesRead in
+            smallTables(places: true, trips: true, tags: true, in: ModelContext(container))
+        }
+        guard !small.failed, let places = small.places else { return .drop("the places, chapters or tags could not be read") }
+        let memoryRows: [PersistentIdentifier]
+        do {
+            memoryRows = try context.fetchIdentifiers(FetchDescriptor<Memory>())
+        } catch {
+            return .drop("the memories could not be listed", detail: "\(error)")
+        }
+
+        var tables = ReplicaTables()
+        // A photo's place row by the place's id; an id two places share
+        // cannot say which one a photo had.
+        var placeRowByID: [String: PersistentIdentifier] = [:]
+        var sharedPlaceIDs: Set<String> = []
+        for (row, place) in places.byRow {
+            if placeRowByID[place.id] != nil { sharedPlaceIDs.insert(place.id) }
+            placeRowByID[place.id] = row
+        }
+        tables.recordByRow.reserveCapacity(rows.count)
+        var strings = ReplicaStrings()
+        for (row, stored) in zip(rows, file.photos) {
+            var placeRow: PersistentIdentifier?
+            if let placeID = stored.placeID {
+                guard !sharedPlaceIDs.contains(placeID), let found = placeRowByID[placeID] else {
+                    return .drop("a photo's place is not one the store lists once")
+                }
+                placeRow = found
+            }
+            tables.set(PhotoRecord(stored, placeRow: placeRow, strings: &strings), at: row)
+        }
+        var memoriesFailed = false
+        for start in stride(from: 0, to: memoryRows.count, by: 2_000) {
+            let chunk: [PersistentIdentifier] = Array(memoryRows[start..<min(start + 2_000, memoryRows.count)])
+            autoreleasepool {
+                let read: (records: [PersistentIdentifier: MemoryRecord], failed: Bool) = memoryRecords(chunk, in: ModelContext(container))
+                if read.failed { memoriesFailed = true }
+                for (row, memory) in read.records { tables.setMemory(memory, at: row) }
+            }
+        }
+        guard !memoriesFailed else { return .drop("the memories could not be read") }
+        tables.placeTable = places
+        tables.tripByID = small.trips ?? [:]
+        tables.tagByID = small.tags ?? [:]
+
+        var read = ReplicaSnapshotRead()
+        read.tables = tables
+        read.changedRows = changed
+        read.token = newest
+        read.transactionsSince = transactionsSince
+        return read
+    }
+
+    /// Every photo row, in the order of the photos' ids: the one listing a
+    /// snapshot is written in and read back by.
+    nonisolated private static func photoRowsByID(in context: ModelContext) throws -> [PersistentIdentifier] {
+        var descriptor = FetchDescriptor<MediaItem>(sortBy: [SortDescriptor(\MediaItem.id, comparator: .lexical)])
+        // Identifiers can be sorted only without the context's unsaved
+        // changes (else SwiftData throws `sortingPendingChangesWithIdentifiers`);
+        // the context is new and holds none.
+        descriptor.includePendingChanges = false
+        return try context.fetchIdentifiers(descriptor)
+    }
+
+    /// What a change in the history since a snapshot does to it.
+    nonisolated private static func snapshotEffect(of change: HistoryChange) -> SnapshotEffect {
+        let row: PersistentIdentifier
+        let isUpdate: Bool
+        let isDelete: Bool
+        switch change {
+        case .insert(let insert):
+            row = insert.changedPersistentIdentifier
+            isUpdate = false
+            isDelete = false
+        case .update(let update):
+            row = update.changedPersistentIdentifier
+            isUpdate = true
+            isDelete = false
+        case .delete(let delete):
+            row = delete.changedPersistentIdentifier
+            isUpdate = false
+            isDelete = true
+        @unknown default:
+            return .drops("a change of a kind not known")
+        }
+        switch row.entityName {
+        case String(describing: MediaItem.self):
+            return isUpdate ? .photoChanged(row) : .drops("a photo was added or removed since")
+        case String(describing: Place.self), String(describing: Trip.self), String(describing: Tag.self):
+            // Read again whole. One renamed or added changes no photo's
+            // record; one removed leaves photos without it.
+            return isDelete ? .drops("a place, chapter or tag was removed since") : .unaffected
+        case String(describing: PlaceOverride.self), String(describing: Favorite.self), String(describing: MediaTag.self),
+             String(describing: Memory.self):
+            // Which photo it was under before is not in the snapshot.
+            return .drops("an override, favorite, tag link or memory was saved since")
+        default:
+            // Faces wait for the full read; other rows are not read here.
+            return .unaffected
+        }
+    }
+
+    /// Why the photos at about 256 positions (both ends and evenly between)
+    /// do not fit the snapshot, or nil when they do. The history says no
+    /// photo was added or removed: this checks that the order is the one it
+    /// was written in, and that a photo not saved since still has the dates
+    /// it was written with (a store put back from an older copy would not).
+    nonisolated private static func rowsMismatch(
+        _ rows: [PersistentIdentifier],
+        _ photos: [StoredPhoto],
+        changed: Set<PersistentIdentifier>,
+        in context: ModelContext
+    ) -> String? {
+        var positions: Set<Int> = [0, rows.count - 1]
+        let step: Int = max(1, rows.count / 254)
+        for position in stride(from: 0, to: rows.count, by: step) { positions.insert(position) }
+        let sample: [PersistentIdentifier] = positions.map { (position: Int) -> PersistentIdentifier in rows[position] }
+        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { sample.contains($0.persistentModelID) })
+        guard let models = try? context.fetch(descriptor) else { return "the photos could not be read" }
+        var modelByRow: [PersistentIdentifier: MediaItem] = [:]
+        for model in models { modelByRow[model.persistentModelID] = model }
+        for position in positions {
+            let row: PersistentIdentifier = rows[position]
+            let stored: StoredPhoto = photos[position]
+            guard let model = modelByRow[row], model.id == stored.id else { return "its photos are not in the store's order" }
+            guard changed.contains(row) || (model.updatedAt == stored.updatedAt && model.deletedAt == stored.deletedAt) else {
+                return "a photo is not as it was written, and the history does not say why"
+            }
+        }
+        return nil
+    }
+
+    /// The snapshot of these tables with the newest history position, or
+    /// why it cannot be written now: no history, a save that could
+    /// change a photo record from less than `settle` seconds before the
+    /// tables were taken (`takenAt`) or after, a photo row the tables do
+    /// not hold, or two rows sharing an id (their order by id would be the
+    /// store's own choice). Off the main thread.
+    nonisolated private static func makeSnapshot(
+        of tables: ReplicaTables,
+        after previous: DefaultHistoryToken?,
+        container: ModelContainer,
+        build: String,
+        takenAt: Date,
+        settle: Double
+    ) -> SnapshotAttempt {
+        let context = ModelContext(container)
+        // The newest transaction: after the last one known when there is
+        // one, else from the start (once, at 50,000 photos well under a
+        // second).
+        let settledBefore: Date = takenAt.addingTimeInterval(-settle)
+        // A clock the history does not share (a time well after now) says
+        // nothing about when a save was made: only the notices count then.
+        let clockLimit: Date = Date().addingTimeInterval(60)
+        var newest: DefaultHistoryToken?
+        var unsettled: Date?
+        var clockUnusable = false
+        func note(_ transactions: [DefaultHistoryTransaction]) {
+            for transaction in transactions {
+                newest = newest.map { (known: DefaultHistoryToken) -> DefaultHistoryToken in max(known, transaction.token) } ?? transaction.token
+                let at: Date = transaction.timestamp
+                if at > clockLimit { clockUnusable = true }
+                guard unsettled == nil, at > settledBefore else { continue }
+                for change in transaction.changes {
+                    if case .unaffected = snapshotEffect(of: change) { continue }
+                    unsettled = at
+                    break
+                }
+            }
+        }
+        do {
+            var after = HistoryDescriptor<DefaultHistoryTransaction>()
+            if let previous {
+                after.predicate = #Predicate<DefaultHistoryTransaction> { (transaction: DefaultHistoryTransaction) -> Bool in
+                    transaction.token > previous
+                }
+            }
+            let transactions: [DefaultHistoryTransaction] = try context.fetchHistory(after)
+            newest = previous
+            note(transactions)
+        } catch {
+            guard previous != nil else { return .notNow("the history could not be read: \(error)") }
+            newest = nil
+            do {
+                note(try context.fetchHistory(HistoryDescriptor<DefaultHistoryTransaction>()))
+            } catch {
+                return .notNow("the history could not be read again: \(error)")
+            }
+        }
+        guard let token = newest else { return .notNow("the store has no history") }
+        if let unsettled, !clockUnusable {
+            return .notNow("a save that could change a photo was made at \(unsettled.timeIntervalSince1970), tables taken at \(takenAt.timeIntervalSince1970)")
+        }
+        let rows: [PersistentIdentifier]
+        do {
+            rows = try photoRowsByID(in: context)
+        } catch {
+            return .notNow("the photos could not be listed: \(error)")
+        }
+        guard let store = rows.first?.storeIdentifier else { return .notNow("no photo, or no store identifier") }
+        guard rows.count == tables.recordByRow.count else {
+            return .notNow("the store lists \(rows.count) photos, the tables hold \(tables.recordByRow.count)")
+        }
+        var photos: [StoredPhoto] = []
+        photos.reserveCapacity(rows.count)
+        for row in rows {
+            guard let record = tables.recordByRow[row] else { return .notNow("a photo row the tables do not hold") }
+            guard tables.rowsByID[record.id]?.count == 1 else { return .notNow("two photo rows share an id") }
+            photos.append(StoredPhoto(record))
+        }
+        let file = ReplicaSnapshotFile(format: ReplicaSnapshotFile.formatVersion, build: build, store: store, token: token, photos: photos)
+        do {
+            return .made(SnapshotMade(data: try JSONEncoder().encode(file), token: token))
+        } catch {
+            return .notNow("it could not be encoded: \(error)")
+        }
+    }
+
+    fileprivate func notePhotosChanged() {
+        photoChanges &+= 1
+        lastPhotoChangeAt = CACurrentMediaTime()
+    }
+
+    /// Whether a snapshot can be written from the tables now: every photo
+    /// record current, and read from the store since launch (not only from
+    /// a snapshot the check has not read over yet).
+    private var snapshotCanBeWritten: Bool {
+        photosAreCurrent && !facesUnread && !relatedRowsUnknown
+    }
+
+    /// Writes a snapshot once photos are current and none changed for a
+    /// while (see `snapshotQuietSeconds`).
+    fileprivate func scheduleSnapshotWrite() {
+        guard snapshotURL != nil, snapshotWriting == nil, photoChanges != photoChangesWritten, snapshotCanBeWritten else { return }
+        snapshotWriting = Task { @MainActor [weak self] in
+            // The replica is not held while it waits.
+            while let wait = self?.snapshotWait(), wait > 0 {
+                try? await Task.sleep(for: .seconds(wait))
+            }
+            await self?.writeSnapshotIfChanged()
+        }
+    }
+
+    /// Seconds until a snapshot is due: photos unchanged for
+    /// `snapshotQuietSeconds`, and `snapshotIntervalSeconds` since the last
+    /// try.
+    private func snapshotWait() -> Double {
+        var due: CFTimeInterval = lastPhotoChangeAt + Self.snapshotQuietSeconds
+        if let last = lastSnapshotAttemptAt { due = max(due, last + Self.snapshotIntervalSeconds) }
+        return due - CACurrentMediaTime()
+    }
+
+    private func writeSnapshotIfChanged() async {
+        if photoChanges != photoChangesWritten { await writeSnapshot() }
+        snapshotWriting = nil
+        // Photos that changed meanwhile wait for the next one.
+        scheduleSnapshotWrite()
+    }
+
+    /// Writes the snapshot if the photos are current; true when written.
+    @discardableResult
+    private func writeSnapshot() async -> Bool {
+        guard let container, let url = snapshotURL, snapshotCanBeWritten else {
+            #if DEBUG
+            lastSnapshotWriteFailure = "the photos are not current, or not read from the store yet"
+            #endif
+            return false
+        }
+        lastSnapshotAttemptAt = CACurrentMediaTime()
+        let saves: Int = photoSavesNoted
+        // Photo records changed while it is written keep the next one due.
+        let changes: Int = photoChanges
+        let previous: DefaultHistoryToken? = historyToken
+        let build: String = Self.buildStamp
+        let settle: Double = Self.snapshotSettleSeconds
+        // Taken here and let go off the main thread.
+        let held = HandOff(tables)
+        let takenAt: Date = Date()
+        let started: CFTimeInterval = CACurrentMediaTime()
+        let attempt: SnapshotAttempt = await Task.detached(priority: .background) { () -> SnapshotAttempt in
+            guard let tables = held.take() else { return .notNow("the tables were let go") }
+            #if DEBUG
+            PhotoReplica.beforeSnapshotMade?(container)
+            #endif
+            return PhotoReplica.makeSnapshot(of: tables, after: previous, container: container, build: build, takenAt: takenAt, settle: settle)
+        }.value
+        let made: SnapshotMade
+        switch attempt {
+        case .made(let snapshot):
+            made = snapshot
+        case .notNow(let why):
+            #if DEBUG
+            lastSnapshotWriteFailure = why
+            #endif
+            return false
+        }
+        // A save that changes photos may have landed after the tables were
+        // taken and before the history was read: its notice gets a moment
+        // to arrive, and the snapshot is written only if none did.
+        try? await Task.sleep(for: .milliseconds(300))
+        takeSaves()
+        guard photoSavesNoted == saves else {
+            #if DEBUG
+            lastSnapshotWriteFailure = "a save that could change a photo was noted meanwhile"
+            #endif
+            return false
+        }
+        let data: Data = made.data
+        let written: Bool = await Task.detached(priority: .background) { () -> Bool in
+            (try? data.write(to: url, options: .atomic)) != nil
+        }.value
+        guard written else {
+            #if DEBUG
+            lastSnapshotWriteFailure = "the file could not be written"
+            #endif
+            return false
+        }
+        historyToken = made.token
+        photoChangesWritten = changes
+        #if DEBUG
+        lastSnapshotWriteFailure = nil
+        snapshotsWritten += 1
+        PageProbe.tally("replica: snapshot write (off main)", seconds: CACurrentMediaTime() - started)
+        #endif
+        return true
     }
 }

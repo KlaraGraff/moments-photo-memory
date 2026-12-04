@@ -124,15 +124,22 @@ public final class InMemorySyncDriver {
     /// its record name. Tests on the Mac pass the CloudKit encoding here, so
     /// every save and fetch goes through a real `CKRecord`.
     private let transport: (SyncRecord, String) -> SyncRecord
+    /// What this device reads of a record the server hands it (a fetch, a
+    /// save's result, a conflict), given its record name. Tests pass a
+    /// filter here to stand in for an older app version that does not know
+    /// every field.
+    private let receive: (SyncRecord, String) -> SyncRecord
 
     public init(
         coordinator: SyncCoordinator,
         server: InMemorySyncServer,
-        transport: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record }
+        transport: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record },
+        receive: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record }
     ) {
         self.coordinator = coordinator
         self.server = server
         self.transport = transport
+        self.receive = receive
     }
 
     /// Sends until the queue is empty, the server is unreachable or its
@@ -161,9 +168,9 @@ public final class InMemorySyncDriver {
                     switch server.save(transport(record, name), recordName: name, systemFields: fields) {
                     case .saved(let stored, let systemFields)?:
                         saved = true
-                        coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: systemFields)
+                        coordinator.didSave(change, serverRecord: receive(stored, name), recordName: name, systemFields: systemFields)
                     case .conflict(let current, let systemFields)?:
-                        if let merge = coordinator.saveConflicted(change, serverRecord: current, recordName: name, systemFields: systemFields) {
+                        if let merge = coordinator.saveConflicted(change, serverRecord: receive(current, name), recordName: name, systemFields: systemFields) {
                             merges.append(merge)
                         }
                     case .gone?:
@@ -192,7 +199,8 @@ public final class InMemorySyncDriver {
         var merges: [SyncMergeResult] = []
         for change in result.changes {
             switch change {
-            case .saved(let record, let name, let fields):
+            case .saved(let stored, let name, let fields):
+                let record: SyncRecord = receive(stored, name)
                 if let arrival = coordinator.arrival(of: record) { lastArrivals.append(arrival) }
                 if let merge = coordinator.fetched(record, recordName: name, systemFields: fields) {
                     merges.append(merge)

@@ -1480,6 +1480,11 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(behind.exists, "The print behind is not a choice of its own")
         let behindID: String = (behind.value as? String) ?? ""
         XCTAssertNotEqual(behindID, (front.value as? String) ?? "", "The two prints show the same photo")
+        // A chapter with three photos or more shows a third print, its own choice too.
+        let third = element(in: app, identifier: "trips.cover.back2.journeyA")
+        XCTAssertTrue(third.exists, "The chapter card shows no third print")
+        let thirdID: String = (third.value as? String) ?? ""
+        XCTAssertFalse([behindID, (front.value as? String) ?? ""].contains(thirdID), "The third print repeats a photo")
         // Most of the print behind lies under the one in front; click the
         // strip of it that shows on the left, as a person would.
         behind.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).click()

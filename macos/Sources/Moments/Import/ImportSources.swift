@@ -113,7 +113,7 @@ enum ImportSources {
 
     /// A security-scoped bookmark where the system makes one, else a plain one.
     static func folderBookmark(_ folder: URL) -> Data? {
-        (try? folder.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil))
+        (try? folder.bookmarkData(options: OriginalMediaBookmark.securityScopedCreation, includingResourceValuesForKeys: nil, relativeTo: nil))
             ?? (try? folder.bookmarkData())
     }
 

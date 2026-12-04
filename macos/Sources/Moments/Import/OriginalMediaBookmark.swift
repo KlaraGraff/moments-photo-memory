@@ -12,6 +12,16 @@ enum OriginalMediaBookmark {
     /// a thumbnail or the viewer reads the photo.
     static let resolutionOptions: URL.BookmarkResolutionOptions = [.withoutUI, .withoutMounting]
 
+    /// The sandbox's security scope, which only macOS has: on iOS a bookmark
+    /// is made and resolved without one.
+    #if os(macOS)
+    static let securityScopedResolution: URL.BookmarkResolutionOptions = .withSecurityScope
+    static let securityScopedCreation: URL.BookmarkCreationOptions = .withSecurityScope
+    #else
+    static let securityScopedResolution: URL.BookmarkResolutionOptions = []
+    static let securityScopedCreation: URL.BookmarkCreationOptions = []
+    #endif
+
     static func resolve(_ data: Data) throws -> (url: URL, isStale: Bool) {
         if let path = fallbackPath(data) {
             return (URL(fileURLWithPath: path), false)
@@ -21,7 +31,7 @@ enum OriginalMediaBookmark {
         do {
             url = try URL(
                 resolvingBookmarkData: data,
-                options: resolutionOptions.union(.withSecurityScope),
+                options: resolutionOptions.union(securityScopedResolution),
                 relativeTo: nil,
                 bookmarkDataIsStale: &isStale
             )

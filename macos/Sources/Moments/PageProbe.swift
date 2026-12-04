@@ -623,10 +623,18 @@ enum PageProbe {
     /// The bulk move's Undo, and the last bulk phase the edit worker
     /// finished (by number, so a phase that timed out cannot end the next).
     private static var bulkMoveUndo: TripEdits.Undo?
+
+    /// The edit worker's own steps, timed off the main thread, as tallies
+    /// of the current phase ("worker …").
+    private static func tallyWorkerSteps() {
+        for (name, seconds) in TripEditTimings.take() { tally("worker " + name, seconds: seconds) }
+    }
     private static var bulkPhasesStarted = 0
     private static var bulkPhaseFinished = 0
 
     private static func bulkEdits(context: ModelContext) async {
+        TripEditTimings.setEnabled(true)
+        defer { TripEditTimings.setEnabled(false) }
         let allTrips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
         let trips: [Trip] = allTrips.sorted { (left: Trip, right: Trip) -> Bool in left.items.count > right.items.count }
         if trips.count >= 2, ran("move 500 photos to another chapter") || ran("undo the move") {
@@ -653,6 +661,7 @@ enum PageProbe {
                             TripEdits.add(ids, to: trip, session: session)
                         }
                         PageProbe.bulkMoveUndo = undo
+                        PageProbe.tallyWorkerSteps()
                         PageProbe.bulkPhaseFinished = max(PageProbe.bulkPhaseFinished, movePhase)
                     }
                 } until: {
@@ -667,6 +676,7 @@ enum PageProbe {
                 await measure("undo the move", waitsForContent: false) {
                     Task { @MainActor in
                         await BackgroundTripEdits.undo(undo, container: container)
+                        PageProbe.tallyWorkerSteps()
                         PageProbe.bulkPhaseFinished = max(PageProbe.bulkPhaseFinished, undoPhase)
                     }
                 } until: {
@@ -702,6 +712,7 @@ enum PageProbe {
             let regrouping: Task<Void, Never> = KnownPlaceStore.regroupInBackground(context: context)
             Task { @MainActor in
                 await regrouping.value
+                PageProbe.tallyWorkerSteps()
                 PageProbe.bulkPhaseFinished = max(PageProbe.bulkPhaseFinished, regroupPhase)
             }
         } until: {

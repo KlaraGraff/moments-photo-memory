@@ -68,14 +68,16 @@ enum KnownPlaceStore {
         let covered = Set(TripCoverChoice.decode(defaults.string(forKey: TripCoverChoice.defaultsKey) ?? "").keys)
         var configuration = ImportConfiguration()
         configuration.knownPlaces = book(defaults: defaults)
-        _ = try? TripRegrouping.regroup(
-            context: context,
-            locked: TripAssignmentLocks.lockedIDs(defaults: defaults),
-            covered: covered,
-            sharing: sharing,
-            configuration: configuration
-        )
-        EventSuggestions.suggest(in: context, defaults: defaults)
+        TripEditTimings.step("regroup: trips") {
+            _ = try? TripRegrouping.regroup(
+                context: context,
+                locked: TripAssignmentLocks.lockedIDs(defaults: defaults),
+                covered: covered,
+                sharing: sharing,
+                configuration: configuration
+            )
+        }
+        TripEditTimings.step("regroup: events") { EventSuggestions.suggest(in: context, defaults: defaults) }
     }
 
     // MARK: Places found in the photos

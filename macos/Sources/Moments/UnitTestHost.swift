@@ -1,18 +1,25 @@
 #if DEBUG
+#if os(macOS)
 import AppKit
+#endif
 import SwiftUI
 
+/// Whether this process hosts unit tests (and not UI tests, which pass
+/// -MomentsUITesting or -MomentsUITestStoreDirectory).
+private let runsAsUnitTestHost: Bool = {
+    let process = ProcessInfo.processInfo
+    return process.environment["XCTestConfigurationFilePath"] != nil
+        && !process.arguments.contains("-MomentsUITesting")
+        && !process.arguments.contains("-MomentsUITestStoreDirectory")
+}()
+
+#if os(macOS)
 /// Unit tests run inside the app as their host process. That host must stay
 /// invisible: no Dock icon, no window, no focus change, so a test run never
 /// interrupts whoever is using the Mac. UI tests (-MomentsUITesting or
 /// -MomentsUITestStoreDirectory) are not affected; they need the real window.
 final class UnitTestHostDelegate: MomentsAppDelegate {
-    static let isUnitTestHost: Bool = {
-        let process = ProcessInfo.processInfo
-        return process.environment["XCTestConfigurationFilePath"] != nil
-            && !process.arguments.contains("-MomentsUITesting")
-            && !process.arguments.contains("-MomentsUITestStoreDirectory")
-    }()
+    static let isUnitTestHost: Bool = runsAsUnitTestHost
 
     // @objc: the delegate conformance is declared on the superclass, so
     // without it AppKit would not see these methods.
@@ -65,4 +72,11 @@ struct UnitTestHostWindowHider: NSViewRepresentable {
         }
     }
 }
+#else
+/// The same question for code shared with the iPhone app, which has no
+/// app delegate to hide.
+enum UnitTestHostDelegate {
+    static let isUnitTestHost: Bool = runsAsUnitTestHost
+}
+#endif
 #endif

@@ -120,7 +120,11 @@ enum RecentlyDeleted {
             context.delete(item)
         }
         context.saveOrReport()
+        // The thumbnail cache is the Mac app's; the iPhone app will clear
+        // its own previews here once it keeps any.
+        #if os(macOS)
         ThumbnailCache.shared.removeFiles(for: idSet)
+        #endif
         return items.count
     }
 }

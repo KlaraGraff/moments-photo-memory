@@ -1,4 +1,10 @@
+#if os(macOS)
 import AppKit
+private typealias PlatformImage = NSImage
+#else
+import UIKit
+private typealias PlatformImage = UIImage
+#endif
 import CoreLocation
 import Foundation
 import MomentsCore
@@ -151,7 +157,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         targetSize: CGSize,
         networkAccessAllowed: Bool
     ) async throws -> Data? {
-        #if DEBUG
+        #if DEBUG && os(macOS)
         // The stress library's made-up assets: asking PhotoKit about them
         // could raise the access prompt on a test Mac.
         if StressLibrary.isSynthetic(localIdentifier) { return nil }
@@ -159,9 +165,13 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         guard let asset = cachedAsset(for: localIdentifier)
             ?? PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else { return nil }
         let image = try await bestImage(for: asset, targetSize: targetSize, contentMode: .aspectFill, networkAccessAllowed: networkAccessAllowed)
+        #if os(macOS)
         return image?.tiffRepresentation.flatMap {
             NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
         }
+        #else
+        return image.map(Self.upright)?.pngData()
+        #endif
     }
 
     public func thumbnailImage(
@@ -169,15 +179,33 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         targetSize: CGSize,
         networkAccessAllowed: Bool
     ) async -> CGImage? {
-        #if DEBUG
+        #if DEBUG && os(macOS)
         if StressLibrary.isSynthetic(localIdentifier) { return nil }
         #endif
         guard let asset = cachedAsset(for: localIdentifier)
             ?? PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject,
               let image = try? await bestImage(for: asset, targetSize: targetSize, contentMode: .aspectFit, networkAccessAllowed: networkAccessAllowed) else { return nil }
+        #if os(macOS)
         var proposedRect = CGRect(origin: .zero, size: image.size)
         return image.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil)
+        #else
+        return Self.upright(image).cgImage
+        #endif
     }
+
+    #if !os(macOS)
+    /// PhotoKit can hand back a `UIImage` that is turned by its
+    /// `imageOrientation`; PNG data and `cgImage` drop that, so draw it
+    /// upright first, at the same pixel size.
+    private static func upright(_ image: UIImage) -> UIImage {
+        guard image.imageOrientation != .up else { return image }
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.scale = image.scale
+        return UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+            image.draw(at: .zero)
+        }
+    }
+    #endif
 
     /// Like Photos, only a photo someone opens is downloaded from iCloud.
     /// Without network access a photo whose full size is not on this Mac
@@ -187,7 +215,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         targetSize: CGSize,
         contentMode: PHImageContentMode,
         networkAccessAllowed: Bool
-    ) async throws -> NSImage? {
+    ) async throws -> PlatformImage? {
         let size = CGSize(width: max(1, targetSize.width), height: max(1, targetSize.height))
         let full = await request(asset, targetSize: size, contentMode: contentMode, deliveryMode: .highQualityFormat, networkAccessAllowed: networkAccessAllowed)
         if let image = full.image { return image }
@@ -201,7 +229,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
     }
 
     private struct ImageResult: @unchecked Sendable {
-        var image: NSImage?
+        var image: PlatformImage?
         var isInCloud = false
         var error: Error?
     }

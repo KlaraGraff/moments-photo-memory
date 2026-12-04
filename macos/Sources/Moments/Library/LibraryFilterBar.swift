@@ -453,7 +453,6 @@ struct LibraryFilterPublisher: View {
     @MainActor private static var lastPublished: (key: Int, visible: Set<String>?)?
 
     private var items: [MediaItem] { store.items }
-    private var faceObservations: [FaceObservation] { store.faces }
     @Query(sort: \Person.name) private var people: [Person]
     /// What the photo facts are kept up to date by, as on the Library page.
     @Query(sort: \Memory.updatedAt) private var memoryRecords: [Memory]
@@ -543,7 +542,7 @@ struct LibraryFilterPublisher: View {
                 // Nothing picked: nothing to narrow, so every photo shows.
                 let visible: Set<String>?
                 if criteria.isFiltered {
-                    let personIndex = UserGroupRuleEngine.makePersonIndex(faceObservations)
+                    let personIndex: [String: Set<String>] = store.personIDsByPhoto()
                     let searchMatches: Set<String>? = LibrarySearchIndex.matchingIDs(
                         query: criteria.searchText,
                         store: store,

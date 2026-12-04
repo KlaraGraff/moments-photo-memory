@@ -21,6 +21,7 @@ on:
       - 'scripts/check_date_operators.py'
       - 'scripts/check_app_archs.sh'
       - 'scripts/check_localization.py'
+      - 'scripts/check_ios_shared.sh'
       - 'scripts/apple_photos_bridge.swift'
       - 'scripts/apple_photos_host.swift'
       - 'tests/check-apple-host.py'
@@ -217,6 +218,12 @@ jobs:
         run: |
           python3 tests/check-apple-host.py
           python3 tests/check-apple-bridge.py
+      # The sources the iPhone app will share (macos/ios-shared-sources.txt)
+      # must type-check against the iOS SDK, with and without DEBUG, so no
+      # Mac-only API creeps into them. Needs only the SDK, no simulator.
+      - name: Check the shared sources type-check for iOS
+        if: ${{ !cancelled() }}
+        run: bash scripts/check_ios_shared.sh
       # Every string the app shows needs German and Chinese (Simplified).
       # Xcode extracts the strings from the Swift sources; the check fails on
       # any string without a de or zh-Hans translation and lists it in the

@@ -75,5 +75,95 @@ class RunNames(unittest.TestCase):
             self.assertIn(f"'{wf}'", text)
 
 
+class Review(unittest.TestCase):
+    def test_draft_pr_runs_neither_cancel_nor_block(self):
+        draft = lambda r: False
+        self.assertEqual(guard.decide(run(1, **PR), [run(2)], never, 'macos.yml', draft)[0], [])
+        self.assertEqual(guard.decide(run(2), [run(1, **PR)], never, 'macos.yml', draft)[0], [])
+
+    def test_pr_rerun_cancels_nothing(self):
+        self.assertEqual(guard.decide(run(1, attempt=2, **PR), [run(2)], never, 'macos.yml')[0], [])
+
+    def test_ui_plain_run_yields_to_active_pr_run(self):
+        ui = run(2, title='macOS UI tests manual run [plain]')
+        self.assertEqual(guard.decide(ui, [run(1, **PR)], never, 'ui-tests.yml')[0], [2])
+
+    def test_same_time_plain_twins_both_kept(self):
+        a, b = run(1), run(2)
+        self.assertEqual(guard.decide(a, [b], never, 'macos.yml')[0], [])
+        self.assertEqual(guard.decide(b, [a], never, 'macos.yml')[0], [])
+
+    def test_named_runner_skips_only_the_already_passed_rule(self):
+        green = run(1, status='completed', conclusion='success', **PR)
+        hosted = run(2, title='macOS manual run [plain] (runner hosted)')
+        self.assertEqual(guard.decide(hosted, [green], never, 'macos.yml')[0], [])
+        self.assertEqual(guard.decide(hosted, [run(1, **PR)], never, 'macos.yml')[0], [2])
+
+    def test_started_run_never_cancels_itself(self):
+        self.assertEqual(guard.decide(run(2), [run(1, **PR)], lambda r: True, 'macos.yml')[0], [])
+
+
+class FakeHub:
+    def __init__(self, runs, jobs=None, drafts=()):
+        self.runs, self.jobs, self.drafts, self.cancelled = runs, jobs or {}, drafts, []
+
+    def api(self, path):
+        if path.startswith('actions/runs/'):
+            return self.runs[int(path.split('/')[2])]
+        sha = path.split('head_sha=')[1].split('&')[0]
+        return {'workflow_runs': [r for r in self.runs.values() if r['head_sha'] == sha]}
+
+    def started(self, r):
+        return guard.GitHub.started(self, r)
+
+    def ready(self, r):
+        return r['id'] not in self.drafts
+
+    def cancel(self, i):
+        self.cancelled.append(i)
+
+
+class Main(unittest.TestCase):
+    def full(self, r, sha='abc1234'):
+        return dict(r, name='macOS', head_sha=sha, workflow_id=7, path='.github/workflows/macos.yml')
+
+    def test_main_cancels_decided_ids_and_writes_summary(self):
+        import os, tempfile
+        runs = {1: self.full(run(1, **PR)), 2: self.full(run(2)), 3: self.full(run(3), sha='other00')}
+        hub = FakeHub(runs)
+        hub.started = lambda r: False
+        with tempfile.NamedTemporaryFile('r') as f:
+            os.environ['GITHUB_STEP_SUMMARY'] = f.name
+            try:
+                self.assertEqual(guard.main(['1'], hub), [2])
+            finally:
+                del os.environ['GITHUB_STEP_SUMMARY']
+            self.assertIn('cancel: run 2', f.read())
+        self.assertEqual(hub.cancelled, [2])
+
+    def test_api_error_fails_open(self):
+        import subprocess
+        class Broken(FakeHub):
+            def api(self, path):
+                raise subprocess.CalledProcessError(1, 'gh', stderr='boom')
+        hub = Broken({})
+        self.assertEqual(guard.main(['5'], hub), [])
+        self.assertEqual(hub.cancelled, [])
+
+    def test_started_reads_only_mac_jobs(self):
+        class Jobs:
+            def __init__(self, jobs):
+                self.jobs = jobs
+            def api(self, path):
+                return {'jobs': self.jobs}
+        mac, linux = ['self-hosted', 'macOS'], ['ubuntu-latest']
+        started = lambda jobs: guard.GitHub.started(Jobs(jobs), {'id': 1})
+        self.assertFalse(started([]))
+        self.assertFalse(started([dict(labels=linux, status='completed', conclusion='success'),
+                                  dict(labels=mac, status='queued', conclusion=None),
+                                  dict(labels=mac, status='completed', conclusion='skipped')]))
+        self.assertTrue(started([dict(labels=mac, status='in_progress', conclusion=None)]))
+
+
 if __name__ == '__main__':
     unittest.main()

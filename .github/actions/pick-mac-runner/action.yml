@@ -67,14 +67,13 @@ runs:
 
         # The owner's Mac is wanted: check its heartbeat.
         if ! runs=$(gh api "repos/$REPO/actions/workflows/mac-heartbeat.yml/runs?per_page=20" \
-              --jq '.workflow_runs[] | [.status, (.conclusion // ""), .created_at, .updated_at] | @tsv' 2>&1); then
-          echo "$runs"
+              --jq '.workflow_runs[] | [.status, (.conclusion // ""), .created_at, .updated_at, .id] | @tsv'); then
           choose '"macos-latest"' false "the heartbeat could not be read"
         fi
         now=$(date -u +%s)
         age() { echo $(( (now - $(date -u -d "$1" +%s)) / 60 )); }
         last=""
-        while IFS=$'\t' read -r status conclusion created updated; do
+        while IFS=$'\t' read -r status conclusion created updated id; do
           [ -n "$status" ] || continue
           if [ "$status" != completed ]; then
             # A heartbeat still waiting: the Mac is asleep, off or busy.
@@ -82,14 +81,24 @@ runs:
             if [ "$waited" -ge 20 ]; then
               choose '"macos-latest"' false "a heartbeat has waited $waited minutes for the Mac"
             fi
-          elif [ -z "$last" ] && { [ "$conclusion" = success ] || [ "$conclusion" = failure ]; }; then
+          elif [ -z "$last" ] && [ "$conclusion" != cancelled ] && [ "$conclusion" != skipped ]; then
+            if [ "$conclusion" = success ]; then
+              # The run is green either way; the step says whether the
+              # download was fast enough.
+              fast=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
+                --jq '[.jobs[].steps[]? | select(.name == "Fast enough for jobs") | .conclusion][0] // ""') || fast=""
+              [ "$fast" = success ] || conclusion=slow
+            fi
             last="$conclusion $(age "$updated")"
           fi
         done <<< "$runs"
         if [ -z "$last" ]; then choose '"macos-latest"' false "no finished heartbeat yet"; fi
         read -r conclusion minutes <<< "$last"
+        if [ "$conclusion" = slow ]; then
+          choose '"macos-latest"' false "the newest heartbeat, ${minutes} minutes ago, downloaded too slowly"
+        fi
         if [ "$conclusion" != success ]; then
-          choose '"macos-latest"' false "the newest heartbeat failed ${minutes} minutes ago (slow or no network)"
+          choose '"macos-latest"' false "the newest heartbeat ended in ${conclusion} ${minutes} minutes ago"
         fi
         if [ "$minutes" -gt 40 ]; then
           choose '"macos-latest"' false "the newest heartbeat finished ${minutes} minutes ago"

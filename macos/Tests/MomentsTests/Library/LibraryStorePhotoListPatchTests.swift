@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftData
 import XCTest
 @testable import Moments
@@ -82,6 +83,9 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         for (id, item) in store.itemsByID {
             XCTAssertTrue(item === fresh.itemsByID[id], "id map holds the same model for \(id): \(message)", file: file, line: line)
         }
+        #if DEBUG
+        XCTAssertEqual(store.photoListPatchMismatches, 0, "no patch differed from the full sort: \(message)", file: file, line: line)
+        #endif
     }
 
     func testEditsPatchTheListsAsAFullSortWould() async throws {
@@ -155,4 +159,124 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         #endif
         assertListsAsAFullSort(store, setup.context, "after a second row with one id")
     }
+
+    /// A photo's id changed; then a second row with one id, and that row
+    /// trashed: the lists still come out as a full sort has them.
+    func testAnIDChangeAndARowSharingAnIDKeepTheListsAsAFullSort() async throws {
+        let setup = try makeStore()
+        let store: LibraryStore = setup.store
+        let photos: [MediaItem] = setup.photos
+        #if DEBUG
+        let patches: Int = store.photoListPatchCount
+        #endif
+
+        photos[5].id = "photo-renamed"
+        var applied: Bool = try await saveAndWait(setup.context, store)
+        XCTAssertTrue(applied)
+        XCTAssertNil(store.itemsByID[String(format: "photo-%02d", 24)], "the old id is gone")
+        XCTAssertTrue(store.itemsByID["photo-renamed"] === photos[5])
+        assertListsAsAFullSort(store, setup.context, "after an id change")
+        #if DEBUG
+        XCTAssertGreaterThan(store.photoListPatchCount, patches, "an id change is patched")
+        #endif
+
+        let twin: MediaItem = MediaItem(id: photos[8].id, captureDate: base.addingTimeInterval(-60))
+        setup.context.insert(twin)
+        applied = try await saveAndWait(setup.context, store)
+        XCTAssertTrue(applied)
+        assertListsAsAFullSort(store, setup.context, "after a second row with one id")
+
+        twin.deletedAt = base.addingTimeInterval(3_000)
+        applied = try await saveAndWait(setup.context, store)
+        XCTAssertTrue(applied)
+        XCTAssertTrue(store.itemsByID[photos[8].id] === photos[8], "the row left live holds the id")
+        assertListsAsAFullSort(store, setup.context, "after one of two rows with one id was trashed")
+    }
+
+    /// A save of more photos than one apply takes runs in slices; the lists
+    /// are patched once, after the last slice, from where each photo was
+    /// before the first.
+    func testASaveAppliedInSlicesPatchesTheListsAsAFullSortWould() async throws {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context: ModelContext = container.mainContext
+        var photos: [MediaItem] = []
+        for index in 0..<1_200 {
+            let photo: MediaItem = MediaItem(id: String(format: "bulk-%04d", index), captureDate: base.addingTimeInterval(TimeInterval(index * 60)))
+            photo.isScreenshot = index % 9 == 4
+            context.insert(photo)
+            photos.append(photo)
+        }
+        try context.save()
+        let store: LibraryStore = LibraryStore()
+        store.start(context: context)
+        #if DEBUG
+        let patches: Int = store.photoListPatchCount
+        #endif
+
+        // 700 trashed and 100 dates moved, in one save of 800 photos.
+        for (index, photo) in photos.enumerated() {
+            if index % 12 < 7 {
+                photo.deletedAt = base.addingTimeInterval(TimeInterval(100_000 + index))
+            } else if index % 12 == 7 {
+                photo.captureDate = base.addingTimeInterval(TimeInterval(-index * 60))
+            }
+        }
+        try context.save()
+        let applied: Bool = await waitUntil(timeout: 15) { () -> Bool in store.items.count == 500 && store.deletedItems.count == 700 }
+        XCTAssertTrue(applied, "the slices never finished")
+        assertListsAsAFullSort(store, context, "after a save applied in slices")
+        #if DEBUG
+        XCTAssertGreaterThan(store.photoListPatchCount, patches, "patched, not sorted again")
+        #endif
+    }
+
+    /// An edit that leaves a list as it was never sets it, so the views
+    /// that read it are not told it changed: a date moved within its place
+    /// in the order, and a screen image turned regular (which changes only
+    /// the regular and screen-image lists).
+    func testAnEditThatKeepsAListAsItWasDoesNotSetIt() async throws {
+        let setup = try makeStore()
+        let store: LibraryStore = setup.store
+        let photos: [MediaItem] = setup.photos
+
+        let anyList: Fired = Fired()
+        withObservationTracking {
+            _ = store.items
+            _ = store.regularItems
+            _ = store.screenshotItems
+            _ = store.deletedItems
+            _ = store.itemsByID
+        } onChange: {
+            anyList.value = true
+        }
+        // photo-29 is listed after photo-28 at the first minute; ten
+        // seconds later it still is, before the next minute's photos.
+        photos[0].captureDate = base.addingTimeInterval(10)
+        var applied: Bool = try await saveAndWait(setup.context, store)
+        XCTAssertTrue(applied)
+        XCTAssertFalse(anyList.value, "no list changed, so none was set")
+        assertListsAsAFullSort(store, setup.context, "after a date moved within its place")
+
+        let liveLists: Fired = Fired()
+        withObservationTracking {
+            _ = store.items
+            _ = store.deletedItems
+            _ = store.itemsByID
+        } onChange: {
+            liveLists.value = true
+        }
+        let regularBefore: Int = store.regularItems.count
+        photos[3].isScreenshot = false
+        applied = try await saveAndWait(setup.context, store)
+        XCTAssertTrue(applied)
+        XCTAssertEqual(store.regularItems.count, regularBefore + 1)
+        XCTAssertFalse(liveLists.value, "every live photo is where it was, so the live list and the id map were not set")
+        assertListsAsAFullSort(store, setup.context, "after a screen image turned regular")
+    }
+}
+
+/// Set from an observation's change handler.
+private final class Fired: @unchecked Sendable {
+    var value = false
 }

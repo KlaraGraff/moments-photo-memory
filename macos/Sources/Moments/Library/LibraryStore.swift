@@ -1359,8 +1359,13 @@ final class LibraryStore {
         let describable: Bool = !touched.photoMembershipChanged
             && touched.changedPhotoIDs.count <= Self.photoChangeLogMaximumIDs
         pendingPhotoChange = describable ? touched.changedPhotoIDs : nil
-        let fieldChange: Set<String> = touched.changedPhotoIDs.union(touched.retiredPhotoIDs)
-        pendingPhotoFieldChange = fieldChange.count <= Self.photoChangeLogMaximumIDs ? fieldChange : nil
+        // A big import names more photos than the log keeps: not joined.
+        if touched.changedPhotoIDs.count + touched.retiredPhotoIDs.count <= 2 * Self.photoChangeLogMaximumIDs {
+            let fieldChange: Set<String> = touched.changedPhotoIDs.union(touched.retiredPhotoIDs)
+            pendingPhotoFieldChange = fieldChange.count <= Self.photoChangeLogMaximumIDs ? fieldChange : nil
+        } else {
+            pendingPhotoFieldChange = nil
+        }
         appliedRevisionRule(
             hadFavoriteRow: touched.hadFavoriteRow,
             hadOnlyPhotosAndFavorites: !touched.hadOtherEntityRow
@@ -1461,7 +1466,9 @@ final class LibraryStore {
         let keys: PhotoKeys = read.keys
         if let oldID = itemKeys[id]?.id, oldID != keys.id, pidByPhotoID[oldID] == id { pidByPhotoID[oldID] = nil }
         pidByPhotoID[keys.id] = id
-        if itemKeys[id] != keys || !existed, touched.listedBefore[id] == nil {
+        // Past the limit the lists are sorted in full anyway: one more
+        // entry says so, and no more are kept.
+        if itemKeys[id] != keys || !existed, touched.listedBefore.count <= Self.photoListPatchLimit, touched.listedBefore[id] == nil {
             touched.listedBefore[id] = ListedBefore(keys: existed ? itemKeys[id] : nil)
         }
         if itemKeys[id] != keys {
@@ -1490,7 +1497,7 @@ final class LibraryStore {
                 stackLiveCount -= 1
             }
         }
-        if itemByPID[id] != nil, touched.listedBefore[id] == nil {
+        if itemByPID[id] != nil, touched.listedBefore.count <= Self.photoListPatchLimit, touched.listedBefore[id] == nil {
             touched.listedBefore[id] = ListedBefore(keys: itemKeys[id])
         }
         itemKeys[id] = nil
@@ -2186,9 +2193,11 @@ final class LibraryStore {
     /// A batch moving more photos than this sorts every photo again.
     static let photoListPatchLimit = 2_000
     #if DEBUG
-    /// Tests: each patch is checked against a full sort of every photo.
+    /// Tests: each patch is checked against a full sort of every photo,
+    /// and a patch that differs is counted (and the full sort shown).
     static var checksPhotoListPatches: Bool = UnitTestHostDelegate.isUnitTestHost
     @ObservationIgnored private(set) var photoListPatchCount = 0
+    @ObservationIgnored private(set) var photoListPatchMismatches = 0
     #endif
 
     private func rebuildPhotos() {
@@ -2205,7 +2214,7 @@ final class LibraryStore {
         }
         let byIDChanged: Bool = byID.count != itemsByID.count
             || byID.contains(where: { (entry: (key: String, value: MediaItem)) -> Bool in itemsByID[entry.key] !== entry.value })
-        show(lanes, byID: byIDChanged ? byID : nil, changed: nil)
+        show(lanes, byID: byIDChanged ? byID : nil, touched: nil)
         photoLanesBuilt = true
     }
 
@@ -2274,19 +2283,19 @@ final class LibraryStore {
     }
 
     /// Shows `lanes` in the public lists. `byID` is the new id map, or nil
-    /// when it stays. `changed` names the lanes that differ (a patch knows);
-    /// nil compares each list, so an unchanged list never notifies the views
-    /// that read it.
-    private func show(_ lanes: PhotoLanes, byID: [String: MediaItem]?, changed: (live: Bool, regular: Bool, screenshots: Bool, gone: Bool)?) {
+    /// when it stays. `touched` names the lanes that can differ (a patch
+    /// knows; nil: any). Each of those is compared, model by model, before
+    /// it is set, so an unchanged list never notifies the views that read it.
+    private func show(_ lanes: PhotoLanes, byID: [String: MediaItem]?, touched: (live: Bool, regular: Bool, screenshots: Bool, gone: Bool)?) {
         removedSinceRebuild = []
         shownPhotoIDSetCache = nil
         let identical: (MediaItem, MediaItem) -> Bool = { (left: MediaItem, right: MediaItem) -> Bool in left === right }
-        if changed?.live ?? !items.elementsEqual(lanes.live.models, by: identical) { items = lanes.live.models }
-        if changed?.regular ?? !regularItems.elementsEqual(lanes.regular.models, by: identical) { regularItems = lanes.regular.models }
-        if changed?.screenshots ?? !screenshotItems.elementsEqual(lanes.screenshots.models, by: identical) {
+        if touched?.live ?? true, !items.elementsEqual(lanes.live.models, by: identical) { items = lanes.live.models }
+        if touched?.regular ?? true, !regularItems.elementsEqual(lanes.regular.models, by: identical) { regularItems = lanes.regular.models }
+        if touched?.screenshots ?? true, !screenshotItems.elementsEqual(lanes.screenshots.models, by: identical) {
             screenshotItems = lanes.screenshots.models
         }
-        if changed?.gone ?? !deletedItems.elementsEqual(lanes.gone.models, by: identical) { deletedItems = lanes.gone.models }
+        if touched?.gone ?? true, !deletedItems.elementsEqual(lanes.gone.models, by: identical) { deletedItems = lanes.gone.models }
         itemIDs = lanes.live.ids
         itemPIDs = lanes.live.pids
         regularIDs = lanes.regular.ids
@@ -2312,23 +2321,25 @@ final class LibraryStore {
         var leaving: (live: Set<String>, regular: Set<String>, screenshots: Set<String>, gone: Set<String>) = ([], [], [], [])
         var leavingCount: (live: Int, regular: Int, screenshots: Int, gone: Int) = (0, 0, 0, 0)
         var joining: (live: [LaneEntry], regular: [LaneEntry], screenshots: [LaneEntry], gone: [LaneEntry]) = ([], [], [], [])
-        for (pid, before) in listedBefore {
-            if let old = before.keys {
-                if old.deletedAt == nil {
-                    leaving.live.insert(old.id)
-                    leavingCount.live += 1
-                    if old.isScreenshot {
-                        leaving.screenshots.insert(old.id)
-                        leavingCount.screenshots += 1
-                    } else {
-                        leaving.regular.insert(old.id)
-                        leavingCount.regular += 1
-                    }
+        for before in listedBefore.values {
+            guard let old = before.keys else { continue }
+            if old.deletedAt == nil {
+                leaving.live.insert(old.id)
+                leavingCount.live += 1
+                if old.isScreenshot {
+                    leaving.screenshots.insert(old.id)
+                    leavingCount.screenshots += 1
                 } else {
-                    leaving.gone.insert(old.id)
-                    leavingCount.gone += 1
+                    leaving.regular.insert(old.id)
+                    leavingCount.regular += 1
                 }
+            } else {
+                leaving.gone.insert(old.id)
+                leavingCount.gone += 1
             }
+        }
+        // Then what joins, once everything leaving is known.
+        for pid in listedBefore.keys {
             guard let model = itemByPID[pid], let keys = itemKeys[pid] else { continue }
             let entry = LaneEntry(model: model, id: keys.id, pid: pid, time: Self.listTime(of: keys))
             if keys.deletedAt == nil {
@@ -2362,27 +2373,35 @@ final class LibraryStore {
         else { return false }
         let lanes = PhotoLanes(live: live, regular: regular, screenshots: screenshots, gone: gone)
 
-        var byID: [String: MediaItem] = itemsByID
-        for id in leaving.live { byID[id] = nil }
-        for entry in joining.live { byID[entry.id] = entry.model }
+        // The id map is copied only when a model under one of its ids
+        // changes: a date or screen-image edit keeps every one.
+        var mapped: [String: MediaItem?] = [:]
+        for id in leaving.live { mapped[id] = .some(nil) }
+        for entry in joining.live { mapped[entry.id] = entry.model }
+        var byID: [String: MediaItem]?
+        if mapped.contains(where: { (entry: (key: String, value: MediaItem?)) -> Bool in itemsByID[entry.key] !== entry.value }) {
+            var next: [String: MediaItem] = itemsByID
+            for (id, model) in mapped { next[id] = model }
+            byID = next
+        }
 
         #if DEBUG
         photoListPatchCount += 1
         if Self.checksPhotoListPatches {
             let full: PhotoLanes = builtPhotoLanes()
             if !lanes.same(as: full) {
-                assertionFailure("a patched photo list differs from the full sort")
+                photoListPatchMismatches += 1
                 return false
             }
         }
         #endif
-        let changed: (live: Bool, regular: Bool, screenshots: Bool, gone: Bool) = (
+        let touched: (live: Bool, regular: Bool, screenshots: Bool, gone: Bool) = (
             live: !leaving.live.isEmpty || !joining.live.isEmpty,
             regular: !leaving.regular.isEmpty || !joining.regular.isEmpty,
             screenshots: !leaving.screenshots.isEmpty || !joining.screenshots.isEmpty,
             gone: !leaving.gone.isEmpty || !joining.gone.isEmpty
         )
-        show(lanes, byID: changed.live ? byID : nil, changed: changed)
+        show(lanes, byID: byID, touched: touched)
         return true
     }
 

@@ -363,6 +363,121 @@ final class LibrarySearchIndexTests: XCTestCase {
         #endif
     }
 
+    /// A photo taken out of a chapter is no longer found by the chapter's
+    /// memory on the next word typed, even while a read of the chapters
+    /// started before anything was typed still runs off the main thread;
+    /// what that read finds, when it ends, changes nothing.
+    func testAChapterChangeIsFoundAtOnceWhenTyped() async throws {
+        let fixture = try makeFixture()
+        let context: ModelContext = fixture.context
+        let chapter = UserGroup(id: "party", name: "Synthetic Party", kind: .chapter)
+        context.insert(chapter)
+        let leaving = UserGroupItem(groupID: chapter.id, mediaID: "other")
+        context.insert(leaving)
+        context.insert(UserGroupItem(groupID: chapter.id, mediaID: "day2-a"))
+        context.insert(CollectionMemory(scope: .trip, scopeKey: TripsScreen.chapterID(chapter), text: "生日蛋糕"))
+        try context.save()
+        XCTAssertEqual(found("生日", in: fixture), ["day2-a", "other"])
+        #if DEBUG
+        LibrarySearchIndex.finishReading()
+        #endif
+
+        let members: String = String(describing: UserGroupItem.self)
+        let revision: Int = fixture.store.searchSourceRevision(of: members)
+        leaving.excluded = true
+        try context.save()
+        let saved: Bool = await waitUntil(timeout: 5) { fixture.store.searchSourceRevision(of: members) != revision }
+        XCTAssertTrue(saved)
+        // Before anything is typed, the chapters are read off the main thread.
+        LibrarySearchIndex.warmUp(store: fixture.store, people: [], personIndex: [:], context: context, calendar: utcCalendar())
+        #if DEBUG
+        XCTAssertFalse(LibrarySearchIndex.isReady, "the chapters are being read off the main thread")
+        #endif
+        // A word typed meanwhile reads them at once.
+        XCTAssertEqual(found("生日", in: fixture), ["day2-a"], "a photo taken out of the chapter is not found")
+        #if DEBUG
+        XCTAssertTrue(LibrarySearchIndex.isReady, "the read off the main thread is no longer waited for")
+        let changed: Int = LibrarySearchIndex.entriesChanged
+        #endif
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(found("生日", in: fixture), ["day2-a"])
+        #if DEBUG
+        XCTAssertEqual(LibrarySearchIndex.entriesChanged, changed, "the read it replaced put nothing in")
+        #endif
+    }
+
+    /// Before anything is typed, a chapter change is read off the main
+    /// thread and its photos' entries are written when that read ends.
+    func testAChapterChangeIsReadOffTheMainThreadBeforeAnythingIsTyped() async throws {
+        let fixture = try makeFixture()
+        let context: ModelContext = fixture.context
+        let chapter = UserGroup(id: "party", name: "Synthetic Party", kind: .chapter)
+        context.insert(chapter)
+        context.insert(UserGroupItem(groupID: chapter.id, mediaID: "day2-a"))
+        context.insert(CollectionMemory(scope: .trip, scopeKey: TripsScreen.chapterID(chapter), text: "生日蛋糕"))
+        try context.save()
+        XCTAssertEqual(found("生日", in: fixture), ["day2-a"])
+        #if DEBUG
+        LibrarySearchIndex.finishReading()
+        let read: Int = LibrarySearchIndex.photosRead
+        #endif
+
+        let members: String = String(describing: UserGroupItem.self)
+        let revision: Int = fixture.store.searchSourceRevision(of: members)
+        context.insert(UserGroupItem(groupID: chapter.id, mediaID: "other"))
+        try context.save()
+        let saved: Bool = await waitUntil(timeout: 5) { fixture.store.searchSourceRevision(of: members) != revision }
+        XCTAssertTrue(saved)
+        LibrarySearchIndex.warmUp(store: fixture.store, people: [], personIndex: [:], context: context, calendar: utcCalendar())
+        #if DEBUG
+        XCTAssertFalse(LibrarySearchIndex.isReady, "the chapters are being read off the main thread")
+        let ready: Bool = await waitUntil(timeout: 5) { LibrarySearchIndex.isReady }
+        XCTAssertTrue(ready, "the read off the main thread ends")
+        let changed: Int = LibrarySearchIndex.entriesChanged
+        #endif
+        XCTAssertEqual(found("生日", in: fixture), ["day2-a", "other"], "the photo put in the chapter is found")
+        #if DEBUG
+        XCTAssertEqual(LibrarySearchIndex.entriesChanged, changed, "its entry was written when the read ended, before the word was typed")
+        XCTAssertEqual(LibrarySearchIndex.photosRead, read, "no photo was read again")
+        #endif
+    }
+
+    /// A renamed person whose photos are more than a refresh's budget can
+    /// write before anything is typed: their entries wait to be written,
+    /// in slices, without any photo read again; a word typed meanwhile
+    /// writes them at once.
+    func testARenamedPersonOverTheBudgetIsWrittenWithoutReadingPhotos() async throws {
+        #if DEBUG
+        let fixture = try makeFixture()
+        let alex = Person(id: "person-alex", name: "Alex Synthetic")
+        let personIndex: [String: Set<String>] = ["day1-a": ["person-alex"], "day2-a": ["person-alex"]]
+        XCTAssertEqual(found("alex", in: fixture, people: [alex], personIndex: personIndex), ["day1-a", "day2-a"])
+        LibrarySearchIndex.finishReading()
+        let read: Int = LibrarySearchIndex.photosRead
+        let budget: CFTimeInterval = LibrarySearchIndex.refreshBudget
+        // Nothing fits: every entry the rename reaches waits.
+        LibrarySearchIndex.refreshBudget = 0
+        defer { LibrarySearchIndex.refreshBudget = budget }
+
+        alex.name = "Robin Synthetic"
+        LibrarySearchIndex.warmUp(store: fixture.store, people: [alex], personIndex: personIndex, context: fixture.context, calendar: utcCalendar())
+        XCTAssertFalse(LibrarySearchIndex.isReady, "the renamed person's entries wait for a slice")
+        XCTAssertEqual(found("robin", in: fixture, people: [alex], personIndex: personIndex), ["day1-a", "day2-a"], "a word typed writes them at once")
+        XCTAssertEqual(found("alex", in: fixture, people: [alex], personIndex: personIndex), [])
+        XCTAssertEqual(LibrarySearchIndex.photosRead, read, "only entries were written; no photo was read")
+
+        alex.name = "Kim Synthetic"
+        LibrarySearchIndex.warmUp(store: fixture.store, people: [alex], personIndex: personIndex, context: fixture.context, calendar: utcCalendar())
+        XCTAssertFalse(LibrarySearchIndex.isReady)
+        let ready: Bool = await waitUntil(timeout: 5) { LibrarySearchIndex.isReady }
+        XCTAssertTrue(ready, "the slices write them")
+        XCTAssertEqual(LibrarySearchIndex.photosRead, read, "the slices read no photo either")
+        let changed: Int = LibrarySearchIndex.entriesChanged
+        XCTAssertEqual(found("kim", in: fixture, people: [alex], personIndex: personIndex), ["day1-a", "day2-a"])
+        XCTAssertEqual(LibrarySearchIndex.entriesChanged, changed, "already written by the slices")
+        #endif
+    }
+
     // MARK: 50,000 photos
 
     /// Typing a word in a 50,000-photo synthetic library: the old search

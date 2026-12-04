@@ -272,6 +272,12 @@ jobs:
           dir="$RUNNER_TEMP/flash"
           [ -f "$dir/report.txt" ] || { echo "no flash report"; exit 0; }
           cat "$dir/report.txt"
+          # On maple's Mac a capture can show his desktop: no images in the
+          # public log there.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "evidence images are not printed on the owner's Mac"
+            exit 0
+          fi
           for f in "$dir"/*.png; do
             [ -f "$f" ] || continue
             out="$(mktemp -d)/shot.jpg"
@@ -292,7 +298,9 @@ jobs:
       - name: Print evidence screenshots
         # Screenshots named *-evidence are printed as small base64 JPEGs so a
         # reviewer without artifact access can read them from the job log.
-        if: always()
+        # Not on maple's Mac: a screenshot there can show the account's whole
+        # desktop (Terminal, Dock, machine name), and this log is public.
+        if: always() && runner.environment == 'github-hosted'
         run: |
           python3 - "$RUNNER_TEMP/ui-screenshots" <<'PY'
           import base64, json, os, subprocess, sys, tempfile
@@ -316,7 +324,9 @@ jobs:
                   print(f"EVIDENCE-END {name}")
           PY
       - name: Upload screenshots
-        if: always()
+        # Not on maple's Mac, for the same reason (failure screenshots are
+        # whole-screen captures).
+        if: always() && runner.environment == 'github-hosted'
         uses: actions/upload-artifact@v4
         with:
           name: ui-screenshots
@@ -481,6 +491,11 @@ jobs:
             echo "-- main thread stacks the app took while its main thread did not answer --"
             cat "$RUNNER_TEMP/pages/page-stuck-main.txt"
           fi
+      - name: Keep the owner's screen and processes out of the upload
+        # On maple's Mac the watchdog's screen capture shows his desktop and
+        # the process list shows other work on the Mac; artifacts are public.
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -f "$RUNNER_TEMP/probe-diagnostics/screen.png" "$RUNNER_TEMP/probe-diagnostics/processes.txt"
       - name: Upload the probe's files
         if: always()
         uses: actions/upload-artifact@v4

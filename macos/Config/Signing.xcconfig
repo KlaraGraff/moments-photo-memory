@@ -16,6 +16,10 @@ MOMENTS_ICLOUD_CONTAINER = iCloud.com.momentsphotomemory.Moments
 // builds. Developer ID builds (scripts/release_mac.sh) always use production.
 MOMENTS_APS_ENVIRONMENT = development
 PRODUCT_BUNDLE_IDENTIFIER = $(MOMENTS_BUNDLE_ID)
+// Where "Send Diagnostics…" posts (a host name, no https://). Not in the
+// public repository: Local.xcconfig sets it; without it only "Save as File…"
+// is offered.
+MOMENTS_FEEDBACK_HOST =
 // iCloud and push entitlements need a provisioning profile from a real team;
 // an ad-hoc signed app that claims them is killed at launch. So they are off
 // by default, scripts/release_mac.sh turns them on, and Local.xcconfig can.

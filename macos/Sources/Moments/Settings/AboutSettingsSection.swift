@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The last section of Settings: which Moments this is, where its library
-/// is, and a diagnostics file to send when something goes wrong.
+/// is, and diagnostics to save or send when something goes wrong.
 struct AboutSettingsSection: View {
     var hasStore: Bool
     @Environment(BackupController.self) private var backups
@@ -40,12 +40,13 @@ struct AboutSettingsSection: View {
                     } else {
                         DiagnosticsExportButton(exportProblem: $exportProblem, context: nil)
                     }
+                    SendDiagnosticsButton(hasStore: hasStore)
                 }
             }
         } header: {
             Text(String(localized: "About"))
         } footer: {
-            Text(String(localized: "The diagnostics file holds the version, how many photos and memories there are, and recent error codes. No photos, memories, names, places or file paths."))
+            Text(String(localized: "Diagnostics hold the version, how syncing stands, how many photos and memories there are, and recent error codes. No photos, memories, names, places or file paths."))
                 .font(.caption)
                 .foregroundStyle(Paper.muted)
         }
@@ -65,10 +66,11 @@ private struct LibraryDiagnosticsExportButton: View {
 private struct DiagnosticsExportButton: View {
     @Binding var exportProblem: Bool
     let context: ModelContext?
+    @Environment(SharingController.self) private var sharing: SharingController?
 
     var body: some View {
         Button(String(localized: "Export Diagnostics…")) {
-            let report = DiagnosticsExport.report(context: context)
+            let report = DiagnosticsExport.report(context: context, sync: sharing?.diagnostics)
             exportProblem = !DiagnosticsExport.save(report)
         }
         .accessibilityIdentifier("settings.about-export-diagnostics")
@@ -89,7 +91,7 @@ enum AppVersion {
 enum DiagnosticsExport {
     /// Only numbers from the library: how many of each kind of record.
     @MainActor
-    static func report(context: ModelContext?, journal: DiagnosticsJournal = MomentsLog.journal, now: Date = .now) -> DiagnosticsReport {
+    static func report(context: ModelContext?, sync: SyncDiagnostics? = nil, journal: DiagnosticsJournal = MomentsLog.journal, now: Date = .now) -> DiagnosticsReport {
         var counts: [(name: StaticString, value: Int)] = []
         if let context {
             counts = [
@@ -110,8 +112,11 @@ enum DiagnosticsExport {
             appVersion: AppVersion.marketing,
             buildNumber: AppVersion.build,
             systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            systemName: "macOS",
             architecture: architecture,
+            language: Bundle.main.preferredLocalizations.first,
             createdAt: now,
+            sync: sync,
             counts: counts,
             events: journal.recent
         )

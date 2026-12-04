@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftData
 import SwiftUI
 
@@ -101,7 +102,7 @@ struct LibraryFilterChips: View {
     }
 
     private func buildOptions() -> LibraryFilterOptionSet {
-        LibraryFilterOptionsCache.options(for: allItems, key: optionsKey, sourceKey: sourceKey)
+        LibraryFilterOptionsCache.options(store: store, trips: allTrips, key: optionsKey, sourceKey: sourceKey)
     }
 
     private var selectedPlaceName: String? {
@@ -141,8 +142,7 @@ struct LibraryFilterChips: View {
 
     /// Days with photos, for the dots in the date picker.
     private var photoDays: Set<Date> {
-        let calendar = Calendar.current
-        return Set(allItems.compactMap { $0.effectiveCaptureDate.map(calendar.startOfDay(for:)) })
+        LibraryFilterOptionsCache.photoDays(store: store)
     }
 
     private var hasActiveFilters: Bool {
@@ -453,8 +453,10 @@ struct LibraryFilterPublisher: View {
     @MainActor private static var lastPublished: (key: Int, visible: Set<String>?)?
 
     private var items: [MediaItem] { store.items }
-    private var faceObservations: [FaceObservation] { store.faces }
     @Query(sort: \Person.name) private var people: [Person]
+    /// What the photo facts are kept up to date by, as on the Library page.
+    @Query(sort: \Memory.updatedAt) private var memoryRecords: [Memory]
+    @Query(sort: \PlaceOverride.id) private var placeOverrides: [PlaceOverride]
 
     @AppStorage(LibraryFilterKeys.type) private var typeRaw = LibraryMediaTypeFilter.all.rawValue
     @AppStorage(LibraryFilterKeys.fromDate) private var fromDateInterval = 0.0
@@ -489,7 +491,7 @@ struct LibraryFilterPublisher: View {
         hasher.combine(memoryFilterRaw)
         hasher.combine(personFilterID)
         // Search and the memory filter read notes and trip names, which change
-        // without touching the item; only read them when they matter.
+        // without touching the item; only follow them when they matter.
         let readsText = !query.isEmpty || memoryFilterRaw != LibraryMemoryFilter.all.rawValue
         hasher.combine(store.photoFaceRevision)
         // A place filter and search read place names.
@@ -507,12 +509,15 @@ struct LibraryFilterPublisher: View {
             hasher.combine(store.groupSourcesRevision)
         }
         if readsText {
-            for item in items {
-                // Both people's memories, in whatever order the store lists them.
-                var memories = 0
-                for memory in item.memories { memories ^= memory.text.hashValue }
-                hasher.combine(memories)
-                hasher.combine(item.trip?.effectiveName)
+            // A save of a memory or a chapter moves this; the photos are not
+            // read. The memory rows' stamps are what the photo facts forget
+            // a photo by, so an edit seen there is seen here too.
+            hasher.combine(store.writtenTextRevision)
+            for memory in memoryRecords {
+                hasher.combine(memory.id)
+                hasher.combine(memory.mediaID)
+                hasher.combine(memory.updatedAt)
+                hasher.combine(memory.revision)
             }
         }
         return hasher.finalize()
@@ -537,7 +542,7 @@ struct LibraryFilterPublisher: View {
                 // Nothing picked: nothing to narrow, so every photo shows.
                 let visible: Set<String>?
                 if criteria.isFiltered {
-                    let personIndex = UserGroupRuleEngine.makePersonIndex(faceObservations)
+                    let personIndex: [String: Set<String>] = store.personIDsByPhoto()
                     let searchMatches: Set<String>? = LibrarySearchIndex.matchingIDs(
                         query: criteria.searchText,
                         store: store,
@@ -545,8 +550,43 @@ struct LibraryFilterPublisher: View {
                         personIndex: personIndex,
                         context: modelContext
                     )
-                    let passed: [MediaItem] = LibraryFilterEngine.publishedItems(items, by: criteria, personIDsByMediaID: personIndex, searchMatches: searchMatches)
-                    visible = Set(passed.map(\.id))
+                    let currentCriteria: LibraryFilterCriteria = criteria
+                    // Kept facts may not show an edit not saved yet; the
+                    // models do, so while one waits the models are read.
+                    if LibraryRegroupEngine.canRun(criteria: currentCriteria, searchMatches: searchMatches), !store.hasUnsavedEdits {
+                        // Each photo's facts, kept across pages and read from
+                        // the photo replica's records where it has them; the
+                        // filters then run off the main thread.
+                        guard let facts = await LibraryPhotoFactsCache.shared.facts(
+                            store: store,
+                            memories: memoryRecords,
+                            overrides: placeOverrides,
+                            favoritesMatter: currentCriteria.favoritesOnly
+                        ) else { return }
+                        // An edit made during the read: the next key change
+                        // (its save) runs this again.
+                        let input = LibraryRegroupEngine.Input(
+                            items: facts.regular,
+                            screenshots: [],
+                            scopeIDs: nil,
+                            criteria: currentCriteria,
+                            editingItemID: nil,
+                            personIDsByMediaID: personIndex,
+                            searchMatches: searchMatches,
+                            places: LibraryPhotoFactsCache.shared.places,
+                            tripNames: [:],
+                            stackIndex: .empty,
+                            calendar: .current
+                        )
+                        let passed: Set<String>? = await Task.detached(priority: .userInitiated) { () -> Set<String>? in
+                            LibraryRegroupEngine.publishedIDs(input)
+                        }.value
+                        guard let passed, !Task.isCancelled else { return }
+                        visible = passed
+                    } else {
+                        let passed: [MediaItem] = LibraryFilterEngine.publishedItems(items, by: currentCriteria, personIDsByMediaID: personIndex, searchMatches: searchMatches)
+                        visible = Set(passed.map(\.id))
+                    }
                 } else {
                     visible = nil
                 }

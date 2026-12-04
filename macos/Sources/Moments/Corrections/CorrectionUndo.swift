@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import SwiftData
 import SwiftUI
 
@@ -34,6 +36,9 @@ final class CorrectionUndo: Identifiable {
     }
 }
 
+// The Undo bar and the window's Edit > Undo are the Mac app's; the iPhone
+// app shares only the correction itself.
+#if os(macOS)
 extension SelectionModel {
     /// Shows the correction's Undo bar and puts it on the window's undo stack.
     /// The window's own manager, not a popover's or a sheet's, so ⌘Z still
@@ -257,3 +262,4 @@ private final class UndoBarHostingView: NSHostingView<CorrectionUndoCapsule> {
         return convert(target, to: nil).contains(event.locationInWindow)
     }
 }
+#endif

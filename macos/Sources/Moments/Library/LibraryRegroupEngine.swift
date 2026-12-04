@@ -259,6 +259,21 @@ enum LibraryRegroupEngine {
         )
     }
 
+    /// `LibraryFilterEngine.publishedItems` over the store's photos: the ids
+    /// the other pages narrow to. Screenshots never pass (the Screenshots
+    /// segment is a Library-only choice and counts as All here), so only
+    /// `input.items` is tested; scope, sections and stacks are not read.
+    static func publishedIDs(_ input: Input, cancellation: Cancellation? = nil) -> Set<String>? {
+        var criteria: LibraryFilterCriteria = input.criteria
+        if criteria.mediaType == .screenshot { criteria.mediaType = .all }
+        var result = Set<String>()
+        for (index, facts) in input.items.enumerated() {
+            if index % cancellationStride == 0, cancellation?.isCancelled == true { return nil }
+            if matches(facts, criteria: criteria, hidesScreenshots: true, input: input) { result.insert(facts.id) }
+        }
+        return result
+    }
+
     /// `LibraryFilterEngine.matches` for one photo's facts.
     static func matches(
         _ facts: LibraryPhotoFacts,

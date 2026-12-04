@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import CloudKit
 import Foundation
 import MomentsCore
@@ -85,10 +87,18 @@ final class SharingController {
     }
 
     private static func isEntitled(toContainer identifier: String) -> Bool {
+        #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil),
               let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-container-identifiers" as CFString, nil),
               let containers = value as? [String] else { return false }
         return containers.contains(identifier)
+        #else
+        // iOS has no public way to read the app's own entitlements. An
+        // installed iOS app is signed with them, but an unsigned simulator
+        // build is not: the iPhone app must settle how it keeps such builds
+        // away from CloudKit before it uses the container.
+        return true
+        #endif
     }
 
     /// An invitation opened before the main window set the controller up.
@@ -129,6 +139,13 @@ final class SharingController {
         guard modelContainer == nil else { return }
         modelContainer = container
         Self.current = self
+        #if DEBUG
+        if Self.uiTestStorageFull {
+            phase = .shared(isOwner: true)
+            sync = CloudSyncEngine.Status(pendingCount: 3, storageFull: true)
+            return
+        }
+        #endif
         guard let identifier = Self.configuredContainerIdentifier else {
             phase = .unavailable
             return
@@ -142,6 +159,12 @@ final class SharingController {
             }
         }
     }
+
+    #if DEBUG
+    /// UI tests: the Sharing page as if iCloud refused saves for lack of
+    /// storage. Nothing talks to iCloud.
+    static let uiTestStorageFull = ProcessInfo.processInfo.arguments.contains("-MomentsUITestStorageFull")
+    #endif
 
     /// Reads the iCloud account and the share, and starts syncing if there is
     /// something to sync.
@@ -485,6 +508,8 @@ final class SharingController {
             await engine.setArrivalsHandler(arrivals)
             await engine.setFetchSettledHandler(settled)
             await engine.setFetchCompletedHandler(completed)
+            // A full iCloud's wait is over: one more pass tries the send.
+            await engine.setStorageRetryHandler(settled)
             await engine.start()
         }
         observeSaves()
@@ -506,6 +531,16 @@ final class SharingController {
                 self.unsyncedChanges.merge(changes)
                 self.scheduleSync(after: 2)
             }
+        }
+    }
+
+    /// The Sync now button: also tries at once when a full iCloud is
+    /// holding sending back.
+    func syncNow() {
+        guard let engine else { return }
+        Task {
+            await engine.tryNow()
+            scheduleSync(after: 0)
         }
     }
 

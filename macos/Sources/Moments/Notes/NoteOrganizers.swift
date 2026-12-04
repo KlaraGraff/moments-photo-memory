@@ -210,7 +210,7 @@ public struct AppleOnDeviceOrganizer: NoteOrganizing {
     /// nil when the model can run now, otherwise why not.
     public static func unavailableReason() -> String? {
         #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, iOS 26.0, *) {
             switch SystemLanguageModel.default.availability {
             case .available:
                 return nil
@@ -233,7 +233,7 @@ public struct AppleOnDeviceOrganizer: NoteOrganizing {
     public func organize(_ context: NoteOrganizerContext) async throws -> NoteOrganizerResult {
         if let reason = Self.unavailableReason() { throw NoteOrganizerError.unavailable(reason) }
         #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
+        if #available(macOS 26.0, iOS 26.0, *) {
             let session = LanguageModelSession(instructions: NotePrompt.instructions)
             let response = try await session.respond(to: NotePrompt.message(for: context), generating: GeneratedNote.self)
             let note = response.content
@@ -254,7 +254,7 @@ public struct AppleOnDeviceOrganizer: NoteOrganizing {
 }
 
 #if canImport(FoundationModels)
-@available(macOS 26.0, *)
+@available(macOS 26.0, iOS 26.0, *)
 @Generable
 struct GeneratedNote {
     @Guide(description: "Correct name of the place where the photo was taken, only if the note corrects or names it; otherwise empty")

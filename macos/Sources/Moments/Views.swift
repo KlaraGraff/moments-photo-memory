@@ -283,7 +283,7 @@ struct ContentView: View {
     /// A photo Moments hid on its own is still hidden and not deleted.
     private var hasAutoHiddenScreenImages: Bool {
         screenImages.hidden.contains { (id: String) -> Bool in
-            store.itemsByID[id]?.isScreenshot == true
+            store.isLiveScreenImage(id)
         }
     }
 

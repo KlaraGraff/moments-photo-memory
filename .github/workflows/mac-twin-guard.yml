@@ -1,0 +1,31 @@
+name: Mac twin guard
+
+# The Macs are the bottleneck, so a plain manual run of macos.yml or
+# ui-tests.yml on a branch (not main) that only repeats a check already on
+# its way for the same commit is cancelled while it still waits for a Mac:
+# a pull request run replaces its waiting manual twins, and a manual twin of
+# a waiting, running or passed run is cancelled at once. Timing, probe,
+# only_testing runs, re-runs and main's batches are never touched. Rules and
+# numbers: scripts/mac_twin_guard.py.
+on:
+  workflow_run:
+    workflows: ['macOS', 'macOS UI tests']
+    types: [requested]
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/mac_twin_guard.py
+          sparse-checkout-cone-mode: false
+      - name: Cancel manual twins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/mac_twin_guard.py "${{ github.event.workflow_run.id }}"

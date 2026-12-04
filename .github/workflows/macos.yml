@@ -1,4 +1,8 @@
 name: macOS
+# Manual runs are named "[plain]" (a repeat of the usual check) or "[timing]";
+# mac-twin-guard.yml cancels plain twins of a run that already checks the
+# same commit. Other events keep GitHub's usual name.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('macOS manual run {0}', (inputs.backup_timing_count == '' && inputs.lookup_timing_count == '' && inputs.replica_timing_count == '') && '[plain]' || '[timing]') || '' }}
 
 # The native build, XCTest suite and translation check on a hosted Mac. Runs
 # once a pull request is ready for review (drafts get only the Linux checks)

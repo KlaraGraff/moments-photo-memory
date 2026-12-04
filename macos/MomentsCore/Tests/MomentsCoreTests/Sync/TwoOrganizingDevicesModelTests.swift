@@ -27,11 +27,16 @@ import XCTest
 //    chapter is gone are organized again, dates follow the photos, and a
 //    suggestion that this device saw lose all its photos is removed. A
 //    chapter anyone touched (named, confirmed, edited by hand, or holding
-//    a photo placed by hand) is never regrouped or removed; its dates
-//    only ever widen to cover its photos.
-// 4. A chapter this device touched since its last sync comes back when
-//    the other device's tidy removed it meanwhile (a zone deletion beats
-//    any edit, so without this a rename racing a cleanup is lost).
+//    a photo placed by hand) is never regrouped or removed by a tidy; its
+//    dates only ever widen to cover its photos.
+// 4. A person's edit beats the other device's deletion: a chapter a
+//    person on this device edited, or placed a photo into, since its last
+//    sync comes back when the zone deleted it meanwhile (a zone deletion
+//    otherwise beats any edit, so a rename racing a cleanup would be
+//    lost). This holds whether the deletion was a tidy or a person, and
+//    it reverses the sync layer's "never re-create it"
+//    (`saveFailedBecauseRecordIsGone`) for chapters only. Automatic
+//    changes (an import widening a chapter) never bring one back.
 // 5. Faces: a face record's ID comes from the photo's identity and the
 //    face's position, and a scan that finds the same face again lands on
 //    the same record.
@@ -50,9 +55,17 @@ import XCTest
 // - Both devices group with the same rules version and settings (home,
 //   known places); otherwise their regroups disagree. The tidy should
 //   wait while the two run different rules versions.
-// - A photo placed by hand is marked in synced data (here `updatedBy` on
-//   the photo). Today the lock (`TripAssignmentLocks`) and the chosen
-//   cover stay on the Mac, so the other device would regroup the photo.
+// - A photo placed by hand is marked in synced data, in a field of its
+//   own that an automatic move clears and that merges together with the
+//   photo's chapter. The model uses the photo's `updatedBy`, which is not
+//   that: the app also sets it for location edits, and the merge keeps a
+//   losing side's editor (see the gap test at the end). Today the lock
+//   (`TripAssignmentLocks`) and the chosen cover stay on the Mac, so the
+//   other device would regroup the photo.
+// - Face records (rule 5) are modelled as plain values, not through the
+//   sync layer: they need a record type of their own, merged as a whole,
+//   and duplicates folded by the rule below need deletions that race like
+//   chapter deletions do.
 // - The chapters a device saw holding photos are saved across launches.
 // - Grouping here is by time only; the real segmenter also uses places.
 //
@@ -70,6 +83,8 @@ final class OrganizingDevice {
     private let folder: URL
     /// Chapters this device has seen holding photos.
     private(set) var seenWithPhotos = Set<String>()
+    /// Records a person edited here that the zone has not confirmed yet.
+    private(set) var handEdits = Set<SyncRecordKey>()
 
     init(server: InMemorySyncServer) throws {
         let folder: URL = SyncFixtures.temporaryFolder()
@@ -151,7 +166,22 @@ final class OrganizingDevice {
         trip["overrideName"] = .string(name)
         trip["updatedBy"] = .string(SyncAccountMap.localAlias)
         trip["updatedAt"] = .date(SyncFixtures.at(now))
+        handEdits.insert(trip.key)
         write(trip)
+    }
+
+    /// A chapter deleted by hand: its photos leave it.
+    func deleteByHand(_ tripID: String, at now: Double) {
+        for photo in photos where photo.string("tripID") == tripID {
+            var out: SyncRecord = photo
+            out["tripID"] = nil
+            out["updatedBy"] = .string(SyncAccountMap.localAlias)
+            out["updatedAt"] = .date(SyncFixtures.at(now))
+            handEdits.insert(out.key)
+            write(out)
+        }
+        handEdits.remove(SyncRecordKey(.trip, tripID))
+        remove(SyncRecordKey(.trip, tripID))
     }
 
     /// A photo moved into a chapter by hand (`TripEdits.move`).
@@ -160,6 +190,7 @@ final class OrganizingDevice {
         photo["tripID"] = .reference(tripID)
         photo["updatedBy"] = .string(SyncAccountMap.localAlias)
         photo["updatedAt"] = .date(SyncFixtures.at(now))
+        handEdits.insert(photo.key)
         write(photo)
     }
 
@@ -173,6 +204,7 @@ final class OrganizingDevice {
         trip["confirmedAt"] = .date(SyncFixtures.at(now))
         trip["updatedBy"] = .string(SyncAccountMap.localAlias)
         trip["updatedAt"] = .date(SyncFixtures.at(now))
+        handEdits.insert(trip.key)
         write(trip)
     }
 
@@ -246,6 +278,8 @@ final class OrganizingDevice {
         var photo: SyncRecord = local.record(for: SyncRecordKey(.mediaItem, id)) ?? SyncFixtures.media(id, trip: nil)
         photo["captureDate"] = .date(SyncFixtures.at(taken))
         photo["tripID"] = .reference(tripID)
+        // An automatic move clears the hand mark.
+        photo["updatedBy"] = nil
         photo["updatedAt"] = .date(SyncFixtures.at(now))
         return photo
     }
@@ -265,15 +299,29 @@ final class OrganizingDevice {
         seenWithPhotos.formUnion(tripsWithPhotos)
         tidy(at: now)
         driver.send()
+        forgetConfirmedHandEdits()
     }
 
-    /// Touched chapters this device changed since the zone last confirmed
-    /// them.
+    /// Chapters a person edited here, or placed a photo into here, that
+    /// the zone has not confirmed yet.
     private var touchedEditsNotInZone: [SyncRecord] {
-        trips.filter { (trip: SyncRecord) -> Bool in
-            guard !Self.isUntouched(trip) else { return false }
-            guard let base = coordinator.state.base(for: trip.key) else { return true }
-            return SyncCoordinator.comparable(base).digest != SyncCoordinator.comparable(trip).digest
+        var result: [SyncRecordKey: SyncRecord] = [:]
+        for key in handEdits {
+            guard let record = local.record(for: key) else { continue }
+            if key.type == .trip {
+                result[key] = record
+            } else if let tripID = record.string("tripID"), let trip = trip(tripID) {
+                result[trip.key] = trip
+            }
+        }
+        return Array(result.values)
+    }
+
+    private func forgetConfirmedHandEdits() {
+        handEdits = handEdits.filter { (key: SyncRecordKey) -> Bool in
+            guard let record = local.record(for: key) else { return false }
+            guard let base = coordinator.state.base(for: key) else { return true }
+            return SyncCoordinator.comparable(base).digest != SyncCoordinator.comparable(record).digest
         }
     }
 
@@ -899,6 +947,83 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
         XCTAssertEqual(mac.local.records, before)
     }
 
+    /// The Mac, offline, places a photo by hand into a suggestion the
+    /// phone's tidy removes meanwhile: the suggestion comes back with the
+    /// photo in it.
+    func testAPhotoPlacedByHandRacingTheOtherDevicesCleanupKeepsItsChapter() {
+        mac.importPhotos(Self.day(1, ["m1", "m2"]), at: 10)
+        mac.importPhotos(Self.day(3, ["m3"]), at: 10)
+        let second: String = mac.chapter(of: "m3")!
+        mac.syncAndTidy(at: 11)
+        phone.syncAndTidy(at: 12)
+
+        phone.makeChapter("trip-hand", name: "Made by hand", from: 3 * 86_400, to: 3 * 86_400, at: 20)
+        phone.moveByHand("m3", to: "trip-hand", at: 20)
+        zone.isReachable = false
+        mac.moveByHand("m1", to: second, at: 21)
+        zone.isReachable = true
+        phone.syncAndTidy(at: 22)
+        XCTAssertNil(inZone(.trip, second), "the phone's tidy removed it")
+
+        settle(from: 30)
+
+        XCTAssertEqual(mac.chapter(of: "m1"), second)
+        XCTAssertEqual(phone.chapter(of: "m1"), second)
+        XCTAssertNotNil(inZone(.trip, second))
+        assertSameLibrary()
+        assertTidy(mac)
+        assertTidy(phone)
+    }
+
+    /// The phone deletes a named chapter by hand while the Mac, offline,
+    /// imports a photo that joins it. An automatic change never brings a
+    /// chapter back: it stays deleted, and the new photo is organized
+    /// again.
+    func testAnImportNeverBringsBackAChapterDeletedByHand() {
+        mac.importPhotos(Self.day(1, ["m1", "m2"]), at: 10)
+        let chapter: String = mac.chapter(of: "m1")!
+        mac.rename(chapter, to: "Named", at: 11)
+        mac.syncAndTidy(at: 12)
+        phone.syncAndTidy(at: 13)
+
+        phone.deleteByHand(chapter, at: 20)
+        zone.isReachable = false
+        mac.importPhotos(["m3": 86_400 + 3 * Self.hour], at: 21)
+        XCTAssertEqual(mac.chapter(of: "m3"), chapter)
+        zone.isReachable = true
+        phone.syncAndTidy(at: 22)
+        settle(from: 30)
+
+        XCTAssertNil(mac.trip(chapter))
+        XCTAssertNil(phone.trip(chapter))
+        XCTAssertNil(inZone(.trip, chapter))
+        XCTAssertNil(mac.chapter(of: "m1"), "the deleted chapter's photos left it")
+        XCTAssertNotNil(mac.chapter(of: "m3").flatMap { (tripID: String) -> SyncRecord? in mac.trip(tripID) }, "m3 is in a chapter that exists")
+        assertSameLibrary()
+        assertTidy(mac)
+    }
+
+    /// The other side of rule 4: a person's rename beats the other
+    /// device's deletion by hand, so the chapter comes back. Recorded so
+    /// the plan can decide whether that is what it wants.
+    func testARenameBeatsADeletionByHandOnTheOtherDevice() {
+        mac.importPhotos(Self.day(1, ["m1", "m2"]), at: 10)
+        let chapter: String = mac.chapter(of: "m1")!
+        mac.syncAndTidy(at: 11)
+        phone.syncAndTidy(at: 12)
+
+        phone.deleteByHand(chapter, at: 20)
+        zone.isReachable = false
+        mac.rename(chapter, to: "Named offline", at: 21)
+        zone.isReachable = true
+        phone.syncAndTidy(at: 22)
+        settle(from: 30)
+
+        XCTAssertEqual(phone.trip(chapter)?.string("overrideName"), "Named offline")
+        XCTAssertNil(mac.chapter(of: "m1"), "the photos stay out, as the deletion left them")
+        assertSameLibrary()
+    }
+
     // MARK: Found while modelling
 
     /// Today's merge decides a photo's chapter by time alone. The Mac
@@ -916,11 +1041,14 @@ final class TwoOrganizingDevicesModelTests: XCTestCase {
         settle(from: 30)
 
         XCTAssertNotEqual(mac.chapter(of: "m1"), "trip-hand", "documents the gap: the later automatic write won")
+        // And the merge kept the hand mark from the losing side, so the
+        // automatic chapter now counts as holding a hand-placed photo.
+        XCTAssertNotNil(mac.local.record(for: SyncRecordKey(.mediaItem, "m1"))?.string("updatedBy"), "documents the gap: the mark outlived the placement")
         assertSameLibrary()
     }
 }
 
-// MARK: Rule 4: face records
+// MARK: Rule 5: face records
 
 /// A face's box in a photo, in fractions of the image (Vision's space).
 struct FaceBox: Equatable {

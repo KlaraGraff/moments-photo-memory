@@ -74,8 +74,26 @@ private struct EndTextEditingOnOutsideClick: ViewModifier {
 
 /// Shown at a memory field's corner while a model reads the words just written.
 struct AIOrganizingMark: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        Label(String(localized: "AI is organizing…"), systemImage: "sparkles")
+        Label {
+            Text(String(localized: "AI is organizing…"))
+        } icon: {
+            // Breathes quietly while it waits; no spinner.
+            if reduceMotion {
+                Image(systemName: "sparkles")
+            } else {
+                Image(systemName: "sparkles")
+                    .phaseAnimator([false, true]) { star, breathing in
+                        star
+                            .scaleEffect(breathing ? 1.14 : 1)
+                            .opacity(breathing ? 1 : 0.75)
+                    } animation: { _ in
+                        .easeInOut(duration: 0.8)
+                    }
+            }
+        }
             .font(.caption2)
             .foregroundStyle(LibraryPalette.muted)
             .padding(.horizontal, 6)
@@ -150,9 +168,20 @@ struct PhotoPlaceLine: View {
                     // The place shows the photos taken there, the time opens
                     // the date editor.
                     Button { PlaceClue.showPhotos(at: name, store: store, selection: selection) } label: {
-                        Text(name)
-                            .foregroundStyle(LibraryPalette.ink)
-                            .lineLimit(1)
+                        Group {
+                            // Just corrected by AI: the new name comes in like ink.
+                            // Not while the photo viewer covers the grid, or the
+                            // ink would dry where nobody sees it.
+                            if correctedFrom != nil, selection.viewerRequest == nil, let fix = notes.placeFix(for: item) {
+                                let key = PhotoNoteService.PlaceFix.revealKey(noteID: fix.noteID, mediaID: item.id)
+                                // A new correction is a new view, so it plays.
+                                InkRevealText(text: name, once: key).id(key)
+                            } else {
+                                Text(name)
+                            }
+                        }
+                        .foregroundStyle(LibraryPalette.ink)
+                        .lineLimit(1)
                     }
                     .buttonStyle(.plain)
                     .help(String(localized: "Photos taken here"))

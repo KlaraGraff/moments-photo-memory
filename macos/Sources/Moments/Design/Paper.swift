@@ -69,11 +69,80 @@ enum Motion {
 }
 
 extension Animation {
-    /// One of the shared tempos at its Mac duration; the system's own spring
-    /// where the Mac uses the system's (glass).
+    /// One of the shared tempos at this platform's duration; the system's own
+    /// spring where the platform uses the system's (glass on the Mac).
     static func tempo(_ step: MotionStep) -> Animation {
-        guard let tempo = step.tempo(on: .mac) else { return .default }
+        guard let tempo = step.tempo(on: MotionPlatform.current) else { return .default }
         return .spring(duration: tempo.duration, bounce: tempo.bounce)
+    }
+}
+
+// MARK: - Entrances and waiting
+
+extension View {
+    /// Comes in after the lead of a transition: the follower at `index`
+    /// fades in and rises a few points, `MotionTiming.staggerStep` after the
+    /// one before, starting `after` seconds in. Inactive, it is simply there.
+    func entrance(_ index: Int, after base: Double = 0.08, active: Bool = true) -> some View {
+        modifier(StaggeredEntrance(delay: base + MotionTiming.staggerDelay(index), active: active))
+    }
+}
+
+private struct StaggeredEntrance: ViewModifier {
+    let delay: Double
+    let active: Bool
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let hidden: Bool = active && !reduceMotion && !shown
+        content
+            .opacity(hidden ? 0 : 1)
+            .offset(y: hidden ? MotionTiming.entryOffset : 0)
+            .onAppear {
+                guard active, !reduceMotion, !shown else { return }
+                withAnimation(Motion.fadeIn.delay(delay)) { shown = true }
+            }
+    }
+}
+
+/// Something is being waited for. Nothing shows for the first 0.4 seconds;
+/// then a small round base with the spinner exactly in its middle; after two
+/// seconds the base widens into a line saying what is awaited, when there is
+/// one to say.
+struct WaitingIndicator: View {
+    var explanation: String? = nil
+    @State private var stage = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let explains: Bool = stage >= 2 && explanation != nil
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            if explains, let explanation {
+                Text(explanation)
+                    .font(.callout)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, explains ? 14 : 0)
+        .frame(minWidth: 34, minHeight: 34)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: Paper.shadow.opacity(0.10), radius: 6, y: 2)
+        .opacity(stage >= 1 ? 1 : 0)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(explanation ?? String(localized: "Loading"))
+        .accessibilityIdentifier("waiting")
+        .task {
+            try? await Task.sleep(for: .seconds(MotionTiming.waitIndicatorDelay))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) { stage = 1 }
+            try? await Task.sleep(for: .seconds(MotionTiming.waitExplanationDelay - MotionTiming.waitIndicatorDelay))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { stage = 2 }
+        }
     }
 }
 
@@ -361,30 +430,74 @@ struct TransientCheckmark: View {
 /// apart, so the line resolves as a soft wave. Plays once per `id`.
 struct InkRevealText: View {
     let text: String
-    @State private var progress: Double = 0
+    /// Plays only if `InkReveal.arm` was called for this key, and only once:
+    /// scrolled away and back, the words simply stand there. Without a key
+    /// it plays every time it appears.
+    let once: String?
+    @State private var progress: Double
+    /// With Reduce Motion the words only fade in.
+    @State private var fade: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        if #available(macOS 15.0, *) {
-            Text(text)
-                .textRenderer(InkRevealRenderer(progress: progress))
-                .onAppear { play() }
+    init(text: String, once: String? = nil) {
+        self.text = text
+        self.once = once
+        // Words that will not play stand there from the first frame.
+        let plays: Bool = once.map { InkReveal.isArmed($0) } ?? true
+        _progress = State(initialValue: plays ? 0 : 1)
+        _fade = State(initialValue: plays ? 0 : 1)
+    }
 
-        } else {
-            Text(text)
-                .blur(radius: (1 - progress) * 4)
-                .opacity(progress)
-                .onAppear { play() }
+    var body: some View {
+        Group {
+            if #available(macOS 15.0, *) {
+                Text(text)
+                    .textRenderer(InkRevealRenderer(progress: progress))
+            } else {
+                Text(text)
+                    .blur(radius: (1 - progress) * 4)
+                    .opacity(progress)
+            }
         }
+        .opacity(fade)
+        .onAppear { play() }
     }
 
     private func play() {
-        guard !reduceMotion else {
+        let fresh: Bool = once.map { InkReveal.consume($0) } ?? true
+        guard fresh else {
             progress = 1
+            fade = 1
             return
         }
+        if reduceMotion {
+            progress = 1
+            withAnimation(.easeOut(duration: 0.15)) { fade = 1 }
+            return
+        }
+        fade = 1
         let duration = MotionTiming.inkRevealDuration(characters: text.count)
         withAnimation(.easeOut(duration: duration)) { progress = 1 }
+    }
+}
+
+/// Words that have just been written for someone and have not been seen
+/// yet: each plays its ink reveal once.
+@MainActor
+enum InkReveal {
+    private static var armed: Set<String> = []
+
+    static func arm(_ key: String) {
+        armed.insert(key)
+    }
+
+    static func isArmed(_ key: String) -> Bool {
+        armed.contains(key)
+    }
+
+    /// Whether `key` was armed; disarms it.
+    static func consume(_ key: String) -> Bool {
+        armed.remove(key) != nil
     }
 }
 

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check main's Mac workflows in batches of merges.
 
-main no longer runs the Mac workflows on every merge. This runs hourly on
-Linux (.github/workflows/main-batch.yml) and does two things:
+main no longer runs the Mac workflows on every merge. This runs on Linux
+(.github/workflows/main-batch.yml) on every merge, when a batch's Mac run
+ends, and hourly, and does two things:
 
 1. Closes the last batch: once the runs it started have finished, the batch
    commit's status `batch-checks` turns from pending to success or failure,
    so a red batch shows on main's commit list. A red batch also fails this
-   job. A red batch is read again every hour, so re-running its failed run
+   job. A red batch is read again on each run, so re-running its failed run
    (once, for a runner loss or a flaky test) turns it green.
 2. Starts the next batch on main once 3 merges since the last batch touch
    the Mac workflows' files, or once the oldest of them has waited 3 hours.

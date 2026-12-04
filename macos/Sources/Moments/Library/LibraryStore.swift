@@ -356,6 +356,26 @@ final class LibraryStore {
         return Set(photoEditLog[(mark.position - photoEditLogStart)...])
     }
 
+    /// The photo replica started from its launch snapshot, and the full read
+    /// that checks it found these photos different from what it answered
+    /// meanwhile. No save says they changed, so the photo facts and filter
+    /// options built from those answers would keep them: the edit log and
+    /// the revisions move here, as after a save that changed these photos.
+    private func noteReplicaCorrected(_ ids: Set<String>) {
+        for id in ids { notePhotoEdited(id) }
+        photoFaceRevision &+= 1
+        let described: Set<String>? = ids.count <= Self.photoChangeLogMaximumIDs ? ids : nil
+        photoChangeLog.append((revision: photoFaceRevision, ids: described))
+        if photoChangeLog.count > Self.photoChangeLogLength {
+            photoChangeLog.removeFirst(photoChangeLog.count - Self.photoChangeLogLength)
+        }
+        photoPlaceRevision &+= 1
+        revision &+= 1
+        #if DEBUG
+        PageProbe.event("store: revision \(revision) (photos corrected by the replica's check: \(ids.count))")
+        #endif
+    }
+
     private func notePhotoEdited(_ id: String) {
         photoEditLog.append(id)
         if photoEditLog.count > Self.photoEditLogLimit {
@@ -640,6 +660,7 @@ final class LibraryStore {
         self.context = context
         self.container = context.container
         refreshNow()
+        photoReplica.onSnapshotCorrected = { [weak self] (ids: Set<String>) in self?.noteReplicaCorrected(ids) }
         photoReplica.start(container: context.container)
         observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] notification in
             // Read what changed before leaving the notification's own thread.

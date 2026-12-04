@@ -16,6 +16,8 @@ struct PhotoInfoPanel: View {
     /// True while one of the column's own fields is being typed in, so the
     /// viewer leaves Esc and the arrow keys to that field.
     @Binding var isEditing: Bool
+    /// Just opened: the lines come in one after another under the photo.
+    let entrance: Bool
 
     @Query private var trips: [Trip]
     @Query private var people: [Person]
@@ -37,16 +39,18 @@ struct PhotoInfoPanel: View {
         case place, tripName, faceName
     }
 
-    init(item: MediaItem, libraryState: LibraryViewState, isEditing: Binding<Bool>) {
+    init(item: MediaItem, libraryState: LibraryViewState, isEditing: Binding<Bool>, entrance: Bool = false) {
         self.item = item
         self.libraryState = libraryState
         _isEditing = isEditing
+        self.entrance = entrance
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 dateSection
+                    .entrance(0, active: entrance)
                 row(String(localized: "Place")) {
                     // The name is typed over in place. Under it, the small
                     // map opens the large one at this photo, and the link
@@ -64,13 +68,17 @@ struct PhotoInfoPanel: View {
                         }
                     }
                 }
+                .entrance(1, active: entrance)
                 row(String(localized: "Trip")) { tripField }
+                    .entrance(2, active: entrance)
                 if !visibleFaces.isEmpty || !ignoredFaces.isEmpty {
                     row(String(localized: "People")) { peopleList }
+                        .entrance(3, active: entrance)
                 }
                 row(String(localized: "Memory")) {
                     PhotoMemories(item: item, state: libraryState, isLarge: true)
                 }
+                .entrance(visibleFaces.isEmpty && ignoredFaces.isEmpty ? 3 : 4, active: entrance)
             }
             .padding(20)
         }

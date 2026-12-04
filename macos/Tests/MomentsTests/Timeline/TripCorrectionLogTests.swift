@@ -272,6 +272,37 @@ final class TripCorrectionLogTests: XCTestCase {
         XCTAssertEqual(snapshot.homeLongitude, 13.4)
     }
 
+    /// A corrected date counts instead of the camera's when finding home:
+    /// photos whose corrected day falls near the trip count, ones moved away
+    /// from it do not.
+    func testHomeFollowsCorrectedDates() throws {
+        let context = try makeContext()
+        let berlin = Place(id: "berlin", name: "Berlin", kind: .city, latitude: 52.52, longitude: 13.40)
+        let rome = Place(id: "rome", name: "Rome", kind: .city, latitude: 41.90, longitude: 12.50)
+        context.insert(berlin)
+        context.insert(rome)
+        let trip = Trip(id: "t", name: "Trip", startDate: localDay(10, hour: 0), endDate: localDay(12, hour: 23))
+        context.insert(trip)
+        let farAway: Date = localDay(10).addingTimeInterval(-3 * 365 * 86_400)
+        for index in 0..<3 {
+            // Taken years ago by the camera's clock, corrected to near the trip.
+            let item = photo("berlin-\(index)", on: farAway, trip: nil, in: context)
+            item.userCorrectedCaptureDateUTC = localDay(14)
+            item.place = berlin
+        }
+        for index in 0..<5 {
+            // Near the trip by the camera's clock, corrected to years ago.
+            let item = photo("rome-\(index)", on: localDay(14), trip: nil, in: context)
+            item.userCorrectedCaptureDateUTC = farAway
+            item.place = rome
+        }
+        try context.save()
+
+        let snapshot: TripCorrectionSnapshot = TripCorrectionSnapshotBuilder(context: context).trip(trip)
+        XCTAssertEqual(snapshot.homeLatitude, 52.52)
+        XCTAssertEqual(snapshot.homeLongitude, 13.4)
+    }
+
     /// A trip or chapter is found by id, and a missing id gives nothing.
     func testSnapshotsFindTripsAndChaptersById() throws {
         let context = try makeContext()

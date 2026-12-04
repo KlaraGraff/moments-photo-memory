@@ -391,6 +391,10 @@ final class LibraryStore {
         if photoChangeLog.count > Self.photoChangeLogLength {
             photoChangeLog.removeFirst(photoChangeLog.count - Self.photoChangeLogLength)
         }
+        photoFieldChangeLog.append((revision: photoFaceRevision, ids: described))
+        if photoFieldChangeLog.count > Self.photoChangeLogLength {
+            photoFieldChangeLog.removeFirst(photoFieldChangeLog.count - Self.photoChangeLogLength)
+        }
         photoPlaceRevision &+= 1
         revision &+= 1
         #if DEBUG

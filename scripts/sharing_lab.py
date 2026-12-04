@@ -603,6 +603,11 @@ class Lab:
             for sub in (folder, folder / "inbox", folder / "outbox", folder / "control", folder / "logs"):
                 sub.mkdir(parents=True, exist_ok=True)
                 os.chmod(sub, 0o700)
+                # Left alone when it is already right: between taking the
+                # entries away and adding the test user's back, an app or
+                # helper writing there (a run going on) would fail.
+                if exists and self.only_grant(sub, user):
+                    continue
                 run(["chmod", "-N", str(sub)], check=False, capture=True)
                 if not exists:
                     continue
@@ -611,6 +616,16 @@ class Lab:
                     raise LabError(f"{role}: could not let the macOS user {user!r} write to {sub}: "
                                    f"{(result.stderr or '').strip()}")
         return skipped
+
+    @staticmethod
+    def only_grant(folder: Path, user: str) -> bool:
+        """Whether the folder's access list is exactly the test user's
+        entry that setup gives it."""
+        listing = run(["ls", "-led", str(folder)], check=False, capture=True).stdout or ""
+        entries = [m.group(1).strip() for m in re.finditer(r"^\s*\d+: (.*)$", listing, re.MULTILINE)]
+        if len(entries) != 1 or not entries[0].startswith(f"user:{user} allow "):
+            return False
+        return set(entries[0].split(" allow ", 1)[1].split(",")) == set(ACL_RIGHTS.split(","))
 
     def install_helper_script(self) -> None:
         """The helper beside the mailboxes, replaced in one step and only

@@ -671,10 +671,12 @@ class SetupTests(unittest.TestCase):
         self.commands = []
         self.saved_run = lab.run
 
+        self.listings = {}
+
         def fake_run(cmd, **kwargs):
             self.commands.append(cmd)
             code = 0 if cmd[0] != 'id' or cmd[-1] in self.users else 1
-            return subprocess.CompletedProcess(cmd, code, '', '')
+            return subprocess.CompletedProcess(cmd, code, self.listings.get(cmd[-1], '') if cmd[0] == 'ls' else '', '')
 
         lab.run = fake_run
 
@@ -707,6 +709,22 @@ class SetupTests(unittest.TestCase):
         cleared = {cmd[-1] for cmd in self.commands if cmd[:2] == ['chmod', '-N']}
         self.assertIn(str(self.shared), cleared)
         self.assertIn(str(self.shared / 'helper.sh'), cleared)
+
+    def test_a_folder_already_right_is_left_alone(self):
+        # Taking the entries away for a moment would fail an app writing
+        # there while a run goes on.
+        inbox = self.shared / 'owner' / 'inbox'
+        rights = ','.join(reversed(lab.ACL_RIGHTS.split(',')))
+        self.listings[str(inbox)] = f'drwx------+ 2 me staff 64 Dec  4 01:00 {inbox}\n 0: user:labowner allow {rights}\n'
+        self.lab.setup_shared(strict=False)
+        touched = {cmd[-1] for cmd in self.commands if cmd[0] == 'chmod'}
+        self.assertNotIn(str(inbox), touched)
+        self.assertIn(str(self.shared / 'owner' / 'outbox'), touched)
+        # Another entry beside it is taken away.
+        self.commands.clear()
+        self.listings[str(inbox)] += ' 1: group:everyone allow list\n'
+        self.lab.setup_shared(strict=False)
+        self.assertIn(['chmod', '-N', str(inbox)], self.commands)
 
     def test_the_helper_is_replaced_only_when_it_changed(self):
         self.lab.setup_shared(strict=False)
@@ -758,8 +776,8 @@ STUBS = {
     'stat': '\n'.join([
         'case "$2" in',
         '  %Su) case "$3" in */helper.sh) echo "${STUB_HELPER_OWNER:-$STUB_SHARED_OWNER}" ;; *) echo "$STUB_SHARED_OWNER" ;; esac ;;',
-        '  %Lp) echo "${STUB_MODE:-755}" ;;',
-        '  %m) exec /usr/bin/stat -c %Y "$3" ;;',
+        '  %Lp) case "$3" in */build|*/build/*) echo "${STUB_BUILD_MODE:-${STUB_MODE:-755}}" ;;'
+        ' *) echo "${STUB_MODE:-755}" ;; esac ;;',
         'esac']),
     'id': '[ "$1" = "-Gn" ] && { echo "${STUB_GROUPS:-staff everyone}"; exit 0; }; exec "$REAL_ID" "$@"',
     'ls': 'echo "${STUB_ACL:-}"',
@@ -892,6 +910,7 @@ class HelperScriptTests(unittest.TestCase):
                  ({'STUB_GROUPS': 'staff admin'}, 'is an administrator'),
                  ({'STUB_MODE': '777'}, 'may be changed by someone other than labrunner'),
                  ({'STUB_HELPER_OWNER': 'someoneelse'}, 'may be changed by someone other than labrunner'),
+                 ({'STUB_BUILD_MODE': '757'}, 'build may be changed by someone other than labrunner'),
                  ({'STUB_ACL': ' 0: group:everyone allow add_file,delete_child'}, 'may be changed'),
                  ({'STUB_SHARED_OWNER': subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()},
                   'must belong to the user that runs the lab')]
@@ -916,8 +935,7 @@ class HelperScriptTests(unittest.TestCase):
         self.serve()
         self.beat()
         helper = self.shared / 'helper.sh'
-        stat = helper.stat()
-        os.utime(helper, (stat.st_atime, stat.st_mtime + 10))
+        helper.write_text(helper.read_text() + '\n# a newer helper\n')
         self.assertEqual(self.served.wait(timeout=20), 0)
 
 

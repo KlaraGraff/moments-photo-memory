@@ -72,6 +72,16 @@ lab_problem() {
     echo "$SHARED or its helper may be changed by someone other than $runner"
     return
   fi
+  # The build this user copies and runs, the same way.
+  local part
+  for part in "$SHARED/build" "$SHARED/build/Moments.app"; do
+    [ -e "$part" ] || continue
+    if [ "$(stat -f %Su "$part" 2>/dev/null || true)" != "$runner" ] || writable_by_others "$part" \
+      || ls -led "$part" 2>/dev/null | grep -Eq ' allow .*(write|add_|delete|append)'; then
+      echo "$part may be changed by someone other than $runner"
+      return
+    fi
+  done
 }
 
 install_helper() {
@@ -217,8 +227,8 @@ serve() {
   control="$SHARED/$role/control"
   # A new helper (the lab copies it in on setup) takes over: launchd starts
   # this again (KeepAlive) when it exits.
-  started="$(stat -f %m "$SHARED/helper.sh" 2>/dev/null || echo 0)"
-  while [ "$(stat -f %m "$SHARED/helper.sh" 2>/dev/null || echo 0)" = "$started" ]; do
+  started="$(cksum < "$SHARED/helper.sh" 2>/dev/null || echo none)"
+  while [ "$(cksum < "$SHARED/helper.sh" 2>/dev/null || echo none)" = "$started" ]; do
     mkdir -p "$control" 2>/dev/null || true
     problem="$(lab_problem)"
     beat "$role" "$problem"

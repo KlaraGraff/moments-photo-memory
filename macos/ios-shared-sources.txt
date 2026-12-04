@@ -1,0 +1,122 @@
+# App sources the iPhone app will share with the Mac app (paths relative to
+# macos/Sources/Moments). scripts/check_ios_shared.sh type-checks exactly
+# these files against the iOS SDK, so none of them may use a Mac-only API
+# outside `#if os(macOS)`, or name a type from a file that is not listed.
+#
+# Add a file once it and everything it uses type-check for iOS; take one off
+# only with a reason in the pull request. Screens, the page probe and other
+# Mac-only tools stay off the list.
+
+# Top level
+AppIdentityMigration.swift
+MainThreadTurns.swift
+Models.swift
+SchemaV10Frozen.swift
+SchemaV7Frozen.swift
+SelectionModel.swift
+UnitTestHost.swift
+
+# Backup
+Backup/LibraryBackup.swift
+
+# Corrections
+Corrections/CorrectionUndo.swift
+Corrections/DateTimeAdjustment.swift
+Corrections/PlaceCorrections.swift
+
+# Decisions
+Decisions/LibraryDecisions.swift
+
+# Design
+Design/DateOrder.swift
+Design/Paper.swift
+
+# Diagnostics
+Diagnostics/MomentsLog.swift
+Diagnostics/SaveProblems.swift
+
+# Footprints
+Footprints/FootprintsGeocoding.swift
+Footprints/FootprintsModels.swift
+
+# Import
+Import/ConflictDetection.swift
+Import/CrossSourceDuplicates.swift
+Import/FolderImporter.swift
+Import/FolderLocations.swift
+Import/ImportModels.swift
+Import/ImportOrganizer.swift
+Import/ImportResumeStore.swift
+Import/ImportSources.swift
+Import/MediaMetadataReader.swift
+Import/OriginalMediaBookmark.swift
+Import/PerceptualHash.swift
+Import/Photos/PhotoKitAssetSource.swift
+Import/Photos/PhotosImportModels.swift
+Import/Photos/PhotosImporter.swift
+Import/Photos/PhotosLibraryCatchUp.swift
+Import/Photos/PhotosMetadataMapper.swift
+Import/PlaceNameBackfill.swift
+Import/ScreenImageRecordStore.swift
+Import/ScreenshotFileName.swift
+Import/TripNaming.swift
+Import/TripRegrouping.swift
+
+# Library
+Library/ChunkedFetch.swift
+Library/ImageDecoding.swift
+Library/LibraryModel.swift
+Library/LibraryRegroupEngine.swift
+Library/LibrarySectionMemories.swift
+Library/LibrarySectionPatch.swift
+Library/PhotoInfoEditing.swift
+Library/RecentlyDeleted.swift
+Library/ReplicaRecords.swift
+Library/UserGroupRules.swift
+
+# Notes
+Notes/AuthorNames.swift
+Notes/NoteApplier.swift
+Notes/NoteOrganizers.swift
+Notes/NoteRecords.swift
+Notes/NoteSuggestions.swift
+Notes/PhotoNoteService.swift
+
+# People
+People/PeopleDecisionKeys.swift
+People/PeopleGroups.swift
+
+# Places
+Places/FrequentPlaceStore.swift
+Places/KnownPlaceStore.swift
+Places/ManualLocationEditing.swift
+Places/NearestPlaceIndex+Places.swift
+Places/PlaceDisplayName.swift
+Places/PlaceSearch.swift
+Places/PlacesViewModel.swift
+
+# Sharing
+Sharing/CloudKitRecordCoding.swift
+Sharing/CloudSyncEngine.swift
+Sharing/PartnerNotifier.swift
+Sharing/SharedPreview.swift
+Sharing/SharedPreviewProducer.swift
+Sharing/SharingController.swift
+Sharing/SwiftDataSyncStore.swift
+Sharing/SyncLibrarySnapshot.swift
+Sharing/SyncModelApplying.swift
+Sharing/SyncModelCoding.swift
+Sharing/SyncSaveFilter.swift
+
+# Timeline
+Timeline/Chapters.swift
+Timeline/EventSuggestions.swift
+Timeline/SharedTripJoining.swift
+Timeline/TimelineGrouping.swift
+Timeline/TimelineModels.swift
+Timeline/TripAssignmentLocks.swift
+Timeline/TripCorrectionLog.swift
+Timeline/TripCounts.swift
+Timeline/TripEditWorker.swift
+Timeline/TripEdits.swift
+Timeline/WorldOutline.swift

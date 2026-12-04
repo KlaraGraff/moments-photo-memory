@@ -9,10 +9,10 @@ import SwiftUI
 /// brother is not his), so each Mac has its own, like the names.
 enum PeopleRelationStore {
     /// Person ID → `PersonRelation.storedValue`.
-    static let key = "moments.people.relations"
+    static let key = PeopleDecisionKeys.relations
     /// Set once the people named before relations existed were read for
     /// names that already say what they are ("我", "妈妈").
-    static let inferredKey = "moments.people.relationsInferred"
+    static let inferredKey = PeopleDecisionKeys.relationsInferred
 
     static func relations(_ defaults: any DecisionStore = LibraryDecisions.shared) -> PersonRelations {
         PersonRelations(stored: (defaults.dictionary(forKey: key) as? [String: String]) ?? [:])

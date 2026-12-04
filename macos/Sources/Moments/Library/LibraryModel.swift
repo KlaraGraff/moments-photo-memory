@@ -675,6 +675,7 @@ enum LibraryFilterEngine {
     }()
 }
 
+#if os(macOS)
 /// State owned above the sidebar's detail switch so drafts, editing focus, and
 /// the last scroll anchor survive while the user visits Places, Timeline, or
 /// Footprints.
@@ -743,6 +744,7 @@ final class LibraryViewState {
         memoryDrafts.removeValue(forKey: item.id)
     }
 }
+#endif
 
 /// Arrow-key movement through a grid made of sections, like Photos: left and
 /// right step through the photos in order, up and down keep the column and

@@ -21,12 +21,12 @@ struct PeopleGroup: Codable, Equatable, Identifiable {
 /// preferences. Only opaque person IDs are written, never names or faces.
 enum PeopleGroupStore {
     /// The groups, in display order, as a JSON array of `PeopleGroup`.
-    static let groupsKey = "moments.people.groups"
+    static let groupsKey = PeopleDecisionKeys.groups
     /// Group ID → person IDs, as JSON. Opaque IDs only.
-    static let membersKey = "moments.people.groupMembers"
+    static let membersKey = PeopleDecisionKeys.groupMembers
     /// Set when the three starting groups exist. Deleting groups never
     /// re-seeds them.
-    static let seededKey = "moments.people.groupsSeeded"
+    static let seededKey = PeopleDecisionKeys.groupsSeeded
 
     /// The three groups that exist after the first launch, in this order.
     private static var defaultNames: [String] {

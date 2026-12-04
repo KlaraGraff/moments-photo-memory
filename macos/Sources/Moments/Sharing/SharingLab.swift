@@ -226,9 +226,9 @@ final class SharingLabRemote {
             guard let url = URL(string: link) else { throw SharingLabError.refused("not a link") }
             try await sharing.labAccept(url: url)
             return status()
-        case "sync":
+        case "sync", "pass":
             try requireDevelopment()
-            await sharing.labSyncNow()
+            await sharing.labSyncNow(pressingSyncNow: command.op == "sync")
             return status()
         case "stopSharing":
             try requireDevelopment()
@@ -241,6 +241,18 @@ final class SharingLabRemote {
         case "wipeCloud":
             try requireDevelopment()
             try await sharing.labWipeCloud()
+            return status()
+        case "pretendStorageFull":
+            try requireDevelopment()
+            let full = try command.argument("full")
+            guard full == "true" || full == "false" else {
+                throw SharingLabError.refused("full is true or false, not \(full)")
+            }
+            try await sharing.labPretendStorageFull(full == "true")
+            return status()
+        case "retryStorage":
+            try requireDevelopment()
+            try await sharing.labRetryStorage()
             return status()
         case "saveLog":
             let minutes = Int((try? command.argument("minutes")) ?? "") ?? 30
@@ -309,6 +321,7 @@ final class SharingLabRemote {
                 "syncing": .bool(sync.isSyncing),
                 "lastSync": .optional(sync.lastSync.map { ISO8601DateFormatter().string(from: $0) }),
                 "lastError": .optional(sync.lastError),
+                "storageFull": .bool(sync.storageFull),
             ]),
         ]
     }

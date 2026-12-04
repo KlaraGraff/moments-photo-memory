@@ -220,6 +220,12 @@ def trip(snapshot: dict, trip_id: str) -> dict | None:
     return None
 
 
+def storage_full(snapshot: dict) -> bool:
+    """Whether the app shows iCloud as full (its Sharing page says the
+    changes wait on this Mac)."""
+    return bool((snapshot.get("sync") or {}).get("storageFull"))
+
+
 def memories(snapshot: dict, *, text: str | None = None) -> list[dict]:
     found = snapshot.get("memories", [])
     return [m for m in found if text is None or m.get("text") == text]
@@ -307,17 +313,19 @@ class Scenario:
     # Waiting
 
     def wait_for(self, device: Device, what: str, check: Callable[[dict], bool], *, sync_both: bool = True,
-                 timeout: float | None = None) -> dict:
+                 timeout: float | None = None, read_only: bool = False) -> dict:
         """Syncs (both Macs, the other one first) and reads `device` until
-        `check` holds."""
+        `check` holds. `read_only` only reads: the app's own passes do the
+        rest."""
         limit = self.wait_timeout if timeout is None else timeout
         deadline = self.clock() + limit
         other = self.partner if device is self.owner else self.owner
         last: dict = {}
         while True:
-            if sync_both:
+            if sync_both and not read_only:
                 other.send("sync")
-            device.send("sync")
+            if not read_only:
+                device.send("sync")
             last = device.send("snapshot")
             if check(last):
                 return last
@@ -348,6 +356,10 @@ class Scenario:
             ("share-more", "A second trip is shared / 再共享一个旅程", self.step_share_more),
             ("unshare", "The second trip is unshared / 取消共享这个旅程", self.step_unshare),
             ("private", "Unshared and own trips never cross / 没共享的不会过去", self.step_private),
+            ("full-owner", "Owner's iCloud full: his memory waits, then goes by itself / 你的 iCloud 满了：回忆先留着，有空间后自动补传",
+             self.step_full_owner),
+            ("full-partner", "Full while she writes: her memory waits, then goes by itself / 她写时空间满：回忆先留着，之后自动补传",
+             self.step_full_partner),
             ("leave", "Partner leaves; owner keeps her words / 对方退出，她写的话留在你这边", self.step_leave),
             ("stop", "Owner stops sharing / 停止共享", self.step_stop),
         ]
@@ -492,6 +504,59 @@ class Scenario:
         if problems:
             raise LabError("; ".join(problems))
         return ""
+
+    def held_while_full(self, writer: Device, reader: Device, photo: str, text: str) -> str:
+        """`writer` writes a memory while its iCloud is pretended full (no
+        real account is ever filled) and shows the storage as full. Space
+        comes back, but the app only finds out at its next try: until then
+        its own passes send nothing and `reader` does not get the memory.
+        Then the wait is over (the lab skips it) and the memory reaches
+        `reader` with nobody pressing Sync now: `writer` gets only `pass`,
+        never `sync`."""
+        writer.send("pretendStorageFull", full="true")
+        switched = False
+        try:
+            writer.send("writeMemory", photo=photo, text=text)
+            # The pass the app runs a moment after a save: refused.
+            writer.send("pass")
+            self.wait_for(writer, "showing iCloud as full", storage_full, read_only=True,
+                          timeout=min(60.0, self.wait_timeout))
+            switched = True
+        finally:
+            try:
+                writer.send("pretendStorageFull", full="false")
+            except (LabError, OSError) as error:
+                self.report.notes.append(f"{writer.name}: could not end the pretended full iCloud: {error}")
+                if switched:
+                    raise LabError(f"{writer.name}: could not end the pretended full iCloud: {error}") from error
+        writer.send("pass")
+        for _ in range(2):
+            reader.send("sync")
+        if memories(reader.send("snapshot"), text=text):
+            raise LabError(f"{reader.name}: the memory arrived before {writer.name}'s next try, "
+                           "while iCloud showed as full")
+        held = writer.send("snapshot")
+        pending = (held.get("sync") or {}).get("pending") or 0
+        if not storage_full(held) or pending < 1:
+            raise LabError(f"{writer.name}: before its next try it shows full {storage_full(held)} "
+                           f"with {pending} change(s) waiting")
+        writer.send("retryStorage")
+        self.wait_for(reader, "showing the memory written while iCloud was full",
+                      lambda s: any(m.get("photo") == photo and m.get("mine") is False
+                                    for m in memories(s, text=text)), sync_both=False)
+        after = self.wait_for(writer, "no longer showing iCloud as full", lambda s: not storage_full(s),
+                              read_only=True, timeout=min(60.0, self.wait_timeout))
+        return f"{pending} change(s) held, then sent; error after: {(after.get('sync') or {}).get('lastError')}"
+
+    def step_full_owner(self) -> str:
+        return self.held_while_full(self.owner, self.partner, "lab-trip-1-p2",
+                                    f"Lab memory while the owner's iCloud was full {self.run_id}")
+
+    def step_full_partner(self) -> str:
+        # The shared trip counts against the owner's storage, so what she
+        # writes into it waits when that is full.
+        return self.held_while_full(self.partner, self.owner, "lab-trip-1-p1",
+                                    f"Lab memory from the partner while iCloud was full {self.run_id}")
 
     def step_leave(self) -> str:
         self.partner.send("leave")

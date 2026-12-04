@@ -5,7 +5,8 @@ import XCTest
 
 /// `LibraryStore.changedPhotoIDs(sincePhotoFaceRevision:)`: which photos a
 /// `photoFaceRevision` bump changed, so a page can update just those, and nil
-/// whenever that is not known.
+/// whenever that is not known; and `photoFieldChanges(sincePhotoFaceRevision:)`,
+/// which also names photos added, trashed, restored or removed.
 @MainActor
 final class LibraryStoreChangeLogTests: XCTestCase {
     private let base = Date(timeIntervalSince1970: 1_700_000_000)
@@ -169,5 +170,76 @@ final class LibraryStoreChangeLogTests: XCTestCase {
         let setup = try makeStore()
         let store: LibraryStore = setup.store
         XCTAssertNil(store.changedPhotoIDs(sincePhotoFaceRevision: store.photoFaceRevision + 1))
+    }
+
+    // MARK: Photo field changes (the search index's log)
+
+    func testFieldChangesNameAChangedPhoto() async throws {
+        let setup = try makeStore()
+        let store: LibraryStore = setup.store
+        let start: Int = store.photoFaceRevision
+        XCTAssertEqual(store.photoFieldChanges(sincePhotoFaceRevision: start), [])
+
+        setup.photos[2].captureDate = base.addingTimeInterval(-3_600)
+        let applied: Bool = try await saveAndWait(setup.context, store)
+        XCTAssertTrue(applied)
+
+        XCTAssertEqual(store.photoFieldChanges(sincePhotoFaceRevision: start), ["photo-2"])
+    }
+
+    func testFieldChangesNameAddedTrashedRestoredAndRemovedPhotos() async throws {
+        let setup = try makeStore()
+        let store: LibraryStore = setup.store
+        let start: Int = store.photoFaceRevision
+
+        setup.context.insert(MediaItem(id: "photo-new", captureDate: base))
+        setup.photos[1].deletedAt = base
+        let first: Bool = try await saveAndWait(setup.context, store)
+        XCTAssertTrue(first)
+        XCTAssertEqual(store.photoFieldChanges(sincePhotoFaceRevision: start), ["photo-new", "photo-1"])
+
+        let middle: Int = store.photoFaceRevision
+        setup.photos[1].deletedAt = nil
+        setup.context.delete(setup.photos[3])
+        let second: Bool = try await saveAndWait(setup.context, store)
+        XCTAssertTrue(second)
+        XCTAssertEqual(store.photoFieldChanges(sincePhotoFaceRevision: middle), ["photo-1", "photo-3"])
+        XCTAssertEqual(store.photoFieldChanges(sincePhotoFaceRevision: start), ["photo-new", "photo-1", "photo-3"])
+    }
+
+    func testAFaceChangeChangesNoPhotoField() async throws {
+        let setup = try makeStore()
+        let store: LibraryStore = setup.store
+        let start: Int = store.photoFaceRevision
+
+        let face: FaceObservation = FaceObservation(
+            id: "face-1",
+            mediaID: "photo-0",
+            rect: (x: 0.1, y: 0.1, w: 0.2, h: 0.2),
+            embedding: Data(),
+            cropData: Data([1]),
+            quality: 0.8,
+            clusterID: "pending-f"
+        )
+        setup.context.insert(face)
+        let applied: Bool = try await saveAndWait(setup.context, store)
+        XCTAssertTrue(applied)
+
+        XCTAssertGreaterThan(store.photoFaceRevision, start)
+        XCTAssertEqual(store.photoFieldChanges(sincePhotoFaceRevision: start), [], "who is in a photo is not one of its fields")
+    }
+
+    func testFieldChangesAfterAFullFetchAreNotKnown() throws {
+        let setup = try makeStore()
+        let store: LibraryStore = setup.store
+        let start: Int = store.photoFaceRevision
+        XCTAssertNil(store.photoFieldChanges(sincePhotoFaceRevision: 0), "the first fetch")
+
+        setup.photos[1].captureDate = base.addingTimeInterval(-99)
+        try setup.context.save()
+        store.refreshNow()
+
+        XCTAssertGreaterThan(store.photoFaceRevision, start)
+        XCTAssertNil(store.photoFieldChanges(sincePhotoFaceRevision: start), "a full fetch cannot say what changed")
     }
 }

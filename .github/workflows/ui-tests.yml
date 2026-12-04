@@ -98,7 +98,8 @@ jobs:
     # fork's pull request, a manual run asking for "hosted", or MAC_UI_RUNNER
     # set to "hosted" by maple: a GitHub Mac. Nothing switches by itself.
     runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"macos-latest"' || inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]' || (inputs.runner || '') != '' && '"macos-latest"' || vars.MAC_UI_RUNNER == 'hosted' && '"macos-latest"' || '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]') }}
-    # On maple's Mac the wait in its queue counts toward this limit.
+    # On maple's Mac the wait in its queue counts toward this limit. A GitHub
+    # Mac takes about 45 minutes for the whole suite (81 tests on 12-04).
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4

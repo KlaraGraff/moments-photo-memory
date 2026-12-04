@@ -36,7 +36,9 @@ enum LibrarySearchIndex {
         calendar: Calendar = .current
     ) -> Set<String>? {
         guard !SearchFolding.words(of: query).isEmpty else { return nil }
-        let state: State = prepare(store: store, people: people, personIndex: personIndex, context: context, calendar: calendar)
+        // Exact: the Library keeps what a regroup found under keys a later
+        // slice does not move, so nothing it can answer now is left for one.
+        let state: State = prepare(store: store, people: people, personIndex: personIndex, context: context, calendar: calendar, exact: true)
         // A few photos changed by the last save are read now; a whole
         // library waits for the slices.
         state.readPending(budget: Self.keystrokeBudget)
@@ -47,7 +49,7 @@ enum LibrarySearchIndex {
         if !unread.isEmpty {
             let wordsByPerson: [String: [String]] = PeopleRelationStore.searchWords(people: people, relations: PeopleRelationStore.relations())
             for id in unread {
-                guard let item = store.itemsByID[id] else { continue }
+                guard let item = store.liveItem(id: id) else { continue }
                 var extras: [String] = LibraryFilterEngine.dateWords(of: item, calendar: calendar)
                 extras += (personIndex[id] ?? []).flatMap { (personID: String) -> [String] in wordsByPerson[personID] ?? [] }
                 if LibraryFilterEngine.matchesSearch(item, query, extras: extras) { found.insert(id) }
@@ -69,7 +71,7 @@ enum LibrarySearchIndex {
         calendar: Calendar = .current
     ) {
         if let state, state.belongs(to: store, calendar: calendar) {
-            _ = prepare(store: store, people: people, personIndex: personIndex, context: context, calendar: calendar)
+            _ = prepare(store: store, people: people, personIndex: personIndex, context: context, calendar: calendar, exact: false)
             scheduleSlices(state)
             return
         }
@@ -78,7 +80,7 @@ enum LibrarySearchIndex {
         warmUpTask = Task { @MainActor [weak store] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let store else { return }
-            let state: State = prepare(store: store, people: people, personIndex: personIndex, context: context, calendar: calendar)
+            let state: State = prepare(store: store, people: people, personIndex: personIndex, context: context, calendar: calendar, exact: false)
             scheduleSlices(state)
         }
     }
@@ -86,6 +88,7 @@ enum LibrarySearchIndex {
     /// Drops the index; the next search starts again.
     static func reset() {
         state?.sliceTask?.cancel()
+        state?.cancelMembershipsRead()
         state = nil
         warmUpTask?.cancel()
         warmUpTask = nil
@@ -95,6 +98,15 @@ enum LibrarySearchIndex {
     /// one, and how long one slice of a full read takes at most.
     static let keystrokeBudget: CFTimeInterval = 0.04
     static let sliceBudget: CFTimeInterval = 0.025
+    /// How long writing entries again (and folding the index's chunks they
+    /// fall in) may take on the main thread before anything is typed, when
+    /// a save reaches many photos (a chapters regroup, a renamed person);
+    /// the rest are written in slices. A search typed writes them all.
+    #if DEBUG
+    static var refreshBudget: CFTimeInterval = 0.02
+    #else
+    static let refreshBudget: CFTimeInterval = 0.02
+    #endif
     /// A full read (every photo) starts at most this often after the last
     /// one ended; the index from before answers meanwhile.
     static let fullReadInterval: CFTimeInterval = 10
@@ -105,13 +117,18 @@ enum LibrarySearchIndex {
     static var entriesChanged: Int { state?.entriesChanged ?? 0 }
     /// Written rows (memories, notes, comments, trips) read so far.
     static var writtenRowsRead: Int { state?.rowsRead ?? 0 }
-    /// True when every photo is read and nothing waits.
-    static var isReady: Bool { state.map { $0.pending.isEmpty && !$0.fullReadRequested } ?? false }
+    /// True when every photo is read and nothing waits, chapter members
+    /// read off the main thread included.
+    static var isReady: Bool { state.map { $0.pending.isEmpty && !$0.fullReadRequested && $0.membershipsTask == nil } ?? false }
     /// The longest a slice of a full read took, for the 50,000-photo test.
     static var longestSlice: CFTimeInterval { state?.longestSlice ?? 0 }
     /// Reads everything still waiting, at once. Tests only.
     static func finishReading() {
         guard let state else { return }
+        if state.membershipsTask != nil, let key = state.membershipsWanted, let container = state.membershipsContainer {
+            state.cancelMembershipsRead()
+            state.refresh(state.takeMemberships(chapterKeysByPhoto(context: ModelContext(container)), key: key))
+        }
         if state.fullReadRequested { state.queueFullRead() }
         state.readPending(budget: .infinity)
     }
@@ -119,7 +136,7 @@ enum LibrarySearchIndex {
     /// Brings the index up to date with the store without reading any
     /// photo, so a timing test can time `finishReading` alone. Tests only.
     static func prepareWithoutReading(store: LibraryStore, context: ModelContext, calendar: Calendar) {
-        _ = prepare(store: store, people: [], personIndex: [:], context: context, calendar: calendar)
+        _ = prepare(store: store, people: [], personIndex: [:], context: context, calendar: calendar, exact: true)
     }
     #endif
 
@@ -186,11 +203,29 @@ enum LibrarySearchIndex {
         var photoRevision: Int?
         var placeKey: Int?
         var sourceRevisions: [String: Int] = [:]
-        var namesKey: Int?
+        /// Who is in each photo and each person's words, as `names` was
+        /// last worked out from, so only what changed is worked out again.
+        var personIndex: [String: Set<String>] = [:]
+        var wordsByPerson: [String: [String]] = [:]
+        var wordsKey: Int?
+        var namesFaceRevision: Int?
+        /// The chapters key `memberships` is current to; nil before the
+        /// first read. Later reads run off the main thread before anything
+        /// is typed (`membershipsTask`, one at a time, toward the key in
+        /// `membershipsWanted`), and what they find different comes in when
+        /// done; a search typed reads at once.
+        var membershipsKey: Int?
+        var membershipsWanted: Int?
+        var membershipsTask: Task<Void, Never>?
+        var membershipsContainer: ModelContainer?
 
         /// Photos whose fields wait to be read, oldest first.
         var pending: [String] = []
         var pendingSet: Set<String> = []
+        /// Of `pending`, photos whose fields are current: only their entries
+        /// wait to be written again (people's words, chapter members or
+        /// written texts moved, more than a refresh's budget allowed).
+        var rewriteOnly: Set<String> = []
         /// Every photo should be read again (places renamed, a save that
         /// could not say which photos changed), once the interval allows.
         var fullReadRequested = false
@@ -222,11 +257,16 @@ enum LibrarySearchIndex {
         /// Queues photos chunk by chunk of the index, so each slice folds few
         /// chunks and each chunk is folded about once however many of its
         /// photos changed; photos not in the index yet come after, in the
-        /// order given.
-        func enqueue<S: Sequence>(_ ids: S) where S.Element == String {
+        /// order given. `rewriteOnly`: their fields are current, only their
+        /// entries are written again (unless they wait to be read anyway).
+        func enqueue<S: Sequence>(_ ids: S, rewriteOnly rewrite: Bool = false) where S.Element == String {
             var byChunk: [Int: [String]] = [:]
             var notIndexed: [String] = []
-            for id in ids where pendingSet.insert(id).inserted {
+            for id in ids {
+                // To be read after all.
+                if !rewrite, !rewriteOnly.isEmpty { rewriteOnly.remove(id) }
+                guard pendingSet.insert(id).inserted else { continue }
+                if rewrite { rewriteOnly.insert(id) }
                 if let chunk = index.chunk(of: id) {
                     byChunk[chunk, default: []].append(id)
                 } else {
@@ -254,8 +294,8 @@ enum LibrarySearchIndex {
             defer { PageProbe.job("search: membership", since: probeStarted) }
             #endif
             var removed: [String: [String]?] = [:]
-            for id in index.ids where store.itemsByID[id] == nil { removed[id] = .some(nil) }
-            for id in fields.keys where store.itemsByID[id] == nil { removed[id] = .some(nil) }
+            for id in index.ids where store.liveItem(id: id) == nil { removed[id] = .some(nil) }
+            for id in fields.keys where store.liveItem(id: id) == nil { removed[id] = .some(nil) }
             if !removed.isEmpty {
                 for id in removed.keys {
                     fields[id] = nil
@@ -298,29 +338,35 @@ enum LibrarySearchIndex {
             for id in pending {
                 taken += 1
                 pendingSet.remove(id)
-                guard let item = store.itemsByID[id] else {
+                let rewrite: Bool = rewriteOnly.isEmpty ? false : rewriteOnly.remove(id) != nil
+                let texts: [String]?
+                // Never a model a batch has removed while the store's map
+                // still holds it: reading it would trap.
+                if let item = store.liveItem(id: id) {
+                    if rewrite, fields[id] != nil {
+                        // Its fields are current: only its entry is written.
+                    } else if let record = replica.record(for: id), let names = replica.placeNames(of: record) {
+                        // The photo's copy when it and the place table are
+                        // current: no model is read.
+                        fields[id] = LibrarySearchIndex.fields(of: record, names: names, calendar: calendar)
+                        photosFromReplica += 1
+                        photosRead += 1
+                    } else {
+                        fields[id] = LibrarySearchIndex.fields(of: item, calendar: calendar)
+                        fromModels += 1
+                        photosRead += 1
+                    }
+                    texts = entry(for: id)
+                } else {
                     fields[id] = nil
                     unfile(id)
-                    changes[id] = .some(nil)
-                    if let chunk = index.chunk(of: id) { foldedChunks.insert(chunk) }
-                    continue
+                    texts = nil
                 }
-                // The photo's copy when it and the place table are current:
-                // no model is read.
-                if let record = replica.record(for: id), let names = replica.placeNames(of: record) {
-                    fields[id] = LibrarySearchIndex.fields(of: record, names: names, calendar: calendar)
-                    photosFromReplica += 1
-                } else {
-                    fields[id] = LibrarySearchIndex.fields(of: item, calendar: calendar)
-                    fromModels += 1
-                }
-                photosRead += 1
-                let texts: [String] = entry(for: id)
-                changes[id] = texts
+                changes[id] = .some(texts)
                 var foldsMore = false
                 if let old = index.texts(of: id) {
                     if old != texts, let chunk = index.chunk(of: id) { foldsMore = foldedChunks.insert(chunk).inserted }
-                } else {
+                } else if texts != nil {
                     added += 1
                     foldsMore = added % index.chunkSize == 1
                 }
@@ -352,12 +398,120 @@ enum LibrarySearchIndex {
             longestSlice = max(longestSlice, CACurrentMediaTime() - started)
         }
 
-        /// Writes the entries of `ids` again from what is known now.
-        func refresh(_ ids: Set<String>) {
+        /// Writes the entries of `ids` again from what is known now. With a
+        /// budget, a whole chunk of the index at a time, counting ahead what
+        /// folding each chunk again costs (far more than writing an entry),
+        /// until `budget` seconds would pass; the rest wait in the queue, to
+        /// be written in slices while the entries from before answer.
+        func refresh(_ ids: Set<String>, budget: CFTimeInterval = .infinity) {
             guard !ids.isEmpty else { return }
             var changes: [String: [String]?] = [:]
-            for id in ids where fields[id] != nil { changes[id] = entry(for: id) }
+            var folds = 0
+            if budget == .infinity {
+                for id in ids where fields[id] != nil { changes[id] = entry(for: id) }
+            } else {
+                let started: CFTimeInterval = CACurrentMediaTime()
+                var byChunk: [Int: [String]] = [:]
+                var notIndexed: [String] = []
+                for id in ids where fields[id] != nil {
+                    if let chunk = index.chunk(of: id) {
+                        byChunk[chunk, default: []].append(id)
+                    } else {
+                        notIndexed.append(id)
+                    }
+                }
+                var groups: [[String]] = byChunk.keys.sorted().map { (chunk: Int) -> [String] in byChunk[chunk] ?? [] }
+                // New entries fill the last chunks, one fold each.
+                if !notIndexed.isEmpty {
+                    for start in stride(from: 0, to: notIndexed.count, by: index.chunkSize) {
+                        groups.append(Array(notIndexed[start..<min(start + index.chunkSize, notIndexed.count)]))
+                    }
+                }
+                var rest: [String] = []
+                for group in groups {
+                    let elapsed: CFTimeInterval = CACurrentMediaTime() - started
+                    if !rest.isEmpty || elapsed + Double(folds + 1) * foldSecondsPerChunk >= budget {
+                        rest.append(contentsOf: group)
+                        continue
+                    }
+                    for id in group { changes[id] = entry(for: id) }
+                    folds += 1
+                }
+                if !rest.isEmpty { enqueue(rest, rewriteOnly: true) }
+            }
+            let updateStarted: CFTimeInterval = CACurrentMediaTime()
             entriesChanged += index.update(changes)
+            if folds > 0 {
+                let perChunk: CFTimeInterval = (CACurrentMediaTime() - updateStarted) / Double(folds)
+                foldSecondsPerChunk = max(0.0002, foldSecondsPerChunk * 0.7 + perChunk * 0.3)
+            }
+        }
+
+        /// Takes the photos waiting only for their entries out of the queue,
+        /// to be written at once.
+        func takeRewriteOnly() -> Set<String> {
+            guard !rewriteOnly.isEmpty else { return [] }
+            let taken: Set<String> = rewriteOnly
+            rewriteOnly = []
+            pending.removeAll { (id: String) -> Bool in taken.contains(id) }
+            pendingSet.subtract(taken)
+            return taken
+        }
+
+        /// Puts in chapter members read at `key`; returns the photos whose
+        /// chapters changed.
+        func takeMemberships(_ next: [String: [String]], key: Int) -> Set<String> {
+            let moved: Set<String> = LibrarySearchIndex.differing(next, memberships)
+            memberships = next
+            membershipsKey = key
+            return moved
+        }
+
+        /// Stops waiting for a read of chapter members off the main thread;
+        /// what it reads is dropped.
+        func cancelMembershipsRead() {
+            membershipsTask?.cancel()
+            membershipsTask = nil
+            membershipsWanted = nil
+        }
+
+        /// Works out the people's words of each photo again where they can
+        /// have changed: the photos whose people changed, and the photos of
+        /// a person whose words changed. Returns the photos whose words did.
+        func updateNames(personIndex next: [String: Set<String>], wordsKey key: Int, words: () -> [String: [String]]) -> Set<String> {
+            let previous: [String: Set<String>] = personIndex
+            let wordsChanged: Bool = wordsKey != key
+            let nextWords: [String: [String]] = wordsChanged ? words() : wordsByPerson
+            var affected: Set<String> = []
+            if wordsKey == nil {
+                affected = Set(next.keys)
+                affected.formUnion(names.keys)
+            } else {
+                for (photoID, people) in next where previous[photoID] != people { affected.insert(photoID) }
+                for photoID in previous.keys where next[photoID] == nil { affected.insert(photoID) }
+                if wordsChanged {
+                    var changedPeople: Set<String> = []
+                    for (personID, list) in nextWords where wordsByPerson[personID] != list { changedPeople.insert(personID) }
+                    for personID in wordsByPerson.keys where nextWords[personID] == nil { changedPeople.insert(personID) }
+                    if !changedPeople.isEmpty {
+                        for (photoID, people) in next where !people.isDisjoint(with: changedPeople) { affected.insert(photoID) }
+                    }
+                }
+            }
+            personIndex = next
+            wordsByPerson = nextWords
+            wordsKey = key
+            var changed: Set<String> = []
+            for photoID in affected {
+                let people: Set<String> = next[photoID] ?? []
+                let found: [String] = people.flatMap { (personID: String) -> [String] in nextWords[personID] ?? [] }.sorted()
+                let value: [String]? = found.isEmpty ? nil : found
+                if names[photoID] != value {
+                    names[photoID] = value
+                    changed.insert(photoID)
+                }
+            }
+            return changed
         }
 
         /// A photo's entry, and where it is filed. Its fields are read.
@@ -415,7 +569,8 @@ enum LibrarySearchIndex {
         people: [Person],
         personIndex: [String: Set<String>],
         context: ModelContext,
-        calendar: Calendar
+        calendar: Calendar,
+        exact: Bool
     ) -> State {
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
@@ -426,6 +581,7 @@ enum LibrarySearchIndex {
             state = current
         } else {
             Self.state?.sliceTask?.cancel()
+            Self.state?.cancelMembershipsRead()
             state = State(store: store, calendar: calendar)
             Self.state = state
         }
@@ -443,10 +599,13 @@ enum LibrarySearchIndex {
             state.syncMembership()
             state.fullReadRequested = true
         } else if let from = state.photoRevision, from != store.photoFaceRevision {
-            if let ids = store.changedPhotoIDs(sincePhotoFaceRevision: from) {
+            if let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {
+                // The photos changed, added, trashed, restored or removed
+                // are read again (a removed one leaves the index then); a
+                // face that moved changes none: people are worked out below.
                 state.enqueue(ids)
             } else {
-                // Photos added or removed, faces moved: those are cheap to
+                // Not known which: photos added or removed are cheap to
                 // tell; anything else waits for a full read.
                 state.syncMembership()
                 state.fullReadRequested = true
@@ -482,13 +641,18 @@ enum LibrarySearchIndex {
             state.tags = tags
         }
 
-        // Chapters and who is in them.
+        // Chapters and who is in them: read at once the first time and
+        // when a search is typed; otherwise off the main thread (every
+        // chapter's member rows), and what that read finds different comes
+        // in when it is done.
         let chapterKey: Int = revision(of: chapterEntities, in: store)
-        if state.sourceRevisions["chapters"] != chapterKey {
-            state.sourceRevisions["chapters"] = chapterKey
-            let memberships: [String: [String]] = chapterKeysByPhoto(context: context)
-            touched.formUnion(differing(memberships, state.memberships))
-            state.memberships = memberships
+        if state.membershipsKey != chapterKey {
+            if exact || state.membershipsKey == nil {
+                state.cancelMembershipsRead()
+                touched.formUnion(state.takeMemberships(chapterKeysByPhoto(context: context), key: chapterKey))
+            } else {
+                readMemberships(for: state, key: chapterKey, container: context.container)
+            }
         }
 
         // What people wrote: only the rows saved since, when the store can
@@ -518,29 +682,63 @@ enum LibrarySearchIndex {
         }
 
         // People's names and relations ("闺蜜" finds the best friend);
-        // hidden people are not searched.
+        // hidden people are not searched. Worked out again only for the
+        // photos whose people changed, or that show a person whose words did.
         let relations: PersonRelations = PeopleRelationStore.relations()
-        var namesHasher = Hasher()
-        namesHasher.combine(store.photoFaceRevision)
-        namesHasher.combine(personIndex.count)
-        namesHasher.combine(PeopleRelationStore.searchKey(people: people, relations: relations))
-        let namesKey: Int = namesHasher.finalize()
-        if state.namesKey != namesKey {
-            state.namesKey = namesKey
-            let wordsByPerson: [String: [String]] = PeopleRelationStore.searchWords(people: people, relations: relations)
-            var names: [String: [String]] = [:]
-            if !wordsByPerson.isEmpty {
-                for (mediaID, personIDs) in personIndex {
-                    let found: [String] = personIDs.flatMap { (personID: String) -> [String] in wordsByPerson[personID] ?? [] }.sorted()
-                    if !found.isEmpty { names[mediaID] = found }
-                }
-            }
-            touched.formUnion(differing(names, state.names))
-            state.names = names
+        let wordsKey: Int = PeopleRelationStore.searchKey(people: people, relations: relations)
+        if state.wordsKey != wordsKey || state.namesFaceRevision != store.photoFaceRevision
+            || state.personIndex.count != personIndex.count {
+            state.namesFaceRevision = store.photoFaceRevision
+            touched.formUnion(state.updateNames(personIndex: personIndex, wordsKey: wordsKey) { () -> [String: [String]] in
+                PeopleRelationStore.searchWords(people: people, relations: relations)
+            })
         }
 
-        state.refresh(touched)
+        if exact {
+            // A search typed: every entry it could find is written now,
+            // those an earlier refresh left waiting too.
+            touched.formUnion(state.takeRewriteOnly())
+            state.refresh(touched)
+        } else {
+            state.refresh(touched, budget: refreshBudget)
+        }
         return state
+    }
+
+    /// Reads which chapters each photo is in off the main thread, and writes
+    /// the entries of the photos that moved once it is read. One read at a
+    /// time: when a newer save asked for another meanwhile, what was read
+    /// is put in and the read runs again.
+    private static func readMemberships(for state: State, key: Int, container: ModelContainer) {
+        state.membershipsWanted = key
+        state.membershipsContainer = container
+        guard state.membershipsTask == nil else { return }
+        state.membershipsTask = Task { @MainActor [weak state] in
+            var reading: Int = key
+            while true {
+                let read: (memberships: [String: [String]], seconds: CFTimeInterval) = await Task.detached(priority: .utility) {
+                    () -> (memberships: [String: [String]], seconds: CFTimeInterval) in
+                    let started: CFTimeInterval = CACurrentMediaTime()
+                    let memberships: [String: [String]] = chapterKeysByPhoto(context: ModelContext(container))
+                    return (memberships, CACurrentMediaTime() - started)
+                }.value
+                guard !Task.isCancelled, let state else { return }
+                #if DEBUG
+                PageProbe.tally("search: chapter members read (off main)", seconds: read.seconds)
+                #endif
+                // Put in each read, so saves that keep coming faster than a
+                // read never keep its result out.
+                state.refresh(state.takeMemberships(read.memberships, key: reading), budget: refreshBudget)
+                scheduleSlices(state)
+                if let wanted = state.membershipsWanted, wanted != reading {
+                    reading = wanted
+                    continue
+                }
+                state.membershipsTask = nil
+                state.membershipsWanted = nil
+                return
+            }
+        }
     }
 
     /// Reads the slices in the background of the main thread: one slice
@@ -590,7 +788,7 @@ enum LibrarySearchIndex {
     }
 
     /// The keys whose values differ between two maps.
-    private static func differing(_ new: [String: [String]], _ old: [String: [String]]) -> Set<String> {
+    fileprivate static func differing(_ new: [String: [String]], _ old: [String: [String]]) -> Set<String> {
         var keys = Set<String>()
         for (key, value) in new where old[key] != value { keys.insert(key) }
         for key in old.keys where new[key] == nil { keys.insert(key) }
@@ -776,7 +974,7 @@ enum LibrarySearchIndex {
 
     /// The chapters (that are not trips) each photo is in, by the id a
     /// chapter's memories are written under.
-    private static func chapterKeysByPhoto(context: ModelContext) -> [String: [String]] {
+    nonisolated private static func chapterKeysByPhoto(context: ModelContext) -> [String: [String]] {
         let chapterKind: String = UserGroup.Kind.chapter.rawValue
         let groups: [UserGroup] = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == chapterKind }))) ?? []
         guard !groups.isEmpty else { return [:] }

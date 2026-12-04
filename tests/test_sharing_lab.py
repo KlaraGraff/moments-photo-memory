@@ -1,0 +1,1099 @@
+"""The sharing lab's script: mailbox, scenario and report, against two fake
+apps that answer through the same folders as the real one and share a fake
+cloud. No Mac, no iCloud: this checks the script's own logic on Linux."""
+from pathlib import Path
+from types import SimpleNamespace
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / f'{name}.py')
+    value = importlib.util.module_from_spec(spec)
+    # Dataclasses look their module up while the class is made.
+    sys.modules[name] = value
+    spec.loader.exec_module(value)
+    return value
+
+
+lab = module('sharing_lab')
+
+
+class FakeCloud:
+    """One shared zone: the owner's shared trips and the memories on their
+    photos, plus who has accepted."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.trips = {}       # id -> {"name", "photos"}
+        self.memories = {}    # id -> {"photo", "text", "by"}
+        self.invited = None
+        self.accepted = False
+        self.zone = False
+
+
+class FakeApp(threading.Thread):
+    """Answers lab commands like SharingLabRemote, with sync against FakeCloud.
+    `faults` switches off one behaviour to see the script report it."""
+
+    def __init__(self, folder, role, cloud, account, faults=()):
+        super().__init__(daemon=True)
+        self.mailbox = Path(folder)
+        self.role = role
+        self.cloud = cloud
+        self.account = account
+        self.faults = set(faults)
+        self.trips = {}
+        self.memories = {}
+        self.shared = set()
+        self.phase = 'notShared'
+        self.stopped = threading.Event()
+        self.counter = 0
+        # The lab's "iCloud is full" switch: memories written meanwhile are
+        # held on this Mac until a try after there is space again.
+        self.full_switch = False
+        self.storage_full = False
+        self.held = set()
+
+    def run(self):
+        (self.mailbox / 'inbox').mkdir(parents=True, exist_ok=True)
+        (self.mailbox / 'outbox').mkdir(parents=True, exist_ok=True)
+        (self.mailbox / 'hello.json').write_text(json.dumps(self.status()))
+        while not self.stopped.is_set():
+            for path in sorted((self.mailbox / 'inbox').glob('*.json')):
+                command = json.loads(path.read_text())
+                try:
+                    result, ok, error = self.perform(command['op'], command['args']), True, None
+                except Exception as exc:  # noqa: BLE001 - the answer carries it
+                    result, ok, error = {}, False, str(exc)
+                answer = {'id': command['id'], 'op': command['op'], 'ok': ok, 'error': error,
+                          'seconds': 0.0, 'result': result}
+                (self.mailbox / 'outbox' / path.name).write_text(json.dumps(answer))
+                path.unlink()
+            time.sleep(0.005)
+
+    def status(self):
+        phase = 'checking' if 'stuck-checking' in self.faults else self.phase
+        return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
+                'sync': {'pending': len(self.held), 'syncing': False, 'storageFull': self.storage_full,
+                         'lastError': 'quota' if self.storage_full else None},
+                'lastError': None}
+
+    def snapshot(self):
+        result = self.status()
+        result['trips'] = [
+            {'id': tid, 'name': t['name'], 'photos': sorted(t['photos']), 'fromPartner': len(t['photos']) if t['partner'] else 0,
+             'partnerPreviews': len(t['photos']) if t['partner'] else 0, 'shared': tid in self.shared}
+            for tid, t in sorted(self.trips.items())
+        ]
+        result['memories'] = [{'id': mid, 'photo': m['photo'], 'text': m['text'], 'mine': m['by'] == self.role}
+                              for mid, m in sorted(self.memories.items())]
+        return result
+
+    def perform(self, op, args):
+        c = self.cloud
+        if op == 'ping':
+            return self.status()
+        if op == 'snapshot':
+            return self.snapshot()
+        if op == 'seed':
+            for spec in json.loads(args['trips']):
+                self.trips.setdefault(spec['id'], {'name': spec['name'], 'partner': False,
+                                                   'photos': [f"{spec['id']}-p{i}" for i in range(spec['photos'])]})
+            return self.snapshot()
+        if op == 'writeMemory':
+            if not any(args['photo'] in t['photos'] for t in self.trips.values()):
+                raise RuntimeError(f"not found: photo {args['photo']}")
+            self.counter += 1
+            mid = f'{self.role}-m{self.counter}'
+            self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'by': self.role}
+            if (self.full_switch or self.storage_full) and 'never-shows-full' not in self.faults:
+                self.held.add(mid)
+            return self.snapshot()
+        if op == 'renameTrip':
+            self.trips[args['trip']]['name'] = args['name']
+            return self.snapshot()
+        if op in ('shareTrip', 'unshareTrip'):
+            if 'share-noop' not in self.faults:
+                (self.shared.add if op == 'shareTrip' else self.shared.discard)(args['trip'])
+            return self.status()
+        if op == 'invite':
+            with c.lock:
+                c.zone, c.invited = True, args['account']
+            self.shared |= set(args['trips'].split(','))
+            self.phase = 'invited'
+            result = self.status()
+            result['url'] = 'https://www.icloud.com/share/fake'
+            return result
+        if op == 'accept':
+            if 'refuse-accept-quoting-the-account' in self.faults:
+                # Apple's errors may quote the address, in any case.
+                raise RuntimeError(f'refused: {self.account.upper()} is not a participant')
+            with c.lock:
+                if c.invited != self.account or 'refuse-accept' in self.faults:
+                    raise RuntimeError('refused: not invited')
+                c.accepted = True
+            self.phase = 'sharedPartner'
+            return self.status()
+        if op == 'pass' and 'forgets-full' in self.faults and self.storage_full and not self.full_switch:
+            # Says iCloud has room before trying; the memory stays unsent.
+            self.storage_full = False
+            return self.status()
+        if op in ('sync', 'pass'):
+            # Only the owner's page has Sync now, which tries at once.
+            self.sync(trying=op == 'sync' and self.role == 'owner')
+            return self.status()
+        if op == 'pretendStorageFull':
+            if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
+                raise RuntimeError('refused: not syncing (no share on this Mac)')
+            self.full_switch = args['full'] == 'true'
+            return self.status()
+        if op == 'retryStorage':
+            if not self.storage_full:
+                raise RuntimeError('refused: nothing is waiting for space')
+            if 'retry-sends-nothing' not in self.faults:
+                self.sync(trying=True)
+            return self.status()
+        if op == 'leave':
+            with c.lock:
+                c.accepted = False
+            self.phase = 'notShared'
+            self.trips = {k: v for k, v in self.trips.items() if not v['partner']}
+            return self.status()
+        if op == 'stopSharing':
+            with c.lock:
+                c.zone, c.invited, c.accepted = False, None, False
+                c.trips.clear()
+                c.memories.clear()
+            self.shared.clear()
+            self.phase = 'notShared'
+            return self.status()
+        if op == 'wipeCloud':
+            if self.role == 'owner':
+                return self.perform('stopSharing', {})
+            return self.perform('leave', {})
+        raise RuntimeError(f"unknown operation '{op}'")
+
+    def sync(self, trying=False):
+        c = self.cloud
+        held = set(self.held)
+        if self.held:
+            if self.full_switch:
+                # Refused for space.
+                self.storage_full = True
+                if 'arrives-while-full' in self.faults:
+                    held = set()
+            elif trying or not self.storage_full or 'hold-leaks' in self.faults:
+                held = set()
+                self.held.clear()
+                self.storage_full = False
+        with c.lock:
+            if self.role == 'owner':
+                if c.zone and c.accepted:
+                    self.phase = 'sharedOwner'
+                elif c.zone:
+                    self.phase = 'invited'
+                if not c.zone:
+                    return
+                c.trips = {tid: {'name': self.trips[tid]['name'], 'photos': list(self.trips[tid]['photos'])}
+                           for tid in self.shared if tid in self.trips}
+                shared_photos = {p for t in c.trips.values() for p in t['photos']}
+                for mid, m in self.memories.items():
+                    if m['by'] == 'owner' and m['photo'] in shared_photos and mid not in held:
+                        c.memories[mid] = dict(m)
+                if 'drop-partner-memory' not in self.faults:
+                    for mid, m in c.memories.items():
+                        if m['by'] == 'partner':
+                            self.memories[mid] = dict(m)
+            elif self.phase == 'sharedPartner' and c.accepted:
+                for tid in [k for k, v in self.trips.items() if v['partner'] and k not in c.trips]:
+                    del self.trips[tid]
+                for tid, t in c.trips.items():
+                    self.trips[tid] = {'name': t['name'], 'photos': list(t['photos']), 'partner': True}
+                for mid, m in self.memories.items():
+                    if m['by'] == 'partner' and mid not in held:
+                        c.memories[mid] = dict(m)
+                for mid, m in c.memories.items():
+                    if m['by'] == 'owner':
+                        self.memories[mid] = dict(m)
+
+
+class ScenarioTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.apps = []
+
+    def tearDown(self):
+        for app in self.apps:
+            app.stopped.set()
+            app.join(timeout=2)
+        self.temp.cleanup()
+
+    def start(self, owner_faults=(), partner_faults=()):
+        cloud = FakeCloud()
+        devices = []
+        for role, faults in (('owner', owner_faults), ('partner', partner_faults)):
+            device = lab.Device(role, self.root / role, answer_timeout=5, poll=0.005)
+            device.reset()
+            app = FakeApp(self.root / role, role, cloud, account='partner@example.invalid', faults=faults)
+            app.start()
+            self.apps.append(app)
+            device.wait_hello(timeout=5)
+            devices.append(device)
+        return devices
+
+    def scenario(self, owner, partner, **kwargs):
+        return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', wait_timeout=2, poll=0.01,
+                            **kwargs)
+
+    def test_the_whole_flow_passes(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        failed = [(s.name, s.detail) for s in report.steps if s.status != 'passed']
+        self.assertEqual(failed, [])
+        self.assertTrue(report.passed)
+        self.assertEqual([s.name for s in report.steps][:4], ['ready', 'clean', 'seed', 'invite'])
+        self.assertIn('✅', report.to_markdown())
+
+    def test_a_memory_that_never_arrives_fails_that_step_and_skips_the_rest(self):
+        owner, partner = self.start(owner_faults={'drop-partner-memory'})
+        report = self.scenario(owner, partner).run()
+        status = {s.name: s.status for s in report.steps}
+        self.assertEqual(status['arrived'], 'passed')
+        self.assertEqual(status['partner-memory'], 'failed')
+        self.assertEqual(status['owner-memory'], 'skipped')
+        self.assertEqual(status['stop'], 'skipped')
+        failed = next(s for s in report.steps if s.name == 'partner-memory')
+        self.assertIn("still not showing the partner's memory", failed.detail)
+        self.assertFalse(report.passed)
+        # Cleanup still ran on both sides.
+        self.assertEqual(owner.transcript[-1]['op'], 'wipeCloud')
+        self.assertEqual(partner.transcript[-1]['op'], 'wipeCloud')
+
+    def test_a_memory_written_while_icloud_is_full_waits_then_goes_by_itself(self):
+        owner, partner = self.start()
+        report = self.scenario(owner, partner).run()
+        status = {s.name: s.status for s in report.steps}
+        self.assertEqual((status['full-owner'], status['full-partner']), ('passed', 'passed'))
+        for device in (owner, partner):
+            ops = [entry['op'] for entry in device.transcript]
+            # Switched on, then off again before the retry.
+            self.assertEqual([entry['args'].get('full') for entry in device.transcript
+                              if entry['op'] == 'pretendStorageFull'], ['true', 'false'])
+            on, retry = ops.index('pretendStorageFull'), ops.index('retryStorage')
+            # Nobody presses Sync now on the writer: its passes only, then
+            # nothing but reading until the other Mac has the memory.
+            self.assertNotIn('sync', ops[on:retry], device.name)
+            self.assertEqual(ops[on:retry].count('pass'), 2, device.name)
+            self.assertEqual(ops[retry + 1], 'snapshot', device.name)
+        detail = next(s.detail for s in report.steps if s.name == 'full-owner')
+        self.assertIn('1 change(s) held', detail)
+
+    def full_step_fails(self, step, message, owner_faults=(), partner_faults=()):
+        owner, partner = self.start(owner_faults=owner_faults, partner_faults=partner_faults)
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, step)
+        self.assertIn(message, failed.detail)
+        writer = owner if step == 'full-owner' else partner
+        # The switch went off again even though the step failed.
+        self.assertEqual([e['args'].get('full') for e in writer.transcript if e['op'] == 'pretendStorageFull'],
+                         ['true', 'false'])
+
+    def test_an_app_that_never_shows_icloud_full_fails_that_step(self):
+        self.full_step_fails('full-owner', 'still not showing iCloud as full', owner_faults={'never-shows-full'})
+
+    def test_a_memory_that_goes_out_while_full_fails_that_step(self):
+        self.full_step_fails('full-owner', "arrived before owner's next try", owner_faults={'arrives-while-full'})
+
+    def test_a_hold_that_lets_the_memory_out_before_the_next_try_fails_that_step(self):
+        self.full_step_fails('full-partner', "arrived before partner's next try", partner_faults={'hold-leaks'})
+
+    def test_an_app_that_stops_showing_full_before_its_next_try_fails_that_step(self):
+        self.full_step_fails('full-owner', 'before its next try it shows full False', owner_faults={'forgets-full'})
+
+    def test_a_retry_that_sends_nothing_fails_the_owners_step(self):
+        # Nothing but the retry may send it: a Sync now on his Mac would.
+        self.full_step_fails('full-owner', 'still not showing the memory written while iCloud was full',
+                             owner_faults={'retry-sends-nothing'})
+
+    def test_a_retry_that_sends_nothing_fails_the_partners_step(self):
+        self.full_step_fails('full-partner', 'still not showing the memory written while iCloud was full',
+                             partner_faults={'retry-sends-nothing'})
+
+    def test_a_switch_that_cannot_be_turned_off_fails_the_step_with_a_note(self):
+        owner, partner = self.start()
+        scenario = self.scenario(owner, partner)
+        send = owner.send
+
+        def refusing(op, **args):
+            if op == 'pretendStorageFull' and args.get('full') == 'false':
+                raise lab.LabError('owner: no answer to pretendStorageFull')
+            return send(op, **args)
+        owner.send = refusing
+        report = scenario.run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'full-owner')
+        self.assertIn('could not end the pretended full iCloud', failed.detail)
+        self.assertTrue(any('could not end' in note for note in report.notes))
+
+    def test_a_refused_accept_carries_the_apps_words(self):
+        owner, partner = self.start(partner_faults={'refuse-accept'})
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'accept')
+        self.assertIn('refused: not invited', failed.detail)
+
+    def test_an_app_still_checking_icloud_fails_the_first_step(self):
+        owner, partner = self.start(owner_faults={'stuck-checking'})
+        ticks = iter(range(0, 100000, 10))
+        report = self.scenario(owner, partner, clock=lambda: next(ticks), sleep=lambda _: None).run()
+        self.assertEqual(report.steps[0].status, 'failed')
+        self.assertIn('still checking iCloud', report.steps[0].detail)
+
+    def test_sharing_a_trip_that_changes_nothing_fails_at_once(self):
+        owner, partner = self.start(owner_faults={'share-noop'})
+        report = self.scenario(owner, partner).run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'share-more')
+        self.assertIn('not in the shared trips', failed.detail)
+
+    def test_the_partners_account_stays_out_of_the_transcript(self):
+        owner, partner = self.start()
+        self.scenario(owner, partner).run()
+        text = json.dumps(owner.transcript)
+        self.assertNotIn('partner@example.invalid', text)
+        self.assertIn('<redacted>', text)
+
+
+class FakeLab:
+    """Stands in for the test users and their helpers: `launch` starts a
+    fake app on the mailbox, and any step can be made to fail."""
+
+    def __init__(self, root, account='partner@example.invalid', faults=None, fail=None, results_copy=''):
+        self.root = Path(root)
+        self.config = {'partner': {'account': account}, 'results_copy': results_copy}
+        self.cloud = FakeCloud()
+        self.faults = faults or {}
+        self.fail = fail or {}
+        self.apps = []
+        self.calls = []
+        self.older = set()
+
+    def mailbox(self, role):
+        return self.root / 'mailbox' / role
+
+    def _step(self, name, role=None):
+        self.calls.append((name, role))
+        if name in self.fail and self.fail[name] in (role, None):
+            if name == 'check_helper':
+                raise lab.LabError(f"{role}: the test user is not logged in")
+            raise subprocess.CalledProcessError(1, ['ditto', name])
+
+    def setup_shared(self):
+        self._step('setup_shared')
+
+    def check_helper(self, role, wait=0):
+        self._step('check_helper', role)
+        if role in self.older:
+            raise lab.OlderHelper(f'{role}: the helper is an older version')
+
+    def renew_helper(self, role):
+        self._step('renew_helper', role)
+        self.older.discard(role)
+
+    def deploy(self):
+        self._step('deploy')
+
+    def launch(self, role):
+        self._step('launch', role)
+        self.start_app(role)
+
+    def start_app(self, role):
+        app = FakeApp(self.mailbox(role), role, self.cloud, account=self.config['partner']['account'],
+                      faults=self.faults.get(role, ()))
+        app.start()
+        self.apps.append(app)
+        return app
+
+    def collect_logs(self, role, folder, minutes, device=None):
+        self._step('collect_logs', role)
+        account = self.config['partner']['account']
+        (folder / f'{role}-app.log').write_text(f'Moments: sharing with {account.upper()}\n')
+
+    def stop(self, role):
+        self._step('stop', role)
+
+
+class RunTests(unittest.TestCase):
+    """`run` and `scenario` end to end with fake test users: a report is
+    always written, both apps are always quit, and the partner's sign-in
+    name is in no file and not on the screen."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.args = SimpleNamespace(wait=2.0, keep_running=False, window=False)
+        self.lab = None
+
+    def tearDown(self):
+        for app in self.lab.apps if self.lab else []:
+            app.stopped.set()
+            app.join(timeout=2)
+        self.temp.cleanup()
+
+    def run_lab(self, *, launch=True):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = lab.run_scenario(self.lab, self.args, launch=launch, poll=0.005, step_poll=0.01)
+        return code, out.getvalue()
+
+    def report(self):
+        [folder] = (self.root / 'results').iterdir()
+        return folder, json.loads((folder / 'report.json').read_text())
+
+    def test_a_run_passes_and_quits_both_apps(self):
+        self.lab = FakeLab(self.root)
+        code, printed = self.run_lab()
+        folder, report = self.report()
+        self.assertEqual(code, 0, printed)
+        self.assertTrue(report['passed'])
+        self.assertEqual(report['steps'][0]['name'], 'setup')
+        self.assertEqual({f.name for f in folder.iterdir()},
+                         {'report.json', 'summary.md', 'transcript.json', 'owner-app.log', 'partner-app.log'})
+        self.assertIn(('stop', 'owner'), self.lab.calls)
+        self.assertIn(('stop', 'partner'), self.lab.calls)
+
+    def test_scenario_mode_uses_the_apps_already_listening(self):
+        self.lab = FakeLab(self.root)
+        for role in ('owner', 'partner'):
+            self.lab.start_app(role)
+            lab.Device(role, self.lab.mailbox(role), poll=0.005).wait_hello(timeout=5)
+        code, printed = self.run_lab(launch=False)
+        _, report = self.report()
+        self.assertEqual(code, 0, printed)
+        self.assertTrue(report['passed'])
+        self.assertNotIn('launch', [name for name, _ in self.lab.calls])
+        self.assertNotIn('stop', [name for name, _ in self.lab.calls])
+
+    def test_a_failed_deploy_still_writes_a_report_and_quits_both_apps(self):
+        self.lab = FakeLab(self.root, fail={'deploy': None})
+        code, printed = self.run_lab()
+        _, report = self.report()
+        self.assertEqual(code, 1)
+        self.assertFalse(report['passed'])
+        self.assertEqual(report['steps'][0]['status'], 'failed')
+        self.assertIn('ditto', report['steps'][0]['detail'])
+        self.assertEqual(len(report['steps']), 1)
+        self.assertIn(('stop', 'owner'), self.lab.calls)
+        self.assertIn(('stop', 'partner'), self.lab.calls)
+        self.assertIn('FAILED', printed)
+
+    def test_an_older_helper_is_restarted_after_the_build_is_in_place(self):
+        self.lab = FakeLab(self.root)
+        self.lab.older = {'partner'}
+        code, printed = self.run_lab()
+        self.assertEqual(code, 0, printed)
+        names = [(name, role) for name, role in self.lab.calls]
+        self.assertLess(names.index(('deploy', None)), names.index(('renew_helper', 'partner')))
+        self.assertLess(names.index(('renew_helper', 'partner')), names.index(('launch', 'owner')))
+        self.assertNotIn(('renew_helper', 'owner'), names)
+
+    def test_a_test_user_not_logged_in_stops_before_anything_starts(self):
+        self.lab = FakeLab(self.root, fail={'check_helper': 'partner'})
+        code, _ = self.run_lab()
+        _, report = self.report()
+        self.assertEqual(code, 1)
+        self.assertIn('not logged in', report['steps'][0]['detail'])
+        self.assertNotIn('launch', [name for name, _ in self.lab.calls])
+
+    def test_an_app_that_refuses_the_lab_fails_setup_with_its_reason(self):
+        self.lab = FakeLab(self.root)
+        mailbox = self.lab.mailbox('owner')
+        mailbox.mkdir(parents=True)
+        (mailbox / 'hello.json').write_text(json.dumps({'refused': 'the lab runs only inside a virtual Mac'}))
+        code, _ = self.run_lab(launch=False)
+        _, report = self.report()
+        self.assertEqual(code, 1)
+        self.assertIn('only inside a virtual Mac', report['steps'][0]['detail'])
+
+    def test_the_partners_account_is_in_no_file_and_not_printed(self):
+        copy = self.root / 'copy'
+        self.lab = FakeLab(self.root / 'lab', faults={'partner': {'refuse-accept-quoting-the-account'}},
+                           results_copy=str(copy))
+        self.root = self.root / 'lab'
+        code, printed = self.run_lab()
+        self.assertEqual(code, 1)
+        account = 'partner@example.invalid'
+        files = [p for p in list((self.root / 'results').rglob('*')) + list(copy.rglob('*')) if p.is_file()]
+        self.assertEqual(len(files), 10)
+        for path in files:
+            self.assertNotIn(account, path.read_text().lower(), path)
+        self.assertNotIn(account, printed.lower())
+        _, report = self.report()
+        accept = next(s for s in report['steps'] if s['name'] == 'accept')
+        self.assertIn('<redacted> is not a participant', accept['detail'])
+
+
+class SeedTests(unittest.TestCase):
+    def test_the_partners_photos_take_colours_none_of_the_owners_have(self):
+        def hues(trips):
+            # SharingLab.swift seed: hue (5 * trip index + photo) mod 12.
+            return {(5 * t.get('index', i) + p) % 12 for i, t in enumerate(trips) for p in range(t['photos'])}
+        self.assertFalse(hues(lab.OWNER_TRIPS) & hues(lab.PARTNER_TRIPS))
+
+
+class RedactorTests(unittest.TestCase):
+    def test_a_phone_number_is_found_however_it_is_written(self):
+        redactor = lab.Redactor('+86 138 0013 8000')
+        for text in ('+86 138 0013 8000', '+8613800138000', '8613800138000', '(138) 0013-8000', '+86-138-0013-8000'):
+            self.assertNotIn('0013', redactor.text(f'no such user {text} here'), text)
+        self.assertEqual(redactor.text('photo 42 of 2024'), 'photo 42 of 2024')
+
+    def test_an_email_address_in_any_case(self):
+        redactor = lab.Redactor('Partner@Example.invalid')
+        self.assertEqual(redactor.text('PARTNER@EXAMPLE.INVALID and partner@example.invalid'),
+                         '<redacted> and <redacted>')
+
+
+class DeviceTests(unittest.TestCase):
+    def test_no_answer_times_out_with_the_operation_named(self):
+        with tempfile.TemporaryDirectory() as temp:
+            ticks = iter(range(1000))
+            device = lab.Device('owner', Path(temp), answer_timeout=3, poll=0, clock=lambda: next(ticks), sleep=lambda _: None)
+            device.reset()
+            with self.assertRaises(lab.LabError) as caught:
+                device.send('ping')
+            self.assertIn('owner ping: no answer', str(caught.exception))
+            self.assertTrue((Path(temp) / 'inbox' / '0001.json').exists())
+
+    def test_clearing_empties_the_mailbox_but_keeps_its_folders(self):
+        with tempfile.TemporaryDirectory() as temp:
+            device = lab.Device('owner', Path(temp))
+            device.reset()
+            inbox = Path(temp) / 'inbox'
+            before = inbox.stat().st_ino
+            (inbox / '0001.json').write_text('{"op": "invite", "args": {"account": "x"}}')
+            (Path(temp) / 'outbox' / '0001.json').write_text('{}')
+            device.clear()
+            self.assertEqual(list(inbox.iterdir()), [])
+            self.assertEqual(list((Path(temp) / 'outbox').iterdir()), [])
+            self.assertEqual(inbox.stat().st_ino, before)
+
+    def test_hello_missing_is_an_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            ticks = iter(range(1000))
+            device = lab.Device('partner', Path(temp), poll=0, clock=lambda: next(ticks), sleep=lambda _: None)
+            device.reset()
+            with self.assertRaises(lab.LabError):
+                device.wait_hello(timeout=3)
+
+
+class AwakeTests(unittest.TestCase):
+    def test_a_run_goes_on_under_caffeinate_once(self):
+        calls = []
+        saved_platform, saved_env = lab.sys.platform, dict(lab.os.environ)
+        try:
+            lab.sys.platform = 'darwin'
+            lab.os.environ.pop('MOMENTS_LAB_AWAKE', None)
+            lab.stay_awake(['scripts/sharing_lab.py', 'run', '--no-build'],
+                           execv=lambda name, args: calls.append(args), which=lambda name: '/usr/bin/' + name)
+            self.assertEqual(calls[0][:2], ['caffeinate', '-ims'])
+            self.assertEqual(calls[0][-2:], ['run', '--no-build'])
+            # The run inside caffeinate does not wrap itself again.
+            lab.stay_awake(['scripts/sharing_lab.py', 'run'], execv=lambda name, args: calls.append(args),
+                           which=lambda name: '/usr/bin/' + name)
+            self.assertEqual(len(calls), 1)
+        finally:
+            lab.sys.platform = saved_platform
+            lab.os.environ.clear()
+            lab.os.environ.update(saved_env)
+
+
+class ToolTests(unittest.TestCase):
+    def test_the_build_is_development_signed_with_the_icloud_entitlement(self):
+        cmd = lab.build_command(Path('/repo'), Path('/dd'), 'TEAM123')
+        self.assertIn('-allowProvisioningUpdates', cmd)
+        self.assertIn('MOMENTS_ENTITLEMENTS=Config/Moments.entitlements', cmd)
+        self.assertIn('MOMENTS_APS_ENVIRONMENT=development', cmd)
+        self.assertIn('-configuration', cmd)
+        self.assertEqual(cmd[cmd.index('-configuration') + 1], 'Debug')
+        self.assertIn('DEVELOPMENT_TEAM=TEAM123', cmd)
+        self.assertNotIn('DEVELOPMENT_TEAM=None', lab.build_command(Path('/repo'), Path('/dd'), None))
+
+    def test_init_writes_a_template_that_load_refuses_until_filled_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with contextlib.redirect_stdout(io.StringIO()):
+                lab.main(['--root', str(root), 'init'])
+            config = json.loads((root / 'config.json').read_text())
+            self.assertEqual(set(config), set(lab.CONFIG_TEMPLATE))
+            with self.assertRaises(SystemExit) as caught:
+                lab.Lab.load(root)
+            self.assertIn('partner.account', str(caught.exception))
+            # Setting up the shared folder needs only the users.
+            self.assertEqual(lab.Lab.load(root, needs_account=False).user('owner'), 'momentsowner')
+            config['partner']['account'] = 'partner@example.invalid'
+            config['shared'] = str(root / 'shared')
+            (root / 'config.json').write_text(json.dumps(config))
+            loaded = lab.Lab.load(root)
+            self.assertEqual(loaded.mailbox('partner'), root / 'shared' / 'partner')
+
+
+class HelperTests(unittest.TestCase):
+    """The script's side of the helper in each test user: its heartbeat and
+    its requests, against a fake helper answering through the same files."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.now = [1000.0]
+        config = {'owner': {'user': 'labowner'}, 'partner': {'user': 'labpartner', 'account': 'x@example.invalid'},
+                  'shared': str(root / 'shared')}
+        self.lab = lab.Lab(root=root, config=config, clock=lambda: self.now[0], sleep=self.tick)
+        for role in lab.ROLES:
+            (self.lab.control(role)).mkdir(parents=True)
+            (self.lab.mailbox(role) / 'logs').mkdir(parents=True)
+        self.answers = {}
+        self.asked = []
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def tick(self, seconds):
+        """Each wait, the fake helper answers what it was asked."""
+        self.now[0] += seconds
+        for role in lab.ROLES:
+            for request in self.lab.control(role).glob('*.request'):
+                base = request.name[:-len('.request')]
+                name = base.split('.')[0]
+                self.asked.append((role, name, request.read_text()))
+                request.unlink()
+                if name == 'logs':
+                    (self.lab.mailbox(role) / 'logs' / 'app.log').write_text('from the helper\n')
+                (self.lab.control(role) / f'{base}.done').write_text(self.answers.get(name, 'ok') + '\n')
+
+    def beat(self, role, user, age):
+        (self.lab.mailbox(role) / 'helper.json').write_text(
+            json.dumps({'user': user, 'time': self.now[0] - age, 'problem': ''}))
+
+    def test_a_fresh_heartbeat_from_the_right_user_is_ready(self):
+        self.beat('owner', 'labowner', age=5)
+        self.assertEqual(self.lab.check_helper('owner')['user'], 'labowner')
+
+    def test_no_stale_or_foreign_heartbeat_is_ready(self):
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.check_helper('partner')
+        self.assertIn("'labpartner' is not logged in", str(caught.exception))
+        self.beat('partner', 'labpartner', age=600)
+        with self.assertRaises(lab.LabError):
+            self.lab.check_helper('partner')
+        self.beat('partner', 'someoneelse', age=1)
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.check_helper('partner')
+        self.assertIn('someoneelse', str(caught.exception))
+
+    def test_a_helper_started_before_an_update_is_not_ready(self):
+        # A helper that predates the safety checks beats without "problem".
+        (self.lab.mailbox('owner') / 'helper.json').write_text(json.dumps({'user': 'labowner', 'time': self.now[0]}))
+        with self.assertRaises(lab.OlderHelper):
+            self.lab.check_helper('owner')
+
+    def test_an_older_helper_is_asked_its_own_way_and_comes_back_new(self):
+        mailbox = self.lab.mailbox('owner')
+        seen = []
+        old_tick = self.tick
+
+        def older_helper(seconds):
+            self.now[0] += seconds
+            request = self.lab.control('owner') / 'launch.request'
+            if request.exists():
+                # The old helper starts the build, which restarts it
+                # because the mailbox asks for that.
+                seen.append((mailbox / 'restart-helper').exists())
+                request.unlink()
+                (mailbox / 'helper.json').write_text(
+                    json.dumps({'user': 'labowner', 'time': self.now[0], 'problem': ''}))
+
+        self.lab.sleep = older_helper
+        self.assertEqual(self.lab.renew_helper('owner')['problem'], '')
+        self.assertEqual(seen, [True])
+        self.assertFalse((mailbox / 'restart-helper').exists())
+        self.lab.sleep = lambda seconds: self.now.__setitem__(0, self.now[0] + seconds)
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.renew_helper('partner', timeout=10)
+        self.assertIn('paste the install line again', str(caught.exception))
+        self.assertFalse((self.lab.control('partner') / 'launch.request').exists())
+        self.assertFalse((self.lab.mailbox('partner') / 'restart-helper').exists())
+        self.lab.sleep = old_tick
+
+    def test_a_helper_with_a_problem_is_not_ready(self):
+        (self.lab.mailbox('owner') / 'helper.json').write_text(json.dumps(
+            {'user': 'labowner', 'time': self.now[0], 'problem': 'labowner is an administrator'}))
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.check_helper('owner')
+        self.assertIn('is an administrator', str(caught.exception))
+
+    def test_each_request_has_its_own_answer(self):
+        self.assertEqual(self.lab.ask('owner', 'quit'), 'ok')
+        # A late answer to an earlier request is never read as this one's.
+        (self.lab.control('owner') / 'quit.done').write_text('error: stale\n')
+        self.assertEqual(self.lab.ask('owner', 'quit'), 'ok')
+        self.assertEqual([name for _, name, _ in self.asked], ['quit', 'quit'])
+
+    def test_the_app_saves_its_own_log_and_the_raw_copy_goes(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        raw = self.lab.mailbox('owner') / 'logs' / 'app.log'
+
+        class Listening:
+            def listening(self):
+                return True
+
+            def send(self, op, wait=None, **args):
+                assert op == 'saveLog' and args == {'minutes': '12'}, (op, args)
+                raw.write_text('from the app\n')
+                return {'lines': 1}
+
+        self.lab.collect_logs('owner', folder, 12, Listening())
+        self.assertEqual((folder / 'owner-app.log').read_text(), 'from the app\n')
+        self.assertFalse(raw.exists())
+        self.assertEqual(self.asked, [])
+
+    def test_the_helper_saves_the_log_when_the_app_cannot(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+
+        class Gone:
+            def listening(self):
+                return True
+
+            def send(self, op, wait=None, **args):
+                raise lab.LabError('owner saveLog: no answer within 60 s')
+
+        self.lab.collect_logs('owner', folder, 7, Gone())
+        self.lab.collect_logs('partner', folder, 7, None)
+        self.assertEqual((folder / 'owner-app.log').read_text(), 'from the helper\n')
+        self.assertEqual([(role, name, arg) for role, name, arg in self.asked],
+                         [('owner', 'logs', '7'), ('partner', 'logs', '7')])
+        self.assertFalse((self.lab.mailbox('partner') / 'logs' / 'app.log').exists())
+
+    def test_a_request_waits_for_the_helpers_answer(self):
+        self.assertEqual(self.lab.ask('owner', 'launch'), 'ok')
+        self.answers['launch'] = 'error: no build at the shared folder'
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.launch('partner')
+        self.assertIn('no build', str(caught.exception))
+
+    def test_a_helper_that_never_answers_times_out(self):
+        self.tick = lambda seconds: self.now.__setitem__(0, self.now[0] + seconds)
+        silent = lab.Lab(root=self.lab.root, config=self.lab.config, clock=lambda: self.now[0], sleep=self.tick)
+        with self.assertRaises(lab.LabError) as caught:
+            silent.ask('owner', 'quit', timeout=10)
+        self.assertIn('no answer', str(caught.exception))
+
+    def test_deploy_without_a_build_says_how_to_make_one(self):
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.deploy()
+        self.assertIn('sharing_lab.py build', str(caught.exception))
+
+
+class SetupTests(unittest.TestCase):
+    """`setup`: the shared folder belongs to the user that runs the lab, the
+    helper and build are writable by that user only, and each role's folder
+    is open to its own test user only. The macOS tools are recorded."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.shared = root / 'shared'
+        self.config = {'owner': {'user': 'labowner'}, 'partner': {'user': 'labpartner', 'account': 'x@example.invalid'},
+                       'shared': str(self.shared)}
+        self.lab = lab.Lab(root=root, config=self.config)
+        self.users = {'labowner'}
+        self.commands = []
+        self.saved_run = lab.run
+
+        self.listings = {}
+
+        def fake_run(cmd, **kwargs):
+            self.commands.append(cmd)
+            code = 0 if cmd[0] != 'id' or cmd[-1] in self.users else 1
+            return subprocess.CompletedProcess(cmd, code, self.listings.get(cmd[-1], '') if cmd[0] == 'ls' else '', '')
+
+        lab.run = fake_run
+
+    def tearDown(self):
+        lab.run = self.saved_run
+        self.temp.cleanup()
+
+    def mode(self, path):
+        return oct(path.stat().st_mode & 0o777)
+
+    def test_a_missing_test_user_is_named_or_refused(self):
+        self.assertEqual(self.lab.setup_shared(strict=False), ['labpartner'])
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.setup_shared()
+        self.assertIn("no macOS user 'labpartner'", str(caught.exception))
+
+    def test_each_role_folder_is_open_to_its_own_test_user_only(self):
+        self.users.add('labpartner')
+        self.assertEqual(self.lab.setup_shared(), [])
+        self.assertEqual(self.mode(self.shared), oct(0o755))
+        self.assertEqual(self.mode(self.shared / 'helper.sh'), oct(0o644))
+        self.assertEqual((self.shared / 'helper.sh').read_bytes(), lab.HELPER.read_bytes())
+        for role, user in (('owner', 'labowner'), ('partner', 'labpartner')):
+            for sub in ('', 'inbox', 'outbox', 'control', 'logs'):
+                folder = self.shared / role / sub
+                self.assertEqual(self.mode(folder), oct(0o700), folder)
+                grants = [cmd for cmd in self.commands if cmd[:2] == ['chmod', '+a'] and cmd[-1] == str(folder)]
+                self.assertEqual(len(grants), 1, folder)
+                self.assertTrue(grants[0][2].startswith(f'user:{user} allow '), grants[0])
+        cleared = {cmd[-1] for cmd in self.commands if cmd[:2] == ['chmod', '-N']}
+        self.assertIn(str(self.shared), cleared)
+        self.assertIn(str(self.shared / 'helper.sh'), cleared)
+
+    def test_a_folder_already_right_is_left_alone(self):
+        # Taking the entries away for a moment would fail an app writing
+        # there while a run goes on.
+        inbox = self.shared / 'owner' / 'inbox'
+        rights = ','.join(reversed(lab.ACL_RIGHTS.split(',')))
+        self.listings[str(inbox)] = f'drwx------+ 2 me staff 64 Dec  4 01:00 {inbox}\n 0: user:labowner allow {rights}\n'
+        self.lab.setup_shared(strict=False)
+        touched = {cmd[-1] for cmd in self.commands if cmd[0] == 'chmod'}
+        self.assertNotIn(str(inbox), touched)
+        self.assertIn(str(self.shared / 'owner' / 'outbox'), touched)
+        # Another entry beside it is taken away.
+        self.commands.clear()
+        self.listings[str(inbox)] += ' 1: group:everyone allow list\n'
+        self.lab.setup_shared(strict=False)
+        self.assertIn(['chmod', '-N', str(inbox)], self.commands)
+
+    def test_the_helper_is_replaced_only_when_it_changed(self):
+        self.lab.setup_shared(strict=False)
+        helper = self.shared / 'helper.sh'
+        os.utime(helper, (1000, 1000))
+        self.lab.setup_shared(strict=False)
+        self.assertEqual(helper.stat().st_mtime, 1000)
+        helper.write_text('an older helper')
+        self.lab.setup_shared(strict=False)
+        self.assertEqual(helper.read_bytes(), lab.HELPER.read_bytes())
+        self.assertEqual(list(self.shared.glob('.helper*')), [])
+
+    def test_a_test_user_cannot_run_the_lab(self):
+        import pwd
+        me = pwd.getpwuid(os.getuid()).pw_name
+        self.config['partner']['user'] = me
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.setup_shared(strict=False)
+        self.assertIn('one of the lab', str(caught.exception))
+        self.assertFalse(self.shared.exists())
+
+    @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() == 0, 'needs root to give the folder away')
+    def test_a_shared_folder_of_another_user_is_refused(self):
+        self.shared.mkdir()
+        os.chown(self.shared, 4321, 4321)
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.setup_shared(strict=False)
+        self.assertIn('belongs to another user', str(caught.exception))
+        self.assertFalse((self.shared / 'helper.sh').exists())
+
+    def test_setup_reports_a_refusal_instead_of_a_traceback(self):
+        import pwd
+        root = self.lab.root / 'lab'
+        root.mkdir()
+        config = dict(self.config, owner={'user': pwd.getpwuid(os.getuid()).pw_name})
+        (root / 'config.json').write_text(json.dumps(config))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = lab.main(['--root', str(root), 'setup'])
+        self.assertEqual(code, 1)
+        self.assertIn('Setup failed', err.getvalue())
+        self.assertEqual(self.mode(root), oct(0o700))
+        self.assertEqual(self.mode(root / 'config.json'), oct(0o600))
+
+
+STUBS = {
+    # macOS tools the helper calls, stood in for on Linux. Each records its
+    # arguments; `open` starts a "Moments" that pgrep then finds.
+    'stat': '\n'.join([
+        'case "$2" in',
+        '  %Su) case "$3" in */helper.sh) echo "${STUB_HELPER_OWNER:-$STUB_SHARED_OWNER}" ;; *) echo "$STUB_SHARED_OWNER" ;; esac ;;',
+        '  %Lp) case "$3" in */build|*/build/*) echo "${STUB_BUILD_MODE:-${STUB_MODE:-755}}" ;;'
+        ' *) echo "${STUB_MODE:-755}" ;; esac ;;',
+        'esac']),
+    'id': '[ "$1" = "-Gn" ] && { echo "${STUB_GROUPS:-staff everyone}"; exit 0; }; exec "$REAL_ID" "$@"',
+    'ls': 'echo "${STUB_ACL:-}"',
+    'launchctl': 'echo "launchctl $*" >> "$STUB/calls"',
+    'open': 'echo "open $*" >> "$STUB/calls"; echo 4242 > "$STUB/running"',
+    'pgrep': '[ -f "$STUB/running" ] && cat "$STUB/running"; true',
+    'pkill': 'echo "pkill $*" >> "$STUB/calls"; rm -f "$STUB/running"',
+    'ditto': 'cp -R "$1" "$2"',
+    'defaults': 'echo "defaults $*" >> "$STUB/calls"',
+    'log': 'echo "log $*"',
+    'sleep': 'exec /bin/sleep 0.05',
+}
+
+
+@unittest.skipUnless(Path('/bin/bash').exists(), 'needs bash')
+class HelperScriptTests(unittest.TestCase):
+    """scripts/sharing_lab_helper.sh with the macOS tools it calls stubbed:
+    install refuses the lab's own user, serve answers launch, logs and quit."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.shared, self.home, self.stub = root / 'shared', root / 'home', root / 'stub'
+        bin_dir = self.stub / 'bin'
+        bin_dir.mkdir(parents=True)
+        for name, body in STUBS.items():
+            path = bin_dir / name
+            path.write_text('#!/bin/bash\n' + body + '\n')
+            path.chmod(0o755)
+        for sub in ('owner/control', 'owner/logs', 'build/Moments.app/Contents'):
+            (self.shared / sub).mkdir(parents=True)
+        (self.shared / 'build/Moments.app/Contents/Info.plist').write_text('synthetic')
+        (self.shared / 'helper.sh').write_text((ROOT / 'scripts' / 'sharing_lab_helper.sh').read_text())
+        self.home.mkdir()
+        self.env = {'PATH': f"{bin_dir}:/usr/bin:/bin", 'HOME': str(self.home), 'STUB': str(self.stub),
+                    'MOMENTS_LAB_SHARED': str(self.shared), 'STUB_SHARED_OWNER': 'labrunner',
+                    'REAL_ID': shutil.which('id')}
+        self.mark = self.home / 'Library/Application Support/Moments Sharing Lab/lab-user'
+        self.served = None
+
+    def tearDown(self):
+        if self.served:
+            self.served.kill()
+            self.served.wait()
+        self.temp.cleanup()
+
+    def helper(self, *args, **env):
+        return subprocess.run(['/bin/bash', str(self.shared / 'helper.sh'), *args], capture_output=True, text=True,
+                              env=dict(self.env, **env), timeout=30)
+
+    def test_install_refuses_the_user_that_runs_the_lab(self):
+        me = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
+        result = self.helper('install', 'owner', STUB_SHARED_OWNER=me)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Install the helper in a user set aside for the lab', result.stderr)
+        self.assertFalse((self.home / 'Library').exists())
+
+    def test_install_refuses_an_administrator(self):
+        result = self.helper('install', 'owner', STUB_GROUPS='staff admin everyone')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is an administrator', result.stderr)
+        self.assertFalse(self.mark.exists())
+
+    def test_install_marks_the_user_and_loads_the_agent(self):
+        result = self.helper('install', 'owner')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mark = self.home / 'Library/Application Support/Moments Sharing Lab/lab-user'
+        self.assertEqual(mark.read_text().strip(), 'owner')
+        plist = (self.home / 'Library/LaunchAgents/com.momentsphotomemory.sharing-lab-helper.plist').read_text()
+        self.assertIn('<string>serve</string><string>owner</string>', plist)
+        self.assertIn('launchctl bootstrap', (self.stub / 'calls').read_text())
+        self.assertNotEqual(self.helper('install', 'someone').returncode, 0)
+
+    asked = 0
+
+    def ask(self, name, argument=''):
+        control = self.shared / 'owner' / 'control'
+        self.asked += 1
+        base = f'{name}.test{self.asked}'
+        (control / f'{base}.request').write_text(argument)
+        done = control / f'{base}.done'
+        deadline = time.monotonic() + 20
+        while not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        answer = done.read_text().strip()
+        done.unlink()
+        return answer
+
+    def serve(self, **env):
+        self.served = subprocess.Popen(['/bin/bash', str(self.shared / 'helper.sh'), 'serve', 'owner'],
+                                       env=dict(self.env, **env), stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+
+    def beat(self):
+        path = self.shared / 'owner' / 'helper.json'
+        deadline = time.monotonic() + 20
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return json.loads(path.read_text())
+
+    def test_serve_launches_from_an_empty_library_saves_the_log_and_quits(self):
+        library = self.home / 'Library/Application Support/Moments'
+        library.mkdir(parents=True)
+        (library / 'Moments.store').write_text('old run')
+        self.mark.parent.mkdir(parents=True)
+        self.mark.write_text('owner\n')
+        self.serve()
+        self.assertEqual(self.beat()['problem'], '')
+        self.assertEqual(self.ask('launch'), 'ok')
+        self.assertFalse(library.exists())
+        # The last run's library is kept aside, not deleted.
+        self.assertEqual((self.mark.parent / 'previous-library/Moments.store').read_text(), 'old run')
+        self.assertTrue((self.home / 'Applications/Moments.app/Contents/Info.plist').exists())
+        calls = (self.stub / 'calls').read_text()
+        self.assertIn(f"open -n -g {self.home}/Applications/Moments.app --args -MomentsSharingLab {self.shared}/owner",
+                      calls)
+        self.assertEqual(self.beat()['role'], 'owner')
+        self.assertEqual(self.ask('logs', '12'), 'ok')
+        self.assertIn('processIdentifier == 4242', (self.shared / 'owner/logs/app.log').read_text())
+        self.assertEqual(self.ask('quit'), 'ok')
+        self.assertFalse((self.stub / 'running').exists())
+        self.assertIn('pkill -TERM', (self.stub / 'calls').read_text())
+        self.assertTrue(self.ask('fly').startswith('error: unknown request'))
+
+    def test_serve_touches_nothing_in_a_user_not_set_aside(self):
+        library = self.home / 'Library/Application Support/Moments'
+        library.mkdir(parents=True)
+        (library / 'Moments.store').write_text('a real library')
+        cases = [({}, 'not marked as a lab user'),
+                 ({'STUB_GROUPS': 'staff admin'}, 'is an administrator'),
+                 ({'STUB_MODE': '777'}, 'may be changed by someone other than labrunner'),
+                 ({'STUB_HELPER_OWNER': 'someoneelse'}, 'may be changed by someone other than labrunner'),
+                 ({'STUB_BUILD_MODE': '757'}, 'build may be changed by someone other than labrunner'),
+                 ({'STUB_ACL': ' 0: group:everyone allow add_file,delete_child'}, 'may be changed'),
+                 ({'STUB_SHARED_OWNER': subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()},
+                  'must belong to the user that runs the lab')]
+        for env, why in cases:
+            with self.subTest(why=why, env=env):
+                if env:
+                    self.mark.parent.mkdir(parents=True, exist_ok=True)
+                    self.mark.write_text('owner\n')
+                (self.shared / 'owner' / 'helper.json').unlink(missing_ok=True)
+                self.serve(**env)
+                self.assertIn(why, self.beat()['problem'])
+                answer = self.ask('launch')
+                self.assertTrue(answer.startswith('error: '), answer)
+                self.assertIn(why, answer)
+                self.served.kill()
+                self.served.wait()
+                self.served = None
+        self.assertEqual((library / 'Moments.store').read_text(), 'a real library')
+        self.assertFalse((self.stub / 'calls').exists())
+
+    def test_serve_makes_way_for_a_new_helper(self):
+        self.serve()
+        self.beat()
+        helper = self.shared / 'helper.sh'
+        helper.write_text(helper.read_text() + '\n# a newer helper\n')
+        self.assertEqual(self.served.wait(timeout=20), 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

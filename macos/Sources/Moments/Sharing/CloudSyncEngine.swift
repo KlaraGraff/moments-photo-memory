@@ -45,6 +45,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// that brought deletions (the partner's Mac then takes her own things
     /// out of the zone).
     private var onFetchSettled: (@Sendable () -> Void)?
+    /// Called after every fetch that brought the whole zone, with whether it
+    /// brought this zone's share record (on the owner's Mac: the partner
+    /// joined or left).
+    private var onFetchCompleted: (@Sendable (_ broughtShare: Bool) -> Void)?
+    private var fetchBroughtShare = false
     private var fetchedSinceStart = false
     private var fetchBroughtDeletions = false
     /// The zone could not be fetched in full during the current fetch.
@@ -117,6 +122,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func setFetchSettledHandler(_ handler: @escaping @Sendable () -> Void) {
         onFetchSettled = handler
+    }
+
+    func setFetchCompletedHandler(_ handler: @escaping @Sendable (_ broughtShare: Bool) -> Void) {
+        onFetchCompleted = handler
+    }
+
+    /// Whether a fetched change is this zone's share record. Its
+    /// participants change when the partner joins or leaves.
+    static func isShare(recordType: CKRecord.RecordType, zoneID: CKRecordZone.ID, of ours: CKRecordZone.ID) -> Bool {
+        recordType == CKRecord.SystemType.share && zoneID == ours
     }
 
     func setStorageRetryHandler(_ handler: @escaping @Sendable () -> Void) {
@@ -292,6 +307,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             var arrivals: [SyncArrival] = []
             for modification in changes.modifications {
                 let ckRecord = modification.record
+                if Self.isShare(recordType: ckRecord.recordType, zoneID: ckRecord.recordID.zoneID, of: zoneID) {
+                    fetchBroughtShare = true
+                }
                 guard ckRecord.recordID.zoneID == zoneID,
                       let record = CloudKitRecordCoding.syncRecord(from: ckRecord, storeAsset: { url in
                           storePreview(at: url, of: ckRecord)
@@ -304,6 +322,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 )
             }
             for deletion in changes.deletions where deletion.recordID.zoneID == zoneID {
+                if Self.isShare(recordType: deletion.recordType, zoneID: deletion.recordID.zoneID, of: zoneID) {
+                    fetchBroughtShare = true
+                }
                 guard let type = SyncRecordType(rawValue: deletion.recordType) else { continue }
                 coordinator.fetchedDeletion(type: type, recordName: deletion.recordID.recordName)
                 fetchBroughtDeletions = true
@@ -397,6 +418,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 coordinator.waitedForWholeZone = false
                 onFetchSettled?()
             }
+            if !zoneFetchFailed {
+                onFetchCompleted?(fetchBroughtShare)
+                fetchBroughtShare = false
+            }
             // The first download is done; from now on new words are news.
             announcesArrivals = true
             status.lastSync = .now
@@ -418,9 +443,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard !outgoing.isEmpty else { return nil }
         var toSave: [CKRecord] = []
         var toDelete: [CKRecord.ID] = []
+        #if DEBUG
+        var labRefused: [(name: String, change: SyncPendingChange)] = []
+        #endif
         for item in outgoing {
             switch item {
             case .save(let record, let name, let systemFields, let change):
+                #if DEBUG
+                if labStorageFull {
+                    labRefused.append((name: name, change: change))
+                    continue
+                }
+                #endif
                 let ckRecord = CloudKitRecordCoding.ckRecord(
                     from: record,
                     recordName: name,
@@ -439,6 +473,24 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 toDelete.append(CKRecord.ID(recordName: name, zoneID: zoneID))
             }
         }
+        #if DEBUG
+        // The sharing lab's full iCloud: each save is refused as CloudKit
+        // refuses it for lack of space, and deletes go, as a full zone
+        // takes them. The engine forgets the refused saves, the stricter of
+        // what it may do with a real refusal, so the app has to hand them
+        // back itself. From here on it is the app's own handling.
+        if !labRefused.isEmpty {
+            MomentsLog.notice(.sharing, "lab-pretends-storage-full", count: labRefused.count)
+            let forgotten: [CKSyncEngine.PendingRecordZoneChange] = labRefused.map { (refused: (name: String, change: SyncPendingChange)) -> CKSyncEngine.PendingRecordZoneChange in
+                .saveRecord(CKRecord.ID(recordName: refused.name, zoneID: zoneID))
+            }
+            syncEngine.state.remove(pendingRecordZoneChanges: forgotten)
+        }
+        for refused in labRefused {
+            handleFailure(CKError(.quotaExceeded), change: refused.change)
+        }
+        if toSave.isEmpty, toDelete.isEmpty { return nil }
+        #endif
         return CKSyncEngine.RecordZoneChangeBatch(recordsToSave: toSave, recordIDsToDelete: toDelete, atomicByZone: false)
     }
 
@@ -533,6 +585,27 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         storageErrorText = nil
         publish()
     }
+
+    #if DEBUG
+    /// The sharing lab's "iCloud is full" switch (docs/sharing-lab.md):
+    /// while it is on, nothing is saved to CloudKit; every save of a send is
+    /// refused here with `quotaExceeded`, the error CloudKit gives when the
+    /// storage is full. The hold, its waits, the message and the tries are
+    /// the app's own. No real iCloud account is ever filled to test this.
+    private var labStorageFull = false
+
+    func labPretendStorageFull(_ full: Bool) {
+        labStorageFull = full
+    }
+
+    /// What happens when a full iCloud's wait is over, without the wait.
+    /// False when nothing is waiting for space.
+    func labRetryStorageNow() -> Bool {
+        guard let due = storageHold.retryAt else { return false }
+        retryAfterStorageHold(due: due)
+        return true
+    }
+    #endif
 
     private func shareEnded() {
         engine = nil

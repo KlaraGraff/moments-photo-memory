@@ -405,6 +405,7 @@ struct LibraryPeopleIndexer: View {
 struct LibraryPeopleStrip: View {
     let entries: [PeopleStripEntry]
     @Environment(SelectionModel.self) private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The row's own frame in the strip's visible area: `minX` is 0 at the
     /// start and negative once scrolled.
     @State private var rowFrame: CGRect = .zero
@@ -475,8 +476,8 @@ struct LibraryPeopleStrip: View {
                         pageButton(forward: true) { page(forward: true, proxy: proxy) }
                     }
                 }
-                .animation(Motion.settle, value: hasEarlier)
-                .animation(Motion.settle, value: hasLater)
+                .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: hasEarlier)
+                .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: hasLater)
             }
             .padding(.bottom, 22)
             .accessibilityElement(children: .contain)
@@ -525,7 +526,7 @@ struct LibraryPeopleStrip: View {
             : max(0, first - perPage)
         guard entries.indices.contains(target) else { return }
         let id: String = target == 0 ? Self.startID : entries[target].id
-        withAnimation(Motion.move) {
+        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) {
             proxy.scrollTo(id, anchor: .leading)
         }
     }

@@ -39,7 +39,8 @@ typealias LibraryPalette = Paper
 /// Motion uses the app's eight tempos (`MotionStep` in MomentsCore, shared
 /// with the iPhone app), at their Mac durations. Photos, text and cards settle
 /// without overshoot; only something thrown, the success checkmark and glass
-/// bounce. Every helper honours Reduce Motion.
+/// bounce. Pass animations through `Motion.animation(_:reduceMotion:)` so
+/// Reduce Motion turns them off.
 enum Motion {
     /// Field focus, button tint.
     static let press = Animation.tempo(.press)
@@ -60,7 +61,7 @@ enum Motion {
     static let fadeIn = Animation.easeOut(duration: MotionTiming.fadeIn)
     static let fadeOut = Animation.easeOut(duration: MotionTiming.fadeOut)
     /// How long a transient confirmation stays before it hides itself.
-    static let confirmationLifetime: Duration = .milliseconds(Int(MotionTiming.confirmationLifetime * 1000))
+    static let confirmationLifetime: Duration = .seconds(MotionTiming.confirmationLifetime)
 
     static func animation(_ animation: Animation, reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : animation

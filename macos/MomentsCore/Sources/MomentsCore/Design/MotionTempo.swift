@@ -73,7 +73,8 @@ public enum MotionTiming {
     /// At most this many things are staggered; the rest arrive with the last.
     public static let maxStaggered = 6
 
-    /// The delay of the follower at `index` (0 is the first follower).
+    /// The extra delay of the follower at `index`, added to the base delay
+    /// at which the followers start (0 is the first follower).
     public static func staggerDelay(_ index: Int) -> Double {
         Double(min(max(index, 0), maxStaggered - 1)) * staggerStep
     }
@@ -81,8 +82,7 @@ public enum MotionTiming {
     /// Ease-out fades. Appearing is a little slower than disappearing.
     public static let fadeIn: Double = 0.18
     public static let fadeOut: Double = 0.12
-    /// The short fade used for focus, hover and tone changes, and for any
-    /// change of many things at once (a filter, a sort, an imported batch).
+    /// The short fade used for focus, hover and tone changes.
     public static let settle: Double = 0.16
 
     /// How far something travels as it enters, in points.

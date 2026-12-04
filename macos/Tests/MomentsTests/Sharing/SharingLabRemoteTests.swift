@@ -119,9 +119,10 @@ final class SharingLabRemoteTests: XCTestCase {
     func testICloudStepsAreRefusedOutsideTheDevelopmentEnvironment() async throws {
         for environment in ["none", "production"] {
             let remote: SharingLabRemote = try makeRemote(environment: environment)
-            for op in ["invite", "accept", "sync", "shareTrip", "unshareTrip", "stopSharing", "leave", "wipeCloud"] {
+            let ops: [String] = ["invite", "accept", "sync", "shareTrip", "unshareTrip", "stopSharing", "leave", "wipeCloud", "pretendStorageFull", "retryStorage"]
+            for op in ops {
                 do {
-                    _ = try await run(remote, op, ["account": "x", "trips": "t", "url": "https://example.invalid", "trip": "t"])
+                    _ = try await run(remote, op, ["account": "x", "trips": "t", "url": "https://example.invalid", "trip": "t", "full": "true"])
                     XCTFail("\(op) should be refused in \(environment)")
                 } catch let error as SharingLabError {
                     guard case .refused(let why) = error else { return XCTFail("\(op): \(error)") }
@@ -131,6 +132,31 @@ final class SharingLabRemoteTests: XCTestCase {
             let status: [String: SharingLabValue] = try await run(remote, "ping")
             XCTAssertEqual(status["environment"], .string(environment))
         }
+    }
+
+    /// The "iCloud is full" switch acts on the sync engine, so it needs a
+    /// share; without one it says so. The status says whether this Mac
+    /// shows iCloud as full.
+    func testTheStorageFullSwitchNeedsASyncingMac() async throws {
+        let remote: SharingLabRemote = try makeRemote(environment: "development")
+        let cases: [(op: String, args: [String: String], expected: String)] = [
+            ("pretendStorageFull", ["full": "true"], "not syncing"),
+            ("pretendStorageFull", ["full": "false"], "not syncing"),
+            ("retryStorage", [:], "not syncing"),
+            ("pretendStorageFull", ["full": "maybe"], "true or false"),
+        ]
+        for item in cases {
+            do {
+                _ = try await run(remote, item.op, item.args)
+                XCTFail("\(item.op) \(item.args) should be refused")
+            } catch let error as SharingLabError {
+                guard case .refused(let why) = error else { return XCTFail("\(item.op): \(error)") }
+                XCTAssertTrue(why.contains(item.expected), why)
+            }
+        }
+        let status: [String: SharingLabValue] = try await run(remote, "ping")
+        guard case .object(let sync)? = status["sync"] else { return XCTFail("no sync in \(status)") }
+        XCTAssertEqual(sync["storageFull"], .bool(false))
     }
 
     /// Sharing a trip changes nothing on a Mac that does not own the share;

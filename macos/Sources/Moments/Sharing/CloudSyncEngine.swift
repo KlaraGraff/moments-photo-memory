@@ -443,9 +443,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard !outgoing.isEmpty else { return nil }
         var toSave: [CKRecord] = []
         var toDelete: [CKRecord.ID] = []
+        #if DEBUG
+        var labRefused: [SyncPendingChange] = []
+        #endif
         for item in outgoing {
             switch item {
             case .save(let record, let name, let systemFields, let change):
+                #if DEBUG
+                if labStorageFull {
+                    labRefused.append(change)
+                    continue
+                }
+                #endif
                 let ckRecord = CloudKitRecordCoding.ckRecord(
                     from: record,
                     recordName: name,
@@ -464,6 +473,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 toDelete.append(CKRecord.ID(recordName: name, zoneID: zoneID))
             }
         }
+        #if DEBUG
+        // The sharing lab's full iCloud: each save is refused as CloudKit
+        // refuses it for lack of space, and deletes go, as a full zone
+        // takes them. From here on it is the app's own handling.
+        for change in labRefused {
+            handleFailure(CKError(.quotaExceeded), change: change)
+        }
+        if toSave.isEmpty, toDelete.isEmpty { return nil }
+        #endif
         return CKSyncEngine.RecordZoneChangeBatch(recordsToSave: toSave, recordIDsToDelete: toDelete, atomicByZone: false)
     }
 
@@ -558,6 +576,27 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         storageErrorText = nil
         publish()
     }
+
+    #if DEBUG
+    /// The sharing lab's "iCloud is full" switch (docs/sharing-lab.md):
+    /// while it is on, nothing is saved to CloudKit; every save of a send is
+    /// refused here with `quotaExceeded`, the error CloudKit gives when the
+    /// storage is full. The hold, its waits, the message and the tries are
+    /// the app's own. Never a real full account: the owner's storage is a
+    /// family plan.
+    private var labStorageFull = false
+
+    func labPretendStorageFull(_ full: Bool) {
+        labStorageFull = full
+    }
+
+    /// What happens when a full iCloud's wait is over (10 minutes after the
+    /// first refusal), without the wait.
+    func labRetryStorageNow() {
+        guard let due = storageHold.retryAt else { return }
+        retryAfterStorageHold(due: due)
+    }
+    #endif
 
     private func shareEnded() {
         engine = nil

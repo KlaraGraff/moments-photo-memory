@@ -93,7 +93,7 @@ jobs:
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
     # Same choice as macos.yml: the owner's Mac when MAC_RUNNER is "self" (or
     # a manual run asks for it), never for a fork's pull request.
-    runs-on: ${{ fromJSON((inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_RUNNER == 'self' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))) && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-latest"') }}
+    runs-on: ${{ fromJSON((inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_RUNNER == 'self' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))) && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-26"') }}
     timeout-minutes: ${{ vars.MAC_RUNNER == 'self' && 90 || 45 }}
     steps:
       - uses: actions/checkout@v4

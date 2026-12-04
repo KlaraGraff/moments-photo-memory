@@ -710,22 +710,25 @@ struct LibraryView: View {
         )
     }
 
-    /// Shows new sections. When they differ only by a photo or two just
-    /// deleted, those fade and shrink while the rest slide into the gap.
-    private func setSections(_ sections: [LibrarySection]) {
-        guard LibraryRemoval.isExpecting else {
-            cachedSections = sections
-            return
-        }
-        let slide: Animation? = LibraryRemoval.animation(
+    /// When the new sections differ from the shown ones only by a photo or
+    /// two just deleted: the slide, under which those cells fade and shrink
+    /// while the rest move into the gap. Every write that shapes the grid
+    /// (sections, their items, stack counts) goes through `withSlide`, so
+    /// they land in one animated update.
+    private func removalSlide(to sections: [LibrarySection]) -> Animation? {
+        guard LibraryRemoval.isExpecting else { return nil }
+        return LibraryRemoval.animation(
             old: cachedSections.map(\.itemIDs),
             new: sections.map(\.itemIDs),
             reduceMotion: reduceMotion
         )
+    }
+
+    private func withSlide(_ slide: Animation?, _ write: () -> Void) {
         if let slide {
-            withAnimation(slide) { cachedSections = sections }
+            withAnimation(slide, write)
         } else {
-            cachedSections = sections
+            write()
         }
     }
 
@@ -735,9 +738,13 @@ struct LibraryView: View {
     private func show(_ result: LibraryRegroupResult) {
         cachedPersonIndex = result.personIndex
         cachedItemByID = result.itemByID
-        setSections(result.sections)
+        let slide: Animation? = removalSlide(to: result.sections)
+        withSlide(slide) {
+            cachedSections = result.sections
+            cachedStackCounts = result.stackCounts
+            cachedSectionItems = result.sectionItems
+        }
         cachedUnfoldedSectionItems = result.unfoldedSectionItems
-        cachedStackCounts = result.stackCounts
         cachedVisibleCount = result.visibleCount
         state.gridSections = result.gridSections
         state.viewerItemIDs = result.viewerItemIDs
@@ -752,7 +759,6 @@ struct LibraryView: View {
             photoCount: stackPhotoCount,
             storePhotos: store.liveStackPhotos
         )
-        cachedSectionItems = result.sectionItems
         if result.sectionDayKeys != cachedSectionDayKeys {
             cachedSectionDayKeys = result.sectionDayKeys
         }
@@ -1109,9 +1115,12 @@ struct LibraryView: View {
         #if DEBUG
         step("folding")
         #endif
-        setSections(folded.sections)
+        let slide: Animation? = removalSlide(to: folded.sections)
+        withSlide(slide) {
+            cachedSections = folded.sections
+            cachedStackCounts = folded.stackCounts
+        }
         cachedUnfoldedSectionItems = Dictionary(unfolded.map { ($0.id, $0.itemIDs) }, uniquingKeysWith: { first, _ in first })
-        cachedStackCounts = folded.stackCounts
         cachedVisibleCount = visible.count
         state.gridSections = cachedSections.map(\.itemIDs)
         state.viewerItemIDs = unfolded.flatMap(\.itemIDs)
@@ -1132,7 +1141,7 @@ struct LibraryView: View {
             let keys: Set<String> = Set(sectionItems.compactMap { PhotoNoteDay.key(for: $0) })
             sectionDayKeys[section.id] = keys
         }
-        cachedSectionItems = sectionItemsByID
+        withSlide(slide) { cachedSectionItems = sectionItemsByID }
         #if DEBUG
         step("section items + day keys")
         #endif
@@ -1250,14 +1259,15 @@ struct LibraryView: View {
 
         cachedPersonIndex = old.personIndex
         cachedItemByID = itemByID
-        setSections(folded.sections)
+        let slide: Animation? = removalSlide(to: folded.sections)
+        withSlide(slide) { cachedSections = folded.sections }
         var unfoldedItems: [String: [String]] = old.unfoldedSectionItems
         for id in patch.affectedIDs { unfoldedItems[id] = nil }
         for section in patch.sections where patch.affectedIDs.contains(section.id) {
             unfoldedItems[section.id] = section.itemIDs
         }
         cachedUnfoldedSectionItems = unfoldedItems
-        cachedStackCounts = folded.stackCounts
+        withSlide(slide) { cachedStackCounts = folded.stackCounts }
         cachedVisibleCount = old.visibleCount
         let gridSections: [[String]] = folded.sections.map(\.itemIDs)
         let viewerItemIDs: [String] = patch.sections.flatMap(\.itemIDs)
@@ -1276,7 +1286,7 @@ struct LibraryView: View {
             sectionItemsByID[section.id] = sectionItems
             sectionDayKeys[section.id] = Set(sectionItems.compactMap { PhotoNoteDay.key(for: $0) })
         }
-        cachedSectionItems = sectionItemsByID
+        withSlide(slide) { cachedSectionItems = sectionItemsByID }
         let memories: [String: [CollectionMemory]] = LibrarySectionMemories.make(
             sections: folded.sections,
             dayKeysBySection: sectionDayKeys,
@@ -1827,21 +1837,17 @@ private struct LibraryPhotoMenu: ViewModifier {
     }
 }
 
-/// Every memory on a photo, oldest first, from both people: the other
-/// person's read-only, then your own in the one field where you write.
-/// Names show once someone else has written on the photo, so a photo with
-/// only your words reads as before.
-/// The other person's words. Written since this page last showed them,
-/// they come in like ink, once; otherwise plain text, with no renderer.
-/// Not in the grid while the photo viewer covers it, or the ink would dry
-/// where nobody sees it.
+/// The other person's words. Arriving while you look (`InkReveal`), they
+/// come in like ink, once; otherwise plain text, with no renderer. Not in
+/// the grid while the photo viewer covers it, or the ink would dry where
+/// nobody sees it.
 private struct PartnerMemoryText: View {
     @Environment(SelectionModel.self) private var selection: SelectionModel?
     let memoryID: String
     let text: String
     let isLarge: Bool
-    /// Decided once, when the line first appears, so a later redraw does
-    /// not cut the ink short.
+    /// Latched once the words are armed, so a later redraw (after the ink
+    /// disarms them) does not cut the ink short.
     @State private var inks: Bool
 
     init(memoryID: String, text: String, isLarge: Bool) {
@@ -1852,15 +1858,26 @@ private struct PartnerMemoryText: View {
     }
 
     var body: some View {
-        if inks, isLarge || selection?.viewerRequest == nil {
-            let key: String = InkReveal.memoryKey(memoryID)
-            InkRevealText(text: text, once: key).id(key)
-        } else {
-            Text(text)
+        let key: String = InkReveal.memoryKey(memoryID)
+        Group {
+            if inks, isLarge || selection?.viewerRequest == nil {
+                InkRevealText(text: text, once: key).id(key)
+            } else {
+                Text(text)
+            }
+        }
+        // Armed after the line was already up: the words arrived while the
+        // page was showing them.
+        .onChange(of: InkReveal.isArmed(key)) { _, armed in
+            if armed { inks = true }
         }
     }
 }
 
+/// Every memory on a photo, oldest first, from both people: the other
+/// person's read-only, then your own in the one field where you write.
+/// Names show once someone else has written on the photo, so a photo with
+/// only your words reads as before.
 struct PhotoMemories: View {
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""

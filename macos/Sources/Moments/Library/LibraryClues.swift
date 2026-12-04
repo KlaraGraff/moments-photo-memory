@@ -1355,6 +1355,7 @@ struct PhotoMiniMap: View {
     var height: CGFloat = 58
     let action: () -> Void
     @Environment(MapZoom.self) private var zoom: MapZoom?
+    @Environment(SelectionModel.self) private var selection: SelectionModel?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Where it is in the window: the large map grows out of here.
     @State private var frame: CGRect = .zero
@@ -1362,7 +1363,7 @@ struct PhotoMiniMap: View {
     var body: some View {
         Button {
             if let zoom {
-                zoom.open(from: frame, reduceMotion: reduceMotion, show: action)
+                zoom.open(from: frame, reduceMotion: reduceMotion, covered: selection?.viewerRequest != nil, show: action)
             } else {
                 action()
             }

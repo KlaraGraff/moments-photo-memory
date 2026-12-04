@@ -5,6 +5,17 @@ import XCTest
 @MainActor
 final class LibraryRemovalTests: XCTestCase {
     private let grid: [[String]] = [["a", "b", "c"], ["d"]]
+    private let smallMap = CGRect(x: 10, y: 10, width: 104, height: 58)
+
+    override func setUp() async throws {
+        LibraryRemoval.forget()
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<40 where !condition() {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
 
     func testOnlyTheExpectedDeleteSlidesAndOnlyOnce() {
         XCTAssertNil(LibraryRemoval.animation(old: grid, new: [["a", "c"], ["d"]], reduceMotion: false), "Nothing was deleted")
@@ -26,19 +37,39 @@ final class LibraryRemovalTests: XCTestCase {
     func testOpeningTheMapWithReduceMotionIsImmediate() {
         let zoom = MapZoom()
         var shown = false
-        zoom.open(from: CGRect(x: 10, y: 10, width: 104, height: 58), reduceMotion: true) { shown = true }
+        zoom.open(from: smallMap, reduceMotion: true) { shown = true }
         XCTAssertTrue(shown)
         XCTAssertNil(zoom.shot)
     }
 
     func testOpeningTheMapGrowsFromTheSmallMapFirst() async throws {
         let zoom = MapZoom()
+        var shown = 0
+        zoom.open(from: smallMap, reduceMotion: false) { shown += 1 }
+        XCTAssertEqual(shown, 0, "The page waits under the sheet")
+        XCTAssertEqual(zoom.shot?.from, smallMap)
+        // A second click while it grows adds no second Back stop.
+        zoom.open(from: smallMap, reduceMotion: false) { shown += 1 }
+        try await waitUntil { shown > 0 }
+        XCTAssertEqual(shown, 1)
+    }
+
+    func testChoosingAnotherPageWhileItGrowsKeepsTheMapShut() async throws {
+        let zoom = MapZoom()
         var shown = false
-        zoom.open(from: CGRect(x: 10, y: 10, width: 104, height: 58), reduceMotion: false) { shown = true }
-        XCTAssertFalse(shown, "The page waits under the sheet")
-        XCTAssertEqual(zoom.shot?.from, CGRect(x: 10, y: 10, width: 104, height: 58))
-        try await Task.sleep(for: .milliseconds(600))
+        zoom.open(from: smallMap, reduceMotion: false) { shown = true }
+        zoom.cancel()
+        XCTAssertNil(zoom.shot)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(shown)
+    }
+
+    func testUnderTheViewerTheMapOpensAtOnce() {
+        let zoom = MapZoom()
+        var shown = false
+        zoom.open(from: smallMap, reduceMotion: false, covered: true) { shown = true }
         XCTAssertTrue(shown)
+        XCTAssertNil(zoom.shot)
     }
 
     func testWithoutAPlaceToGrowFromTheMapOpensAtOnce() {

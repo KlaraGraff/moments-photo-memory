@@ -123,11 +123,11 @@ struct ContentView: View {
                     }
                 }
             }
+            // Over the page: a small map growing into the large one.
+            .overlay { MapZoomLayer() }
             // After a correction to dates, places or people: what changed, and
             // Undo. In the detail column, not over the whole split view, where
             // it is drawn but does not get clicks; the viewer shows its own.
-            // Over the page, under the bars: a small map growing into the large one.
-            .overlay { MapZoomLayer() }
             .overlay(alignment: .bottom) {
                 if shared.viewerRequest == nil { CorrectionUndoBar() }
             }
@@ -236,6 +236,8 @@ struct ContentView: View {
         .environment(viewerFlight)
         .environment(mapZoom)
         .onChange(of: selection) { _, section in
+            // A page chosen while a small map was growing: it stays shut.
+            mapZoom.cancel()
             let page: SidebarDestination = section ?? .library
             // Back already moved the model to this page, with the photo it
             // reopens; any other switch closes the viewer.
@@ -276,6 +278,7 @@ struct ContentView: View {
     /// person's or place's photos for all of them returns to where all of
     /// them were left; a chapter closes onto the shelf as it opened.
     private func goBack() {
+        mapZoom.cancel()
         guard shared.viewerRequest == nil, let target = shared.backTarget else {
             shared.goBack()
             return

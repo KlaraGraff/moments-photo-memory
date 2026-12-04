@@ -85,6 +85,10 @@ enum LibraryRemoval {
 
     static var isExpecting: Bool { pending != nil }
 
+    static func forget() {
+        pending = nil
+    }
+
     /// The slide for going from `old` to `new` cells, if that is exactly the
     /// expected photos leaving; `nil` changes at once.
     static func animation(old: [[String]], new: [[String]], reduceMotion: Bool) -> Animation? {

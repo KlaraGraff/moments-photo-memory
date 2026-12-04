@@ -482,13 +482,24 @@ struct InkRevealText: View {
 }
 
 /// Words that have just been written for someone and have not been seen
-/// yet: each plays its ink reveal once.
+/// yet: each plays its ink reveal once, if seen within `freshness`; later
+/// they simply stand there. Observable, so a line already on screen when
+/// its words are armed can still play.
 @MainActor
 enum InkReveal {
-    private static var armed: Set<String> = []
+    /// Ink is for words arriving while you look; after this they are old.
+    static let freshness: TimeInterval = 600
 
-    static func arm(_ key: String) {
-        armed.insert(key)
+    @MainActor
+    @Observable
+    final class Store {
+        var armed: [String: Date] = [:]
+    }
+
+    private static let store = Store()
+
+    static func arm(_ key: String, at now: Date = Date()) {
+        store.armed[key] = now
     }
 
     /// The key for a memory the other person just wrote.
@@ -496,13 +507,15 @@ enum InkReveal {
         "memory.\(memoryID)"
     }
 
-    static func isArmed(_ key: String) -> Bool {
-        armed.contains(key)
+    static func isArmed(_ key: String, now: Date = Date()) -> Bool {
+        guard let armedAt = store.armed[key] else { return false }
+        return now.timeIntervalSince(armedAt) < freshness
     }
 
-    /// Whether `key` was armed; disarms it.
-    static func consume(_ key: String) -> Bool {
-        armed.remove(key) != nil
+    /// Whether `key` was armed and still fresh; disarms it.
+    static func consume(_ key: String, now: Date = Date()) -> Bool {
+        guard let armedAt = store.armed.removeValue(forKey: key) else { return false }
+        return now.timeIntervalSince(armedAt) < freshness
     }
 }
 

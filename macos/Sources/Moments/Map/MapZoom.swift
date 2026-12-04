@@ -11,27 +11,43 @@ final class MapZoom {
     static let swapDelay: Duration = .milliseconds(300)
 
     var shot: MapZoomShot?
+    @ObservationIgnored private var opening: Task<Void, Never>?
 
     /// Opens the large map (`show`) from the small map at `rect`, in window
-    /// coordinates. With Reduce Motion, or without a place to grow from,
-    /// it opens at once and fades in.
-    func open(from rect: CGRect?, reduceMotion: Bool, show: @escaping @MainActor () -> Void) {
-        guard !reduceMotion, let rect, rect.width >= 1, rect.height >= 1 else {
+    /// coordinates. With Reduce Motion, without a place to grow from, or
+    /// with the sheet out of sight (`covered`, under the photo viewer), it
+    /// opens at once. A second click while the sheet grows does nothing.
+    func open(from rect: CGRect?, reduceMotion: Bool, covered: Bool = false, show: @escaping @MainActor () -> Void) {
+        guard opening == nil else { return }
+        guard !reduceMotion, !covered, let rect, rect.width >= 1, rect.height >= 1 else {
             show()
             return
         }
         let shot = MapZoomShot(from: rect)
         self.shot = shot
-        Task { @MainActor in
+        opening = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.swapDelay)
+            guard let self, !Task.isCancelled else { return }
+            self.opening = nil
             show()
         }
+    }
+
+    /// Somewhere else was chosen while the sheet grew: the map stays shut.
+    func cancel() {
+        guard let opening else { return }
+        opening.cancel()
+        self.opening = nil
+        shot = nil
     }
 
     /// The large map coming in: with Reduce Motion it fades in, as
     /// everything else that grows; otherwise it appears under the sheet.
     static func mapTransition(reduceMotion: Bool) -> AnyTransition {
-        reduceMotion ? AnyTransition.opacity.animation(.easeOut(duration: 0.2)) : .identity
+        // Leaving, it goes at once, so it never shares the column with the page.
+        reduceMotion
+            ? .asymmetric(insertion: AnyTransition.opacity.animation(.easeOut(duration: 0.2)), removal: .identity)
+            : .identity
     }
 }
 

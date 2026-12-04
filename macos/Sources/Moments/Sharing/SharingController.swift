@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import CloudKit
 import Foundation
 import MomentsCore
@@ -85,10 +87,18 @@ final class SharingController {
     }
 
     private static func isEntitled(toContainer identifier: String) -> Bool {
+        #if os(macOS)
         guard let task = SecTaskCreateFromSelf(nil),
               let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-container-identifiers" as CFString, nil),
               let containers = value as? [String] else { return false }
         return containers.contains(identifier)
+        #else
+        // iOS has no public way to read the app's own entitlements. An
+        // installed iOS app is signed with them, but an unsigned simulator
+        // build is not: the iPhone app must settle how it keeps such builds
+        // away from CloudKit before it uses the container.
+        return true
+        #endif
     }
 
     /// An invitation opened before the main window set the controller up.

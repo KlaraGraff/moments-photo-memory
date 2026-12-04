@@ -27,7 +27,7 @@ struct MediaMetadataReader {
         // bookmark fallback keeps synthetic/unit-test folders usable in an
         // unsandboxed test host while preserving the same in-place reference.
         let bookmark: Data
-        if let scoped = try? url.bookmarkData(options: [.withSecurityScope]) {
+        if let scoped = try? url.bookmarkData(options: OriginalMediaBookmark.securityScopedCreation) {
             bookmark = scoped
         } else if let regular = try? url.bookmarkData() {
             bookmark = regular

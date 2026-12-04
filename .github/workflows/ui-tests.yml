@@ -40,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite follows the MAC_RUNNER repository variable; the page probe stays on a GitHub Mac, where its earlier results were measured)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite follows the MAC_UI_RUNNER repository variable; the page probe stays on a GitHub Mac, where its earlier results were measured)'
         required: false
         default: ''
       suite:
@@ -91,10 +91,12 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
-    # Same choice as macos.yml: the owner's Mac when MAC_RUNNER is "self" (or
-    # a manual run asks for it), never for a fork's pull request.
-    runs-on: ${{ fromJSON((inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_RUNNER == 'self' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))) && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-latest"') }}
-    timeout-minutes: ${{ vars.MAC_RUNNER == 'self' && 90 || 45 }}
+    # The owner's Mac when MAC_UI_RUNNER is "self" (or a manual run asks for
+    # it), never for a fork's pull request. Its own switch, apart from
+    # MAC_RUNNER: UI tests there need the runner account allowed to drive
+    # the UI while another user is at the screen (see AGENTS.md).
+    runs-on: ${{ fromJSON((inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_UI_RUNNER == 'self' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))) && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-latest"') }}
+    timeout-minutes: ${{ (inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_UI_RUNNER == 'self')) && 90 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:

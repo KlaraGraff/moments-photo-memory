@@ -40,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite goes to the owner''s Mac when the MAC_UI_RUNNER repository variable is "self" and its heartbeat is healthy; the page probe stays on a GitHub Mac, where its earlier results were measured)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite goes to the owner''s Mac when the MAC_UI_RUNNER repository variable is "self" and the shared Mac is healthy; the page probe stays on a GitHub Mac, where its earlier results were measured)'
         required: false
         default: ''
       suite:
@@ -86,40 +86,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  pick:
+  route:
     name: Pick the Mac
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      runs-on: ${{ steps.pick.outputs.runs-on }}
-      self: ${{ steps.pick.outputs.self }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: .github/actions
-      # The owner's Mac when MAC_UI_RUNNER is "self" and its heartbeat is
-      # healthy (or a manual run asks for it), never for a fork's pull
-      # request. Its own switch, apart from MAC_RUNNER: UI tests there need
-      # the runner account allowed to drive the UI while another user is at
-      # the screen (see AGENTS.md).
-      - id: pick
-        uses: ./.github/actions/pick-mac-runner
-        with:
-          switch: ${{ vars.MAC_UI_RUNNER }}
-          manual: ${{ inputs.runner }}
-          token: ${{ github.token }}
+    # The Mac shared with Lantern and XL_Translator: one route for all of
+    # them, kept in the Lantern repository. maple's Mac when MAC_UI_RUNNER is "self"
+    # and the Mac's health probe (Lantern's mac-health.yml) passed within the
+    # hour; GitHub's Mac otherwise, and always for a fork's pull request.
+    # Its own switch, apart from MAC_RUNNER: UI tests there need the runner
+    # account allowed to drive the UI while another user is at the screen.
+    uses: KlaraGraff/lantern/.github/workflows/mac-route.yml@main
+    with:
+      want: ${{ vars.MAC_UI_RUNNER }}
+      label: moments-photo-memory-mac
 
   ui:
     name: UI smoke suite
-    needs: pick
-    runs-on: ${{ fromJSON(needs.pick.outputs.runs-on) }}
-    timeout-minutes: ${{ needs.pick.outputs.self == 'true' && 90 || 45 }}
+    needs: route
+    # A manual run's runner input wins over the route.
+    runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || (inputs.runner || '') != '' && format('"{0}"', inputs.runner == 'hosted' && 'macos-latest' || inputs.runner) || needs.route.outputs.runs-on) }}
+    # On maple's Mac the wait in its queue counts toward this limit.
+    timeout-minutes: ${{ (inputs.runner == 'self' || (inputs.runner || '') == '' && contains(needs.route.outputs.runs-on, 'self-hosted')) && 90 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:

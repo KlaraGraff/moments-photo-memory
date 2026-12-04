@@ -1,0 +1,97 @@
+name: Pick the Mac for a job
+description: >-
+  Sends a job to the owner's Mac when its switch is "self" and the Mac is
+  healthy, and to a GitHub Mac otherwise. Healthy means the newest finished
+  heartbeat (mac-heartbeat.yml, every 15 minutes on that Mac) passed its
+  download test less than 40 minutes ago, and no heartbeat has been waiting
+  for the Mac longer than 20 minutes. So a Mac that is asleep, off, busy for
+  a long time or on a slow network falls back by itself, and comes back once
+  a heartbeat passes again.
+inputs:
+  switch:
+    description: The repository variable for this job (MAC_RUNNER or MAC_UI_RUNNER)
+    required: false
+    default: ''
+  manual:
+    description: 'A manual run''s runner input: self, hosted, a GitHub image, or empty'
+    required: false
+    default: ''
+  allow-image:
+    description: Whether the manual input may name a GitHub image such as macos-15
+    required: false
+    default: 'false'
+  token:
+    description: A token that can read this repository's Actions runs
+    required: true
+outputs:
+  runs-on:
+    description: JSON for runs-on (a label list or one image name)
+    value: ${{ steps.pick.outputs.runs-on }}
+  self:
+    description: '"true" when the job goes to the owner''s Mac'
+    value: ${{ steps.pick.outputs.self }}
+runs:
+  using: composite
+  steps:
+    - id: pick
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        SWITCH: ${{ inputs.switch }}
+        MANUAL: ${{ inputs.manual }}
+        ALLOW_IMAGE: ${{ inputs.allow-image }}
+        FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        labels='["self-hosted","macOS","ARM64","moments-photo-memory-mac"]'
+        choose() { # $1 runs-on JSON, $2 self, $3 reason
+          echo "runs-on=$1" >> "$GITHUB_OUTPUT"
+          echo "self=$2" >> "$GITHUB_OUTPUT"
+          echo "PICK $([ "$2" = true ] && echo "owner's Mac" || echo "$1"): $3"
+          echo "Mac for this run: $([ "$2" = true ] && echo "the owner's Mac" || echo "$1") ($3)" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        }
+        if [ "$FORK" = true ]; then choose '"macos-latest"' false "a fork's pull request never goes to the owner's Mac"; fi
+        case "$MANUAL" in
+          self) choose "$labels" true "the manual run asked for it" ;;
+          hosted) choose '"macos-latest"' false "the manual run asked for a GitHub Mac" ;;
+          '') ;;
+          *)
+            if [ "$ALLOW_IMAGE" = true ] && [[ "$MANUAL" =~ ^macos-[a-z0-9.-]+$ ]]; then
+              choose "\"$MANUAL\"" false "the manual run asked for this image"
+            fi
+            echo "::error::Unknown runner input: $MANUAL"; exit 1 ;;
+        esac
+        if [ "$SWITCH" != self ]; then choose '"macos-latest"' false "the switch is not \"self\""; fi
+
+        # The owner's Mac is wanted: check its heartbeat.
+        if ! runs=$(gh api "repos/$REPO/actions/workflows/mac-heartbeat.yml/runs?per_page=20" \
+              --jq '.workflow_runs[] | [.status, (.conclusion // ""), .created_at, .updated_at] | @tsv' 2>&1); then
+          echo "$runs"
+          choose '"macos-latest"' false "the heartbeat could not be read"
+        fi
+        now=$(date -u +%s)
+        age() { echo $(( (now - $(date -u -d "$1" +%s)) / 60 )); }
+        last=""
+        while IFS=$'\t' read -r status conclusion created updated; do
+          [ -n "$status" ] || continue
+          if [ "$status" != completed ]; then
+            # A heartbeat still waiting: the Mac is asleep, off or busy.
+            waited=$(age "$created")
+            if [ "$waited" -ge 20 ]; then
+              choose '"macos-latest"' false "a heartbeat has waited $waited minutes for the Mac"
+            fi
+          elif [ -z "$last" ] && { [ "$conclusion" = success ] || [ "$conclusion" = failure ]; }; then
+            last="$conclusion $(age "$updated")"
+          fi
+        done <<< "$runs"
+        if [ -z "$last" ]; then choose '"macos-latest"' false "no finished heartbeat yet"; fi
+        read -r conclusion minutes <<< "$last"
+        if [ "$conclusion" != success ]; then
+          choose '"macos-latest"' false "the newest heartbeat failed ${minutes} minutes ago (slow or no network)"
+        fi
+        if [ "$minutes" -gt 40 ]; then
+          choose '"macos-latest"' false "the newest heartbeat finished ${minutes} minutes ago"
+        fi
+        choose "$labels" true "its heartbeat passed ${minutes} minutes ago"

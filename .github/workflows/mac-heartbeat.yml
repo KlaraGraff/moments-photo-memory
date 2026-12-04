@@ -1,0 +1,41 @@
+name: Owner's Mac heartbeat
+
+# Every 15 minutes a few-second job on the owner's Mac downloads one action
+# archive from GitHub, the same download every job's "Set up job" does. The
+# Mac jobs read the newest results (.github/actions/pick-mac-runner) and use
+# a GitHub Mac instead while the Mac is asleep, off, busy for long, or too
+# slow to download (12-04: about 10 KB/s, and every job failed in Set up job).
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+# At most one heartbeat waits for the Mac; a newer one replaces it.
+concurrency:
+  group: mac-heartbeat
+  cancel-in-progress: false
+
+jobs:
+  heartbeat:
+    # Only while some Mac job may go there.
+    if: vars.MAC_RUNNER == 'self' || vars.MAC_UI_RUNNER == 'self' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, macOS, ARM64, moments-photo-memory-mac]
+    # The Mac runs one job at a time for several repositories; a heartbeat
+    # that waits this long fails, and the jobs use GitHub's Macs meanwhile.
+    timeout-minutes: 30
+    steps:
+      # No "uses:" here, so this job itself needs no download to start.
+      - name: Download one action archive from GitHub
+        run: |
+          # actions/cache 4.2.4, about the size of a typical action.
+          url=https://codeload.github.com/actions/cache/tar.gz/0400d5f644dc74513175e3cd8d07132dd4860809
+          result=$(curl -sS -o /dev/null --max-time 60 -w '%{http_code} %{size_download} %{time_total} %{speed_download}' "$url") || true
+          read -r code size seconds speed <<< "${result:-0 0 60 0}"
+          echo "HEARTBEAT http $code, ${size} bytes in ${seconds} s ($(( ${speed%.*} / 1024 )) KB/s)"
+          # "Set up job" gives each action 100 seconds; ask for a clear margin.
+          if [ "$code" != 200 ] || [ "${speed%.*}" -lt 102400 ]; then
+            echo "::error::Too slow for jobs: GitHub's Macs take the jobs until a heartbeat passes."
+            exit 1
+          fi

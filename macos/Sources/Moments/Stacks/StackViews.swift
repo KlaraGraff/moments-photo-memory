@@ -97,7 +97,7 @@ struct ViewerStackStrip: View {
                     if reduceMotion {
                         proxy.scrollTo(id, anchor: .center)
                     } else {
-                        withAnimation(Motion.snap) { proxy.scrollTo(id, anchor: .center) }
+                        withAnimation(Motion.quick) { proxy.scrollTo(id, anchor: .center) }
                     }
                 }
             }
@@ -131,7 +131,7 @@ struct ViewerStackStrip: View {
                 }
                 .opacity(isCurrent ? 1 : 0.82)
                 .scaleEffect(isCurrent ? 1 : 0.92)
-                .animation(reduceMotion ? nil : Motion.snap, value: isCurrent)
+                .animation(reduceMotion ? nil : Motion.quick, value: isCurrent)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

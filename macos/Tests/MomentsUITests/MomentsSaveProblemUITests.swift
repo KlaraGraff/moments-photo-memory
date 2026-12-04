@@ -149,16 +149,18 @@ final class MomentsSaveProblemUITests: XCTestCase {
         XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout), "Send Diagnostics did not open")
         let preview = element(in: app, identifier: "diagnostics.preview")
         XCTAssertTrue(preview.waitForExistence(timeout: launchTimeout), "No report preview")
+        capture(app, named: "send-diagnostics-01-preview-evidence")
         let text = (preview.value as? String).flatMap { $0.isEmpty ? nil : $0 } ?? preview.label
         XCTAssertTrue(text.contains("Moments diagnostics"), "Unexpected preview: \(text)")
         XCTAssertTrue(text.contains("sync:"), "The preview has no sync section: \(text)")
         // An unsigned build never reaches iCloud; the sheet may open before
         // that is known, so it says either.
         XCTAssertTrue(text.contains("state: unavailable") || text.contains("state: checking"), "An unsigned build cannot be shared: \(text)")
-        XCTAssertTrue(element(in: app, identifier: "diagnostics.save-file").exists, "No Save as File button")
-        capture(app, named: "send-diagnostics-01-preview-evidence")
+        XCTAssertTrue(element(in: app, identifier: "diagnostics.save-file").waitForExistence(timeout: 10), "No Save as File button")
+        let sendButton = element(in: app, identifier: "diagnostics.send")
+        XCTAssertTrue(sendButton.waitForExistence(timeout: 10), "No Send button")
 
-        element(in: app, identifier: "diagnostics.send").click()
+        sendButton.click()
         let failed = element(in: app, identifier: "diagnostics.send-failed")
         XCTAssertTrue(failed.waitForExistence(timeout: 40), "A send to an unreachable host did not fail")
         XCTAssertTrue(preview.exists, "The report went away after a failed send")

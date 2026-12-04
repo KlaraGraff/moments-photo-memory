@@ -48,6 +48,9 @@ struct SendDiagnosticsSheet: View {
             footer
         }
         .frame(width: 560, height: 520)
+        // A container, so the buttons inside keep their own identifiers
+        // instead of all taking the sheet's.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("diagnostics.send-sheet")
     }
 

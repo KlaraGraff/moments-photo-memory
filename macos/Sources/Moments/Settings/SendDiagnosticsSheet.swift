@@ -48,6 +48,9 @@ struct SendDiagnosticsSheet: View {
             footer
         }
         .frame(width: 560, height: 520)
+        // Opened from a Settings row, the sheet would inherit the row's
+        // right-aligned text; the report and subtitle read from the left.
+        .multilineTextAlignment(.leading)
         // A container, so the buttons inside keep their own identifiers
         // instead of all taking the sheet's.
         .accessibilityElement(children: .contain)

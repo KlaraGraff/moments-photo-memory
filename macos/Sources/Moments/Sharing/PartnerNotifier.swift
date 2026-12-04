@@ -41,6 +41,15 @@ enum PartnerNotifier {
         }
     }
 
+    /// Her new memories come in like ink the first time they are seen. A
+    /// batch (the summary) does not: many words at once simply appear.
+    static func armInk(for notices: [SyncArrivalNotices.Notice]) {
+        for notice in notices {
+            guard case .single(let arrival) = notice, arrival.kind == .memory, let memoryID = arrival.memoryID else { continue }
+            InkReveal.arm(InkReveal.memoryKey(memoryID))
+        }
+    }
+
     static func shortened(_ text: String) -> String {
         let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
         guard flat.count > bodyLimit else { return flat }
@@ -51,6 +60,7 @@ enum PartnerNotifier {
     static func post(_ arrivals: [SyncArrival], defaults: UserDefaults = .standard) {
         let notices = SyncArrivalNotices.notices(for: arrivals)
         guard !notices.isEmpty else { return }
+        armInk(for: notices)
         let partner = AuthorNames.label(isOwn: false, defaults: defaults)
         let contents = notices.map { content(for: $0, partner: partner) }
         Task {

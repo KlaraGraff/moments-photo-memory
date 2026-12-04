@@ -13,4 +13,13 @@ final class InkRevealTests: XCTestCase {
         XCTAssertFalse(InkReveal.consume(key), "Scrolled away and back, the words simply stand there")
         XCTAssertFalse(InkReveal.isArmed(key))
     }
+
+    func testWordsSeenLongAfterTheyArrivedSimplyStand() {
+        let key = "test.\(UUID().uuidString)"
+        let then = Date()
+        InkReveal.arm(key, at: then)
+        let later: Date = then.addingTimeInterval(InkReveal.freshness + 1)
+        XCTAssertFalse(InkReveal.isArmed(key, now: later))
+        XCTAssertFalse(InkReveal.consume(key, now: later))
+    }
 }

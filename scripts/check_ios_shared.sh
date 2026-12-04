@@ -21,15 +21,8 @@ core="$root/macos/MomentsCore/Sources/MomentsCore"
 list="$root/macos/ios-shared-sources.txt"
 mode="${1:-check}"
 
-# MOMENTS_CHECK_PLATFORM=macos runs the same check against the macOS SDK, as a
-# control: an error there is a problem of this script, not of iOS.
-if [[ "${MOMENTS_CHECK_PLATFORM:-ios}" == "macos" ]]; then
-  sdk="$(xcrun --sdk macosx --show-sdk-path)"
-  target="arm64-apple-macos15.0"
-else
-  sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-  target="arm64-apple-ios18.0-simulator"
-fi
+sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+target="arm64-apple-ios18.0-simulator"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -83,12 +76,15 @@ if [[ "$mode" == "--survey" ]]; then
   exit 0
 fi
 
-# Debug builds compile the test-only code under `#if DEBUG`; check both.
+# Debug builds compile the test-only code under `#if DEBUG`; check both. Each
+# type-check runs on one core, so the two run side by side.
+typecheck -D DEBUG > "$work/debug.log" 2>&1 &
+debug=$!
+typecheck > "$work/release.log" 2>&1 &
+release=$!
 failed=0
 for config in debug release; do
-  flags=()
-  [[ "$config" == "debug" ]] && flags=(-D DEBUG)
-  if ! typecheck ${flags[@]+"${flags[@]}"} > "$work/$config.log" 2>&1; then
+  if ! wait "${!config}"; then
     failed=1
     echo "iOS check ($config): errors" >&2
     grep -E ': error: ' "$work/$config.log" | sed -E "s#^$app/##" | head -80 >&2 || true

@@ -561,9 +561,7 @@ final class SharingController {
     /// together.
     private func observeSaves() {
         guard saveObserver == nil else { return }
-        // No queue: with `.main`, a save on another thread waited inside
-        // `save()` until the main thread ran this (see `LibraryStore.start`).
-        saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] note in
+        saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] note in
             // Faces, scan records and the like never leave this Mac.
             guard SyncSaveFilter.touchesSyncedRecords(note.userInfo) else { return }
             let changes = SyncSaveFilter.changes(in: note.userInfo)

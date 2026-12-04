@@ -807,8 +807,8 @@ enum PageProbe {
         probeSync = sync
         syncPassesDone = 0
         let syncContext: ObjectIdentifier = sync.contextID
-        // No queue, as the app's own observers: a save on another thread
-        // never waits for the main thread (see `LibraryStore.start`).
+        // No queue, as the store's observer: a save on another thread never
+        // waits for the main thread (see `LibraryStore.start`).
         let observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { (notification: Notification) in
             // Faces, scan records and the like never leave this Mac.
             guard SyncSaveFilter.touchesSyncedRecords(notification.userInfo) else { return }

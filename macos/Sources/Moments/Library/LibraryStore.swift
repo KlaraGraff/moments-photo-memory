@@ -118,9 +118,10 @@ let chapterSourceEntityNames: Set<String> = [
 ]
 
 /// Which context saved, and to which container, as identities only: the
-/// context itself stays on its own thread. The store compares them only with
-/// its own context and container, which are alive, so an identity is never
-/// one reused by another object.
+/// context itself stays on its own thread. Built on the saving thread, inside
+/// `save()` (it reads `context.container`). The store compares them only
+/// with its own context and container, which are alive, so an identity is
+/// never one reused by another object.
 struct LibrarySaveSource: Sendable {
     let context: ObjectIdentifier
     let container: ObjectIdentifier
@@ -704,26 +705,22 @@ final class LibraryStore {
         photoReplica.start(container: context.container)
         // No queue: with one (`.main`), a save on another thread waited
         // inside `save()` until the main thread had run this, so a main
-        // thread held up (by a long job, or by MapKit waiting on its own
-        // render queue) held up every background save too, and an import,
-        // face scan or place-name save stood still while holding its
+        // thread held up (by a long job, or for example by MapKit waiting on
+        // its own render queue) held up every background save too, and an
+        // import, face scan or place-name save stood still while holding its
         // context. Now the saving thread only reads what changed and goes on;
-        // the main thread takes it in when it is free, in the order saved.
+        // the main thread takes it in when it is free, in the order the saves
+        // were posted (a save on the main thread at once, as before).
         observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] notification in
             // Read what changed, and who saved, on the saving thread.
             let changes: SavedChanges = LibraryStore.changes(in: notification.userInfo)
             let source: LibrarySaveSource? = (notification.object as? ModelContext).map(LibrarySaveSource.init)
-            if Thread.isMainThread {
+            let take: @Sendable () -> Void = {
                 MainActor.assumeIsolated {
                     self?.received(changes, from: source)
                 }
-            } else {
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        self?.received(changes, from: source)
-                    }
-                }
             }
+            if Thread.isMainThread { take() } else { DispatchQueue.main.async(execute: take) }
         }
     }
 

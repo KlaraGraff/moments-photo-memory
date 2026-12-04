@@ -15,7 +15,7 @@ actor TripEditWorker {
     /// screen and can be tried again.
     func edit(continuing undo: TripEdits.Undo, defaults: any DecisionStore, _ change: @Sendable (TripEdits.Session) -> Void) -> TripEdits.Undo? {
         let session = TripEdits.Session(context: modelContext, defaults: defaults, continuing: undo)
-        change(session)
+        TripEditTimings.step("worker: whole edit") { change(session) }
         guard !session.saveFailed else {
             modelContext.rollback()
             return nil
@@ -25,7 +25,7 @@ actor TripEditWorker {
 
     /// False when the save failed; nothing of it is kept here then.
     func undo(_ undo: TripEdits.Undo, defaults: any DecisionStore) -> Bool {
-        TripEdits.undo(undo, context: modelContext, defaults: defaults)
+        TripEditTimings.step("worker: whole undo") { TripEdits.undo(undo, context: modelContext, defaults: defaults) }
         guard !modelContext.hasChanges else {
             modelContext.rollback()
             return false
@@ -36,7 +36,7 @@ actor TripEditWorker {
     /// Runs `work` on this context. False when something it changed was not
     /// saved; nothing of it is kept here then.
     func perform(_ work: @Sendable (ModelContext) -> Void) -> Bool {
-        work(modelContext)
+        TripEditTimings.step("worker: whole job") { work(modelContext) }
         guard !modelContext.hasChanges else {
             modelContext.rollback()
             return false

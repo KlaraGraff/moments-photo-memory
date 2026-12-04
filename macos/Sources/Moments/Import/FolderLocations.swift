@@ -58,7 +58,7 @@ enum FolderLocations {
         guard let bookmark else { return (URL(fileURLWithPath: path, isDirectory: true), false) }
         var isStale = false
         let options = OriginalMediaBookmark.resolutionOptions
-        if let url = try? URL(resolvingBookmarkData: bookmark, options: options.union(.withSecurityScope), relativeTo: nil, bookmarkDataIsStale: &isStale) {
+        if let url = try? URL(resolvingBookmarkData: bookmark, options: options.union(OriginalMediaBookmark.securityScopedResolution), relativeTo: nil, bookmarkDataIsStale: &isStale) {
             return (url, isStale)
         }
         if let url = try? URL(resolvingBookmarkData: bookmark, options: options, relativeTo: nil, bookmarkDataIsStale: &isStale) {

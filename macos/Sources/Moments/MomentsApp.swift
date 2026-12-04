@@ -91,6 +91,9 @@ struct MomentsApp: App {
         #endif
         LibraryThumbnailSize.migrateLegacyLevel()
         #if DEBUG
+        // First of the probes, so a launch that hangs before the window
+        // shows still leaves the main thread's stack.
+        StuckWatchdog.startIfAsked()
         FlashProbe.startIfRequested()
         ScrollProbe.startIfRequested()
         ResizeProbe.startIfRequested()

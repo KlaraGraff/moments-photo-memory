@@ -530,7 +530,10 @@ enum MainThreadSampler {
 /// thread asks the main thread to answer once a second. When it has not
 /// answered for three seconds, the main thread's stack goes to the file (up
 /// to three times), so a test whose UI queries time out can say where the
-/// app was stuck. Without the argument it does nothing.
+/// app was stuck. Without the argument, any UI-test launch
+/// (`-MomentsUITesting`) writes to `/tmp/moments-stuck-auto-<pid>.log`, which
+/// the UI-test workflow prints at the end, so a hang in any test leaves a
+/// stack. Outside UI tests it does nothing.
 enum StuckWatchdog {
     private nonisolated(unsafe) static var started = false
     private nonisolated(unsafe) static var lastAnswer: UInt64 = 0
@@ -538,9 +541,17 @@ enum StuckWatchdog {
     /// Call on the main thread.
     static func startIfAsked() {
         let arguments = ProcessInfo.processInfo.arguments
-        guard !started, let index = arguments.firstIndex(of: "-MomentsUITestStuckLog"), index + 1 < arguments.count else { return }
+        guard !started else { return }
+        let path: String
+        if let index = arguments.firstIndex(of: "-MomentsUITestStuckLog"), index + 1 < arguments.count {
+            path = arguments[index + 1]
+        } else if arguments.contains("-MomentsUITesting") {
+            path = "/tmp/moments-stuck-auto-\(getpid()).log"
+        } else {
+            return
+        }
         started = true
-        let url = URL(fileURLWithPath: arguments[index + 1])
+        let url = URL(fileURLWithPath: path)
         MainThreadSampler.prepareForStuckStacks()
         lastAnswer = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         Thread.detachNewThread {

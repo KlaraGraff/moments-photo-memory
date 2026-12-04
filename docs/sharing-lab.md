@@ -104,7 +104,9 @@ Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 users and apps ready), `report.json`, `transcript.json` (every command and
 answer), and each app's log. Nothing opens in the owner's own user, so a run
 never takes over the screen; it still builds and runs two copies of Moments,
-so it runs when the owner is not using the Mac.
+so it runs when the owner is not using the Mac. `build`, `run` and `scenario`
+keep the Mac awake while they last (`caffeinate`); a MacBook still has to be
+on power with its lid open.
 
 If a run stops at the first line because an app never started listening, a
 prompt may be waiting in that test user: switch to it once and look.

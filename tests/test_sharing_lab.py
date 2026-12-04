@@ -466,6 +466,27 @@ class DeviceTests(unittest.TestCase):
                 device.wait_hello(timeout=3)
 
 
+class AwakeTests(unittest.TestCase):
+    def test_a_run_goes_on_under_caffeinate_once(self):
+        calls = []
+        saved_platform, saved_env = lab.sys.platform, dict(lab.os.environ)
+        try:
+            lab.sys.platform = 'darwin'
+            lab.os.environ.pop('MOMENTS_LAB_AWAKE', None)
+            lab.stay_awake(['scripts/sharing_lab.py', 'run', '--no-build'],
+                           execv=lambda name, args: calls.append(args), which=lambda name: '/usr/bin/' + name)
+            self.assertEqual(calls[0][:2], ['caffeinate', '-ims'])
+            self.assertEqual(calls[0][-2:], ['run', '--no-build'])
+            # The run inside caffeinate does not wrap itself again.
+            lab.stay_awake(['scripts/sharing_lab.py', 'run'], execv=lambda name, args: calls.append(args),
+                           which=lambda name: '/usr/bin/' + name)
+            self.assertEqual(len(calls), 1)
+        finally:
+            lab.sys.platform = saved_platform
+            lab.os.environ.clear()
+            lab.os.environ.update(saved_env)
+
+
 class ToolTests(unittest.TestCase):
     def test_the_build_is_development_signed_with_the_icloud_entitlement(self):
         cmd = lab.build_command(Path('/repo'), Path('/dd'), 'TEAM123')

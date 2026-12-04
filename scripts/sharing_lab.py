@@ -856,8 +856,20 @@ def main(argv: list[str] | None = None) -> int:
         p.set_defaults(func=func)
     sub.add_parser("stop", help="quit Moments in both test users").set_defaults(func=cmd_stop)
     args = parser.parse_args(argv)
+    if args.command in {"build", "run", "scenario"}:
+        stay_awake(sys.argv if argv is None else [sys.argv[0], *argv])
     result = args.func(args)
     return result if isinstance(result, int) else 0
+
+
+def stay_awake(argv: list[str], *, execv: Callable = os.execvp, which: Callable = shutil.which) -> None:
+    """Runs the rest under `caffeinate`, so the Mac does not sleep during a
+    night run (on power, with the lid open; a closed MacBook still sleeps).
+    Once only: the inner run sees MOMENTS_LAB_AWAKE."""
+    if os.environ.get("MOMENTS_LAB_AWAKE") or sys.platform != "darwin" or not which("caffeinate"):
+        return
+    os.environ["MOMENTS_LAB_AWAKE"] = "1"
+    execv("caffeinate", ["caffeinate", "-ims", sys.executable, str(Path(argv[0]).resolve()), *argv[1:]])
 
 
 if __name__ == "__main__":

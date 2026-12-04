@@ -119,7 +119,7 @@ class FakeApp(threading.Thread):
             self.counter += 1
             mid = f'{self.role}-m{self.counter}'
             self.memories[mid] = {'photo': args['photo'], 'text': args['text'], 'by': self.role}
-            if (self.full_switch or self.storage_full) and 'leak-while-full' not in self.faults:
+            if (self.full_switch or self.storage_full) and 'never-shows-full' not in self.faults:
                 self.held.add(mid)
             return self.snapshot()
         if op == 'renameTrip':
@@ -147,9 +147,9 @@ class FakeApp(threading.Thread):
                 c.accepted = True
             self.phase = 'sharedPartner'
             return self.status()
-        if op == 'sync':
+        if op in ('sync', 'pass'):
             # Only the owner's page has Sync now, which tries at once.
-            self.sync(trying=self.role == 'owner')
+            self.sync(trying=op == 'sync' and self.role == 'owner')
             return self.status()
         if op == 'pretendStorageFull':
             if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
@@ -157,6 +157,8 @@ class FakeApp(threading.Thread):
             self.full_switch = args['full'] == 'true'
             return self.status()
         if op == 'retryStorage':
+            if not self.storage_full:
+                raise RuntimeError('refused: nothing is waiting for space')
             if 'retry-sends-nothing' not in self.faults:
                 self.sync(trying=True)
             return self.status()
@@ -182,10 +184,15 @@ class FakeApp(threading.Thread):
 
     def sync(self, trying=False):
         c = self.cloud
+        held = set(self.held)
         if self.held:
             if self.full_switch:
+                # Refused for space.
                 self.storage_full = True
-            elif trying or not self.storage_full:
+                if 'arrives-while-full' in self.faults:
+                    held = set()
+            elif trying or not self.storage_full or 'hold-leaks' in self.faults:
+                held = set()
                 self.held.clear()
                 self.storage_full = False
         with c.lock:
@@ -200,7 +207,7 @@ class FakeApp(threading.Thread):
                            for tid in self.shared if tid in self.trips}
                 shared_photos = {p for t in c.trips.values() for p in t['photos']}
                 for mid, m in self.memories.items():
-                    if m['by'] == 'owner' and m['photo'] in shared_photos and mid not in self.held:
+                    if m['by'] == 'owner' and m['photo'] in shared_photos and mid not in held:
                         c.memories[mid] = dict(m)
                 if 'drop-partner-memory' not in self.faults:
                     for mid, m in c.memories.items():
@@ -212,7 +219,7 @@ class FakeApp(threading.Thread):
                 for tid, t in c.trips.items():
                     self.trips[tid] = {'name': t['name'], 'photos': list(t['photos']), 'partner': True}
                 for mid, m in self.memories.items():
-                    if m['by'] == 'partner' and mid not in self.held:
+                    if m['by'] == 'partner' and mid not in held:
                         c.memories[mid] = dict(m)
                 for mid, m in c.memories.items():
                     if m['by'] == 'owner':
@@ -279,32 +286,62 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual((status['full-owner'], status['full-partner']), ('passed', 'passed'))
         for device in (owner, partner):
             ops = [entry['op'] for entry in device.transcript]
-            on = ops.index('pretendStorageFull')
             # Switched on, then off again before the retry.
             self.assertEqual([entry['args'].get('full') for entry in device.transcript
                               if entry['op'] == 'pretendStorageFull'], ['true', 'false'])
-            self.assertLess(on, ops.index('retryStorage'))
+            on, retry = ops.index('pretendStorageFull'), ops.index('retryStorage')
+            # Nobody presses Sync now on the writer: its passes only, then
+            # nothing but reading until the other Mac has the memory.
+            self.assertNotIn('sync', ops[on:retry], device.name)
+            self.assertEqual(ops[on:retry].count('pass'), 2, device.name)
+            self.assertEqual(ops[retry + 1], 'snapshot', device.name)
         detail = next(s.detail for s in report.steps if s.name == 'full-owner')
         self.assertIn('1 change(s) held', detail)
 
-    def test_a_memory_that_leaks_out_while_full_fails_that_step(self):
-        owner, partner = self.start(owner_faults={'leak-while-full'})
+    def full_step_fails(self, step, message, owner_faults=(), partner_faults=()):
+        owner, partner = self.start(owner_faults=owner_faults, partner_faults=partner_faults)
         report = self.scenario(owner, partner).run()
         failed = next(s for s in report.steps if s.status == 'failed')
-        self.assertEqual(failed.name, 'full-owner')
-        self.assertIn('still not showing iCloud as full', failed.detail)
+        self.assertEqual(failed.name, step)
+        self.assertIn(message, failed.detail)
+        writer = owner if step == 'full-owner' else partner
         # The switch went off again even though the step failed.
-        self.assertEqual([e['args'].get('full') for e in owner.transcript if e['op'] == 'pretendStorageFull'],
+        self.assertEqual([e['args'].get('full') for e in writer.transcript if e['op'] == 'pretendStorageFull'],
                          ['true', 'false'])
 
-    def test_a_memory_that_never_goes_after_the_wait_fails_that_step(self):
-        owner, partner = self.start(partner_faults={'retry-sends-nothing'})
-        report = self.scenario(owner, partner).run()
-        status = {s.name: s.status for s in report.steps}
-        self.assertEqual(status['full-owner'], 'passed')
-        self.assertEqual(status['full-partner'], 'failed')
-        failed = next(s for s in report.steps if s.name == 'full-partner')
-        self.assertIn('still not showing the memory written while iCloud was full', failed.detail)
+    def test_an_app_that_never_shows_icloud_full_fails_that_step(self):
+        self.full_step_fails('full-owner', 'still not showing iCloud as full', owner_faults={'never-shows-full'})
+
+    def test_a_memory_that_goes_out_while_full_fails_that_step(self):
+        self.full_step_fails('full-owner', "arrived before owner's next try", owner_faults={'arrives-while-full'})
+
+    def test_a_hold_that_lets_the_memory_out_before_the_next_try_fails_that_step(self):
+        self.full_step_fails('full-partner', "arrived before partner's next try", partner_faults={'hold-leaks'})
+
+    def test_a_retry_that_sends_nothing_fails_the_owners_step(self):
+        # Nothing but the retry may send it: a Sync now on his Mac would.
+        self.full_step_fails('full-owner', 'still not showing the memory written while iCloud was full',
+                             owner_faults={'retry-sends-nothing'})
+
+    def test_a_retry_that_sends_nothing_fails_the_partners_step(self):
+        self.full_step_fails('full-partner', 'still not showing the memory written while iCloud was full',
+                             partner_faults={'retry-sends-nothing'})
+
+    def test_a_switch_that_cannot_be_turned_off_fails_the_step_with_a_note(self):
+        owner, partner = self.start()
+        scenario = self.scenario(owner, partner)
+        send = owner.send
+
+        def refusing(op, **args):
+            if op == 'pretendStorageFull' and args.get('full') == 'false':
+                raise lab.LabError('owner: no answer to pretendStorageFull')
+            return send(op, **args)
+        owner.send = refusing
+        report = scenario.run()
+        failed = next(s for s in report.steps if s.status == 'failed')
+        self.assertEqual(failed.name, 'full-owner')
+        self.assertIn('could not end the pretended full iCloud', failed.detail)
+        self.assertTrue(any('could not end' in note for note in report.notes))
 
     def test_a_refused_accept_carries_the_apps_words(self):
         owner, partner = self.start(partner_faults={'refuse-accept'})

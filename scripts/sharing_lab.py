@@ -507,36 +507,46 @@ class Scenario:
 
     def held_while_full(self, writer: Device, reader: Device, photo: str, text: str) -> str:
         """`writer` writes a memory while its iCloud is pretended full (no
-        real account is ever filled), shows the storage as full, and
-        `reader` does not get it; then there is space again, the wait is
-        over (the lab does not wait the 10 minutes), and it reaches `reader`
-        with nobody pressing anything."""
+        real account is ever filled) and shows the storage as full. Space
+        comes back, but the app only finds out at its next try: until then
+        its own passes send nothing and `reader` does not get the memory.
+        Then the wait is over (the lab skips it) and the memory reaches
+        `reader` with nobody pressing Sync now: `writer` gets only `pass`,
+        never `sync`."""
         writer.send("pretendStorageFull", full="true")
+        switched = False
         try:
             writer.send("writeMemory", photo=photo, text=text)
-            # One pass sends it, as the app does a moment after the save;
-            # it is refused, and the app shows the storage as full.
-            writer.send("sync")
+            # The pass the app runs a moment after a save: refused.
+            writer.send("pass")
             self.wait_for(writer, "showing iCloud as full", storage_full, read_only=True,
                           timeout=min(60.0, self.wait_timeout))
-            for _ in range(2):
-                reader.send("sync")
-            if memories(reader.send("snapshot"), text=text):
-                raise LabError(f"{reader.name}: the memory arrived while {writer.name}'s iCloud was full")
-            held = writer.send("snapshot")
-            pending = (held.get("sync") or {}).get("pending")
+            switched = True
         finally:
             try:
                 writer.send("pretendStorageFull", full="false")
             except (LabError, OSError) as error:
-                self.report.notes.append(f"{writer.name}: could not end the full iCloud: {error}")
+                self.report.notes.append(f"{writer.name}: could not end the pretended full iCloud: {error}")
+                if switched:
+                    raise LabError(f"{writer.name}: could not end the pretended full iCloud: {error}") from error
+        writer.send("pass")
+        for _ in range(2):
+            reader.send("sync")
+        if memories(reader.send("snapshot"), text=text):
+            raise LabError(f"{reader.name}: the memory arrived before {writer.name}'s next try, "
+                           "while iCloud showed as full")
+        held = writer.send("snapshot")
+        pending = (held.get("sync") or {}).get("pending") or 0
+        if not storage_full(held) or pending < 1:
+            raise LabError(f"{writer.name}: before its next try it shows full {storage_full(held)} "
+                           f"with {pending} change(s) waiting")
         writer.send("retryStorage")
         self.wait_for(reader, "showing the memory written while iCloud was full",
                       lambda s: any(m.get("photo") == photo and m.get("mine") is False
                                     for m in memories(s, text=text)), sync_both=False)
         after = self.wait_for(writer, "no longer showing iCloud as full", lambda s: not storage_full(s),
                               read_only=True, timeout=min(60.0, self.wait_timeout))
-        return f"{pending} change(s) held, then sent; error after: {after.get('sync', {}).get('lastError')}"
+        return f"{pending} change(s) held, then sent; error after: {(after.get('sync') or {}).get('lastError')}"
 
     def step_full_owner(self) -> str:
         return self.held_while_full(self.owner, self.partner, "lab-trip-1-p2",

@@ -23,26 +23,31 @@ of their Apple Account, as the sharing panel does), `accept` (opens the link
 in code: CloudKit supports this "in-process" acceptance), `shareTrip`,
 `unshareTrip`, `writeMemory`, `renameTrip`, `sync` (what the Sharing page's
 Sync now button does, nothing more; the partner's page has no such button,
-so there it is the pass any edit starts), `snapshot`, `leave`, `stopSharing`,
-`wipeCloud`, `saveLog` (the app's own log of the last minutes, into the
-mailbox's `logs/app.log`), `pretendStorageFull` (`full` true or false:
-while on, nothing is saved to CloudKit and each save is refused the way
-CloudKit refuses it when iCloud storage is full; everything after that is
-the app's own handling) and `retryStorage` (what the app does when a full
-iCloud's wait is over, without the 10 minutes).
+so there it is the same as `pass`), `pass` (the sync pass any edit or
+arrival starts, which does not try at once while a full iCloud holds
+sending back), `snapshot`, `leave`, `stopSharing`, `wipeCloud`, `saveLog`
+(the app's own log of the last minutes, into the mailbox's `logs/app.log`),
+`pretendStorageFull` (`full` true or false: while on, nothing is saved to
+CloudKit and each save is refused the way CloudKit refuses it when iCloud
+storage is full, and the sync engine forgets it; everything after that is
+the app's own handling, and the log says the lab did it) and `retryStorage`
+(what the app does when a full iCloud's wait is over, without the wait).
 
 The scenario: both signed in on the development environment → leftovers
 removed → synthetic trips on both sides → invite → accept in code → the owner
 sees the partner joined → the shared trip arrives with its previews → her
 memory reaches him and his reaches her → rename → a second trip shared, then
-unshared → unshared and her own trips never cross → his iCloud is "full": the memory he
-writes waits on his Mac, his page says so and she does not get it; then
-there is space, the wait is over and it reaches her with nobody pressing
-anything → the same with a memory she writes (the shared trip uses his
-storage) → she leaves and her words stay with him → he stops sharing. Each step syncs both sides while it waits
-and records how long the other side took. The apps are never relaunched
-during a run, so anything a person would only see after reopening the app
-fails its step.
+unshared → unshared and her own trips never cross → his iCloud is "full":
+the memory he writes waits on his Mac and his page says so; space comes
+back, but until the app's next try its own passes send nothing and she
+does not get it; then the wait is over and it reaches her with nobody
+pressing Sync now → the same with a memory she writes (the shared trip
+uses his storage) → she leaves and her words stay with him → he stops
+sharing. Most steps sync both sides while they wait (the full-iCloud steps
+sync only the other Mac, so that nothing but the app's own try sends the
+memory) and record how long the other side took. The apps are never
+relaunched during a run, so anything a person would only see after
+reopening the app fails its step.
 
 ## Safety
 
@@ -63,9 +68,8 @@ fails its step.
 - Every step that reaches iCloud is refused unless the build is signed for
   CloudKit's **development** environment, so the lab never touches the
   production data the real app uses.
-- No account is ever filled up to test a full iCloud (the owner's storage
-  is a family plan): the app pretends, in debug builds and only through the
-  lab's mailbox.
+- No real iCloud account is ever filled to test a full iCloud: the app
+  pretends, in debug builds and only through the lab's mailbox.
 - Photos are synthetic gradients with coordinates near 0,0. Nothing from the
   owner's library goes into the test users. In each test user, the account's
   iCloud Photos, iCloud Drive, Passwords and Find My are turned off: only app
@@ -159,9 +163,10 @@ These stay on the owner's final check with the real accounts:
 - how quickly a change arrives through push alone (the lab syncs as Sync now
   does);
 - a really full iCloud: CloudKit's own refusal (whether `CKSyncEngine` keeps
-  a refused change among its own pending changes; the app sends it again
-  either way), the waits themselves (10, 30, then 60 minutes) and the try
-  at launch;
+  a refused change among its own pending changes: the lab has it forget the
+  change, the stricter case), a send where only some saves fit (a preview
+  with its file refused while small records go), both Macs refused at once,
+  the waits themselves (10, 30, then 60 minutes) and the try at launch;
 - the real accounts' regions and settings, and two separate Macs.
 
 Regions: Apple does not document whether CloudKit sharing works between every

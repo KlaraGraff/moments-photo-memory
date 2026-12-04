@@ -699,11 +699,14 @@ extension SharingController {
     /// once), waiting until it is done. It reads nothing else again: what
     /// the person would only see after a relaunch, the lab does not see
     /// either.
-    func labSyncNow() async {
+    ///
+    /// `pressingSyncNow` false is the pass any edit or arrival starts, which
+    /// does not try at once while a full iCloud holds sending back.
+    func labSyncNow(pressingSyncNow: Bool = true) async {
         // The button also tries at once while a full iCloud holds sending
         // back. Only the owner's page has it; on the partner's Mac this is
         // the pass any edit or arrival starts.
-        if settings.role == .owner, let engine { await engine.tryNow() }
+        if pressingSyncNow, settings.role == .owner, let engine { await engine.tryNow() }
         scheduleSync(after: 0)
         // A save meanwhile replaces this pass with a later one: wait for
         // whichever is the last, then for the sync it started.
@@ -726,7 +729,7 @@ extension SharingController {
     /// the wait; does not wait for the pass.
     func labRetryStorage() async throws {
         guard let engine else { throw SharingLabError.refused("not syncing (no share on this Mac)") }
-        await engine.labRetryStorageNow()
+        guard await engine.labRetryStorageNow() else { throw SharingLabError.refused("nothing is waiting for space") }
     }
 
     /// Ends whatever an earlier lab run left in iCloud: this account's

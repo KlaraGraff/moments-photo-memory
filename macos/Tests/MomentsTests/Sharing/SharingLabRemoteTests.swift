@@ -119,7 +119,7 @@ final class SharingLabRemoteTests: XCTestCase {
     func testICloudStepsAreRefusedOutsideTheDevelopmentEnvironment() async throws {
         for environment in ["none", "production"] {
             let remote: SharingLabRemote = try makeRemote(environment: environment)
-            let ops: [String] = ["invite", "accept", "sync", "shareTrip", "unshareTrip", "stopSharing", "leave", "wipeCloud", "pretendStorageFull", "retryStorage"]
+            let ops: [String] = ["invite", "accept", "sync", "shareTrip", "unshareTrip", "stopSharing", "leave", "wipeCloud", "pretendStorageFull", "retryStorage", "pass"]
             for op in ops {
                 do {
                     _ = try await run(remote, op, ["account": "x", "trips": "t", "url": "https://example.invalid", "trip": "t", "full": "true"])

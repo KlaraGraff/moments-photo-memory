@@ -444,14 +444,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var toSave: [CKRecord] = []
         var toDelete: [CKRecord.ID] = []
         #if DEBUG
-        var labRefused: [SyncPendingChange] = []
+        var labRefused: [(name: String, change: SyncPendingChange)] = []
         #endif
         for item in outgoing {
             switch item {
             case .save(let record, let name, let systemFields, let change):
                 #if DEBUG
                 if labStorageFull {
-                    labRefused.append(change)
+                    labRefused.append((name: name, change: change))
                     continue
                 }
                 #endif
@@ -476,9 +476,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         #if DEBUG
         // The sharing lab's full iCloud: each save is refused as CloudKit
         // refuses it for lack of space, and deletes go, as a full zone
-        // takes them. From here on it is the app's own handling.
-        for change in labRefused {
-            handleFailure(CKError(.quotaExceeded), change: change)
+        // takes them. The engine forgets the refused saves, the stricter of
+        // what it may do with a real refusal, so the app has to hand them
+        // back itself. From here on it is the app's own handling.
+        if !labRefused.isEmpty {
+            MomentsLog.notice(.sharing, "lab-pretends-storage-full", count: labRefused.count)
+            let forgotten: [CKSyncEngine.PendingRecordZoneChange] = labRefused.map { (refused: (name: String, change: SyncPendingChange)) -> CKSyncEngine.PendingRecordZoneChange in
+                .saveRecord(CKRecord.ID(recordName: refused.name, zoneID: zoneID))
+            }
+            syncEngine.state.remove(pendingRecordZoneChanges: forgotten)
+        }
+        for refused in labRefused {
+            handleFailure(CKError(.quotaExceeded), change: refused.change)
         }
         if toSave.isEmpty, toDelete.isEmpty { return nil }
         #endif
@@ -582,19 +591,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// while it is on, nothing is saved to CloudKit; every save of a send is
     /// refused here with `quotaExceeded`, the error CloudKit gives when the
     /// storage is full. The hold, its waits, the message and the tries are
-    /// the app's own. Never a real full account: the owner's storage is a
-    /// family plan.
+    /// the app's own. No real iCloud account is ever filled to test this.
     private var labStorageFull = false
 
     func labPretendStorageFull(_ full: Bool) {
         labStorageFull = full
     }
 
-    /// What happens when a full iCloud's wait is over (10 minutes after the
-    /// first refusal), without the wait.
-    func labRetryStorageNow() {
-        guard let due = storageHold.retryAt else { return }
+    /// What happens when a full iCloud's wait is over, without the wait.
+    /// False when nothing is waiting for space.
+    func labRetryStorageNow() -> Bool {
+        guard let due = storageHold.retryAt else { return false }
         retryAfterStorageHold(due: due)
+        return true
     }
     #endif
 

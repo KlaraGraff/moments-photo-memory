@@ -226,9 +226,9 @@ final class SharingLabRemote {
             guard let url = URL(string: link) else { throw SharingLabError.refused("not a link") }
             try await sharing.labAccept(url: url)
             return status()
-        case "sync":
+        case "sync", "pass":
             try requireDevelopment()
-            await sharing.labSyncNow()
+            await sharing.labSyncNow(pressingSyncNow: command.op == "sync")
             return status()
         case "stopSharing":
             try requireDevelopment()

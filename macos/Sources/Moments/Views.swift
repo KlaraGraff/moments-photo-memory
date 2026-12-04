@@ -19,6 +19,8 @@ struct ContentView: View {
     @AppStorage(LibraryLaunchState.appStorageKey) private var firstLaunchCompleted = false
     /// What Moments hid on its own as screenshots; Recently Deleted lists them.
     @State private var screenImages = ScreenImageRecordStore.record()
+    /// The photo flying between a grid cell and the large viewer.
+    @State private var viewerFlight = ViewerFlight()
 
     /// A click on a page in the sidebar also leaves the large map, even when
     /// that page was already the one behind it: a list tells nobody about a
@@ -178,17 +180,34 @@ struct ContentView: View {
         .overlay {
             if let request = shared.viewerRequest {
                 PhotoViewer(request: request, libraryState: libraryState)
-                    // Opens and closes like a file preview in Claude: a quick
-                    // fade with a slight grow from the middle.
-                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                    // The card fades in under the photo like a sheet of paper
+                    // slid beneath it, growing very slightly; the photo itself
+                    // flies out of its cell (see `ViewerFlight`).
+                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
             }
         }
-        .animation(reduceMotion ? nil : Motion.snap, value: shared.viewerRequest == nil)
+        .animation(
+            reduceMotion ? nil : .easeOut(duration: shared.viewerRequest == nil ? 0.14 : 0.16),
+            value: shared.viewerRequest == nil
+        )
+        .overlay { ViewerFlightLayer() }
+        #if DEBUG
+        .overlay(alignment: .topLeading) {
+            if ViewerFlight.forcesMotion { ViewerFlightTraceProbe() }
+        }
+        #endif
+        .onChange(of: shared.viewerRequest == nil) { _, closed in
+            if closed {
+                viewerFlight.viewerClosed()
+            } else if let id = shared.viewerRequest?.itemID {
+                viewerFlight.open(id, reduceMotion: reduceMotion)
+            }
+        }
         // "3 moved to Recently Deleted · Undo", over the viewer too.
         .overlay(alignment: .bottom) {
             DeletionUndoBar()
         }
-        .animation(reduceMotion ? nil : Motion.snap, value: shared.lastDeletion == nil)
+        .animation(reduceMotion ? nil : Motion.quick, value: shared.lastDeletion == nil)
         // "Couldn't save your latest changes", under everything, the viewer
         // included: below the pages, not over them, so it always takes clicks.
         .safeAreaInset(edge: .bottom, spacing: 0) { SaveProblemStrip() }
@@ -209,6 +228,7 @@ struct ContentView: View {
         }
         // One accent everywhere, sheets included: no system blue controls.
         .tint(MomentsPalette.accent)
+        .environment(viewerFlight)
         .onChange(of: selection) { _, section in
             let page: SidebarDestination = section ?? .library
             // Back already moved the model to this page, with the photo it
@@ -238,6 +258,9 @@ struct ContentView: View {
             RecentlyDeleted.purgeExpired(context: modelContext)
             DeleteShortcutMonitor.install()
             TitleBarDoubleClick.install()
+            #if DEBUG
+            StuckWatchdog.startIfAsked()
+            #endif
         }
     }
 

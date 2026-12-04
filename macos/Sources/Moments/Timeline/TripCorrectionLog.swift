@@ -310,12 +310,12 @@ final class TripCorrectionSnapshotBuilder {
             let secondDate: Date = second.effectiveCaptureDate ?? .distantPast
             return (firstDate, first.id) < (secondDate, second.id)
         }
-        let nameCities: [(name: String, coordinate: GeoPoint?)] = TripNameBackfill.orderedCities(of: sorted)
+        let nameCities: [(name: String, coordinate: GeoPoint?)] = TripEditTimings.step("snapshot: cities") { TripNameBackfill.orderedCities(of: sorted) }
         let startDay: Date? = start.map { (date: Date) -> Date in self.calendar.startOfDay(for: date) }
             ?? sorted.compactMap(\.effectiveCaptureDate).min().map { (date: Date) -> Date in self.calendar.startOfDay(for: date) }
         let endDay: Date? = end.map { (date: Date) -> Date in self.calendar.startOfDay(for: date) }
             ?? sorted.compactMap(\.effectiveCaptureDate).max().map { (date: Date) -> Date in self.calendar.startOfDay(for: date) }
-        let homeCity: (Double, Double)? = self.home(start: startDay, end: endDay)
+        let homeCity: (Double, Double)? = TripEditTimings.step("snapshot: home") { self.home(start: startDay, end: endDay) }
 
         let photoCount: Int = sorted.count
         let videoCount: Int = sorted.filter { (item: MediaItem) -> Bool in item.kind == .video }.count
@@ -330,12 +330,12 @@ final class TripCorrectionSnapshotBuilder {
         let photoDays: [String] = byDay.keys.filter { (key: String) -> Bool in !key.isEmpty }.sorted()
 
         let allDistances: [Double] = self.distances(of: locatedItems, home: homeCity)
-        let rows: [TripCorrectionSnapshot.Day] = self.dayRows(
+        let rows: [TripCorrectionSnapshot.Day] = TripEditTimings.step("snapshot: days") { self.dayRows(
             from: startDay,
             to: endDay,
             byDay: byDay,
             home: homeCity
-        )
+        ) }
 
         let weekdayDays: Int = photoDays.filter { (key: String) -> Bool in
             guard let date = TripEdits.dayStart(key, calendar: self.calendar) else { return false }
@@ -356,7 +356,7 @@ final class TripCorrectionSnapshotBuilder {
         let centreLatitude: Double? = latitudes.isEmpty ? nil : latitudes.reduce(0, +) / Double(latitudes.count)
         let centreLongitude: Double? = longitudes.isEmpty ? nil : longitudes.reduce(0, +) / Double(longitudes.count)
         let cities: [String] = nameCities.map(\.name)
-        let countries: [String] = self.countries(of: nameCities)
+        let countries: [String] = TripEditTimings.step("snapshot: countries") { self.countries(of: nameCities) }
 
         return TripCorrectionSnapshot(
             id: id,
@@ -436,7 +436,7 @@ final class TripCorrectionSnapshotBuilder {
         var centres: [String: (Double, Double)] = [:]
         var order: [String] = []
         for item in candidates {
-            guard let coordinate: (Double, Double) = Self.cityCentre(of: item) else { continue }
+            guard let coordinate: (Double, Double) = cityCentre(of: item) else { continue }
             let key: String = Self.coordinateKey(coordinate)
             if counts[key] == nil {
                 centres[key] = coordinate
@@ -515,6 +515,18 @@ final class TripCorrectionSnapshotBuilder {
             if !result.contains(name) { result.append(name) }
         }
         return result
+    }
+
+    /// `cityCentre(of:)`, walked once a place: most photos share a few.
+    private var centreByPlace: [PersistentIdentifier: (Double, Double)?] = [:]
+
+    private func cityCentre(of item: MediaItem) -> (Double, Double)? {
+        guard let place = item.place else { return nil }
+        let id = place.persistentModelID
+        if let known = centreByPlace[id] { return known }
+        let centre = Self.cityCentre(of: item)
+        centreByPlace[id] = centre
+        return centre
     }
 
     // MARK: Values
@@ -601,7 +613,7 @@ enum TripCorrectionRecorder {
     /// Countries come from the cache the import filled, read only, never a
     /// lookup. Tests swap in a stub so they touch no real folder.
     static var countryLookup: (GeoPoint) -> String? = { coordinate in
-        FootprintsGeocodeCache().result(for: coordinate)?.countryName
+        GeocodeFileCache.result(for: coordinate)?.countryName
     }
 
     static func countryName(at coordinate: GeoPoint) -> String? {
@@ -689,5 +701,25 @@ extension TripCorrectionRecorder {
         )
         append(built)
         return built.id
+    }
+}
+
+/// The import's geocode cache, read from its file once and again only when
+/// the file changes, instead of once a country looked up.
+enum GeocodeFileCache {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: FootprintsGeocodeCache?
+    nonisolated(unsafe) private static var readAt: Date?
+
+    static func result(for coordinate: GeoPoint) -> FootprintsGeocodeResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        let url = FootprintsGeocodeCache.defaultFileURL()
+        let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if cache == nil || modified != readAt {
+            cache = FootprintsGeocodeCache(fileURL: url)
+            readAt = modified
+        }
+        return cache?.result(for: coordinate)
     }
 }

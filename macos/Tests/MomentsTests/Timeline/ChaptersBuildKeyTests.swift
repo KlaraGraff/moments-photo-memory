@@ -37,7 +37,7 @@ final class ChaptersBuildKeyTests: XCTestCase {
         TripCorrectionRecorder.log = .shared
         TripCorrectionRecorder.defaults = .standard
         TripCorrectionRecorder.countryLookup = { (coordinate: GeoPoint) -> String? in
-            FootprintsGeocodeCache().result(for: coordinate)?.countryName
+            GeocodeFileCache.result(for: coordinate)?.countryName
         }
         try? FileManager.default.removeItem(at: logURL)
         defaults.removePersistentDomain(forName: suiteName)

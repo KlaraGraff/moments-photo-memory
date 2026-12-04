@@ -261,6 +261,71 @@ final class MomentsUITests: XCTestCase {
         return (photos, memories)
     }
 
+    /// The photo grows out of the cell it was opened from and shrinks back
+    /// into it; it also flies when the photo double-clicked was already the
+    /// selected one (the first click of the double click unselects it).
+    func testViewerPhotoFliesOutOfItsCellAndBack() {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestForceMotion"])
+        let photos = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
+        let first = photos.element(boundBy: 0)
+        XCTAssertTrue(first.waitForExistence(timeout: launchTimeout))
+        let trace = element(in: app, identifier: "debug.viewerFlight")
+        XCTAssertTrue(trace.waitForExistence(timeout: launchTimeout))
+        let cell: CGRect = first.frame
+
+        first.doubleClick()
+        let viewer = element(in: app, identifier: "viewer")
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout), "Double click did not open the photo")
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "open:flew "), evaluatedWith: trace)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertFalse(trace.label.contains("open:faded"), "The photo faded instead of flying: \(trace.label)")
+        let image = element(in: app, identifier: "viewer.image")
+        XCTAssertTrue(image.waitForExistence(timeout: launchTimeout), "The photo did not show after landing")
+        capture(app, named: "viewer-flight-01-landed-evidence")
+
+        // The flight's own numbers, in window points, against what the
+        // screen shows: it left from the cell and landed in the middle of
+        // the photo area. Differences don't depend on where the window is.
+        let flown: [CGRect] = flightRects(trace.label, after: "open:flew ")
+        XCTAssertEqual(flown.count, 2, "No flight path in \(trace.label)")
+        if flown.count == 2 {
+            let (from, to) = (flown[0], flown[1])
+            XCTAssertLessThanOrEqual(from.width, cell.width + 1, "The flight did not start at the cell's size")
+            XCTAssertGreaterThan(to.width, from.width * 1.5, "The photo did not grow")
+            let screenShift = CGVector(dx: image.frame.midX - cell.midX, dy: image.frame.midY - cell.midY)
+            XCTAssertEqual(to.midX - from.midX, screenShift.dx, accuracy: 16, "The flight went sideways to the wrong place")
+            XCTAssertEqual(to.midY - from.midY, screenShift.dy, accuracy: 16, "The flight went up or down to the wrong place")
+        }
+
+        app.typeKey(.escape, modifierFlags: [])
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "close:landed"), evaluatedWith: trace)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertTrue(trace.label.contains("close:flew "), "The photo did not fly back: \(trace.label)")
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: launchTimeout), "Esc did not close the viewer")
+        XCTAssertTrue(first.isHittable, "The grid did not take clicks again after the photo flew back")
+        capture(app, named: "viewer-flight-02-back-in-cell-evidence")
+
+        // The photo is still the selected one: a double click opens it again, flying.
+        XCTAssertEqual(first.value as? String, "Selected")
+        pauseLongerThanADoubleClick()
+        first.doubleClick()
+        XCTAssertTrue(viewer.waitForExistence(timeout: launchTimeout))
+        expectation(for: NSPredicate(format: "label MATCHES %@", ".*open:flew .*open:flew .*"), evaluatedWith: trace)
+        waitForExpectations(timeout: launchTimeout)
+    }
+
+    /// "open:flew 1,2,3,4>5,6,7,8" → the two rectangles of the latest flight.
+    private func flightRects(_ trace: String, after marker: String) -> [CGRect] {
+        guard let range = trace.range(of: marker, options: .backwards) else { return [] }
+        let tail: Substring = trace[range.upperBound...].prefix { $0 != ";" }
+        return tail.split(separator: ">").compactMap { part -> CGRect? in
+            let numbers: [Double] = part.split(separator: ",").compactMap { Double($0) }
+            guard numbers.count == 4 else { return nil }
+            return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+        }
+    }
+
     func testClickSelectsSecondClickDeselectsDoubleClickOpensTheViewer() {
         let app = launch(language: "en")
         let photos = app.descendants(matching: .any)
@@ -1600,7 +1665,14 @@ final class MomentsUITests: XCTestCase {
 
     /// The Library restores where the user left it; a jump from a trip must still win.
     func testTripPlaceShowsItsPhotosInLibraryAfterScrolling() {
-        let app = launch(language: "en")
+        // Where the app was, if it stops answering (it did on macOS 27).
+        let stuckLog = "/tmp/moments-stuck-\(UUID().uuidString).log"
+        addTeardownBlock {
+            if let text = try? String(contentsOfFile: stuckLog, encoding: .utf8) {
+                print("STUCK-LOG-BEGIN\n\(text)\nSTUCK-LOG-END")
+            }
+        }
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestStuckLog", stuckLog])
         let photo = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
             .firstMatch

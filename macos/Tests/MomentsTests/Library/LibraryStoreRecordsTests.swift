@@ -157,7 +157,7 @@ final class LibraryStoreRecordsTests: XCTestCase {
         let photo: MediaItem = try XCTUnwrap(found.first)
         photo.captureDate = base.addingTimeInterval(-50_000)
         try other.save()
-        let moved: Bool = await waitUntil { store.items.first?.id == id }
+        let moved: Bool = await waitUntil { store.items.prefix(2).map(\.id) == ["new-3", id] }
         XCTAssertTrue(moved, "the changed date never reached the store")
         XCTAssertEqual(store.photosFromRecords, 120)
         try assertMatchesAFreshFetch(store, context)
@@ -230,7 +230,8 @@ final class LibraryStoreRecordsTests: XCTestCase {
     }
 
     /// A new row deleted again before the store applies its insert is never
-    /// registered, from a record or otherwise.
+    /// registered, from a record or otherwise (the delete joins the same
+    /// batch, so this guards the order of removals and records).
     func testANewRowDeletedBeforeTheApplyStaysOut() async throws {
         let context: ModelContext = try makeContext()
         try seed(context)
@@ -255,6 +256,81 @@ final class LibraryStoreRecordsTests: XCTestCase {
         XCTAssertTrue(listed, "the store should list every new row but the deleted one")
         XCTAssertNil(store.itemsByID[id])
         XCTAssertEqual(store.recordReadMismatches, 0)
+        try assertMatchesAFreshFetch(store, context)
+    }
+
+    /// A new row saved again after the replica read it, and not read since,
+    /// has a record older than the batch: it is fetched, the others come
+    /// from their records.
+    func testANewRowSavedAgainSinceItsReadIsFetched() async throws {
+        let context: ModelContext = try makeContext()
+        try seed(context)
+        let store: LibraryStore = LibraryStore()
+        store.start(context: context)
+        let ready: Bool = await waitUntil { store.photoReplica.isReady && store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never read the library")
+
+        store.holdsApplies = true
+        let fetchedBefore: Int = LibraryStore.newModelsFetched
+        try importPhotos(30, into: try XCTUnwrap(container))
+        let read: Bool = await waitUntil { store.photoReplica.photosAreCurrent && store.photoReplica.answersRecords }
+        XCTAssertTrue(read, "the replica never read the new rows")
+        store.photoReplica.holdsReads = true
+        defer { store.photoReplica.holdsReads = false }
+        let other: ModelContext = ModelContext(try XCTUnwrap(container))
+        let id: String = "new-4"
+        let found: [MediaItem] = try other.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id }))
+        let photo: MediaItem = try XCTUnwrap(found.first)
+        photo.perceptualHash = "00000000000000ff"
+        photo.captureDate = base.addingTimeInterval(-90_000)
+        try other.save()
+        store.holdsApplies = false
+
+        let listed: Bool = await waitUntil { store.items.count + store.deletedItems.count == 50 }
+        XCTAssertTrue(listed, "the store never listed the new rows")
+        XCTAssertEqual(store.photosFromRecords, 29, "the row saved again must not come from its old record")
+        XCTAssertEqual(LibraryStore.newModelsFetched - fetchedBefore, 1)
+        XCTAssertEqual(store.recordReadMismatches, 0)
+        XCTAssertEqual(store.items.prefix(2).map(\.id), ["new-3", id], "a nil date first, then the moved photo")
+        try assertMatchesAFreshFetch(store, context)
+    }
+
+    /// A new row the main context already holds a model of (a page fetched
+    /// it before the store applied its insert) is fetched, so the model it
+    /// holds takes the values saved since, not left with older ones.
+    func testANewRowTheMainContextAlreadyHoldsIsFetched() async throws {
+        let context: ModelContext = try makeContext()
+        try seed(context)
+        let store: LibraryStore = LibraryStore()
+        store.start(context: context)
+        let ready: Bool = await waitUntil { store.photoReplica.isReady && store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never read the library")
+
+        store.holdsApplies = true
+        let fetchedBefore: Int = LibraryStore.newModelsFetched
+        try importPhotos(30, into: try XCTUnwrap(container))
+        let id: String = "new-5"
+        // A page's own fetch on the main context reads the row now.
+        let held: [MediaItem] = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id }))
+        let model: MediaItem = try XCTUnwrap(held.first)
+        XCTAssertNotNil(model.captureDate)
+        // Then the import's context changes it, and the replica reads that.
+        let other: ModelContext = ModelContext(try XCTUnwrap(container))
+        let found: [MediaItem] = try other.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id }))
+        try XCTUnwrap(found.first).captureDate = base.addingTimeInterval(-70_000)
+        try other.save()
+        let read: Bool = await waitUntil { store.photoReplica.photosAreCurrent && store.photoReplica.answersRecords }
+        XCTAssertTrue(read, "the replica never read the new rows")
+        store.holdsApplies = false
+
+        let listed: Bool = await waitUntil { store.items.count + store.deletedItems.count == 50 }
+        XCTAssertTrue(listed, "the store never listed the new rows")
+        XCTAssertEqual(store.photosFromRecords, 29, "the held row must be fetched")
+        XCTAssertEqual(LibraryStore.newModelsFetched - fetchedBefore, 1)
+        XCTAssertEqual(store.recordReadMismatches, 0)
+        XCTAssertTrue(store.itemsByID[id] === model)
+        XCTAssertEqual(model.captureDate, base.addingTimeInterval(-70_000))
+        XCTAssertEqual(store.items.prefix(2).map(\.id), ["new-3", id], "a nil date first, then the moved photo")
         try assertMatchesAFreshFetch(store, context)
     }
 }

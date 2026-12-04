@@ -2014,25 +2014,33 @@ final class LibraryStore {
         // The replica answers for the new rows it has read since their save;
         // asked once, as it answers for none while a related row waits.
         let replica: PhotoReplica? = Self.takesNewPhotosFromRecords && photoReplica.answersRecords ? photoReplica : nil
+        #if DEBUG
+        var fromRecords = 0
+        #endif
         for id in ids where id.entityName == String(describing: MediaItem.self) {
             if let known = itemKeys[id]?.id ?? itemByPID[id]?.id {
                 wantedIDs.insert(known)
                 wantedPIDs.insert(id)
-            } else if let record = replica?.currentRecord(at: id), let placeholder = context.model(for: id) as? MediaItem {
+            } else if let replica, Self.isUnregistered(id, in: context), let record = replica.currentRecord(at: id),
+                      let placeholder = context.model(for: id) as? MediaItem {
                 // A new row whose values the replica read off the main
                 // thread: a placeholder, its values from the record. A page
-                // that shows it reads that one row when it does.
+                // that shows it reads that one row when it does. A row this
+                // context already holds is fetched instead: its model may
+                // hold values read before the save, which only a fetch
+                // replaces.
                 batchRecords[id] = record
                 result[id] = placeholder
                 #if DEBUG
-                photosFromRecords += 1
+                fromRecords += 1
                 #endif
             } else {
                 newPIDs.append(id)
             }
         }
         #if DEBUG
-        if !batchRecords.isEmpty { PageProbe.event("store: \(batchRecords.count) new photos from the replica's records") }
+        photosFromRecords += fromRecords
+        if fromRecords > 0 { PageProbe.event("store: \(fromRecords) new photos from the replica's records") }
         #endif
         let newPhotos: [PersistentIdentifier: MediaItem] = Self.newModels(newPIDs, in: context) { (chunk: [PersistentIdentifier]) throws -> [MediaItem] in
             let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.persistentModelID) })
@@ -2081,6 +2089,13 @@ final class LibraryStore {
             }
         }
         return result
+    }
+
+    /// Whether `context` holds no model for this row yet, so `model(for:)`
+    /// gives a placeholder with nothing read, not a model with old values.
+    private static func isUnregistered(_ id: PersistentIdentifier, in context: ModelContext) -> Bool {
+        let held: MediaItem? = context.registeredModel(for: id)
+        return held == nil
     }
 
     /// Rows the store does not list yet (an import's or a face scan's), by

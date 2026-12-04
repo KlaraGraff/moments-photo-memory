@@ -580,6 +580,11 @@ final class PhotoReplica {
     @ObservationIgnored private(set) var snapshotsWritten = 0
     @ObservationIgnored private(set) var snapshotsDropped = 0
     @ObservationIgnored private(set) var lastSnapshotDropReason: String?
+    /// The error behind the last drop, when one did; for tests only (it
+    /// may name a path).
+    @ObservationIgnored private(set) var lastSnapshotDropDetail: String?
+    /// Why the last snapshot write did not happen; for tests.
+    @ObservationIgnored private(set) var lastSnapshotWriteFailure: String?
 
     private func waitWhileHeld() async {
         guard holdsReads else { return }
@@ -1489,10 +1494,13 @@ private struct ReplicaSnapshotRead: Sendable {
     /// How many transactions the history held since it was written.
     var transactionsSince = 0
     var dropped: String?
+    /// The error behind it, for tests.
+    var detail: String?
 
-    static func drop(_ reason: String) -> ReplicaSnapshotRead {
+    static func drop(_ reason: String, detail: String? = nil) -> ReplicaSnapshotRead {
         var read = ReplicaSnapshotRead()
         read.dropped = reason
+        read.detail = detail
         return read
     }
 }
@@ -1512,6 +1520,12 @@ private enum SnapshotEffect {
 private struct SnapshotMade: Sendable {
     let data: Data
     let token: DefaultHistoryToken
+}
+
+/// A snapshot made, or why none could be.
+private enum SnapshotAttempt: Sendable {
+    case made(SnapshotMade)
+    case notNow(String)
 }
 
 extension PhotoReplica {
@@ -1560,6 +1574,7 @@ extension PhotoReplica {
             #if DEBUG
             snapshotsDropped += 1
             lastSnapshotDropReason = read.dropped
+            lastSnapshotDropDetail = read.detail
             PageProbe.event("replica: snapshot dropped (\(read.dropped ?? "no reason"))")
             #endif
             schedule()
@@ -1618,7 +1633,7 @@ extension PhotoReplica {
         do {
             file = try JSONDecoder().decode(ReplicaSnapshotFile.self, from: Data(contentsOf: url))
         } catch {
-            return .drop("unreadable")
+            return .drop("unreadable", detail: "\(error)")
         }
         guard file.format == ReplicaSnapshotFile.formatVersion, file.build == build else { return .drop("written by another build") }
         let context = ModelContext(container)
@@ -1630,7 +1645,7 @@ extension PhotoReplica {
         do {
             rows = try photoRowsByID(in: context)
         } catch {
-            return .drop("the photos could not be listed")
+            return .drop("the photos could not be listed", detail: "\(error)")
         }
         guard !rows.isEmpty, rows.count == file.photos.count else { return .drop("the number of photos differs") }
         guard rows[0].storeIdentifier == file.store else { return .drop("written for another store") }
@@ -1666,7 +1681,7 @@ extension PhotoReplica {
         } catch {
             // `historyTokenExpired` when the history it was written at is
             // gone.
-            return .drop("its history position cannot be read")
+            return .drop("its history position cannot be read", detail: "\(error)")
         }
         if let mismatch = rowsMismatch(rows, file.photos, changed: changed, in: context) { return .drop(mismatch) }
 
@@ -1679,7 +1694,7 @@ extension PhotoReplica {
         do {
             memoryRows = try context.fetchIdentifiers(FetchDescriptor<Memory>())
         } catch {
-            return .drop("the memories could not be listed")
+            return .drop("the memories could not be listed", detail: "\(error)")
         }
 
         var tables = ReplicaTables()
@@ -1728,7 +1743,12 @@ extension PhotoReplica {
     /// Every photo row, in the order of the photos' ids: the one listing a
     /// snapshot is written in and read back by.
     nonisolated private static func photoRowsByID(in context: ModelContext) throws -> [PersistentIdentifier] {
-        try context.fetchIdentifiers(FetchDescriptor<MediaItem>(sortBy: [SortDescriptor(\MediaItem.id, comparator: .lexical)]))
+        var descriptor = FetchDescriptor<MediaItem>(sortBy: [SortDescriptor(\MediaItem.id, comparator: .lexical)])
+        // Identifiers can be sorted only without the context's unsaved
+        // changes (else SwiftData throws `sortingPendingChangesWithIdentifiers`);
+        // the context is new and holds none.
+        descriptor.includePendingChanges = false
+        return try context.fetchIdentifiers(descriptor)
     }
 
     /// What a change in the history since a snapshot does to it.
@@ -1800,7 +1820,7 @@ extension PhotoReplica {
     }
 
     /// The snapshot of these tables with the newest history position, or
-    /// nil when it cannot be written now: no history, a save that could
+    /// why it cannot be written now: no history, a save that could
     /// change a photo record from less than `settle` seconds before the
     /// tables were taken (`takenAt`) or after, a photo row the tables do
     /// not hold, or two rows sharing an id (their order by id would be the
@@ -1812,21 +1832,27 @@ extension PhotoReplica {
         build: String,
         takenAt: Date,
         settle: Double
-    ) -> SnapshotMade? {
+    ) -> SnapshotAttempt {
         let context = ModelContext(container)
         // The newest transaction: after the last one known when there is
         // one, else from the start (once, at 50,000 photos well under a
         // second).
         let settledBefore: Date = takenAt.addingTimeInterval(-settle)
+        // A clock the history does not share (a time well after now) says
+        // nothing about when a save was made: only the notices count then.
+        let clockLimit: Date = Date().addingTimeInterval(60)
         var newest: DefaultHistoryToken?
-        var unsettled = false
+        var unsettled: Date?
+        var clockUnusable = false
         func note(_ transactions: [DefaultHistoryTransaction]) {
             for transaction in transactions {
                 newest = newest.map { (known: DefaultHistoryToken) -> DefaultHistoryToken in max(known, transaction.token) } ?? transaction.token
-                guard !unsettled, transaction.timestamp > settledBefore else { continue }
+                let at: Date = transaction.timestamp
+                if at > clockLimit { clockUnusable = true }
+                guard unsettled == nil, at > settledBefore else { continue }
                 for change in transaction.changes {
                     if case .unaffected = snapshotEffect(of: change) { continue }
-                    unsettled = true
+                    unsettled = at
                     break
                 }
             }
@@ -1842,22 +1868,41 @@ extension PhotoReplica {
             newest = previous
             note(transactions)
         } catch {
-            guard previous != nil else { return nil }
+            guard previous != nil else { return .notNow("the history could not be read: \(error)") }
             newest = nil
-            note((try? context.fetchHistory(HistoryDescriptor<DefaultHistoryTransaction>())) ?? [])
+            do {
+                note(try context.fetchHistory(HistoryDescriptor<DefaultHistoryTransaction>()))
+            } catch {
+                return .notNow("the history could not be read again: \(error)")
+            }
         }
-        guard let token = newest, !unsettled else { return nil }
-        guard let rows = try? photoRowsByID(in: context),
-              let store = rows.first?.storeIdentifier, rows.count == tables.recordByRow.count else { return nil }
+        guard let token = newest else { return .notNow("the store has no history") }
+        if let unsettled, !clockUnusable {
+            return .notNow("a save that could change a photo was made at \(unsettled.timeIntervalSince1970), tables taken at \(takenAt.timeIntervalSince1970)")
+        }
+        let rows: [PersistentIdentifier]
+        do {
+            rows = try photoRowsByID(in: context)
+        } catch {
+            return .notNow("the photos could not be listed: \(error)")
+        }
+        guard let store = rows.first?.storeIdentifier else { return .notNow("no photo, or no store identifier") }
+        guard rows.count == tables.recordByRow.count else {
+            return .notNow("the store lists \(rows.count) photos, the tables hold \(tables.recordByRow.count)")
+        }
         var photos: [StoredPhoto] = []
         photos.reserveCapacity(rows.count)
         for row in rows {
-            guard let record = tables.recordByRow[row], tables.rowsByID[record.id]?.count == 1 else { return nil }
+            guard let record = tables.recordByRow[row] else { return .notNow("a photo row the tables do not hold") }
+            guard tables.rowsByID[record.id]?.count == 1 else { return .notNow("two photo rows share an id") }
             photos.append(StoredPhoto(record))
         }
         let file = ReplicaSnapshotFile(format: ReplicaSnapshotFile.formatVersion, build: build, store: store, token: token, photos: photos)
-        guard let data = try? JSONEncoder().encode(file) else { return nil }
-        return SnapshotMade(data: data, token: token)
+        do {
+            return .made(SnapshotMade(data: try JSONEncoder().encode(file), token: token))
+        } catch {
+            return .notNow("it could not be encoded: \(error)")
+        }
     }
 
     fileprivate func notePhotosChanged() {
@@ -1904,7 +1949,12 @@ extension PhotoReplica {
     /// Writes the snapshot if the photos are current; true when written.
     @discardableResult
     private func writeSnapshot() async -> Bool {
-        guard let container, let url = snapshotURL, snapshotCanBeWritten else { return false }
+        guard let container, let url = snapshotURL, snapshotCanBeWritten else {
+            #if DEBUG
+            lastSnapshotWriteFailure = "the photos are not current, or not read from the store yet"
+            #endif
+            return false
+        }
         lastSnapshotAttemptAt = CACurrentMediaTime()
         let saves: Int = photoSavesNoted
         // Photo records changed while it is written keep the next one due.
@@ -1916,28 +1966,48 @@ extension PhotoReplica {
         let held = HandOff(tables)
         let takenAt: Date = Date()
         let started: CFTimeInterval = CACurrentMediaTime()
-        let made: SnapshotMade? = await Task.detached(priority: .background) { () -> SnapshotMade? in
-            guard let tables = held.take() else { return nil }
+        let attempt: SnapshotAttempt = await Task.detached(priority: .background) { () -> SnapshotAttempt in
+            guard let tables = held.take() else { return .notNow("the tables were let go") }
             #if DEBUG
             PhotoReplica.beforeSnapshotMade?(container)
             #endif
             return PhotoReplica.makeSnapshot(of: tables, after: previous, container: container, build: build, takenAt: takenAt, settle: settle)
         }.value
-        guard let made else { return false }
+        let made: SnapshotMade
+        switch attempt {
+        case .made(let snapshot):
+            made = snapshot
+        case .notNow(let why):
+            #if DEBUG
+            lastSnapshotWriteFailure = why
+            #endif
+            return false
+        }
         // A save that changes photos may have landed after the tables were
         // taken and before the history was read: its notice gets a moment
         // to arrive, and the snapshot is written only if none did.
         try? await Task.sleep(for: .milliseconds(300))
         takeSaves()
-        guard photoSavesNoted == saves else { return false }
+        guard photoSavesNoted == saves else {
+            #if DEBUG
+            lastSnapshotWriteFailure = "a save that could change a photo was noted meanwhile"
+            #endif
+            return false
+        }
         let data: Data = made.data
         let written: Bool = await Task.detached(priority: .background) { () -> Bool in
             (try? data.write(to: url, options: .atomic)) != nil
         }.value
-        guard written else { return false }
+        guard written else {
+            #if DEBUG
+            lastSnapshotWriteFailure = "the file could not be written"
+            #endif
+            return false
+        }
         historyToken = made.token
         photoChangesWritten = changes
         #if DEBUG
+        lastSnapshotWriteFailure = nil
         snapshotsWritten += 1
         PageProbe.tally("replica: snapshot write (off main)", seconds: CACurrentMediaTime() - started)
         #endif

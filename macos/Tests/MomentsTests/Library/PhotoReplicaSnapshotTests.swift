@@ -129,7 +129,7 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         let current: Bool = await waitUntil { () -> Bool in first.replica.isCurrent }
         XCTAssertTrue(current, "the first launch reads everything")
         let written: Bool = await first.replica.writeSnapshotNow()
-        XCTAssertTrue(written, "the snapshot is written")
+        XCTAssertTrue(written, "the snapshot is written: \(first.replica.lastSnapshotWriteFailure ?? "")")
         XCTAssertTrue(FileManager.default.fileExists(atPath: storeURL.path + ".replica"))
         withExtendedLifetime(library) {}
         return first
@@ -179,7 +179,7 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
         let read: Bool = await waitUntil { () -> Bool in next.replica.snapshotsRead == 1 }
         XCTAssertTrue(read, "the snapshot is read")
-        XCTAssertEqual(next.replica.snapshotsDropped, 0, next.replica.lastSnapshotDropReason ?? "")
+        XCTAssertEqual(next.replica.snapshotsDropped, 0, (next.replica.lastSnapshotDropReason ?? "") + " " + (next.replica.lastSnapshotDropDetail ?? ""))
         XCTAssertEqual(next.replica.fullReads, 0, "it answers before any full read")
         XCTAssertTrue(next.replica.answersRecords)
         XCTAssertFalse(next.replica.isCurrent, "faces wait for the full read")
@@ -281,7 +281,7 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
         let current: Bool = await waitUntil { () -> Bool in next.replica.isCurrent }
         XCTAssertTrue(current)
-        XCTAssertEqual(next.replica.snapshotsDropped, 1, next.replica.lastSnapshotDropReason ?? "")
+        XCTAssertEqual(next.replica.snapshotsDropped, 1, (next.replica.lastSnapshotDropReason ?? "") + " " + (next.replica.lastSnapshotDropDetail ?? ""))
         XCTAssertEqual(next.replica.record(for: "photo-2")?.title, "Synthetic title after the snapshot")
     }
 
@@ -374,7 +374,7 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         var corrected: Set<String> = []
         next.replica.onSnapshotCorrected = { (ids: Set<String>) -> Void in corrected.formUnion(ids) }
         let read: Bool = await waitUntil { () -> Bool in next.replica.snapshotsRead == 1 }
-        XCTAssertTrue(read, next.replica.lastSnapshotDropReason ?? "")
+        XCTAssertTrue(read, (next.replica.lastSnapshotDropReason ?? "") + " " + (next.replica.lastSnapshotDropDetail ?? ""))
         XCTAssertEqual(next.replica.record(for: "photo-3")?.title, "Synthetic stale title", "nothing at the launch can tell")
         let generation: Int = next.replica.generation
 
@@ -492,7 +492,7 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         let library: ModelContainer = try makeLibrary(at: storeURL)
         let first: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
         let written: Bool = await waitUntil { () -> Bool in first.replica.snapshotsWritten == 1 }
-        XCTAssertTrue(written, "written after the first full read")
+        XCTAssertTrue(written, "written after the first full read: \(first.replica.lastSnapshotWriteFailure ?? "")")
         XCTAssertTrue(FileManager.default.fileExists(atPath: storeURL.path + ".replica"))
 
         // A photo saved: written again.
@@ -517,7 +517,7 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         // The next launch starts from it, with the title saved.
         let next: (replica: PhotoReplica, container: ModelContainer) = try launch(storeURL)
         let read: Bool = await waitUntil { () -> Bool in next.replica.snapshotsRead == 1 }
-        XCTAssertTrue(read, next.replica.lastSnapshotDropReason ?? "")
+        XCTAssertTrue(read, (next.replica.lastSnapshotDropReason ?? "") + " " + (next.replica.lastSnapshotDropDetail ?? ""))
         XCTAssertEqual(next.replica.record(for: "photo-5")?.title, "Synthetic title, saved")
         withExtendedLifetime(library) {}
     }
@@ -544,10 +544,11 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         PhotoReplica.snapshotSettleSeconds = 3_600
         let early: Bool = await first.replica.writeSnapshotNow()
         XCTAssertFalse(early)
+        XCTAssertTrue(first.replica.lastSnapshotWriteFailure?.hasPrefix("a save that could change a photo was made") == true, first.replica.lastSnapshotWriteFailure ?? "")
         XCTAssertFalse(FileManager.default.fileExists(atPath: storeURL.path + ".replica"))
         PhotoReplica.snapshotSettleSeconds = 0
         let settled: Bool = await first.replica.writeSnapshotNow()
-        XCTAssertTrue(settled)
+        XCTAssertTrue(settled, first.replica.lastSnapshotWriteFailure ?? "")
         withExtendedLifetime(library) {}
     }
 
@@ -574,7 +575,7 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         }
         XCTAssertTrue(reread)
         let again: Bool = await first.replica.writeSnapshotNow()
-        XCTAssertTrue(again, "written once the save is read")
+        XCTAssertTrue(again, "written once the save is read: \(first.replica.lastSnapshotWriteFailure ?? "")")
         withExtendedLifetime(library) {}
     }
 

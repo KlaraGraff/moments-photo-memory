@@ -64,7 +64,8 @@ final class ReplicaSnapshotTimingTests: XCTestCase {
         started = CACurrentMediaTime()
         let written: Bool = await full.writeSnapshotNow()
         let writeTime: Double = Self.milliseconds(since: started)
-        XCTAssertTrue(written, "the snapshot is written")
+        XCTAssertTrue(written, "the snapshot is written: \(full.lastSnapshotWriteFailure ?? "")")
+        if !written { lines.append("snapshot NOT written: \(full.lastSnapshotWriteFailure ?? "?")") }
         let size: Int = (try? FileManager.default.attributesOfItem(atPath: storeURL.path + ".replica")[.size] as? Int) ?? 0
         lines.append(String(format: "snapshot written | %.1f MB, in %.0f ms (300 ms of it waiting for late save notices)", Double(size) / 1_048_576, writeTime))
 
@@ -79,7 +80,7 @@ final class ReplicaSnapshotTimingTests: XCTestCase {
         answered = await wait(timeout: 900) { () -> Bool in next.answersRecords || next.snapshotsDropped > 0 }
         let snapshotAnswers: Double = Self.milliseconds(since: started)
         XCTAssertEqual(next.snapshotsRead, 1, next.lastSnapshotDropReason ?? "")
-        lines.append(String(format: "launch from the snapshot: photos answered after | %.0f ms; read: %@", snapshotAnswers, next.snapshotsRead == 1 ? "yes" : "NO, \(next.lastSnapshotDropReason ?? "?")"))
+        lines.append(String(format: "launch from the snapshot: photos answered after | %.0f ms; read: %@", snapshotAnswers, next.snapshotsRead == 1 ? "yes" : "NO, \(next.lastSnapshotDropReason ?? "?") \(next.lastSnapshotDropDetail ?? "")"))
 
         // Every photo's values as the full read has them.
         var same = 0

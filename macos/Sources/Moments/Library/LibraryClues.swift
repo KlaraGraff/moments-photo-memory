@@ -1354,20 +1354,9 @@ struct PhotoMiniMap: View {
     var width: CGFloat = 104
     var height: CGFloat = 58
     let action: () -> Void
-    @Environment(MapZoom.self) private var zoom: MapZoom?
-    @Environment(SelectionModel.self) private var selection: SelectionModel?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Where it is in the window: the large map grows out of here.
-    @State private var frame: CGRect = .zero
 
     var body: some View {
-        Button {
-            if let zoom {
-                zoom.open(from: frame, reduceMotion: reduceMotion, covered: selection?.viewerRequest != nil, show: action)
-            } else {
-                action()
-            }
-        } label: {
+        MapZoomButton(action: action) {
             TripRouteMap(stops: stops, showsRoute: false, inset: CGSize(width: 14, height: 12))
                 .frame(width: width, height: height)
                 .overlay(alignment: .bottomTrailing) {
@@ -1379,11 +1368,6 @@ struct PhotoMiniMap: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .global)
-        } action: { frame in
-            self.frame = frame
-        }
         .help(String(localized: "Open the map"))
         .accessibilityLabel(String(localized: "Open the map"))
     }

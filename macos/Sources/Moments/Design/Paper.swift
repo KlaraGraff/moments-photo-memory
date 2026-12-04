@@ -470,6 +470,11 @@ struct InkRevealText: View {
             fade = 1
             return
         }
+        if InkReveal.isBusy() {
+            progress = 1
+            fade = 1
+            return
+        }
         if reduceMotion {
             progress = 1
             withAnimation(.easeOut(duration: 0.15)) { fade = 1 }
@@ -497,6 +502,10 @@ enum InkReveal {
     }
 
     private static let store = Store()
+
+    /// Whether an import holds the main thread; then the words simply
+    /// appear (design 9.7). The app sets it.
+    static var isBusy: @MainActor () -> Bool = { false }
 
     static func arm(_ key: String, at now: Date = Date()) {
         store.armed[key] = now

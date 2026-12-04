@@ -2249,7 +2249,7 @@ private struct ChapterFootprints: View {
         let marks: [Mark] = self.marks
         if !marks.isEmpty {
             let stops: [TripRouteStop] = marks.map(\.stop)
-            Button {
+            MapZoomButton {
                 selection.showMap(title: String(localized: "Map"), itemIDs: nil)
             } label: {
                 TripRouteMap(stops: stops, showsRoute: false, inset: Self.inset)
@@ -2837,7 +2837,7 @@ private struct TripDetailView: View {
                 // The route, drawn small; a click opens the large map with
                 // this chapter's photos.
                 if !trip.routeStops.isEmpty {
-                    Button {
+                    MapZoomButton {
                         selection.showMap(title: TripText.name(trip), itemIDs: Set(trip.orderedItems.map(\.id)))
                     } label: {
                         TripRouteMap(stops: trip.routeStops)

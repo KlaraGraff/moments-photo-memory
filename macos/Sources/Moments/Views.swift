@@ -235,8 +235,12 @@ struct ContentView: View {
         .tint(MomentsPalette.accent)
         .environment(viewerFlight)
         .environment(mapZoom)
+        // Somewhere else chosen while a small map was growing (a page, a
+        // chapter, a person, a photo): the map stays shut.
+        .onChange(of: shared.openTripID) { _, _ in mapZoom.cancel() }
+        .onChange(of: shared.libraryScope) { _, _ in mapZoom.cancel() }
+        .onChange(of: shared.viewerRequest == nil) { _, _ in mapZoom.cancel() }
         .onChange(of: selection) { _, section in
-            // A page chosen while a small map was growing: it stays shut.
             mapZoom.cancel()
             let page: SidebarDestination = section ?? .library
             // Back already moved the model to this page, with the photo it

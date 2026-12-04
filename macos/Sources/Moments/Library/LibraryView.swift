@@ -1431,10 +1431,13 @@ private struct JoiningShareRow: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 400)
                 }
-                Button(String(localized: "Try Again")) {
-                    Task { await sharing.retryJoining() }
+                HStack(spacing: 14) {
+                    Button(String(localized: "Try Again")) {
+                        Task { await sharing.retryJoining() }
+                    }
+                    .accessibilityIdentifier("library.joinShare.retry")
+                    SendDiagnosticsButton(hasStore: true, asLink: true)
                 }
-                .accessibilityIdentifier("library.joinShare.retry")
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("library.joinShare.failed")

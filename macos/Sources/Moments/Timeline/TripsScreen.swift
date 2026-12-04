@@ -334,7 +334,9 @@ struct TripsScreen: View {
     }
 
     var body: some View {
-        Group {
+        // A ZStack, so the closing page and the returning shelf overlap
+        // while one gives way to the other.
+        ZStack {
             if items.isEmpty {
                 ContentUnavailableView(
                     "No chapters yet",
@@ -357,7 +359,7 @@ struct TripsScreen: View {
                     kindLabel: kindLabel(of: trip.id),
                     onOpenOuting: openChapter
                 )
-                .transition(.opacity)
+                .transition(reduceMotion ? ChapterMotion.fade : ChapterMotion.page)
             } else {
                 TripShelfView(
                     trips: allChapters,
@@ -407,7 +409,7 @@ struct TripsScreen: View {
                     .padding(.top, newPlace != nil || judge.isRunning || !questionTrips.isEmpty ? 12 : 0)
                     .transition(.opacity)
                 }
-                .transition(.opacity)
+                .transition(reduceMotion ? ChapterMotion.fade : ChapterMotion.shelf)
             }
         }
         .overlay(alignment: .bottom) {
@@ -916,7 +918,7 @@ struct TripsScreen: View {
     }
 
     private func open(_ trip: TimelineTrip) {
-        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+        withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
             selection.openTripID = trip.id
         }
     }
@@ -924,7 +926,7 @@ struct TripsScreen: View {
     /// Opens a chapter by its id, as an outing listed under a long stay.
     private func openChapter(_ id: String) {
         selection.viewerRequest = nil
-        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+        withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
             selection.openTripID = id
         }
     }
@@ -932,7 +934,7 @@ struct TripsScreen: View {
     private func closeTrip() {
         selection.viewerRequest = nil
         returnTripID = selection.openTripID
-        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+        withAnimation(Motion.animation(Motion.close, reduceMotion: reduceMotion)) {
             selection.openTripID = nil
         }
     }
@@ -988,7 +990,7 @@ struct TripsScreen: View {
                     guard !isReceivedNow(trip) else { return }
                     let name = other.effectiveName
                     edit(String(localized: "Merged into “\(name)”")) { SharedTripJoining.merge(trip, into: other, session: $0) }
-                    withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+                    withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
                         selection.openTripID = other.id
                     }
                     return
@@ -1190,7 +1192,7 @@ struct TripsScreen: View {
             let group = TripEdits.createChapter(named: name, type: type, symbol: symbol, start: start, end: end, session: session)
             let count = TripEdits.memberIDs(of: group, context: modelContext).count
             post(TripNotice(message: String(localized: "New chapter · \(count) photos"), undo: session.undo))
-            withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+            withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
                 selection.openTripID = Self.chapterID(group)
             }
             return
@@ -1217,7 +1219,7 @@ struct TripsScreen: View {
             )
         }
         post(notice)
-        withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+        withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
             selection.openTripID = created.trip.id
         }
     }
@@ -1711,7 +1713,7 @@ struct TripsScreen: View {
         }
         post(TripNotice(message: message, undo: session.undo, placesBefore: placesBefore))
         if let chapterID {
-            withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) {
+            withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
                 selection.openTripID = chapterID
             }
         }
@@ -2606,6 +2608,37 @@ struct TripPrints: View {
             .background(Color(red: 0.998, green: 0.996, blue: 0.992))
             .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
             .shadow(color: Paper.shadow.opacity(0.12), radius: 6, y: 3)
+    }
+}
+
+/// Opening a chapter: the shelf steps back (fades and shrinks a little)
+/// while the chapter's page rises into place just after it; closing, the
+/// page sinks away and the shelf comes forward again a moment later.
+enum ChapterMotion {
+    /// How far the page travels as it comes and goes.
+    static let rise: CGFloat = 36
+
+    /// With Reduce Motion: a plain 0.2 s cross-fade, nothing moves.
+    static var fade: AnyTransition {
+        AnyTransition.opacity.animation(.easeOut(duration: 0.2))
+    }
+
+    static var shelf: AnyTransition {
+        .asymmetric(
+            insertion: AnyTransition.opacity.combined(with: .scale(scale: 0.97))
+                .animation(Motion.move.delay(0.06)),
+            removal: AnyTransition.opacity.combined(with: .scale(scale: 0.97))
+                .animation(.easeOut(duration: 0.2))
+        )
+    }
+
+    static var page: AnyTransition {
+        .asymmetric(
+            insertion: AnyTransition.opacity.combined(with: .offset(y: rise))
+                .animation(Motion.move.delay(0.10)),
+            removal: AnyTransition.opacity.combined(with: .offset(y: rise))
+                .animation(Motion.close)
+        )
     }
 }
 

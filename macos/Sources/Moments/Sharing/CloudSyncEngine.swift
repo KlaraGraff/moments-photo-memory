@@ -15,6 +15,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var pendingCount = 0
         var lastSync: Date?
         var lastError: String?
+        /// The codes of `lastError`, for diagnostics.
+        var lastErrorCode: String?
         var isSyncing = false
         /// iCloud refuses saves for lack of space; the changes wait on
         /// this Mac meanwhile.
@@ -243,6 +245,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             try await engine.sendChanges()
             status.lastSync = .now
             status.lastError = nil
+            status.lastErrorCode = nil
         } catch {
             report(error: error)
             if (error as? CKError)?.code == .quotaExceeded { storageIsFull() }
@@ -560,8 +563,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func report(error: Error) {
+    private func report(error: Error, file: StaticString = #fileID, line: UInt = #line) {
         status.lastError = error.localizedDescription
+        status.lastErrorCode = DiagnosticSanitizer.errorChain(of: error)
+        MomentsLog.error(.sharing, "sync-failed", error: error, count: coordinator.pending.count, file: file, line: line)
         publish()
     }
 

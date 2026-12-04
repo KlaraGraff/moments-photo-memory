@@ -47,7 +47,7 @@ final class TripCorrectionLogTests: XCTestCase {
         TripCorrectionRecorder.log = .shared
         TripCorrectionRecorder.defaults = .standard
         TripCorrectionRecorder.countryLookup = { (coordinate: GeoPoint) -> String? in
-            FootprintsGeocodeCache().result(for: coordinate)?.countryName
+            GeocodeFileCache.result(for: coordinate)?.countryName
         }
         container = nil
         defaults.removePersistentDomain(forName: suiteName)

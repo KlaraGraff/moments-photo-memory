@@ -16,10 +16,25 @@ struct PhotoViewer: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(ViewerFlight.self) private var flight: ViewerFlight?
     let request: ViewerRequest
     let libraryState: LibraryViewState
     @State private var item: MediaItem?
     @State private var image: NSImage?
+    /// The small picture under `image` while the sharp one fades in over it.
+    @State private var softImage: NSImage?
+    @State private var sharpOpacity: Double = 1
+    /// A new one for every photo shown, so a fade still pending for the
+    /// last photo never applies to the next.
+    @State private var revealID = 0
+    /// The sharp image of the open photo is still being read or downloaded.
+    @State private var isLoadingSharp = false
+    /// Over once the column's lines have come in after opening; paging
+    /// shows the next photo's lines at once.
+    @State private var hasEntered = false
+    @State private var openedAt = Date()
+    /// This viewer, for the flight's bookkeeping.
+    @State private var viewerID = UUID()
     /// The open photo's original is on a disk that isn't connected: the
     /// thumbnail stays, with a note, until the disk is plugged in.
     @State private var diskNotConnected = false
@@ -149,6 +164,14 @@ struct PhotoViewer: View {
             }
         }
         .onAppear {
+            // The photo is there in the first frame, so it can fly out of
+            // its cell: the full image when it is ready, else the grid's.
+            openedAt = Date()
+            if image == nil {
+                image = PhotoViewerImageCache.shared.image(for: request.itemID)
+                    ?? ThumbnailCache.shared.cachedImage(for: request.itemID, width: 560, height: 420)
+                    ?? ThumbnailCache.shared.cachedImage(for: request.itemID, width: 280, height: 280)
+            }
             isFocused = true
             installEventMonitor()
             rebuildPaging()
@@ -158,6 +181,10 @@ struct PhotoViewer: View {
             let token = PageProbe.phaseToken
             PageProbe.shellReady(token: token)
             #endif
+        }
+        .task {
+            try? await Task.sleep(for: .milliseconds(500))
+            hasEntered = true
         }
         // When a field in the column lets go of the keyboard, the arrows page again.
         .onChange(of: isEditingText) { _, editing in
@@ -218,6 +245,7 @@ struct PhotoViewer: View {
             Task { await loadNeighbours() }
         }
         .onDisappear {
+            flight?.retire(viewerID)
             stopVideo()
             removeEventMonitor()
             stacks.dismissLastChange()
@@ -314,6 +342,13 @@ struct PhotoViewer: View {
         ZStack(alignment: .bottom) {
             ZStack {
                 media
+                if isLoadingSharp, image != nil, pageOffset == 0, item?.kind != .video {
+                    WaitingIndicator(explanation: item?.photosLocalIdentifier == nil
+                        ? nil : String(localized: "Getting the original from iCloud"))
+                        .id(live.itemID)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
                 pagingButtons
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -406,7 +441,7 @@ struct PhotoViewer: View {
         if reduceMotion {
             zoom = next
         } else {
-            withAnimation(Motion.snap) { zoom = next }
+            withAnimation(Motion.quick) { zoom = next }
         }
     }
 
@@ -558,7 +593,7 @@ struct PhotoViewer: View {
         pendingPage = direction
         let token = UUID()
         pageToken = token
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.92)) {
+        withAnimation(Motion.move) {
             pageOffset = direction > 0 ? -pageDistance : pageDistance
         } completion: {
             guard pageToken == token else { return }
@@ -580,6 +615,9 @@ struct PhotoViewer: View {
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             stopVideo()
+            softImage = nil
+            sharpOpacity = 1
+            revealID += 1
             if direction > 0 {
                 previousImage = image
                 image = nextImage
@@ -600,7 +638,7 @@ struct PhotoViewer: View {
         if reduceMotion {
             pageOffset = 0
         } else {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { pageOffset = 0 }
+            withAnimation(Motion.toss) { pageOffset = 0 }
         }
     }
 
@@ -614,7 +652,7 @@ struct PhotoViewer: View {
     @ViewBuilder
     private var infoPanel: some View {
         if let item {
-            PhotoInfoPanel(item: item, libraryState: libraryState, isEditing: $isEditingInfo)
+            PhotoInfoPanel(item: item, libraryState: libraryState, isEditing: $isEditingInfo, entrance: !hasEntered)
                 .id(item.id)
         } else {
             Color.clear
@@ -670,33 +708,50 @@ struct PhotoViewer: View {
                 .accessibilityIdentifier("viewer.video")
         } else if let image {
             let fitted = fittedSize
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: fitted.width, height: fitted.height)
-                .shadow(color: Paper.shadow.opacity(zoom.isZoomed ? 0 : 0.12), radius: 10, y: 4)
-                .scaleEffect(zoom.scale)
-                .offset(zoom.offset)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                // Double click zooms to twice the size at that point, and back to fit.
-                .gesture(SpatialTapGesture(count: 2).onEnded { value in
-                    animateZoom { zoom in
-                        if zoom.isZoomed {
-                            zoom.reset()
-                        } else {
-                            zoom.zoom(to: 2, anchor: value.location, fitted: fitted, area: areaSize)
-                        }
+            ZStack {
+                if let softImage {
+                    Image(nsImage: softImage)
+                        .resizable()
+                        .interpolation(.high)
+                }
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .opacity(sharpOpacity)
+                    .id(revealID)
+            }
+            .frame(width: fitted.width, height: fitted.height)
+            // Where the photo is, for the flight out of and back into its cell.
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { rect in
+                flight?.photoMoved(rect, by: viewerID)
+            }
+            .opacity(flight?.hidesViewerPhoto == true ? 0 : 1)
+            .shadow(color: Paper.shadow.opacity(zoom.isZoomed ? 0 : 0.12), radius: 10, y: 4)
+            .scaleEffect(zoom.scale)
+            .offset(zoom.offset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            // Double click zooms to twice the size at that point, and back to fit.
+            .gesture(SpatialTapGesture(count: 2).onEnded { value in
+                animateZoom { zoom in
+                    if zoom.isZoomed {
+                        zoom.reset()
+                    } else {
+                        zoom.zoom(to: 2, anchor: value.location, fitted: fitted, area: areaSize)
                     }
-                })
-                .simultaneousGesture(magnify)
-                .simultaneousGesture(pan)
-                .clipped()
-                .accessibilityLabel(title)
-                .accessibilityIdentifier("viewer.image")
-                .accessibilityValue(String(format: "%.0f%%", zoom.scale * 100))
+                }
+            })
+            .simultaneousGesture(magnify)
+            .simultaneousGesture(pan)
+            .clipped()
+            .accessibilityLabel(title)
+            .accessibilityIdentifier("viewer.image")
+            .accessibilityValue(String(format: "%.0f%%", zoom.scale * 100))
         } else if !diskNotConnected && !originalMissing {
-            ProgressView().controlSize(.small)
+            WaitingIndicator()
+                .id(live.itemID)
         }
     }
 
@@ -738,7 +793,7 @@ struct PhotoViewer: View {
         }
         .padding(.horizontal, 14)
         .opacity(isHovering ? 1 : 0)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isHovering)
+        .animation(reduceMotion ? nil : Motion.settle, value: isHovering)
     }
 
     private func pagingButton(_ symbol: String, label: String, identifier: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -773,6 +828,9 @@ struct PhotoViewer: View {
     private func showShot(_ id: String) {
         guard id != live.itemID else { return }
         stopVideo()
+        softImage = nil
+        sharpOpacity = 1
+        revealID += 1
         image = PhotoViewerImageCache.shared.image(for: id) ?? ThumbnailCache.shared.cachedImage(for: id, width: 560, height: 420)
         // The photos ready either side were the old shot's neighbours.
         nextImage = nil
@@ -792,6 +850,7 @@ struct PhotoViewer: View {
     }
 
     private func close() {
+        flight?.close(live.itemID, into: gridCell(live.itemID, in: paging), by: viewerID, image: image, reduceMotion: reduceMotion, isZoomed: zoom.isZoomed)
         selection.viewerRequest = nil
     }
 
@@ -799,6 +858,7 @@ struct PhotoViewer: View {
         stopVideo()
         diskNotConnected = false
         originalMissing = false
+        isLoadingSharp = false
         guard let found = model(id) else {
             item = nil
             image = nil
@@ -831,8 +891,13 @@ struct PhotoViewer: View {
             if thumbnail != nil { PageProbe.thumbnailReady(token: probeToken) }
             #endif
             // The photo on screen is the one thing downloaded from iCloud.
-            if let full = await PhotoViewerImageCache.shared.load(found, allowDownload: true), !Task.isCancelled {
-                image = full
+            isLoadingSharp = true
+            let full = await PhotoViewerImageCache.shared.load(found, allowDownload: true)
+            if !Task.isCancelled {
+                withAnimation(Motion.animation(Motion.fadeOut, reduceMotion: reduceMotion)) { isLoadingSharp = false }
+            }
+            if let full, !Task.isCancelled {
+                revealSharp(full)
             } else if !Task.isCancelled, found.kind != .video {
                 diskNotConnected = OriginalMediaBookmark.isOnDisconnectedDisk(found.originalBookmarkData)
                 originalMissing = !diskNotConnected && OriginalAvailability.isGone(found)
@@ -840,6 +905,33 @@ struct PhotoViewer: View {
         }
         if !Task.isCancelled, found.kind == .video { startVideo(found) }
         await neighbours
+    }
+
+    /// The sharp image fades in over the small one, once the photo has
+    /// landed: the photo is never held back for it.
+    private func revealSharp(_ full: NSImage) {
+        guard let soft = image, soft !== full, !reduceMotion else {
+            image = full
+            return
+        }
+        let landsAt: Date = flight?.landsAt ?? openedAt
+        let delay: Double = ViewerZoomPath.sharpRevealDelay(
+            elapsed: Date().timeIntervalSince(openedAt),
+            landsAt: landsAt.timeIntervalSince(openedAt)
+        )
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            softImage = soft
+            sharpOpacity = 0
+            image = full
+        }
+        let reveal: Int = revealID
+        withAnimation(Motion.fadeIn.delay(delay)) {
+            sharpOpacity = 1
+        } completion: {
+            if revealID == reveal, image === full { softImage = nil }
+        }
     }
 
     private func loadStackMembers() {

@@ -1351,7 +1351,7 @@ struct LibraryView: View {
         if reduceMotion {
             proxy.scrollTo(target, anchor: .center)
         } else {
-            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .center) }
+            withAnimation(Motion.move) { proxy.scrollTo(target, anchor: .center) }
         }
         state.pendingRevealItemID = nil
         state.appearedRevealItemID = nil
@@ -1552,6 +1552,7 @@ private struct LibrarySectionView: View {
                 LibraryPhotoCell(item: item, state: state, placeNotes: placeNotes, isCompact: size.isCompact, stackCount: stackCounts[item.id] ?? 1, probeToken: pageProbePhaseToken)
             }
         }
+        .viewerZoomSourceGrid()
         .padding(.bottom, LibrarySectionView.sectionSpacing)
     }
 
@@ -1601,11 +1602,13 @@ private struct LibraryPhotoCell: View {
                     if isCompact {
                         ThumbnailView(item: item, width: 280, height: 280, probeToken: probeToken)
                             .aspectRatio(1, contentMode: .fit)
+                            .viewerZoomSource(item.id)
                             .stackedPaper(stackCount, isCompact: true, cornerRadius: 10)
                             .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: 10) }
                     } else {
                         ThumbnailView(item: item, width: 560, height: 420, probeToken: probeToken)
                             .aspectRatio(1.33, contentMode: .fit)
+                            .viewerZoomSource(item.id)
                             .padding(5)
                             // A print's white mat, lifted by a warm two-layer shadow.
                             // The mat casts it, not the photo: a shadow over the

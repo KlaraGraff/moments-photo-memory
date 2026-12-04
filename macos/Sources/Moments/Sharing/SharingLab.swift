@@ -250,25 +250,39 @@ final class SharingLabRemote {
         }
     }
 
-    /// Writes this app's own log of the last minutes to `logs/app.log` in
-    /// the mailbox. A process may always read its own log, which a standard
-    /// user's `log show` may not.
+    /// Writes this app's log to `logs/app.log` in the mailbox: the
+    /// diagnostics journal (the app's own record of its recent events,
+    /// always there), then this process's lines in the system log of the
+    /// last minutes. macOS may refuse a standard user even its own process's
+    /// system log; the file then says so, and the journal still is there.
     private func saveLog(minutes: Int) throws -> [String: SharingLabValue] {
-        let store = try OSLogStore(scope: .currentProcessIdentifier)
-        let since = Date().addingTimeInterval(-Double(min(max(minutes, 1), 24 * 60)) * 60)
-        let entries = try store.getEntries(at: store.position(date: since))
-        var lines: [String] = []
         let format = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-        for entry in entries {
-            guard let log = entry as? OSLogEntryLog else { continue }
-            let date: String = log.date.formatted(format)
-            lines.append("\(date) [\(log.subsystem):\(log.category)] \(log.composedMessage)")
+        var lines: [String] = ["# Diagnostics journal (the app's last \(MomentsLog.journal.capacity) events)"]
+        for event in MomentsLog.journal.recent {
+            let date: String = event.date.formatted(format)
+            lines.append("\(date) \(event.line)")
+        }
+        var systemLog = "read"
+        do {
+            let store = try OSLogStore(scope: .currentProcessIdentifier)
+            let since = Date().addingTimeInterval(-Double(min(max(minutes, 1), 24 * 60)) * 60)
+            let entries = try store.getEntries(at: store.position(date: since))
+            lines.append("# System log of this process, last \(minutes) minutes")
+            for entry in entries {
+                guard let log = entry as? OSLogEntryLog else { continue }
+                let date: String = log.date.formatted(format)
+                lines.append("\(date) [\(log.subsystem):\(log.category)] \(log.composedMessage)")
+            }
+        } catch {
+            systemLog = "unavailable"
+            let code = DiagnosticSanitizer.errorCode(of: error)
+            lines.append("# The system log could not be read here (\(code.domain) \(code.code))")
         }
         let folder = mailbox.folder.appending(path: "logs", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appending(path: "app.log")
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file, options: .atomic)
-        return ["lines": .int(lines.count)]
+        return ["lines": .int(lines.count), "systemLog": .string(systemLog)]
     }
 
     private func requireDevelopment() throws {

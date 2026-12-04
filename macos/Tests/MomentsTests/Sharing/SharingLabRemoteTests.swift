@@ -2,7 +2,6 @@ import CloudKit
 import Foundation
 import ImageIO
 import MomentsCore
-import OSLog
 import SwiftData
 import XCTest
 @testable import Moments
@@ -148,15 +147,25 @@ final class SharingLabRemoteTests: XCTestCase {
     }
 
     /// The app saves its own log into the mailbox for the report, in any
-    /// environment (it reaches nothing outside this Mac).
+    /// environment (it reaches nothing outside this Mac). The diagnostics
+    /// journal is always in it; the system log only where macOS lets this
+    /// user read it (a standard user on some versions may not), and the
+    /// file says which.
     func testTheAppSavesItsOwnLogIntoTheMailbox() async throws {
         let remote: SharingLabRemote = try makeRemote()
-        Logger(subsystem: "com.momentsphotomemory.Moments.tests", category: "lab").notice("sharing lab log test")
+        MomentsLog.notice(.sharing, "lab-log-test")
         let result: [String: SharingLabValue] = try await run(remote, "saveLog", ["minutes": "5"])
         XCTAssertNotNil(result["lines"])
         let folder: URL = try XCTUnwrap(self.folder)
         let file: URL = folder.appending(path: "mailbox/logs/app.log")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        let text: String = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(text.contains("lab-log-test"), text)
+        if result["systemLog"] == .string("read") {
+            XCTAssertTrue(text.contains("# System log of this process"), text)
+        } else {
+            XCTAssertEqual(result["systemLog"], .string("unavailable"))
+            XCTAssertTrue(text.contains("# The system log could not be read here"), text)
+        }
     }
 
     /// A helper from before helpers updated themselves is restarted by the

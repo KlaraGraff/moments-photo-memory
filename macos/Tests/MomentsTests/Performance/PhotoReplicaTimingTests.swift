@@ -451,7 +451,7 @@ final class PhotoReplicaTimingTests: XCTestCase {
     }
 
     /// The memory macOS charges the process for, in MB.
-    private static func footprintMB() -> Double {
+    static func footprintMB() -> Double {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let result: kern_return_t = withUnsafeMutablePointer(to: &info) { (pointer: UnsafeMutablePointer<task_vm_info_data_t>) -> kern_return_t in

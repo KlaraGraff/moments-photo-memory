@@ -68,7 +68,7 @@ echo "iOS check: type-checking ${#app_files[@]} app files for $target"
 
 log="$work/typecheck.log"
 status=0
-xcrun swiftc -typecheck -parse-as-library -module-name Moments -swift-version 5 \
+xcrun swiftc -typecheck -continue-building-after-errors -parse-as-library -module-name Moments -swift-version 5 \
   -sdk "$sdk" -target "$target" -I "$work" -D DEBUG \
   "${app_files[@]}" >"$log" 2>&1 || status=$?
 

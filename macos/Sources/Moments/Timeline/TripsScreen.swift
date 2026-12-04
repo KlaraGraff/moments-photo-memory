@@ -2111,14 +2111,14 @@ private struct TripShelfView: View {
         }
     }
 
-    /// The chosen cover in front, if it is still in the trip; the usual pair otherwise.
+    /// The chosen cover in front, if it is still in the trip, with the usual
+    /// picks behind it; the usual three otherwise.
     private func covers(for trip: TimelineTrip) -> [MediaItem] {
         let automatic = trip.covers.compactMap { itemByID[$0.id] }
         guard let chosenID = covers[trip.id],
               trip.orderedItems.contains(where: { $0.id == chosenID }),
               let chosen = itemByID[chosenID] else { return automatic }
-        let second = automatic.first { $0.id != chosenID }
-        return [chosen] + (second.map { [$0] } ?? [])
+        return [chosen] + automatic.filter { $0.id != chosenID }.prefix(2)
     }
 }
 
@@ -2192,8 +2192,8 @@ private struct ChapterFootprints: View {
     }
 }
 
-/// One trip as a card in three parts: two photos laid on each other like
-/// prints; the dates, the serif name, the route and the counts; and a small
+/// One trip as a card in three parts: up to three photos laid on each other
+/// like prints; the dates, the serif name, the route and the counts; and a small
 /// drawn map of the route. One tone lighter than the page, no outline.
 /// Narrow windows drop the map first, then shrink the prints.
 private struct TripCoverCard: View {
@@ -2339,8 +2339,8 @@ private struct TripCoverCard: View {
         }
     }
 
-    /// The prints. Each is its own choice: the one behind comes to the
-    /// front as the cover; the one in front opens every photo to pick from.
+    /// The prints. Each is its own choice: one behind comes to the front
+    /// as the cover; the one in front opens every photo to pick from.
     @ViewBuilder
     private func prints(scale: CGFloat) -> some View {
         if trip.isUnsorted || !hasPhotosToPick {
@@ -2431,8 +2431,9 @@ private struct TripCoverPicker: View {
     }
 }
 
-/// Two photos as prints with a white border, the second laid over the first,
-/// each turned a little. Hovering the card spreads them slightly apart.
+/// Up to three photos as prints with a white border, laid on each other and
+/// each turned a little: the cover in front, one peeking out at the top left
+/// and one at the bottom right. Hovering the card fans them slightly apart.
 /// Given the actions, each print is a button of its own.
 struct TripPrints: View {
     let covers: [MediaItem]
@@ -2441,14 +2442,27 @@ struct TripPrints: View {
     var tripID: String? = nil
     /// The print in front was clicked.
     var onFront: (() -> Void)? = nil
-    /// The print behind was clicked.
+    /// A print behind was clicked.
     var onBack: ((MediaItem) -> Void)? = nil
 
     private var isInteractive: Bool { onFront != nil }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if covers.count > 1 {
+            if covers.count > 2 {
+                clickable(printed(covers[1]), help: String(localized: "Set as cover"), id: "back", itemID: covers[1].id) { onBack?(covers[1]) }
+                    .frame(width: 172 * scale, height: 136 * scale)
+                    .rotationEffect(.degrees(lifted ? -4.5 : -3))
+                    .offset(x: (lifted ? 1 : 4) * scale, y: (lifted ? 4 : 6) * scale)
+                clickable(printed(covers[2]), help: String(localized: "Set as cover"), id: "back2", itemID: covers[2].id) { onBack?(covers[2]) }
+                    .frame(width: 172 * scale, height: 136 * scale)
+                    .rotationEffect(.degrees(lifted ? 4 : 2.5))
+                    .offset(x: (lifted ? 89 : 86) * scale, y: (lifted ? 46 : 44) * scale)
+                clickable(printed(covers[0]), help: String(localized: "Choose the cover"), id: "front", itemID: covers[0].id) { onFront?() }
+                    .frame(width: 186 * scale, height: 148 * scale)
+                    .rotationEffect(.degrees(-1))
+                    .offset(x: 38 * scale, y: (lifted ? 18 : 20) * scale)
+            } else if covers.count > 1 {
                 clickable(printed(covers[1]), help: String(localized: "Set as cover"), id: "back", itemID: covers[1].id) { onBack?(covers[1]) }
                     .frame(width: 186 * scale, height: 150 * scale)
                     .rotationEffect(.degrees(lifted ? -4 : -2.5))

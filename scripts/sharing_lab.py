@@ -707,7 +707,7 @@ class Lab:
             self.sleep(1)
         raise LabError(f"{role} helper, {request}: no answer within {timeout:.0f} s")
 
-    def renew_helper(self, role: str, *, timeout: float = 240.0) -> dict:
+    def renew_helper(self, role: str, *, timeout: float = 420.0) -> dict:
         """Restarts a helper installed before helpers updated themselves,
         with nobody in its user: it is asked, the way it understands, to
         start the build from the shared folder, and the build restarts it

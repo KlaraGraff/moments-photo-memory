@@ -524,3 +524,43 @@ enum MainThreadSampler {
     }
 }
 #endif
+
+#if DEBUG
+/// UI tests, `-MomentsUITestStuckLog <file>`: from launch on, a background
+/// thread asks the main thread to answer once a second. When it has not
+/// answered for three seconds, the main thread's stack goes to the file (up
+/// to three times), so a test whose UI queries time out can say where the
+/// app was stuck. Without the argument it does nothing.
+enum StuckWatchdog {
+    private nonisolated(unsafe) static var started = false
+    private nonisolated(unsafe) static var lastAnswer: UInt64 = 0
+
+    /// Call on the main thread.
+    static func startIfAsked() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard !started, let index = arguments.firstIndex(of: "-MomentsUITestStuckLog"), index + 1 < arguments.count else { return }
+        started = true
+        let url = URL(fileURLWithPath: arguments[index + 1])
+        MainThreadSampler.prepareForStuckStacks()
+        lastAnswer = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        Thread.detachNewThread {
+            var written = 0
+            var text = ""
+            while written < 3 {
+                DispatchQueue.main.async { StuckWatchdog.lastAnswer = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
+                usleep(1_000_000)
+                let now: UInt64 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                let last: UInt64 = StuckWatchdog.lastAnswer
+                guard now > last else { continue }
+                let silent: Double = Double(now - last) / 1e9
+                guard silent > 3 else { continue }
+                written += 1
+                text += String(format: "stuck %d: the main thread has not answered for %.1f s\n", written, silent)
+                text += MainThreadSampler.stuckStacks()
+                try? text.write(to: url, atomically: true, encoding: .utf8)
+                usleep(4_000_000)
+            }
+        }
+    }
+}
+#endif

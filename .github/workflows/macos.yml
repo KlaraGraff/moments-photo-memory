@@ -2,8 +2,9 @@ name: macOS
 
 # The native build, XCTest suite and translation check on a hosted Mac. Runs
 # once a pull request is ready for review (drafts get only the Linux checks)
-# and again on main after each merge. Package logic tests and repository
-# checks run on Linux (linux.yml); the UI suite is ui-tests.yml.
+# and on main in batches of a few merges (main-batch.yml). Package logic
+# tests and repository checks run on Linux (linux.yml); the UI suite is
+# ui-tests.yml.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -27,9 +28,8 @@ on:
       - 'tests/check-apple-bridge.py'
       - '.github/workflows/macos.yml'
       - '.github/actions/**'
-  push:
-    branches: [main]
-    paths: *paths
+  # main runs in batches: main-batch.yml starts a manual run on main once a
+  # few merges are waiting, not on every push.
   workflow_dispatch:
     inputs:
       runner:
@@ -50,11 +50,10 @@ on:
         default: ''
 
 # A new push to a pull request cancels that pull request's older run, so
-# superseded runs never hold one of the few hosted Macs; on main only the
-# newest commit is checked. Manual runs (probes, benchmarks) are never
-# cancelled.
+# superseded runs never hold one of the few hosted Macs. Manual runs (main's
+# batches, probes, benchmarks) are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -114,8 +113,9 @@ jobs:
       - name: Read the Xcode version
         id: xcode
         run: echo "version=$(xcodebuild -version | tr -s ' \n' '-' | sed 's/-$//')" >> "$GITHUB_OUTPUT"
-      # Build cache: restored on every run, saved only from main and manual
-      # runs (caches saved on main are visible to every pull request).
+      # Build cache: restored on every run, saved only from manual runs, which
+      # include main's batches (caches saved on main are visible to every
+      # pull request).
       - name: Restore the build cache
         id: build-cache
         if: runner.environment == 'github-hosted'
@@ -183,7 +183,7 @@ jobs:
       - name: Compile native UI smoke tests
         run: xcodebuild -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Save the build cache
-        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
         uses: actions/cache/save@v4.2.4
         with:
           # Logs and the index only grow from run to run and are never read.
@@ -209,7 +209,7 @@ jobs:
         id: core-test
         run: swift test --package-path macos/MomentsCore
       - name: Save the MomentsCore build
-        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
         uses: actions/cache/save@v4.2.4
         with:
           path: macos/MomentsCore/.build
@@ -227,10 +227,9 @@ jobs:
       # The planned iPhone app shares MomentsCore, so its tests also run on
       # an iPhone simulator, but only when the package (or this workflow)
       # changed: on a pull request against main as merged (the checkout is
-      # the merge commit, its first parent is main), on main against the
-      # previous push. Manual runs always test it. A main run cancelled by a
-      # newer push is not made up for; the pull request's own run covered
-      # that change before it merged.
+      # the merge commit, its first parent is main). Manual runs always test
+      # it, so do main's batch runs (main-batch.yml starts them by hand), which
+      # also keeps main's cache of this build fresh for pull requests.
       - name: Did MomentsCore change
         id: core-ios-changed
         env:

@@ -93,7 +93,7 @@ struct CorrectionUndoBar: View {
                 }
             }
         }
-        .animation(Motion.animation(Motion.snap, reduceMotion: reduceMotion), value: selection.lastCorrection?.id)
+        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: selection.lastCorrection?.id)
     }
 
     private func hideLater(_ correction: CorrectionUndo) async {

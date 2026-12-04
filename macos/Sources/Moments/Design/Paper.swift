@@ -1,3 +1,4 @@
+import MomentsCore
 import SwiftUI
 
 /// The B1 warm-paper palette, shared by every screen and sheet.
@@ -35,21 +36,113 @@ typealias LibraryPalette = Paper
 
 // MARK: - Motion
 
-/// Motion has a character per kind of interaction: dragging, snapping and
-/// expanding settle at once without overshoot; confirmations get one small,
-/// friendly bounce. Every helper honours Reduce Motion.
+/// Motion uses the app's eight tempos (`MotionStep` in MomentsCore, shared
+/// with the iPhone app), at their Mac durations. Photos, text and cards settle
+/// without overshoot; only something thrown, the success checkmark and glass
+/// bounce. Pass animations through `Motion.animation(_:reduceMotion:)` so
+/// Reduce Motion turns them off.
 enum Motion {
-    /// Drag release, snapping, panels and disclosure: fast, no bounce.
-    static let snap = Animation.snappy(duration: 0.22, extraBounce: 0)
-    /// Focus, hover and tone changes.
-    static let settle = Animation.easeOut(duration: 0.16)
-    /// Success feedback such as a checkmark: a little spring.
-    static let pop = Animation.spring(response: 0.32, dampingFraction: 0.58)
+    /// Field focus, button tint.
+    static let press = Animation.tempo(.press)
+    /// Toggles, ticks, notices sliding in and out, small label changes.
+    static let quick = Animation.tempo(.quick)
+    /// Panels, closing a gap, expand and collapse, paging.
+    static let move = Animation.tempo(.move)
+    /// A photo zooming open, a chapter opening.
+    static let open = Animation.tempo(.open)
+    /// Closing what `open` opened.
+    static let close = Animation.tempo(.close)
+    /// What a drag lets go of.
+    static let toss = Animation.tempo(.toss)
+    /// Success feedback such as a checkmark: the one visible bounce.
+    static let pop = Animation.tempo(.pop)
+    /// Focus, hover and tone changes, and changes to many things at once.
+    static let settle = Animation.easeOut(duration: MotionTiming.settle)
+    static let fadeIn = Animation.easeOut(duration: MotionTiming.fadeIn)
+    static let fadeOut = Animation.easeOut(duration: MotionTiming.fadeOut)
     /// How long a transient confirmation stays before it hides itself.
-    static let confirmationLifetime: Duration = .milliseconds(2500)
+    static let confirmationLifetime: Duration = .seconds(MotionTiming.confirmationLifetime)
 
     static func animation(_ animation: Animation, reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : animation
+    }
+}
+
+extension Animation {
+    /// One of the shared tempos at this platform's duration; the system's own
+    /// spring where the platform uses the system's (glass on the Mac).
+    static func tempo(_ step: MotionStep) -> Animation {
+        guard let tempo = step.tempo(on: MotionPlatform.current) else { return .default }
+        return .spring(duration: tempo.duration, bounce: tempo.bounce)
+    }
+}
+
+// MARK: - Entrances and waiting
+
+extension View {
+    /// Comes in after the lead of a transition: the follower at `index`
+    /// fades in and rises a few points, `MotionTiming.staggerStep` after the
+    /// one before, starting `after` seconds in. Inactive, it is simply there.
+    func entrance(_ index: Int, after base: Double = 0.08, active: Bool = true) -> some View {
+        modifier(StaggeredEntrance(delay: base + MotionTiming.staggerDelay(index), active: active))
+    }
+}
+
+private struct StaggeredEntrance: ViewModifier {
+    let delay: Double
+    let active: Bool
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let hidden: Bool = active && !reduceMotion && !shown
+        content
+            .opacity(hidden ? 0 : 1)
+            .offset(y: hidden ? MotionTiming.entryOffset : 0)
+            .onAppear {
+                guard active, !reduceMotion, !shown else { return }
+                withAnimation(Motion.fadeIn.delay(delay)) { shown = true }
+            }
+    }
+}
+
+/// Something is being waited for. Nothing shows for the first 0.4 seconds;
+/// then a small round base with the spinner exactly in its middle; after two
+/// seconds the base widens into a line saying what is awaited, when there is
+/// one to say.
+struct WaitingIndicator: View {
+    var explanation: String? = nil
+    @State private var stage = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let explains: Bool = stage >= 2 && explanation != nil
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            if explains, let explanation {
+                Text(explanation)
+                    .font(.callout)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, explains ? 14 : 0)
+        .frame(minWidth: 34, minHeight: 34)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: Paper.shadow.opacity(0.10), radius: 6, y: 2)
+        .opacity(stage >= 1 ? 1 : 0)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(explanation ?? String(localized: "Loading"))
+        .accessibilityIdentifier("waiting")
+        .task {
+            try? await Task.sleep(for: .seconds(MotionTiming.waitIndicatorDelay))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) { stage = 1 }
+            try? await Task.sleep(for: .seconds(MotionTiming.waitExplanationDelay - MotionTiming.waitIndicatorDelay))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { stage = 2 }
+        }
     }
 }
 
@@ -359,7 +452,7 @@ struct InkRevealText: View {
             progress = 1
             return
         }
-        let duration = min(0.35 + Double(text.count) * 0.018, 1.4)
+        let duration = MotionTiming.inkRevealDuration(characters: text.count)
         withAnimation(.easeOut(duration: duration)) { progress = 1 }
     }
 }

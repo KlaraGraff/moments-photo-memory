@@ -566,7 +566,8 @@ class HelperTests(unittest.TestCase):
                 (self.lab.control(role) / f'{base}.done').write_text(self.answers.get(name, 'ok') + '\n')
 
     def beat(self, role, user, age):
-        (self.lab.mailbox(role) / 'helper.json').write_text(json.dumps({'user': user, 'time': self.now[0] - age}))
+        (self.lab.mailbox(role) / 'helper.json').write_text(
+            json.dumps({'user': user, 'time': self.now[0] - age, 'problem': ''}))
 
     def test_a_fresh_heartbeat_from_the_right_user_is_ready(self):
         self.beat('owner', 'labowner', age=5)
@@ -583,6 +584,13 @@ class HelperTests(unittest.TestCase):
         with self.assertRaises(lab.LabError) as caught:
             self.lab.check_helper('partner')
         self.assertIn('someoneelse', str(caught.exception))
+
+    def test_a_helper_started_before_an_update_is_not_ready(self):
+        # A helper that predates the safety checks beats without "problem".
+        (self.lab.mailbox('owner') / 'helper.json').write_text(json.dumps({'user': 'labowner', 'time': self.now[0]}))
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.check_helper('owner')
+        self.assertIn('paste the install line again', str(caught.exception))
 
     def test_a_helper_with_a_problem_is_not_ready(self):
         (self.lab.mailbox('owner') / 'helper.json').write_text(json.dumps(

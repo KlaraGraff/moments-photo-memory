@@ -674,6 +674,9 @@ class Lab:
                            "installed (log in to that user once, then switch back)")
         if beat.get("user") != self.user(role):
             raise LabError(f"{role}: the helper runs as {beat.get('user')!r}, not {self.user(role)!r}")
+        if "problem" not in beat:
+            raise LabError(f"{role}: the helper in {self.user(role)!r} is an older version that started before the "
+                           "lab was updated: in that user, paste the install line again (or log it out and back in)")
         if beat.get("problem"):
             raise LabError(f"{role}: the helper in {self.user(role)!r} will not run the lab: {beat['problem']}")
         return beat

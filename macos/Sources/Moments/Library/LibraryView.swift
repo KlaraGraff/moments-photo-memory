@@ -1272,9 +1272,7 @@ private struct FirstLaunchImportView: View {
             if let sharing {
                 JoiningShareRow(sharing: sharing)
             }
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 42, weight: .light))
-                .foregroundStyle(LibraryPalette.accent)
+            PaperPlaneMark()
             Text(String(localized: "Bring your photos into Moments"))
                 .font(.system(size: 30, weight: .medium, design: .serif))
                 .foregroundStyle(LibraryPalette.ink)

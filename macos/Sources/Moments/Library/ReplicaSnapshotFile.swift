@@ -183,13 +183,20 @@ extension PhotoRecord {
     /// Every value a page reads is the same; the rows it was read with may
     /// differ (a record from a snapshot has none).
     func sameValues(as other: PhotoRecord) -> Bool {
+        placeRow == other.placeRow && sameValuesApartFromRows(as: other)
+    }
+
+    /// As `sameValues(as:)` for records read in two containers: their place
+    /// rows are never equal, even on one store, so only whether there is
+    /// one is compared (its place is named by `placeID`).
+    func sameValuesApartFromRows(as other: PhotoRecord) -> Bool {
         let identity: Bool = id == other.id && kindRaw == other.kindRaw && title == other.title
         let size: Bool = width == other.width && height == other.height && duration == other.duration
         let state: Bool = isScreenshot == other.isScreenshot && updatedAt == other.updatedAt && deletedAt == other.deletedAt
         let time: Bool = captureDate == other.captureDate && effectiveCaptureDate == other.effectiveCaptureDate
         let day: Bool = localDayKey == other.localDayKey && dateWasCorrected == other.dateWasCorrected
         let position: Bool = latitude == other.latitude && longitude == other.longitude
-        let place: Bool = placeID == other.placeID && placeRow == other.placeRow && placeOverrideName == other.placeOverrideName
+        let place: Bool = placeID == other.placeID && (placeRow == nil) == (other.placeRow == nil) && placeOverrideName == other.placeOverrideName
         let chapter: Bool = tripID == other.tripID && tripRelationID == other.tripRelationID
         let marks: Bool = isFavorite == other.isFavorite && hasWrittenMemory == other.hasWrittenMemory
         let source: Bool = perceptualHash == other.perceptualHash && sourceRaw == other.sourceRaw && ownerAccountID == other.ownerAccountID

@@ -192,7 +192,8 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
                 XCTFail("\(record.id): not answered from the snapshot")
                 continue
             }
-            XCTAssertTrue(answered.sameValues(as: record), "\(record.id): \(answered) is not \(record)")
+            // Read in two containers: their place rows are never equal.
+            XCTAssertTrue(answered.sameValuesApartFromRows(as: record), "\(record.id): \(answered) is not \(record)")
             XCTAssertEqual(tables.placeNames(of: answered), full.placeNames(of: record), record.id)
             XCTAssertEqual(Set(tables.memories(ofPhoto: record.id).map(\.id)), Set(full.memories(ofPhoto: record.id).map(\.id)), record.id)
         }

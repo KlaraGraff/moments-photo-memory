@@ -90,7 +90,8 @@ final class ReplicaSnapshotTimingTests: XCTestCase {
                 if !record.isDeleted { missing += 1 }
                 continue
             }
-            if fromSnapshot.sameValues(as: record) { same += 1 }
+            // Read in two containers: their place rows are never equal.
+            if fromSnapshot.sameValuesApartFromRows(as: record) { same += 1 }
         }
         let live: Int = fullTables.recordByRow.reduce(0) { (sum: Int, entry: (key: PersistentIdentifier, value: PhotoRecord)) -> Int in sum + (entry.value.isDeleted ? 0 : 1) }
         XCTAssertEqual(same, live, "every live photo answered from the snapshot as the full read has it")

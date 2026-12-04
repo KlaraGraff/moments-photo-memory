@@ -149,7 +149,7 @@ struct RecentlyDeletedScreen: View {
                 identifier: "recently-deleted.recover",
                 showsTitle: showsTitles
             ) {
-                withAnimation(Motion.snap) {
+                withAnimation(Motion.quick) {
                     RecentlyDeleted.recover(targets, context: modelContext)
                     selected = []
                 }
@@ -358,7 +358,7 @@ struct RecentlyDeletedScreen: View {
 
     private func bringBack(_ ids: [String]) {
         let targets: [MediaItem] = ids.compactMap { (id: String) -> MediaItem? in store.itemsByID[id] }
-        withAnimation(Motion.snap) {
+        withAnimation(Motion.quick) {
             ScreenImageRecordStore.bringBack(targets, context: modelContext)
             screenSelected.subtract(ids)
             // At once, not after the decision's write a moment later.

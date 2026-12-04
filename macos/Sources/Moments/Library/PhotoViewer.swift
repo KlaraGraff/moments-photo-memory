@@ -406,7 +406,7 @@ struct PhotoViewer: View {
         if reduceMotion {
             zoom = next
         } else {
-            withAnimation(Motion.snap) { zoom = next }
+            withAnimation(Motion.quick) { zoom = next }
         }
     }
 
@@ -558,7 +558,7 @@ struct PhotoViewer: View {
         pendingPage = direction
         let token = UUID()
         pageToken = token
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.92)) {
+        withAnimation(Motion.move) {
             pageOffset = direction > 0 ? -pageDistance : pageDistance
         } completion: {
             guard pageToken == token else { return }
@@ -600,7 +600,7 @@ struct PhotoViewer: View {
         if reduceMotion {
             pageOffset = 0
         } else {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { pageOffset = 0 }
+            withAnimation(Motion.toss) { pageOffset = 0 }
         }
     }
 
@@ -738,7 +738,7 @@ struct PhotoViewer: View {
         }
         .padding(.horizontal, 14)
         .opacity(isHovering ? 1 : 0)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isHovering)
+        .animation(reduceMotion ? nil : Motion.settle, value: isHovering)
     }
 
     private func pagingButton(_ symbol: String, label: String, identifier: String, enabled: Bool, action: @escaping () -> Void) -> some View {

@@ -1,0 +1,44 @@
+name: main batch
+
+# main's Mac checks run in batches, not after every merge: pull requests
+# already pass the Mac build, unit tests and core UI tests before they merge,
+# and the hosted Macs are shared with every open pull request. Hourly, this
+# Linux job (scripts/main_batch_gate.py):
+# - closes the last batch: its commit's status `batch-checks` goes from
+#   pending to success or failure once its runs finish (a red batch also
+#   fails this job, and turns green when a re-run of its failed run passes);
+# - starts the next one on main, one batch at a time, once 3 merges are
+#   waiting or the oldest has waited 3 hours: macos.yml and the whole UI
+#   suite (ui-tests.yml), each only when its own pull_request path filter
+#   matches a waiting merge.
+# How a red batch is located: AGENTS.md, section CI.
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Start a batch now if any merge for the Mac workflows is waiting and no batch is running'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+  statuses: write
+
+concurrency:
+  group: main-batch
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the batch when it is due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: python3 scripts/main_batch_gate.py

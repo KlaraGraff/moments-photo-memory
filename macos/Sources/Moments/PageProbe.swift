@@ -135,6 +135,18 @@ enum PageProbe {
     /// began during an earlier phase cannot satisfy the current phase.
     static var phaseToken: UInt64? { activePhaseToken }
 
+    /// Moments worth placing on a timeline (a save seen, a revision moved, a
+    /// regroup started or shown), kept whether or not a phase is active, so
+    /// the after-import phase can also show what happened just before it.
+    private static var events: [(time: CFTimeInterval, name: String)] = []
+
+    /// Marks a moment for the after-import timeline. Ignored when the probe
+    /// is off; capped so a long run cannot grow it without bound.
+    static func event(_ name: @autoclosure () -> String) {
+        guard isEnabled, events.count < 50_000 else { return }
+        events.append((time: CACurrentMediaTime(), name: name()))
+    }
+
     static func startIfRequested() {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-MomentsUITestPageProbe"), index + 1 < arguments.count else { return }
@@ -440,6 +452,14 @@ enum PageProbe {
             await measure(name) { selection?.requestedDestination = destination }
         }
         if let photo = newestPhotoID() {
+            // Closing the viewer changes nothing on the page, so the Library
+            // must not regroup during it. The background place naming (and
+            // the chapter renaming at its end) saves photos and chapters when
+            // it finishes, minutes after the import, at no set time: landing
+            // in "viewer close", it regrouped the Library there and made that
+            // phase report content on some runs and not others. It is let
+            // finish first, as before "write a memory".
+            if ran("viewer open") || ran("viewer close") { await waitForPlaceNames(limit: 300) }
             await measure("viewer open") { selection?.openViewer(photo, in: [photo]) }
             await measure("viewer close", waitsForContent: false) { selection?.viewerRequest = nil }
         }
@@ -1051,6 +1071,7 @@ enum PageProbe {
                 )
             }
         }
+        if phase.name.hasPrefix("after import") { report += openingTimeline(phase) }
         jobSpans = []
         let windows: [(start: Double, end: Double)] = worst.map { (stretch: Stretch) -> (start: Double, end: Double) in
             (start: stretch.start, end: stretch.start + stretch.withCommit)
@@ -1062,6 +1083,43 @@ enum PageProbe {
         activePhaseName = nil
         activeMetrics = Metrics()
         write()
+    }
+
+    /// The first seconds of a phase as a timeline: each marked event (from a
+    /// little before the phase began), and per quarter second how long the
+    /// named main-thread jobs ran, the largest first. It shows what a page's
+    /// first content waited for, which totals for the whole phase cannot.
+    private static func openingTimeline(_ phase: Phase, before: Double = 3, after: Double = 6, bucket: Double = 0.25) -> String {
+        var rows: [(time: Double, text: String)] = []
+        for entry in events {
+            let offset: Double = entry.time - phase.start
+            guard offset >= -before, offset <= after else { continue }
+            rows.append((time: offset, text: entry.name))
+        }
+        let bucketCount: Int = Int((after / bucket).rounded())
+        for index in 0..<bucketCount {
+            let from: CFTimeInterval = phase.start + Double(index) * bucket
+            let to: CFTimeInterval = from + bucket
+            var overlap: [String: Double] = [:]
+            for span in jobSpans where span.end > from && span.start < to {
+                overlap[span.name, default: 0] += min(span.end, to) - max(span.start, from)
+            }
+            guard !overlap.isEmpty else { continue }
+            let ranked: [(key: String, value: Double)] = overlap.sorted { (left: (key: String, value: Double), right: (key: String, value: Double)) -> Bool in
+                left.value != right.value ? left.value > right.value : left.key < right.key
+            }
+            let parts: [String] = ranked.prefix(4).map { (entry: (key: String, value: Double)) -> String in
+                String(format: "%@ %.0f", entry.key, entry.value * 1000)
+            }
+            rows.append((time: Double(index) * bucket, text: "[jobs, ms] " + parts.joined(separator: ", ")))
+        }
+        rows.sort { (left: (time: Double, text: String), right: (time: Double, text: String)) -> Bool in left.time < right.time }
+        var text: String = String(format: "opening timeline (%@), %.0f s before to %.0f s after its start:\n", phase.name, before, after)
+        for row in rows.prefix(400) {
+            text += String(format: "  %+7.3f s  %@\n", row.time, row.text)
+        }
+        if rows.count > 400 { text += "  (\(rows.count - 400) more left out)\n" }
+        return text
     }
 
     private static func begin(_ phase: Phase) {

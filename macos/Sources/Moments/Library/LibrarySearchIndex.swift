@@ -305,9 +305,10 @@ enum LibrarySearchIndex {
                     if let chunk = index.chunk(of: id) { foldedChunks.insert(chunk) }
                     continue
                 }
-                // The photo's copy when it is current: no model is read.
-                if let record = replica.record(for: id) {
-                    fields[id] = LibrarySearchIndex.fields(of: record, calendar: calendar)
+                // The photo's copy when it and the place table are current:
+                // no model is read.
+                if let record = replica.record(for: id), let names = replica.placeNames(of: record) {
+                    fields[id] = LibrarySearchIndex.fields(of: record, names: names, calendar: calendar)
                     photosFromReplica += 1
                 } else {
                     fields[id] = LibrarySearchIndex.fields(of: item, calendar: calendar)
@@ -596,10 +597,11 @@ enum LibrarySearchIndex {
         return keys
     }
 
-    /// The same fields from the photo's replica record, which holds the same
-    /// values read off the main thread (the tests compare the two).
-    private static func fields(of record: PhotoRecord, calendar: Calendar) -> Fields {
-        var texts: [String] = [record.effectivePlaceName, record.displayPlaceName].compactMap { $0 }
+    /// The same fields from the photo's replica record and its place names
+    /// from the place table, which hold the same values read off the main
+    /// thread (the tests compare the two).
+    private static func fields(of record: PhotoRecord, names: PhotoPlaceNames, calendar: Calendar) -> Fields {
+        var texts: [String] = [names.effective, names.display].compactMap { $0 }
         texts += LibraryFilterEngine.dateWords(of: record.effectiveCaptureDate, calendar: calendar)
         var tripIDs: [String] = []
         if let tripID = record.tripID { tripIDs.append(tripID) }
@@ -608,14 +610,14 @@ enum LibrarySearchIndex {
             texts: texts,
             dayKey: record.dayKey,
             tripIDs: tripIDs,
-            placeNames: [record.namedPlace, record.effectivePlaceName, record.displayPlaceName].compactMap { $0 }
+            placeNames: [names.named, names.effective, names.display].compactMap { $0 }
         )
     }
 
     #if DEBUG
     /// Both ways of reading one photo, for the tests that hold them equal.
-    static func fieldsMatch(_ item: MediaItem, _ record: PhotoRecord, calendar: Calendar) -> Bool {
-        fields(of: item, calendar: calendar) == fields(of: record, calendar: calendar)
+    static func fieldsMatch(_ item: MediaItem, _ record: PhotoRecord, names: PhotoPlaceNames, calendar: Calendar) -> Bool {
+        fields(of: item, calendar: calendar) == fields(of: record, names: names, calendar: calendar)
     }
 
     static var photosFromReplica: Int { state?.photosFromReplica ?? 0 }

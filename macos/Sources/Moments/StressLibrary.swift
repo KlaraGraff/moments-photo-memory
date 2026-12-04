@@ -63,12 +63,14 @@ enum StressLibrary {
                 text = "import failed: \(error)"
             }
             PlaceNameBackfillScheduler.shared.endImport()
+            PageProbe.event("stress: photos imported, saving use traces")
             let extrasStarted = Date()
             let extras = await Task.detached(priority: .utility) {
                 (try? Self.addUseTraces(container: container)) ?? "traces failed"
             }.value
             text += String(format: "; %@ in %.1f s", extras, Date().timeIntervalSince(extrasStarted))
             summary = text
+            PageProbe.event("stress: use traces saved, import finished")
             stage = .finished
             PageProbe.importFinished(summary: text)
             // What PhotosImportController does after an import.

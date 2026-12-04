@@ -3,8 +3,8 @@ name: macOS UI tests
 # UI tests drive the app on a hosted Mac, never on a developer's screen.
 # Synthetic data only: demo seed plus generated fixture photos.
 # Pull requests run the core list in scripts/ui_core_tests.txt; main runs the
-# whole suite. A pull request touching the UI tests or this workflow also runs
-# the whole suite.
+# whole suite. A pull request touching the UI tests (other than the page
+# probe's), the core list or this workflow also runs the whole suite.
 #
 # The page probe (MomentsPageProbeUITests: a first import of a large
 # synthetic library, then every page) is its own job and runs only by hand:
@@ -17,28 +17,32 @@ name: macOS UI tests
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
+    paths: &paths
+      # What the app under test is built from (every file in its targets),
+      # the UI tests, their fixtures and core list, and this workflow. Left
+      # out: the package's own tests, which the app does not build.
       - 'macos/Sources/**'
-      - 'macos/MomentsCore/**'
+      - 'macos/MomentsCore/Package.swift'
+      - 'macos/MomentsCore/Package.resolved'
+      - 'macos/MomentsCore/Sources/**'
       - 'macos/Tests/MomentsUITests/**'
       - 'macos/project.yml'
       - 'macos/Config/**'
       - 'demo/sample-data.json'
       - 'scripts/make_synthetic_import_fixtures.swift'
+      - 'scripts/ui_core_tests.txt'
+      - 'scripts/check_ui_core_tests.py'
       - '.github/workflows/ui-tests.yml'
+      - '.github/actions/**'
   push:
     branches: [main]
-    paths:
-      - 'macos/Sources/**'
-      - 'macos/MomentsCore/**'
-      - 'macos/Tests/MomentsUITests/**'
-      - 'macos/project.yml'
-      - 'macos/Config/**'
-      - 'demo/sample-data.json'
-      - 'scripts/make_synthetic_import_fixtures.swift'
-      - '.github/workflows/ui-tests.yml'
+    paths: *paths
   workflow_dispatch:
     inputs:
+      runner:
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite follows the MAC_RUNNER repository variable; the page probe stays on a GitHub Mac, where its earlier results were measured)'
+        required: false
+        default: ''
       suite:
         description: 'smoke: the UI suite; probe: the page probe only; both'
         type: choice
@@ -87,12 +91,41 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
-    runs-on: macos-latest
-    timeout-minutes: 45
+    # Same choice as macos.yml: the owner's Mac when MAC_RUNNER is "self" (or
+    # a manual run asks for it), never for a fork's pull request.
+    runs-on: ${{ fromJSON((inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_RUNNER == 'self' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))) && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-latest"') }}
+    timeout-minutes: ${{ vars.MAC_RUNNER == 'self' && 90 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # On the owner's Mac the build folder outlives the job (outside the
+      # checkout, which is cleaned every run). Files get the time of their
+      # last commit so Xcode rebuilds only what changed, as in macos.yml.
+      - name: Keep the build folder on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        run: |
+          keep="$HOME/ci/moments-photo-memory/UITests-DerivedData"
+          mkdir -p "$keep"
+          ln -sfn "$keep" "$RUNNER_TEMP/DerivedData"
+          defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
+          python3 - <<'PY'
+          import os, subprocess
+          def git(*args):
+              return subprocess.run(["git", "-c", "core.quotePath=false", *args], capture_output=True, text=True, check=True).stdout
+          tracked = set(git("ls-files").splitlines())
+          seen, when = set(), None
+          for line in git("log", "--first-parent", "--diff-merges=first-parent", "--format=T%ct", "--name-only", "--no-renames", "HEAD").splitlines():
+              if line.startswith("T"):
+                  when = int(line[1:])
+              elif line in tracked and line not in seen:
+                  seen.add(line)
+                  os.utime(line, (when, when))
+          print(f"set the commit time on {len(seen)} of {len(tracked)} tracked files")
+          PY
+          # A window left open by an earlier run would bring back the
+          # "reopen windows?" alert, which blocks the app's launch.
+          rm -rf "$HOME/Library/Saved Application State/"*Moments*.savedState
       - name: Choose the UI tests
         id: pick
         env:
@@ -110,7 +143,7 @@ jobs:
             mode=core
             reason="pull request leaves the UI tests, core list, and workflow unchanged"
             if changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA"); then
-              if printf '%s\n' "$changed" | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
+              if printf '%s\n' "$changed" | grep -v '^macos/Tests/MomentsUITests/MomentsPageProbeUITests\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
                 mode=full
                 reason="pull request changes the UI tests, core list, or workflow"
               fi
@@ -267,6 +300,7 @@ jobs:
           XCODEGEN_HIT: ${{ steps.xcodegen.outputs.cache-hit }}
           FIXTURES_HIT: ${{ steps.fixtures.outputs.cache-hit }}
         run: |
+          echo "RUNNER $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
           echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
           echo "CACHE fixtures: $([ "$FIXTURES_HIT" = true ] && echo hit || echo miss)"
       - name: Print test failures
@@ -290,7 +324,9 @@ jobs:
   page-probe:
     name: Page probe (synthetic library)
     if: github.event_name == 'workflow_dispatch' && inputs.suite != 'smoke'
-    runs-on: macos-latest
+    # A GitHub Mac unless the run asks for "self": earlier probe results were
+    # measured there, and a probe holds the owner's Mac for up to 100 minutes.
+    runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-latest"') }}
     # Build about 6 minutes, probe 15 to 25 at 5,000 photos, the folder import
     # a few more; the test itself gives up after 50 minutes for the pages and
     # 40 for the folder import, and the watchdog much sooner when stuck.

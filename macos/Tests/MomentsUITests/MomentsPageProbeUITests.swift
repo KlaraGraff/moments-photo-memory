@@ -250,11 +250,12 @@ final class MomentsPageProbeUITests: XCTestCase {
         if !skipped.contains("viewer close") {
             let viewerClose = pageReportLines.first { $0.hasPrefix("page report (viewer close):") }
             XCTAssertNotNil(viewerClose)
-            // Closing the viewer stays on the same page: no new page shell.
-            // The Library may still mark content during the phase (a store
-            // refresh from background work landing then, as on a 20,000-photo
-            // run), so first-content is reported, not asserted.
+            // Closing the viewer stays on the same page: no new page shell,
+            // and no regroup of the Library (the probe lets the background
+            // place naming finish before the viewer opens, so its save cannot
+            // land in this phase).
             XCTAssertTrue(viewerClose?.contains("selection-to-shell not observed") == true, "Closing the viewer opened a page:\n\(text)")
+            XCTAssertTrue(viewerClose?.contains("first-content not observed") == true, "Closing the viewer regrouped the page:\n\(text)")
         }
         // A phase that did not settle within its limit is a measurement, not
         // a probe failure: the report marks it "(timed out)" and the workflow

@@ -491,6 +491,11 @@ enum InkReveal {
         armed.insert(key)
     }
 
+    /// The key for a memory the other person just wrote.
+    nonisolated static func memoryKey(_ memoryID: String) -> String {
+        "memory.\(memoryID)"
+    }
+
     static func isArmed(_ key: String) -> Bool {
         armed.contains(key)
     }

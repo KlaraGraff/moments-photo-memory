@@ -1,5 +1,6 @@
 import AppKit
 import SwiftData
+import MomentsCore
 import SwiftUI
 
 /// Every way of deleting photos goes through here: the Delete key, ⌘⌫, the
@@ -28,6 +29,7 @@ enum PhotoDeletion {
         let moved = RecentlyDeleted.moveToTrash(fetch(ids, context: context), context: context)
         guard !moved.isEmpty else { return }
         selection.forget(deleted: Set(moved))
+        LibraryRemoval.expect(moved)
         let target = DeletionUndoTarget()
         registerUndo(moved, target: target, selection: selection, context: context, undoManager: undoManager)
         selection.lastDeletion = DeletionNotice(itemIDs: moved, undoTarget: target)
@@ -66,6 +68,43 @@ enum PhotoDeletion {
     static func fetch(_ ids: [String], context: ModelContext) -> [MediaItem] {
         guard !ids.isEmpty else { return [] }
         return (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { ids.contains($0.id) }))) ?? []
+    }
+}
+
+/// A photo or two just deleted leave the grid with a slide: the photo fades
+/// and shrinks while the ones after it move up into the gap
+/// (`RemovalMotion`). Anything bigger changes at once.
+@MainActor
+enum LibraryRemoval {
+    private static var pending: (ids: Set<String>, at: Date)?
+
+    /// The grid's next change may be these photos leaving.
+    static func expect(_ ids: [String]) {
+        pending = (Set(ids), Date())
+    }
+
+    static var isExpecting: Bool { pending != nil }
+
+    /// The slide for going from `old` to `new` cells, if that is exactly the
+    /// expected photos leaving; `nil` changes at once.
+    static func animation(old: [[String]], new: [[String]], reduceMotion: Bool) -> Animation? {
+        guard let waiting = pending else { return nil }
+        guard Date().timeIntervalSince(waiting.at) < RemovalMotion.patience else {
+            pending = nil
+            return nil
+        }
+        guard RemovalMotion.slides(old: old, new: new, removed: waiting.ids) else { return nil }
+        pending = nil
+        // Reduce Motion: nothing slides.
+        return reduceMotion ? nil : Motion.move
+    }
+
+    /// No animation of its own, so it plays only inside the slide.
+    static var cellTransition: AnyTransition {
+        .asymmetric(
+            insertion: .identity,
+            removal: AnyTransition.opacity.combined(with: .scale(scale: RemovalMotion.leavingScale))
+        )
     }
 }
 

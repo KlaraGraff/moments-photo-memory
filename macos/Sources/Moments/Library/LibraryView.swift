@@ -710,13 +710,32 @@ struct LibraryView: View {
         )
     }
 
+    /// Shows new sections. When they differ only by a photo or two just
+    /// deleted, those fade and shrink while the rest slide into the gap.
+    private func setSections(_ sections: [LibrarySection]) {
+        guard LibraryRemoval.isExpecting else {
+            cachedSections = sections
+            return
+        }
+        let slide: Animation? = LibraryRemoval.animation(
+            old: cachedSections.map(\.itemIDs),
+            new: sections.map(\.itemIDs),
+            reduceMotion: reduceMotion
+        )
+        if let slide {
+            withAnimation(slide) { cachedSections = sections }
+        } else {
+            cachedSections = sections
+        }
+    }
+
     /// Shows a finished regroup: the reused one, or one the background pass
     /// just built. What does not come from the result is rebuilt exactly as
     /// the full path does.
     private func show(_ result: LibraryRegroupResult) {
         cachedPersonIndex = result.personIndex
         cachedItemByID = result.itemByID
-        cachedSections = result.sections
+        setSections(result.sections)
         cachedUnfoldedSectionItems = result.unfoldedSectionItems
         cachedStackCounts = result.stackCounts
         cachedVisibleCount = result.visibleCount
@@ -1090,7 +1109,7 @@ struct LibraryView: View {
         #if DEBUG
         step("folding")
         #endif
-        cachedSections = folded.sections
+        setSections(folded.sections)
         cachedUnfoldedSectionItems = Dictionary(unfolded.map { ($0.id, $0.itemIDs) }, uniquingKeysWith: { first, _ in first })
         cachedStackCounts = folded.stackCounts
         cachedVisibleCount = visible.count
@@ -1231,7 +1250,7 @@ struct LibraryView: View {
 
         cachedPersonIndex = old.personIndex
         cachedItemByID = itemByID
-        cachedSections = folded.sections
+        setSections(folded.sections)
         var unfoldedItems: [String: [String]] = old.unfoldedSectionItems
         for id in patch.affectedIDs { unfoldedItems[id] = nil }
         for section in patch.sections where patch.affectedIDs.contains(section.id) {
@@ -1550,6 +1569,8 @@ private struct LibrarySectionView: View {
         LazyVGrid(columns: gridColumns, alignment: .leading, spacing: size.rowSpacing) {
             ForEach(items, id: \.id) { item in
                 LibraryPhotoCell(item: item, state: state, placeNotes: placeNotes, isCompact: size.isCompact, stackCount: stackCounts[item.id] ?? 1, probeToken: pageProbePhaseToken)
+                    // Plays only inside the slide after a delete.
+                    .transition(LibraryRemoval.cellTransition)
             }
         }
         .viewerZoomSourceGrid()
@@ -1810,6 +1831,36 @@ private struct LibraryPhotoMenu: ViewModifier {
 /// person's read-only, then your own in the one field where you write.
 /// Names show once someone else has written on the photo, so a photo with
 /// only your words reads as before.
+/// The other person's words. Written since this page last showed them,
+/// they come in like ink, once; otherwise plain text, with no renderer.
+/// Not in the grid while the photo viewer covers it, or the ink would dry
+/// where nobody sees it.
+private struct PartnerMemoryText: View {
+    @Environment(SelectionModel.self) private var selection: SelectionModel?
+    let memoryID: String
+    let text: String
+    let isLarge: Bool
+    /// Decided once, when the line first appears, so a later redraw does
+    /// not cut the ink short.
+    @State private var inks: Bool
+
+    init(memoryID: String, text: String, isLarge: Bool) {
+        self.memoryID = memoryID
+        self.text = text
+        self.isLarge = isLarge
+        _inks = State(initialValue: InkReveal.isArmed(InkReveal.memoryKey(memoryID)))
+    }
+
+    var body: some View {
+        if inks, isLarge || selection?.viewerRequest == nil {
+            let key: String = InkReveal.memoryKey(memoryID)
+            InkRevealText(text: text, once: key).id(key)
+        } else {
+            Text(text)
+        }
+    }
+}
+
 struct PhotoMemories: View {
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
@@ -1817,6 +1868,15 @@ struct PhotoMemories: View {
     let state: LibraryViewState
     /// The viewer's column: a box of several lines instead of a ruled line.
     var isLarge = false
+
+    @ViewBuilder
+    private func memoryText(_ memory: Memory) -> some View {
+        if memory.isOwn {
+            Text(memory.text)
+        } else {
+            PartnerMemoryText(memoryID: memory.id, text: memory.text, isLarge: isLarge)
+        }
+    }
 
     var body: some View {
         let ownID = item.ownMemory?.id
@@ -1826,7 +1886,7 @@ struct PhotoMemories: View {
             ForEach(others, id: \.id) { memory in
                 VStack(alignment: .leading, spacing: 2) {
                     MemoryByline(memory: memory, showsName: showsNames, name: name(isOwn: memory.isOwn))
-                    Text(memory.text)
+                    memoryText(memory)
                         .font(.system(.body, design: .serif))
                         .foregroundStyle(LibraryPalette.ink)
                         // In the grid at most two lines, like your own; the

@@ -21,6 +21,8 @@ struct ContentView: View {
     @State private var screenImages = ScreenImageRecordStore.record()
     /// The photo flying between a grid cell and the large viewer.
     @State private var viewerFlight = ViewerFlight()
+    /// The sheet growing from a small map into the large one.
+    @State private var mapZoom = MapZoom()
 
     /// A click on a page in the sidebar also leaves the large map, even when
     /// that page was already the one behind it: a list tells nobody about a
@@ -109,6 +111,7 @@ struct ContentView: View {
                     // The large map: a small map somewhere was clicked. It
                     // stands in front of the page until Back.
                     MapScreen()
+                        .transition(MapZoom.mapTransition(reduceMotion: reduceMotion))
                 } else {
                     switch selection ?? .library {
                     case .library:
@@ -123,6 +126,8 @@ struct ContentView: View {
             // After a correction to dates, places or people: what changed, and
             // Undo. In the detail column, not over the whole split view, where
             // it is drawn but does not get clicks; the viewer shows its own.
+            // Over the page, under the bars: a small map growing into the large one.
+            .overlay { MapZoomLayer() }
             .overlay(alignment: .bottom) {
                 if shared.viewerRequest == nil { CorrectionUndoBar() }
             }
@@ -229,6 +234,7 @@ struct ContentView: View {
         // One accent everywhere, sheets included: no system blue controls.
         .tint(MomentsPalette.accent)
         .environment(viewerFlight)
+        .environment(mapZoom)
         .onChange(of: selection) { _, section in
             let page: SidebarDestination = section ?? .library
             // Back already moved the model to this page, with the photo it

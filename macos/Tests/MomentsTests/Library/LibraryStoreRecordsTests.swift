@@ -476,4 +476,45 @@ final class LibraryStoreRecordsTests: XCTestCase {
         XCTAssertEqual(LibraryStore.newModelsFetched - fetchedBefore, 50)
         assertFacesMatchAFreshFetch(store, context)
     }
+
+    /// Placeholder faces a later save changed (the face scan grouping the
+    /// faces it just added) are loaded in one fetch when a walk reads them
+    /// before that save is applied, and the walk sees the saved values.
+    func testChangedPlaceholderFacesAreLoadedTogetherForAWalk() async throws {
+        let context: ModelContext = try makeContext()
+        try seed(context)
+        let store: LibraryStore = LibraryStore()
+        store.start(context: context)
+        let ready: Bool = await waitUntil { store.photoReplica.isReady && store.photoReplica.isCurrent }
+        XCTAssertTrue(ready, "the replica never read the library")
+
+        store.holdsApplies = true
+        try scanFaces(60, into: try XCTUnwrap(container))
+        let read: Bool = await waitUntil { store.photoReplica.isCurrent }
+        XCTAssertTrue(read, "the replica never read the new faces")
+        store.holdsApplies = false
+        let listed: Bool = await waitUntil { store.faces.count == 60 }
+        XCTAssertTrue(listed, "the store never listed the new faces")
+        XCTAssertEqual(store.facesFromRecords, 60)
+
+        // The scan groups them; the store has not applied that yet.
+        store.holdsApplies = true
+        let other: ModelContext = ModelContext(try XCTUnwrap(container))
+        for face in try other.fetch(FetchDescriptor<FaceObservation>()) {
+            face.clusterID = "grouped-\(face.id.hasSuffix("1") ? "a" : "b")"
+        }
+        try other.save()
+        let loadsBefore: Int = store.placeholderFaceLoads
+        let grouped: [FaceObservation] = store.faces(where: { (facts: FaceFacts) -> Bool in facts.clusterID?.hasPrefix("grouped-") == true })
+        XCTAssertEqual(grouped.count, 60, "the walk should see the saved clusters")
+        XCTAssertEqual(store.placeholderFaceLoads - loadsBefore, 1, "the changed placeholders should load in one go")
+        // Loaded once: a second walk fetches nothing more.
+        _ = store.faces(where: { (_: FaceFacts) -> Bool in true })
+        XCTAssertEqual(store.placeholderFaceLoads - loadsBefore, 1)
+        let refreshesBefore: Int = store.refreshCount
+        store.holdsApplies = false
+        let applied: Bool = await waitUntil { store.refreshCount > refreshesBefore }
+        XCTAssertTrue(applied, "the grouping save was never applied")
+        assertFacesMatchAFreshFetch(store, context)
+    }
 }

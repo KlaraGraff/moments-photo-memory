@@ -637,6 +637,11 @@ final class LibraryStore {
     /// placeholder, so a face's crop and features are read only when shown
     /// or compared. Emptied after each apply.
     @ObservationIgnored private var batchFaceRecords: [PersistentIdentifier: FaceRecord] = [:]
+    /// The faces held as placeholders (registered from a record) whose
+    /// values no fetch has loaded since. A walk that has to read some of
+    /// them from their models (`currentFaceRows`) loads them in one fetch
+    /// first, instead of one store read each.
+    @ObservationIgnored private var placeholderFaces: Set<PersistentIdentifier> = []
     /// Whether new photo and face rows are taken from the replica's records
     /// when it has them (on by default); `-MomentsHubRecords NO` turns it off, so
     /// one build can measure both ways.
@@ -655,6 +660,8 @@ final class LibraryStore {
     /// from their model, as for photos.
     @ObservationIgnored private(set) var facesFromRecords = 0
     @ObservationIgnored private(set) var faceRecordMismatches = 0
+    /// How many walks loaded placeholder faces in one fetch, for tests.
+    @ObservationIgnored private(set) var placeholderFaceLoads = 0
     /// Tests: while true, saves wait to be applied; set back to false, what
     /// waits is applied at once.
     @ObservationIgnored var holdsApplies = false {
@@ -930,6 +937,7 @@ final class LibraryStore {
         faceByFaceID = [:]
         facePIDsByPhoto = [:]
         faceRejections = [:]
+        placeholderFaces = []
         faceSum = 0
         faceFactsGeneration &+= 1
         // Every face is read below: nothing waits to be applied any more.
@@ -1657,6 +1665,7 @@ final class LibraryStore {
         if let old = faceHash.removeValue(forKey: id) { faceSum &-= old }
         let model: FaceObservation? = faceByPID.removeValue(forKey: id)
         faceRejections[id] = nil
+        placeholderFaces.remove(id)
         if let oldID = faceIDs.removeValue(forKey: id), let model, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         if let facts = faceFacts.removeValue(forKey: id) {
             forgetFace(id, inPhoto: facts.mediaID)
@@ -1731,6 +1740,7 @@ final class LibraryStore {
         if unappliedFacesUnknown {
             // A full fetch is coming; until then read every model, as before,
             // but never one a known save deleted.
+            loadPlaceholderFaces(placeholderFaces.subtracting(gone))
             for (pid, model) in faceByPID where !gone.contains(pid) {
                 let facts: FaceFacts = Self.facts(of: model)
                 let rejected: Set<String> = model.rejectedPersonIDSet
@@ -1746,6 +1756,7 @@ final class LibraryStore {
                 rows.append(FaceRow(pid: pid, facts: facts, rejected: rejected))
             }
             if !fresh {
+                loadPlaceholderFaces(changed.intersection(placeholderFaces).subtracting(gone))
                 for pid in changed where !gone.contains(pid) {
                     // A face not fetched yet is not walked, as before.
                     guard let model = faceByPID[pid] else { continue }
@@ -1763,6 +1774,23 @@ final class LibraryStore {
             }
         }
         return rows
+    }
+
+    /// Loads these placeholder faces' values with one fetch per chunk, so a
+    /// walk that reads their models does not read the store once per face.
+    /// A face a save deleted meanwhile is not returned, and stays unread.
+    private func loadPlaceholderFaces(_ ids: Set<PersistentIdentifier>) {
+        guard !ids.isEmpty, let context else { return }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: load placeholder faces", since: probeStarted) }
+        placeholderFaceLoads += 1
+        #endif
+        for chunk in Array(ids).chunked(every: Self.fetchChunkSize) {
+            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            let found: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
+            for model in found { placeholderFaces.remove(model.persistentModelID) }
+        }
     }
 
     /// The live photos that are not screen images (`regularIDs`), as a set.
@@ -2206,6 +2234,7 @@ final class LibraryStore {
                 // main thread, and a placeholder; a face this context holds
                 // already is fetched, as its model may hold older values.
                 batchFaceRecords[id] = record
+                placeholderFaces.insert(id)
                 result[id] = placeholder
                 #if DEBUG
                 fromRecords += 1
@@ -2236,6 +2265,7 @@ final class LibraryStore {
             guard let found: [FaceObservation] = try? context.fetch(descriptor), !found.isEmpty else { continue }
             for model in found where wantedPIDs.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model
+                placeholderFaces.remove(model.persistentModelID)
             }
             for id in chunk { unresolved.remove(id) }
         }

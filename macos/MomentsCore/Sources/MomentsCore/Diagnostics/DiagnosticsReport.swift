@@ -88,10 +88,15 @@ public struct DiagnosticsReport: Sendable {
     }
 
     /// "0.9.0", "14.6.1", "Version 15.1 (Build 24B83)" → its digits, dots
-    /// and the build letters only.
+    /// and the build letters only. Anything else becomes a space, so a
+    /// Chinese "版本26.7.2（版本号25G332）" reads "26.7.2 25G332".
     public static func version(_ text: String) -> String {
-        let kept = text.unicodeScalars.filter { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "." || $0 == " " || $0 == "(" || $0 == ")") }
-        let cut = String(String.UnicodeScalarView(kept.prefix(40))).trimmingCharacters(in: .whitespaces)
+        let kept = text.unicodeScalars.map { scalar -> Character in
+            scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == "." || scalar == "(" || scalar == ")")
+                ? Character(scalar) : " "
+        }
+        let words = String(kept).split(separator: " ").joined(separator: " ")
+        let cut = String(words.prefix(40)).trimmingCharacters(in: .whitespaces)
         return cut.isEmpty ? "unknown" : cut
     }
 

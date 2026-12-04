@@ -45,6 +45,11 @@ final class DiagnosticsUploadTests: XCTestCase {
         XCTAssertTrue(report.text.contains("\niOS: 26.1\n"))
     }
 
+    func testASystemVersionInChineseKeepsItsNumbersApart() {
+        XCTAssertEqual(DiagnosticsReport.version("版本26.7.2（版本号25G332）"), "26.7.2 25G332")
+        XCTAssertEqual(DiagnosticsReport.version("Version 15.6 (Build 24G84)"), "Version 15.6 (Build 24G84)")
+    }
+
     func testAnErrorMessageCannotBePassedAsASyncError() {
         let sync = SyncDiagnostics(
             state: .sharedOwner,

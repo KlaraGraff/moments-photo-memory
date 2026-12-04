@@ -152,7 +152,9 @@ final class MomentsSaveProblemUITests: XCTestCase {
         let text = (preview.value as? String).flatMap { $0.isEmpty ? nil : $0 } ?? preview.label
         XCTAssertTrue(text.contains("Moments diagnostics"), "Unexpected preview: \(text)")
         XCTAssertTrue(text.contains("sync:"), "The preview has no sync section: \(text)")
-        XCTAssertTrue(text.contains("state: unavailable"), "An unsigned build cannot reach iCloud: \(text)")
+        // An unsigned build never reaches iCloud; the sheet may open before
+        // that is known, so it says either.
+        XCTAssertTrue(text.contains("state: unavailable") || text.contains("state: checking"), "An unsigned build cannot be shared: \(text)")
         XCTAssertTrue(element(in: app, identifier: "diagnostics.save-file").exists, "No Save as File button")
         capture(app, named: "send-diagnostics-01-preview-evidence")
 

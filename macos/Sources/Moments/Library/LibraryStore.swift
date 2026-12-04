@@ -117,6 +117,21 @@ let chapterSourceEntityNames: Set<String> = [
     String(describing: UserGroupItem.self)
 ]
 
+/// Which context saved, and to which container, as identities only: the
+/// context itself stays on its own thread. Built on the saving thread, inside
+/// `save()` (it reads `context.container`). The store compares them only
+/// with its own context and container, which are alive, so an identity is
+/// never one reused by another object.
+struct LibrarySaveSource: Sendable {
+    let context: ObjectIdentifier
+    let container: ObjectIdentifier
+
+    init(_ context: ModelContext) {
+        self.context = ObjectIdentifier(context)
+        self.container = ObjectIdentifier(context.container)
+    }
+}
+
 /// The library's photos, faces and places, fetched once for every page
 /// instead of once per page. Pages read these lists and use `revision` in
 /// their rebuild keys, so switching pages fetches nothing and hashes nothing.
@@ -688,14 +703,24 @@ final class LibraryStore {
         refreshNow()
         photoReplica.onSnapshotCorrected = { [weak self] (ids: Set<String>) in self?.noteReplicaCorrected(ids) }
         photoReplica.start(container: context.container)
-        observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] notification in
-            // Read what changed before leaving the notification's own thread.
-            let changes = LibraryStore.changes(in: notification.userInfo)
-            let savedContext = notification.object as? ModelContext
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.received(changes, from: savedContext)
+        // No queue: with one (`.main`), a save on another thread waited
+        // inside `save()` until the main thread had run this, so a main
+        // thread held up (by a long job, or for example by MapKit waiting on
+        // its own render queue) held up every background save too, and an
+        // import, face scan or place-name save stood still while holding its
+        // context. Now the saving thread only reads what changed and goes on;
+        // the main thread takes it in when it is free, in the order the saves
+        // were posted (a save on the main thread at once, as before).
+        observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] notification in
+            // Read what changed, and who saved, on the saving thread.
+            let changes: SavedChanges = LibraryStore.changes(in: notification.userInfo)
+            let source: LibrarySaveSource? = (notification.object as? ModelContext).map(LibrarySaveSource.init)
+            let take: @Sendable () -> Void = {
+                MainActor.assumeIsolated {
+                    self?.received(changes, from: source)
+                }
             }
+            if Thread.isMainThread { take() } else { DispatchQueue.main.async(execute: take) }
         }
     }
 
@@ -703,10 +728,12 @@ final class LibraryStore {
     /// other containers (each test builds its own). Their identifiers name
     /// rows this store's context cannot read, and reading one is a crash,
     /// so only saves to this store's own container count.
-    private func received(_ changes: SavedChanges, from savedContext: ModelContext?) {
+    private func received(_ changes: SavedChanges, from source: LibrarySaveSource?) {
         guard let context, let container else { return }
+        // No context to tell which store it saved to: counted as this one.
+        let ours: Bool = source.map { (source: LibrarySaveSource) -> Bool in source.container == ObjectIdentifier(container) } ?? true
         #if DEBUG
-        if PageProbe.isEnabled, savedContext == nil || savedContext?.container === container {
+        if PageProbe.isEnabled, ours {
             let names: String = changes.touchedEntities.sorted().joined(separator: ",")
             let count: Int = changes.inserted.count + changes.updated.count + changes.deleted.count
             PageProbe.event("store: save seen, \(count) listed rows, \(changes.isKnown ? "" : "unknown, ")[\(names)]")
@@ -716,32 +743,32 @@ final class LibraryStore {
         // it is not told about by its own revisions, so any save that touched
         // one of them (or could not say what it touched) moves theirs.
         if changes.touchesGroupSources || !changes.isKnown {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 groupSourcesRevision &+= 1
             }
         }
         if changes.touchesWrittenText || !changes.isKnown {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 writtenTextRevision &+= 1
             }
         }
         if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: chapterSourceEntityNames) {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 chapterSourcesRevision &+= 1
             }
         }
         if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: libraryRowEntityNames) {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 libraryRowsRevision &+= 1
             }
         }
         if !changes.isKnown || changes.touchedEntities.contains(String(describing: PlaceOverride.self)) {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 placeOverrideRowsRevision &+= 1
             }
         }
         if !changes.touchedSearchSources.isEmpty || !changes.isKnown {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 if !changes.isKnown { unknownSaveRevision &+= 1 }
                 for name in changes.touchedSearchSources { searchSourceRevisions[name, default: 0] &+= 1 }
                 if changes.isKnown { logSearchSources(changes) }
@@ -750,13 +777,13 @@ final class LibraryStore {
         // Autosave fires often with nothing this store lists. (The photo
         // replica follows saves itself, as they are made.)
         if changes.isKnown && changes.isEmpty { return }
-        guard let savedContext else {
+        guard let source else {
             // No context to check: fetch again from this store's own context.
             scheduleRefresh()
             return
         }
-        guard savedContext.container === container else { return }
-        saved(changes, fromOwnContext: savedContext === context)
+        guard ours else { return }
+        saved(changes, fromOwnContext: source.context == ObjectIdentifier(context))
     }
 
     deinit {

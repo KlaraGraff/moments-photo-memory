@@ -38,14 +38,13 @@ on:
       - 'scripts/ui_core_tests.txt'
       - 'scripts/check_ui_core_tests.py'
       - '.github/workflows/ui-tests.yml'
-      - '.github/workflows/mac-route.yml'
       - '.github/actions/**'
   # main runs the whole suite in batches of a few merges, started by
   # main-batch.yml, not on every push.
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite goes to the owner''s Mac when the MAC_UI_RUNNER repository variable is "self" and the shared Mac is healthy; the page probe stays on a GitHub Mac, where its earlier results were measured)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite goes to the owner''s Mac unless maple set the MAC_UI_RUNNER repository variable to "hosted"; the page probe stays on a GitHub Mac, where its earlier results were measured)'
         required: false
         default: ''
       suite:
@@ -90,29 +89,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  route:
-    name: Pick the Mac
+  ui:
+    name: UI smoke suite
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
-    # The Mac shared with Lantern and XL_Translator: one route for all of
-    # them, copied from the Lantern repository (mac-route.yml here). maple's Mac when MAC_UI_RUNNER is "self"
-    # and the Mac's health probe (mac-health.yml) passed within the
-    # hour; GitHub's Mac otherwise, and always for a fork's pull request.
-    # Its own switch, apart from MAC_RUNNER: UI tests there need the runner
-    # account allowed to drive the UI while another user is at the screen.
-    uses: ./.github/workflows/mac-route.yml
-    with:
-      want: ${{ vars.MAC_UI_RUNNER }}
-      label: moments-photo-memory-mac
-
-  ui:
-    name: UI smoke suite
-    needs: route
-    # A manual run's runner input wins over the route.
-    runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || (inputs.runner || '') != '' && '"macos-latest"' || needs.route.outputs.runs-on) }}
+    # maple's Mac, window lane (one window job on the whole Mac at a time). A
+    # fork's pull request, a manual run asking for "hosted", or MAC_UI_RUNNER
+    # set to "hosted" by maple: a GitHub Mac. Nothing switches by itself.
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"macos-latest"' || inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]' || (inputs.runner || '') != '' && '"macos-latest"' || vars.MAC_UI_RUNNER == 'hosted' && '"macos-latest"' || '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]') }}
     # On maple's Mac the wait in its queue counts toward this limit.
-    timeout-minutes: ${{ (inputs.runner == 'self' || (inputs.runner || '') == '' && contains(needs.route.outputs.runs-on, 'self-hosted')) && 90 || 45 }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -259,7 +246,7 @@ jobs:
             echo 'xcodebuild only-testing arguments: (none; full suite)'
           fi
           # Ad-hoc signing is enough for the test runner on the hosted Mac.
-          xcodebuild \
+          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
             -project macos/Moments.xcodeproj \
             -scheme MomentsUITests \
             -destination 'platform=macOS' \
@@ -367,7 +354,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.suite != 'smoke'
     # A GitHub Mac unless the run asks for "self": earlier probe results were
     # measured there, and a probe holds the owner's Mac for up to 100 minutes.
-    runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-latest"') }}
+    runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]' || '"macos-latest"') }}
     # Build about 6 minutes, probe 15 to 25 at 5,000 photos, the folder import
     # a few more; the test itself gives up after 50 minutes for the pages and
     # 40 for the folder import, and the watchdog much sooner when stuck.
@@ -414,7 +401,7 @@ jobs:
           else
             echo "optimiser: off"
           fi
-          xcodebuild \
+          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
             -project macos/Moments.xcodeproj \
             -scheme MomentsUITests \
             -destination 'platform=macOS' \
@@ -476,7 +463,7 @@ jobs:
             --diagnostics "$RUNNER_TEMP/probe-diagnostics" \
             --launch-grace 600 --stale-heartbeat 180 --main-silent 240 --no-progress 900 \
             -- \
-            xcodebuild \
+            xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
               -project macos/Moments.xcodeproj \
               -scheme MomentsUITests \
               -destination 'platform=macOS' \

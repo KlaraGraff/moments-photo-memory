@@ -503,8 +503,8 @@ enum InkReveal {
 
     private static let store = Store()
 
-    /// Whether imports or organizing hold the main thread; then the words
-    /// simply appear (design 9.7). The app sets it.
+    /// Whether an import holds the main thread; then the words simply
+    /// appear (design 9.7). The app sets it.
     static var isBusy: @MainActor () -> Bool = { false }
 
     static func arm(_ key: String, at now: Date = Date()) {

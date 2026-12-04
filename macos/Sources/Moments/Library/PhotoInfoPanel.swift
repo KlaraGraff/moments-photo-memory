@@ -491,7 +491,7 @@ struct PhotoInfoPanel: View {
 
     private func stopIgnoring(_ face: FaceObservation) {
         guard let personID = face.personID else { return }
-        PeopleStoreActions.restoreIgnored(personID: personID, observations: store.faces, context: modelContext)
+        PeopleStoreActions.restoreIgnored(personID: personID, observations: store.faces(where: { (face: FaceFacts) -> Bool in face.personID == personID }), context: modelContext)
         save()
         // The released faces are grouped again by the next scan.
         NotificationCenter.default.post(name: .momentsPeopleScanRequested, object: nil)

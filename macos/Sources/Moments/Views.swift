@@ -266,6 +266,9 @@ struct ContentView: View {
             RecentlyDeleted.purgeExpired(context: modelContext)
             DeleteShortcutMonitor.install()
             TitleBarDoubleClick.install()
+            #if DEBUG
+            StuckWatchdog.startIfAsked()
+            #endif
         }
     }
 

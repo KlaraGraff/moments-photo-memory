@@ -105,6 +105,26 @@ final class TimelineGroupingTests: XCTestCase {
         XCTAssertEqual(travel.distanceMeters / 1_000, 1_111, accuracy: 3)
     }
 
+    func testTripCardCoversFillTheThirdPrintWithAVideoOnlyWhenPhotosRunOut() {
+        let items = [
+            TimelineItemSnapshot(id: "p1", date: date("2025-03-01T09:00:00Z"), latitude: 0, longitude: 0, tripID: "trip", placeHint: "Alpha"),
+            TimelineItemSnapshot(id: "v", date: date("2025-03-02T08:00:00Z"), latitude: 0, longitude: 0, kindRaw: MediaKind.video.rawValue, tripID: "trip", placeHint: "Alpha"),
+            TimelineItemSnapshot(id: "p2", date: date("2025-03-03T10:00:00Z"), latitude: 0, longitude: 0, tripID: "trip", placeHint: "Alpha")
+        ]
+        let trip = TimelineSourceTrip(id: "trip", name: "Route", itemIDs: ["p1", "v", "p2"])
+        let builder = TimelineBuilder(
+            clusterer: PlaceClusterer(spotRadiusMeters: 1_000, cityRadiusMeters: 100_000),
+            calendar: testCalendar(timeZone: "UTC")
+        )
+        let built = builder.build(items: items, trips: [trip]).trips[0]
+        let ids: [String] = built.covers.map(\.id)
+        XCTAssertEqual(ids, ["p1", "p2", "v"], "Both photos come first; the video fills the third print")
+
+        let pair = builder.build(items: Array(items.prefix(1)) + Array(items.suffix(1)), trips: [TimelineSourceTrip(id: "trip", name: "Route", itemIDs: ["p1", "p2"])]).trips[0]
+        let pairIDs: [String] = pair.covers.map(\.id)
+        XCTAssertEqual(pairIDs, ["p1", "p2"], "Two photos stay a pair")
+    }
+
     func testTripCardSummaryAndDayMemoryKeys() {
         let items = [
             TimelineItemSnapshot(id: "v", date: date("2025-03-01T08:00:00Z"), latitude: 0, longitude: 0, kindRaw: MediaKind.video.rawValue, tripID: "trip", placeHint: "Alpha"),
@@ -124,7 +144,7 @@ final class TimelineGroupingTests: XCTestCase {
         let built = document.trips[0]
         XCTAssertEqual(built.orderedItems.map(\.id), ["v", "p1", "p2", "p3"])
         XCTAssertEqual(built.cover?.id, "p1", "A video is not the cover while there is a photo")
-        XCTAssertEqual(built.covers.map(\.id), ["p1", "p3"], "The second print comes from the last place")
+        XCTAssertEqual(built.covers.map(\.id), ["p1", "p3", "p2"], "The second print comes from the last place, the third from the middle")
         XCTAssertEqual(built.videoCount, 1)
         XCTAssertEqual(built.datedDayCount, 3)
         XCTAssertEqual(built.placeCount, 2, "A place visited twice counts once")

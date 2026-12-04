@@ -229,6 +229,14 @@ final class LibraryStore {
     /// How many bumps the log keeps, and how many photo ids at most.
     static let photoChangeLogLength = 16
     static let photoChangeLogMaximumIDs = 2_000
+    /// As `photoChangeLog`, for a reader that keeps photos by id and takes
+    /// photos added or removed one at a time (the search index): every photo
+    /// each bump added, removed, trashed, restored or changed, by string id
+    /// (a removed or renamed photo by its old id). A face moving changes no
+    /// photo here. Nil ids: not known (a full fetch, too many photos).
+    @ObservationIgnored private var photoFieldChangeLog: [(revision: Int, ids: Set<String>?)] = []
+    /// What the batch being applied changed, handed to the bump that follows.
+    @ObservationIgnored private var pendingPhotoFieldChange: Set<String>?
 
     /// Where saves of one kind of record stand (an entity in
     /// `searchSourceEntityNames`, by its type's name). Moves when a save
@@ -294,17 +302,31 @@ final class LibraryStore {
     /// moved. Nil when that is not known: the caller rebuilds in full. An
     /// empty set when `from` is the current revision.
     func changedPhotoIDs(sincePhotoFaceRevision from: Int) -> Set<String>? {
-        if from == photoFaceRevision { return [] }
-        guard from < photoFaceRevision else { return nil }
+        Self.ids(in: photoChangeLog, since: from, current: photoFaceRevision)
+    }
+
+    /// The photos added, removed, trashed, restored or changed in their own
+    /// fields between `photoFaceRevision` `from` and the current one, by
+    /// string id (a removed or renamed photo by its old id too). A face that
+    /// moved adds none: who is in a photo comes from `personIDsByPhoto`.
+    /// Nil when that is not known: the caller reads every photo again. An
+    /// empty set when `from` is the current revision.
+    func photoFieldChanges(sincePhotoFaceRevision from: Int) -> Set<String>? {
+        Self.ids(in: photoFieldChangeLog, since: from, current: photoFaceRevision)
+    }
+
+    private static func ids(in log: [(revision: Int, ids: Set<String>?)], since from: Int, current: Int) -> Set<String>? {
+        if from == current { return [] }
+        guard from < current else { return nil }
         var result = Set<String>()
         var expected = from &+ 1
-        for entry in photoChangeLog where entry.revision > from {
+        for entry in log where entry.revision > from {
             // A gap means an entry fell out of the log.
             guard entry.revision == expected, let ids = entry.ids else { return nil }
             result.formUnion(ids)
             expected &+= 1
         }
-        guard expected == photoFaceRevision &+ 1 else { return nil }
+        guard expected == current &+ 1 else { return nil }
         return result
     }
     /// Where the log of edited photos stands: a cache of photo fields keeps
@@ -1115,6 +1137,9 @@ final class LibraryStore {
         /// A photo was added, removed, trashed, restored or turned into a
         /// screenshot or back: the change cannot be applied photo by photo.
         var photoMembershipChanged = false
+        /// String ids no row has any more: removed photos, and the old id of
+        /// a photo whose id changed.
+        var retiredPhotoIDs: Set<String> = []
         var faces = false
         var places = false
         /// Every place has to be hashed again: a deleted override cannot say
@@ -1141,6 +1166,7 @@ final class LibraryStore {
             photoLists = photoLists || other.photoLists
             changedPhotoIDs.formUnion(other.changedPhotoIDs)
             photoMembershipChanged = photoMembershipChanged || other.photoMembershipChanged
+            retiredPhotoIDs.formUnion(other.retiredPhotoIDs)
             faces = faces || other.faces
             places = places || other.places
             allPlaces = allPlaces || other.allPlaces
@@ -1322,11 +1348,14 @@ final class LibraryStore {
         let describable: Bool = !touched.photoMembershipChanged
             && touched.changedPhotoIDs.count <= Self.photoChangeLogMaximumIDs
         pendingPhotoChange = describable ? touched.changedPhotoIDs : nil
+        let fieldChange: Set<String> = touched.changedPhotoIDs.union(touched.retiredPhotoIDs)
+        pendingPhotoFieldChange = fieldChange.count <= Self.photoChangeLogMaximumIDs ? fieldChange : nil
         appliedRevisionRule(
             hadFavoriteRow: touched.hadFavoriteRow,
             hadOnlyPhotosAndFavorites: !touched.hadOtherEntityRow
         )
         pendingPhotoChange = nil
+        pendingPhotoFieldChange = nil
     }
 
     /// What one applied batch does to `revision` and `favoriteRevision`.
@@ -1413,6 +1442,7 @@ final class LibraryStore {
             if liveMoved || oldKeys.isScreenshot != read.isScreenshot || oldKeys.id != read.id {
                 touched.photoMembershipChanged = true
             }
+            if oldKeys.id != read.id { touched.retiredPhotoIDs.insert(oldKeys.id) }
         } else {
             touched.photoMembershipChanged = true
         }
@@ -1433,6 +1463,7 @@ final class LibraryStore {
         if let photoID = itemKeys[id]?.id {
             notePhotoEdited(photoID)
             removedSinceRebuild.insert(photoID)
+            touched.retiredPhotoIDs.insert(photoID)
             if pidByPhotoID[photoID] == id { pidByPhotoID[photoID] = nil }
         }
         if let old = itemHash.removeValue(forKey: id) { itemSum &-= old }
@@ -2408,6 +2439,10 @@ final class LibraryStore {
                 photoChangeLog.append((revision: photoFaceRevision, ids: ids))
                 if photoChangeLog.count > Self.photoChangeLogLength {
                     photoChangeLog.removeFirst(photoChangeLog.count - Self.photoChangeLogLength)
+                }
+                photoFieldChangeLog.append((revision: photoFaceRevision, ids: previous == nil ? nil : pendingPhotoFieldChange))
+                if photoFieldChangeLog.count > Self.photoChangeLogLength {
+                    photoFieldChangeLog.removeFirst(photoFieldChangeLog.count - Self.photoChangeLogLength)
                 }
             }
             if previous == nil || placesMoved { placeRevision &+= 1 }

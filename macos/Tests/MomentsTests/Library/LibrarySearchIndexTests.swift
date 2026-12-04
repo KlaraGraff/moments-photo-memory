@@ -292,6 +292,77 @@ final class LibrarySearchIndexTests: XCTestCase {
         XCTAssertEqual(found("harbor", in: fixture), ["day1-a", "day1-b", "late"])
     }
 
+    /// Trashing a photo takes it out of the index and restoring it puts it
+    /// back, each by reading that one photo: no read of every photo.
+    func testTrashingAndRestoringReadOnlyThatPhoto() async throws {
+        let fixture = try makeFixture()
+        XCTAssertEqual(found("harbor", in: fixture), ["day1-a", "day1-b"])
+        #if DEBUG
+        LibrarySearchIndex.finishReading()
+        let read: Int = LibrarySearchIndex.photosRead
+        #endif
+        let photo: MediaItem = try XCTUnwrap(fixture.store.itemsByID["day1-b"])
+
+        photo.deletedAt = Date(timeIntervalSince1970: 1_716_000_000)
+        try fixture.context.save()
+        let trashed: Bool = await waitUntil(timeout: 5) { fixture.store.itemsByID["day1-b"] == nil }
+        XCTAssertTrue(trashed)
+        XCTAssertEqual(found("harbor", in: fixture), ["day1-a"])
+        #if DEBUG
+        XCTAssertTrue(LibrarySearchIndex.isReady, "no read of every photo is waiting")
+        XCTAssertEqual(LibrarySearchIndex.photosRead, read, "a trashed photo is taken out, not read")
+        #endif
+
+        photo.deletedAt = nil
+        try fixture.context.save()
+        let restored: Bool = await waitUntil(timeout: 5) { fixture.store.itemsByID["day1-b"] != nil }
+        XCTAssertTrue(restored)
+        XCTAssertEqual(found("harbor", in: fixture), ["day1-a", "day1-b"])
+        #if DEBUG
+        XCTAssertTrue(LibrarySearchIndex.isReady, "no read of every photo is waiting")
+        XCTAssertEqual(LibrarySearchIndex.photosRead, read + 1, "only the restored photo is read")
+        #endif
+    }
+
+    /// A face moved to someone else rewrites the entry of its photo only:
+    /// no photo is read again, and the other photos' people stay as they were.
+    func testMovingAFaceRewritesOnlyItsPhoto() async throws {
+        let fixture = try makeFixture()
+        let alex = Person(id: "person-alex", name: "Alex Synthetic")
+        let sam = Person(id: "person-sam", name: "Sam Synthetic")
+        let people: [Person] = [alex, sam]
+        let before: [String: Set<String>] = ["day1-a": ["person-alex"], "day1-b": ["person-sam"], "day2-a": ["person-sam"]]
+        XCTAssertEqual(found("alex", in: fixture, people: people, personIndex: before), ["day1-a"])
+        #if DEBUG
+        LibrarySearchIndex.finishReading()
+        let read: Int = LibrarySearchIndex.photosRead
+        let changed: Int = LibrarySearchIndex.entriesChanged
+        #endif
+
+        // A face saved moves the store's photo-and-face revision, as a move does.
+        let revision: Int = fixture.store.photoFaceRevision
+        fixture.context.insert(FaceObservation(
+            id: "face-moved",
+            mediaID: "day2-a",
+            rect: (x: 0.1, y: 0.1, w: 0.2, h: 0.2),
+            embedding: Data(),
+            cropData: Data([1]),
+            quality: 0.8,
+            clusterID: "pending-f"
+        ))
+        try fixture.context.save()
+        let moved: Bool = await waitUntil(timeout: 5) { fixture.store.photoFaceRevision != revision }
+        XCTAssertTrue(moved)
+        let after: [String: Set<String>] = ["day1-a": ["person-alex"], "day1-b": ["person-sam"], "day2-a": ["person-alex"]]
+        XCTAssertEqual(found("alex", in: fixture, people: people, personIndex: after), ["day1-a", "day2-a"])
+        XCTAssertEqual(found("sam", in: fixture, people: people, personIndex: after), ["day1-b"])
+        #if DEBUG
+        XCTAssertTrue(LibrarySearchIndex.isReady, "no read of every photo is waiting")
+        XCTAssertEqual(LibrarySearchIndex.photosRead, read, "no photo is read again")
+        XCTAssertEqual(LibrarySearchIndex.entriesChanged - changed, 1, "only the moved face's photo changes")
+        #endif
+    }
+
     // MARK: 50,000 photos
 
     /// Typing a word in a 50,000-photo synthetic library: the old search

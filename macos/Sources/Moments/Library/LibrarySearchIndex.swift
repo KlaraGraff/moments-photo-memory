@@ -86,6 +86,7 @@ enum LibrarySearchIndex {
     /// Drops the index; the next search starts again.
     static func reset() {
         state?.sliceTask?.cancel()
+        state?.membershipsTask?.cancel()
         state = nil
         warmUpTask?.cancel()
         warmUpTask = nil
@@ -95,6 +96,10 @@ enum LibrarySearchIndex {
     /// one, and how long one slice of a full read takes at most.
     static let keystrokeBudget: CFTimeInterval = 0.04
     static let sliceBudget: CFTimeInterval = 0.025
+    /// How long writing entries again may take on the main thread when a
+    /// save reaches many photos (a chapters regroup, a renamed person); the
+    /// rest are queued and read in slices.
+    static let refreshBudget: CFTimeInterval = 0.02
     /// A full read (every photo) starts at most this often after the last
     /// one ended; the index from before answers meanwhile.
     static let fullReadInterval: CFTimeInterval = 10
@@ -186,7 +191,16 @@ enum LibrarySearchIndex {
         var photoRevision: Int?
         var placeKey: Int?
         var sourceRevisions: [String: Int] = [:]
-        var namesKey: Int?
+        /// Who is in each photo and each person's words, as `names` was
+        /// last worked out from, so only what changed is worked out again.
+        var personIndex: [String: Set<String>] = [:]
+        var wordsByPerson: [String: [String]] = [:]
+        var wordsKey: Int?
+        var namesFaceRevision: Int?
+        /// Whether `memberships` was read once; later reads run off the
+        /// main thread, and what they find different comes in when done.
+        var membershipsRead = false
+        var membershipsTask: Task<Void, Never>?
 
         /// Photos whose fields wait to be read, oldest first.
         var pending: [String] = []
@@ -352,12 +366,67 @@ enum LibrarySearchIndex {
             longestSlice = max(longestSlice, CACurrentMediaTime() - started)
         }
 
-        /// Writes the entries of `ids` again from what is known now.
-        func refresh(_ ids: Set<String>) {
+        /// Writes the entries of `ids` again from what is known now, until
+        /// `budget` seconds have passed; the rest are queued, to be read in
+        /// slices while the entries from before answer.
+        func refresh(_ ids: Set<String>, budget: CFTimeInterval = .infinity) {
             guard !ids.isEmpty else { return }
+            let started: CFTimeInterval = CACurrentMediaTime()
             var changes: [String: [String]?] = [:]
-            for id in ids where fields[id] != nil { changes[id] = entry(for: id) }
+            var rest: [String] = []
+            var overBudget = false
+            for id in ids where fields[id] != nil {
+                // Checked every few photos: writing one is microseconds.
+                if !overBudget, changes.count % 64 == 63 {
+                    overBudget = CACurrentMediaTime() - started >= budget
+                }
+                if overBudget {
+                    rest.append(id)
+                } else {
+                    changes[id] = entry(for: id)
+                }
+            }
             entriesChanged += index.update(changes)
+            if !rest.isEmpty { enqueue(rest) }
+        }
+
+        /// Works out the people's words of each photo again where they can
+        /// have changed: the photos whose people changed, and the photos of
+        /// a person whose words changed. Returns the photos whose words did.
+        func updateNames(personIndex next: [String: Set<String>], wordsKey key: Int, words: () -> [String: [String]]) -> Set<String> {
+            let previous: [String: Set<String>] = personIndex
+            let wordsChanged: Bool = wordsKey != key
+            let nextWords: [String: [String]] = wordsChanged ? words() : wordsByPerson
+            var affected: Set<String> = []
+            if wordsKey == nil {
+                affected = Set(next.keys)
+                affected.formUnion(names.keys)
+            } else {
+                for (photoID, people) in next where previous[photoID] != people { affected.insert(photoID) }
+                for photoID in previous.keys where next[photoID] == nil { affected.insert(photoID) }
+                if wordsChanged {
+                    var changedPeople: Set<String> = []
+                    for (personID, list) in nextWords where wordsByPerson[personID] != list { changedPeople.insert(personID) }
+                    for personID in wordsByPerson.keys where nextWords[personID] == nil { changedPeople.insert(personID) }
+                    if !changedPeople.isEmpty {
+                        for (photoID, people) in next where !people.isDisjoint(with: changedPeople) { affected.insert(photoID) }
+                    }
+                }
+            }
+            personIndex = next
+            wordsByPerson = nextWords
+            wordsKey = key
+            var changed: Set<String> = []
+            for photoID in affected {
+                let people: Set<String> = next[photoID] ?? []
+                let found: [String] = people.flatMap { (personID: String) -> [String] in nextWords[personID] ?? [] }.sorted()
+                let value: [String]? = found.isEmpty ? nil : found
+                if names[photoID] != value {
+                    names[photoID] = value
+                    changed.insert(photoID)
+                }
+            }
+            return changed
         }
 
         /// A photo's entry, and where it is filed. Its fields are read.
@@ -443,10 +512,13 @@ enum LibrarySearchIndex {
             state.syncMembership()
             state.fullReadRequested = true
         } else if let from = state.photoRevision, from != store.photoFaceRevision {
-            if let ids = store.changedPhotoIDs(sincePhotoFaceRevision: from) {
+            if let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {
+                // The photos changed, added, trashed, restored or removed
+                // are read again (a removed one leaves the index then); a
+                // face that moved changes none: people are worked out below.
                 state.enqueue(ids)
             } else {
-                // Photos added or removed, faces moved: those are cheap to
+                // Not known which: photos added or removed are cheap to
                 // tell; anything else waits for a full read.
                 state.syncMembership()
                 state.fullReadRequested = true
@@ -482,13 +554,20 @@ enum LibrarySearchIndex {
             state.tags = tags
         }
 
-        // Chapters and who is in them.
+        // Chapters and who is in them: read at once the first time, then
+        // off the main thread (every chapter's member rows); what a later
+        // read finds different comes in when it is done.
         let chapterKey: Int = revision(of: chapterEntities, in: store)
         if state.sourceRevisions["chapters"] != chapterKey {
             state.sourceRevisions["chapters"] = chapterKey
-            let memberships: [String: [String]] = chapterKeysByPhoto(context: context)
-            touched.formUnion(differing(memberships, state.memberships))
-            state.memberships = memberships
+            if state.membershipsRead {
+                readMemberships(for: state, key: chapterKey, container: context.container)
+            } else {
+                let memberships: [String: [String]] = chapterKeysByPhoto(context: context)
+                touched.formUnion(differing(memberships, state.memberships))
+                state.memberships = memberships
+                state.membershipsRead = true
+            }
         }
 
         // What people wrote: only the rows saved since, when the store can
@@ -518,29 +597,44 @@ enum LibrarySearchIndex {
         }
 
         // People's names and relations ("闺蜜" finds the best friend);
-        // hidden people are not searched.
+        // hidden people are not searched. Worked out again only for the
+        // photos whose people changed, or that show a person whose words did.
         let relations: PersonRelations = PeopleRelationStore.relations()
-        var namesHasher = Hasher()
-        namesHasher.combine(store.photoFaceRevision)
-        namesHasher.combine(personIndex.count)
-        namesHasher.combine(PeopleRelationStore.searchKey(people: people, relations: relations))
-        let namesKey: Int = namesHasher.finalize()
-        if state.namesKey != namesKey {
-            state.namesKey = namesKey
-            let wordsByPerson: [String: [String]] = PeopleRelationStore.searchWords(people: people, relations: relations)
-            var names: [String: [String]] = [:]
-            if !wordsByPerson.isEmpty {
-                for (mediaID, personIDs) in personIndex {
-                    let found: [String] = personIDs.flatMap { (personID: String) -> [String] in wordsByPerson[personID] ?? [] }.sorted()
-                    if !found.isEmpty { names[mediaID] = found }
-                }
-            }
-            touched.formUnion(differing(names, state.names))
-            state.names = names
+        let wordsKey: Int = PeopleRelationStore.searchKey(people: people, relations: relations)
+        if state.wordsKey != wordsKey || state.namesFaceRevision != store.photoFaceRevision
+            || state.personIndex.count != personIndex.count {
+            state.namesFaceRevision = store.photoFaceRevision
+            touched.formUnion(state.updateNames(personIndex: personIndex, wordsKey: wordsKey) { () -> [String: [String]] in
+                PeopleRelationStore.searchWords(people: people, relations: relations)
+            })
         }
 
-        state.refresh(touched)
+        state.refresh(touched, budget: refreshBudget)
         return state
+    }
+
+    /// Reads which chapters each photo is in off the main thread, and writes
+    /// the entries of the photos that moved once it is read, unless a newer
+    /// save asked for another read meanwhile.
+    private static func readMemberships(for state: State, key: Int, container: ModelContainer) {
+        state.membershipsTask?.cancel()
+        state.membershipsTask = Task { @MainActor [weak state] in
+            let read: (memberships: [String: [String]], seconds: CFTimeInterval) = await Task.detached(priority: .utility) {
+                () -> (memberships: [String: [String]], seconds: CFTimeInterval) in
+                let started: CFTimeInterval = CACurrentMediaTime()
+                let memberships: [String: [String]] = chapterKeysByPhoto(context: ModelContext(container))
+                return (memberships, CACurrentMediaTime() - started)
+            }.value
+            guard !Task.isCancelled, let state, state.sourceRevisions["chapters"] == key else { return }
+            state.membershipsTask = nil
+            #if DEBUG
+            PageProbe.tally("search: chapter members read (off main)", seconds: read.seconds)
+            #endif
+            let touched: Set<String> = differing(read.memberships, state.memberships)
+            state.memberships = read.memberships
+            state.refresh(touched, budget: refreshBudget)
+            scheduleSlices(state)
+        }
     }
 
     /// Reads the slices in the background of the main thread: one slice
@@ -776,7 +870,7 @@ enum LibrarySearchIndex {
 
     /// The chapters (that are not trips) each photo is in, by the id a
     /// chapter's memories are written under.
-    private static func chapterKeysByPhoto(context: ModelContext) -> [String: [String]] {
+    nonisolated private static func chapterKeysByPhoto(context: ModelContext) -> [String: [String]] {
         let chapterKind: String = UserGroup.Kind.chapter.rawValue
         let groups: [UserGroup] = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == chapterKind }))) ?? []
         guard !groups.isEmpty else { return [:] }

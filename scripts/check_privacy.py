@@ -12,7 +12,7 @@ IGNORED={'.git','dist','private-data','local-data','exports','backups','research
          '__pycache__','node_modules','.venv','.derivedData','DerivedData','build','.build'}
 EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/design-notes.html','docs/ui-quality-principles.md',
        'scripts/apple_photos_bridge.swift','scripts/apple_photos_host.swift',
-       'scripts/run-ui-smoke.sh','scripts/run-ui-import-check.sh','scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/run_page_probe_local.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/photos_thumbnail_timing.swift','scripts/ui_core_tests.txt',
+       'scripts/run-ui-smoke.sh','scripts/run-ui-import-check.sh','scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/photos_thumbnail_timing.swift','scripts/ui_core_tests.txt',
        'vendor/leaflet/leaflet.js','vendor/leaflet/leaflet.css','vendor/leaflet/LICENSE',
        'vendor/leaflet/manifest.json','docs/sharing-design.md','docs/sharing-lab.md',
        'macos/Config/Signing.xcconfig','macos/Config/Local.xcconfig.example',
@@ -36,7 +36,8 @@ PINNED={
 # never allowlisted, so staging one fails the --staged check.
 LOCAL_ONLY={'macos/Config/Local.xcconfig'}
 PATTERNS={
- 'absolute-user-path':r'/(?:Users|home)/[^/\s]+/',
+ # /Users/Shared is macOS's folder for all users, not anyone's home.
+ 'absolute-user-path':r'/(?:Users|home)/(?!Shared/)[^/\s]+/',
  'credential':r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{24,})',
  'private-key':r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----',
  'embedded-media':r'data:(?:image|audio|video)/[^;\s"\']+;base64,[A-Za-z0-9+/]{80,}',

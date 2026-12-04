@@ -10,11 +10,12 @@ import UniformTypeIdentifiers
 
 /// The sharing lab (docs/sharing-lab.md): a debug build started with
 /// `-MomentsSharingLab <folder>` takes commands from a script through that
-/// folder (`SharingLabMailbox`), so two virtual Macs, each signed in to one
-/// Apple Account, run the whole sharing flow with nobody at either one. Only
-/// debug builds have it; it starts only inside a virtual Mac and never in a
-/// build signed for CloudKit's production environment, and only a
-/// development-signed build lets it touch iCloud.
+/// folder (`SharingLabMailbox`), so two macOS users set aside for the lab,
+/// each signed in to one Apple Account, run the whole sharing flow with
+/// nobody at either one. Only debug builds have it; it starts only in a user
+/// set aside for it (or a virtual Mac) and never in a build signed for
+/// CloudKit's production environment, and only a development-signed build
+/// lets it touch iCloud.
 enum SharingLab {
     static let argument = "-MomentsSharingLab"
 
@@ -60,13 +61,24 @@ enum SharingLab {
         return sysctlbyname("kern.hv_vmm_present", &value, &size, nil, 0) == 0 && value == 1
     }
 
+    /// The mark the lab's helper leaves in a macOS user set aside for the
+    /// lab (scripts/sharing_lab_helper.sh install).
+    static var labUserMark: URL {
+        URL.applicationSupportDirectory.appending(path: "Moments Sharing Lab/lab-user")
+    }
+
+    static var isLabUser: Bool {
+        FileManager.default.fileExists(atPath: labUserMark.path)
+    }
+
     /// Why the lab must not start here, or nil. It writes synthetic trips
     /// into the library, and a debug build shares the release build's
-    /// library folder, so it runs only inside a virtual Mac, and never in a
-    /// build that reaches the production environment.
-    static func refusal(environment: String, isVirtualMachine: Bool) -> String? {
+    /// library folder, so it runs only in a macOS user set aside for it (or
+    /// a virtual Mac), never in someone's own user, and never in a build
+    /// that reaches the production environment.
+    static func refusal(environment: String, isSetAside: Bool) -> String? {
         if environment == "production" { return "this build uses CloudKit's production environment" }
-        if !isVirtualMachine { return "the lab runs only inside a virtual Mac" }
+        if !isSetAside { return "the lab runs only in a macOS user set aside for it (see docs/sharing-lab.md)" }
         return nil
     }
 }
@@ -94,7 +106,8 @@ final class SharingLabRemote {
     static func startIfRequested(sharing: SharingController, container: ModelContainer) {
         guard current == nil, let folder = SharingLab.folder else { return }
         let mailbox = SharingLabMailbox(folder: folder)
-        if let why = SharingLab.refusal(environment: SharingLab.cloudEnvironment, isVirtualMachine: SharingLab.isVirtualMachine) {
+        let setAside = SharingLab.isLabUser || SharingLab.isVirtualMachine
+        if let why = SharingLab.refusal(environment: SharingLab.cloudEnvironment, isSetAside: setAside) {
             // The script reads this instead of waiting for a hello.
             try? mailbox.sayHello(["refused": .string(why)])
             FileHandle.standardError.write(Data("Sharing lab not started: \(why)\n".utf8))

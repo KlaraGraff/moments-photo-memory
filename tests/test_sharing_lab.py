@@ -274,8 +274,8 @@ class ScenarioTests(unittest.TestCase):
 
 
 class FakeLab:
-    """Stands in for the machines: `launch` starts a fake app on the
-    mailbox, and any step can be made to fail."""
+    """Stands in for the test users and their helpers: `launch` starts a
+    fake app on the mailbox, and any step can be made to fail."""
 
     def __init__(self, root, account='partner@example.invalid', faults=None, fail=None, results_copy=''):
         self.root = Path(root)
@@ -289,22 +289,21 @@ class FakeLab:
     def mailbox(self, role):
         return self.root / 'mailbox' / role
 
-    def _step(self, name, role):
+    def _step(self, name, role=None):
         self.calls.append((name, role))
-        if self.fail.get(name) == role:
-            raise subprocess.CalledProcessError(255, ['ssh', name])
+        if name in self.fail and self.fail[name] in (role, None):
+            if name == 'check_helper':
+                raise lab.LabError(f"{role}: the test user is not logged in")
+            raise subprocess.CalledProcessError(1, ['ditto', name])
 
-    def start(self, role, window=False):
-        self._step('start', role)
+    def setup_shared(self):
+        self._step('setup_shared')
 
-    def authorize(self, role):
-        self._step('authorize', role)
+    def check_helper(self, role, wait=0):
+        self._step('check_helper', role)
 
-    def reset_app(self, role):
-        self._step('reset_app', role)
-
-    def deploy(self, role):
-        self._step('deploy', role)
+    def deploy(self):
+        self._step('deploy')
 
     def launch(self, role):
         self._step('launch', role)
@@ -327,9 +326,9 @@ class FakeLab:
 
 
 class RunTests(unittest.TestCase):
-    """`run` and `scenario` end to end with fake machines: a report is
-    always written, the machines are always stopped, and the partner's
-    sign-in name is in no file and not on the screen."""
+    """`run` and `scenario` end to end with fake test users: a report is
+    always written, both apps are always quit, and the partner's sign-in
+    name is in no file and not on the screen."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -353,7 +352,7 @@ class RunTests(unittest.TestCase):
         [folder] = (self.root / 'results').iterdir()
         return folder, json.loads((folder / 'report.json').read_text())
 
-    def test_a_run_passes_and_stops_both_machines(self):
+    def test_a_run_passes_and_quits_both_apps(self):
         self.lab = FakeLab(self.root)
         code, printed = self.run_lab()
         folder, report = self.report()
@@ -377,18 +376,26 @@ class RunTests(unittest.TestCase):
         self.assertNotIn('launch', [name for name, _ in self.lab.calls])
         self.assertNotIn('stop', [name for name, _ in self.lab.calls])
 
-    def test_a_failed_deploy_still_writes_a_report_and_stops_the_machines(self):
-        self.lab = FakeLab(self.root, fail={'deploy': 'partner'})
+    def test_a_failed_deploy_still_writes_a_report_and_quits_both_apps(self):
+        self.lab = FakeLab(self.root, fail={'deploy': None})
         code, printed = self.run_lab()
         _, report = self.report()
         self.assertEqual(code, 1)
         self.assertFalse(report['passed'])
         self.assertEqual(report['steps'][0]['status'], 'failed')
-        self.assertIn('deploy', report['steps'][0]['detail'])
+        self.assertIn('ditto', report['steps'][0]['detail'])
         self.assertEqual(len(report['steps']), 1)
         self.assertIn(('stop', 'owner'), self.lab.calls)
         self.assertIn(('stop', 'partner'), self.lab.calls)
         self.assertIn('FAILED', printed)
+
+    def test_a_test_user_not_logged_in_stops_before_anything_starts(self):
+        self.lab = FakeLab(self.root, fail={'check_helper': 'partner'})
+        code, _ = self.run_lab()
+        _, report = self.report()
+        self.assertEqual(code, 1)
+        self.assertIn('not logged in', report['steps'][0]['detail'])
+        self.assertNotIn('launch', [name for name, _ in self.lab.calls])
 
     def test_an_app_that_refuses_the_lab_fails_setup_with_its_reason(self):
         self.lab = FakeLab(self.root)
@@ -473,15 +480,185 @@ class ToolTests(unittest.TestCase):
     def test_init_writes_a_template_that_load_refuses_until_filled_in(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            lab.main(['--root', str(root), 'init'])
+            with contextlib.redirect_stdout(io.StringIO()):
+                lab.main(['--root', str(root), 'init'])
             config = json.loads((root / 'config.json').read_text())
             self.assertEqual(set(config), set(lab.CONFIG_TEMPLATE))
-            with self.assertRaises(SystemExit):
+            with self.assertRaises(SystemExit) as caught:
                 lab.Lab.load(root)
+            self.assertIn('partner.account', str(caught.exception))
+            # Setting up the shared folder needs only the users.
+            self.assertEqual(lab.Lab.load(root, needs_account=False).user('owner'), 'momentsowner')
             config['partner']['account'] = 'partner@example.invalid'
+            config['shared'] = str(root / 'shared')
             (root / 'config.json').write_text(json.dumps(config))
             loaded = lab.Lab.load(root)
-            self.assertEqual(loaded.mailbox('partner'), root / 'mailbox' / 'partner')
+            self.assertEqual(loaded.mailbox('partner'), root / 'shared' / 'partner')
+
+
+class HelperTests(unittest.TestCase):
+    """The script's side of the helper in each test user: its heartbeat and
+    its requests, against a fake helper answering through the same files."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.now = [1000.0]
+        config = {'owner': {'user': 'labowner'}, 'partner': {'user': 'labpartner', 'account': 'x@example.invalid'},
+                  'shared': str(root / 'shared')}
+        self.lab = lab.Lab(root=root, config=config, clock=lambda: self.now[0], sleep=self.tick)
+        for role in lab.ROLES:
+            (self.lab.control(role)).mkdir(parents=True)
+        self.answers = {}
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def tick(self, seconds):
+        """Each wait, the fake helper answers what it was asked."""
+        self.now[0] += seconds
+        for role in lab.ROLES:
+            for request in self.lab.control(role).glob('*.request'):
+                name = request.name[:-len('.request')]
+                request.unlink()
+                (self.lab.control(role) / f'{name}.done').write_text(self.answers.get(name, 'ok') + '\n')
+
+    def beat(self, role, user, age):
+        (self.lab.mailbox(role) / 'helper.json').write_text(json.dumps({'user': user, 'time': self.now[0] - age}))
+
+    def test_a_fresh_heartbeat_from_the_right_user_is_ready(self):
+        self.beat('owner', 'labowner', age=5)
+        self.assertEqual(self.lab.check_helper('owner')['user'], 'labowner')
+
+    def test_no_stale_or_foreign_heartbeat_is_ready(self):
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.check_helper('partner')
+        self.assertIn("'labpartner' is not logged in", str(caught.exception))
+        self.beat('partner', 'labpartner', age=600)
+        with self.assertRaises(lab.LabError):
+            self.lab.check_helper('partner')
+        self.beat('partner', 'someoneelse', age=1)
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.check_helper('partner')
+        self.assertIn('someoneelse', str(caught.exception))
+
+    def test_a_request_waits_for_the_helpers_answer(self):
+        self.assertEqual(self.lab.ask('owner', 'launch'), 'ok')
+        self.answers['launch'] = 'error: no build at the shared folder'
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.launch('partner')
+        self.assertIn('no build', str(caught.exception))
+
+    def test_a_helper_that_never_answers_times_out(self):
+        self.tick = lambda seconds: self.now.__setitem__(0, self.now[0] + seconds)
+        silent = lab.Lab(root=self.lab.root, config=self.lab.config, clock=lambda: self.now[0], sleep=self.tick)
+        with self.assertRaises(lab.LabError) as caught:
+            silent.ask('owner', 'quit', timeout=10)
+        self.assertIn('no answer', str(caught.exception))
+
+    def test_deploy_without_a_build_says_how_to_make_one(self):
+        with self.assertRaises(lab.LabError) as caught:
+            self.lab.deploy()
+        self.assertIn('sharing_lab.py build', str(caught.exception))
+
+
+STUBS = {
+    # macOS tools the helper calls, stood in for on Linux. Each records its
+    # arguments; `open` starts a "Moments" that pgrep then finds.
+    'stat': 'echo "$STUB_SHARED_OWNER"',
+    'launchctl': 'echo "launchctl $*" >> "$STUB/calls"',
+    'open': 'echo "open $*" >> "$STUB/calls"; echo 4242 > "$STUB/running"',
+    'pgrep': '[ -f "$STUB/running" ] && cat "$STUB/running"; true',
+    'osascript': 'rm -f "$STUB/running"',
+    'pkill': 'rm -f "$STUB/running"',
+    'ditto': 'cp -R "$1" "$2"',
+    'defaults': 'echo "defaults $*" >> "$STUB/calls"',
+    'log': 'echo "log $*"',
+    'sleep': 'exec /bin/sleep 0.05',
+}
+
+
+@unittest.skipUnless(Path('/bin/bash').exists(), 'needs bash')
+class HelperScriptTests(unittest.TestCase):
+    """scripts/sharing_lab_helper.sh with the macOS tools it calls stubbed:
+    install refuses the lab's own user, serve answers launch, logs and quit."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.shared, self.home, self.stub = root / 'shared', root / 'home', root / 'stub'
+        bin_dir = self.stub / 'bin'
+        bin_dir.mkdir(parents=True)
+        for name, body in STUBS.items():
+            path = bin_dir / name
+            path.write_text('#!/bin/bash\n' + body + '\n')
+            path.chmod(0o755)
+        for sub in ('owner/control', 'owner/logs', 'build/Moments.app/Contents'):
+            (self.shared / sub).mkdir(parents=True)
+        (self.shared / 'build/Moments.app/Contents/Info.plist').write_text('synthetic')
+        (self.shared / 'helper.sh').write_text((ROOT / 'scripts' / 'sharing_lab_helper.sh').read_text())
+        self.home.mkdir()
+        self.env = {'PATH': f"{bin_dir}:/usr/bin:/bin", 'HOME': str(self.home), 'STUB': str(self.stub),
+                    'MOMENTS_LAB_SHARED': str(self.shared), 'STUB_SHARED_OWNER': 'labrunner'}
+        self.served = None
+
+    def tearDown(self):
+        if self.served:
+            self.served.kill()
+            self.served.wait()
+        self.temp.cleanup()
+
+    def helper(self, *args, **env):
+        return subprocess.run(['/bin/bash', str(self.shared / 'helper.sh'), *args], capture_output=True, text=True,
+                              env=dict(self.env, **env), timeout=30)
+
+    def test_install_refuses_the_user_that_runs_the_lab(self):
+        me = subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()
+        result = self.helper('install', 'owner', STUB_SHARED_OWNER=me)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Install the helper in a user set aside for the lab', result.stderr)
+        self.assertFalse((self.home / 'Library').exists())
+
+    def test_install_marks_the_user_and_loads_the_agent(self):
+        result = self.helper('install', 'owner')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mark = self.home / 'Library/Application Support/Moments Sharing Lab/lab-user'
+        self.assertEqual(mark.read_text().strip(), 'owner')
+        plist = (self.home / 'Library/LaunchAgents/com.momentsphotomemory.sharing-lab-helper.plist').read_text()
+        self.assertIn('<string>serve</string><string>owner</string>', plist)
+        self.assertIn('launchctl bootstrap', (self.stub / 'calls').read_text())
+        self.assertNotEqual(self.helper('install', 'someone').returncode, 0)
+
+    def ask(self, name, argument=''):
+        control = self.shared / 'owner' / 'control'
+        (control / f'{name}.request').write_text(argument)
+        done = control / f'{name}.done'
+        deadline = time.monotonic() + 20
+        while not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        answer = done.read_text().strip()
+        done.unlink()
+        return answer
+
+    def test_serve_launches_from_an_empty_library_saves_the_log_and_quits(self):
+        library = self.home / 'Library/Application Support/Moments'
+        library.mkdir(parents=True)
+        (library / 'Moments.store').write_text('old run')
+        self.served = subprocess.Popen(['/bin/bash', str(self.shared / 'helper.sh'), 'serve', 'owner'],
+                                       env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertEqual(self.ask('launch'), 'ok')
+        self.assertFalse(library.exists())
+        self.assertTrue((self.home / 'Applications/Moments.app/Contents/Info.plist').exists())
+        calls = (self.stub / 'calls').read_text()
+        self.assertIn(f"open -n -g -j {self.home}/Applications/Moments.app --args -MomentsSharingLab {self.shared}/owner",
+                      calls)
+        beat = json.loads((self.shared / 'owner' / 'helper.json').read_text())
+        self.assertEqual(beat['role'], 'owner')
+        self.assertEqual(self.ask('logs', '12'), 'ok')
+        self.assertIn('processIdentifier == 4242', (self.shared / 'owner/logs/app.log').read_text())
+        self.assertEqual(self.ask('quit'), 'ok')
+        self.assertFalse((self.stub / 'running').exists())
+        self.assertTrue(self.ask('fly').startswith('error: unknown request'))
 
 
 if __name__ == '__main__':

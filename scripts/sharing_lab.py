@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Sharing lab: Moments' whole two-person sharing flow, run by a script.
 
-Two macOS virtual machines on the owner's Mac each sign in to one Apple
-Account used for testing. Both run a development-signed debug build of Moments started with
-`-MomentsSharingLab <folder>`, which takes commands through that folder
-(see macos/Sources/Moments/Sharing/SharingLab.swift). This script builds the
-app, starts the machines without a window, runs the scenario (invite, accept,
-share a trip, write memories, rename, unshare, leave, stop) and writes a
-report. See docs/sharing-lab.md for the one-time setup.
+Two macOS users on the owner's Mac are set aside for the lab, each signed in
+to the Apple Account that plays one side (owner or partner) and logged in in
+the background. A small helper in each (scripts/sharing_lab_helper.sh) starts
+a development-signed debug build of Moments with `-MomentsSharingLab
+<folder>`, which takes commands through that folder (see
+macos/Sources/Moments/Sharing/SharingLab.swift). This script, run in the
+owner's own user, builds the app, has both helpers start it from an empty
+library, runs the scenario (invite, accept, share a trip, write memories,
+rename, unshare, leave, stop) and writes a report. See docs/sharing-lab.md.
 
 Everything stays on the Mac: synthetic photos, CloudKit's development
 environment, results in a local folder. The partner account's sign-in name
@@ -24,9 +26,7 @@ import datetime as _dt
 import json
 import os
 import re
-import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -36,18 +36,19 @@ from typing import Callable
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = Path("~/Moments-Builds.noindex/sharing-lab").expanduser()
-GUEST_LAB = "/Volumes/My Shared Files/lab"
-BUNDLE_ID = "com.momentsphotomemory.Moments"
+DEFAULT_SHARED = "/Users/Shared/MomentsLab"
+HELPER = REPO / "scripts" / "sharing_lab_helper.sh"
 
 CONFIG_TEMPLATE = {
-    "owner": {"vm": "moments-lab-owner"},
-    "partner": {"vm": "moments-lab-partner", "account": "APPLE-ACCOUNT-OF-THE-PARTNER"},
-    # A vanilla macOS image (Setup Assistant done, Remote Login on, user
-    # admin/admin, automatic login). iCloud needs macOS 15 or later.
-    "image": "ghcr.io/cirruslabs/macos-tahoe-vanilla:latest",
-    "vm_user": "admin",
-    "cpu": 4,
-    "memory_mb": 6144,
+    # The macOS users set aside for the lab (short names), each signed in to
+    # one side's Apple Account.
+    "owner": {"user": "momentsowner"},
+    "partner": {"user": "momentspartner", "account": "APPLE-ACCOUNT-OF-THE-PARTNER"},
+    # The folder both users and this one share: mailboxes, the build, the
+    # helper.
+    "shared": DEFAULT_SHARED,
+    # The Apple developer team that signs the debug build.
+    "team": "",
     # Optional: a folder the report is also copied to (for example one a
     # Claude thread can read).
     "results_copy": "",
@@ -122,8 +123,7 @@ class Device:
                 return hello
             self.sleep(self.poll)
         raise LabError(f"{self.name}: the app did not start listening within {timeout:.0f} s. If this keeps "
-                       "happening, a permission prompt may be waiting inside the machine: run again with "
-                       "--window to see it.")
+                       "happening, a prompt may be waiting in that test user: switch to it once and look.")
 
     def send(self, op: str, **args: str) -> dict:
         """Sends one command and waits for its answer. A refused command
@@ -494,7 +494,7 @@ class Scenario:
         return ""
 
 
-# MARK: The machines
+# MARK: The test users
 
 
 def run(cmd: list[str], *, check: bool = True, capture: bool = False, timeout: float | None = None,
@@ -503,150 +503,155 @@ def run(cmd: list[str], *, check: bool = True, capture: bool = False, timeout: f
                           input=input_text, env=env)
 
 
+# What each test user may do in its own folder (and what it creates there):
+# read, add and remove files and folders. Nobody else but the owner's own
+# user may write there.
+ACL_RIGHTS = ("list,add_file,search,add_subdirectory,delete_child,delete,readattr,writeattr,readextattr,"
+              "writeextattr,readsecurity,file_inherit,directory_inherit")
+
+
 @dataclass
 class Lab:
+    """The shared folder and the helper in each test user."""
+
     root: Path
     config: dict
+    clock: Callable[[], float] = time.time
+    sleep: Callable[[float], None] = time.sleep
 
     @classmethod
-    def load(cls, root: Path) -> "Lab":
+    def load(cls, root: Path, *, needs_account: bool = True) -> "Lab":
+        """The config. Setting up the shared folder needs only the users;
+        a run also needs the partner's sign-in name, which the owner side
+        invites."""
         path = root / "config.json"
         if not path.exists():
             raise SystemExit(f"No config at {path}. Run: sharing_lab.py init")
         config = json.loads(path.read_text())
-        # Only the partner's sign-in name is used: the owner invites it.
-        account = config.get("partner", {}).get("account", "")
-        if not account or account.startswith("APPLE-ACCOUNT"):
-            raise SystemExit(f"Fill in partner.account in {path}")
+        missing = []
+        if needs_account and (config.get("partner", {}).get("account") or "APPLE-ACCOUNT").startswith("APPLE-ACCOUNT"):
+            missing.append("partner.account")
+        for role in ROLES:
+            if not config.get(role, {}).get("user"):
+                missing.append(f"{role}.user")
+        if missing:
+            raise SystemExit(f"Fill in {', '.join(missing)} in {path}")
         return cls(root=root, config=config)
 
-    def vm(self, role: str) -> str:
-        return self.config[role]["vm"]
+    @property
+    def shared(self) -> Path:
+        return Path(self.config.get("shared") or DEFAULT_SHARED)
+
+    def user(self, role: str) -> str:
+        return self.config[role]["user"]
 
     def mailbox(self, role: str) -> Path:
-        return self.root / "mailbox" / role
+        return self.shared / role
 
-    @property
-    def key(self) -> Path:
-        return self.root / "ssh" / "id_ed25519"
+    def control(self, role: str) -> Path:
+        return self.mailbox(role) / "control"
 
     @property
     def app(self) -> Path:
         return self.root / "build" / "Build" / "Products" / "Debug" / "Moments.app"
 
-    # tart
+    # The shared folder
 
-    def tart(self, *args: str, capture: bool = False, check: bool = True) -> subprocess.CompletedProcess:
-        if not shutil.which("tart"):
-            raise SystemExit("tart is not installed: brew install cirruslabs/cli/tart")
-        return run(["tart", *args], capture=capture, check=check)
+    def setup_shared(self, *, strict: bool = True) -> list[str]:
+        """Makes the shared folder: readable by everyone, each role's folder
+        writable by its test user only, and the helper beside them. A test
+        user that does not exist yet is skipped (and named) unless `strict`:
+        the folder can be made first, and the next run lets the user in."""
+        self.shared.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.shared, 0o755)
+        shutil.copyfile(HELPER, self.shared / "helper.sh")
+        os.chmod(self.shared / "helper.sh", 0o644)
+        skipped = []
+        for role in ROLES:
+            folder = self.mailbox(role)
+            user = self.user(role)
+            exists = run(["id", "-u", user], check=False, capture=True).returncode == 0
+            if not exists:
+                if strict:
+                    raise LabError(f"{role}: there is no macOS user {user!r} on this Mac")
+                skipped.append(user)
+            for sub in (folder, folder / "inbox", folder / "outbox", folder / "control", folder / "logs"):
+                sub.mkdir(parents=True, exist_ok=True)
+                os.chmod(sub, 0o755)
+                if not exists:
+                    continue
+                run(["chmod", "-N", str(sub)], check=False)
+                result = run(["chmod", "+a", f"user:{user} allow {ACL_RIGHTS}", str(sub)], check=False, capture=True)
+                if result.returncode != 0:
+                    raise LabError(f"{role}: could not let the macOS user {user!r} write to {sub}: "
+                                   f"{(result.stderr or '').strip()}")
+        return skipped
 
-    def running(self, role: str) -> bool:
-        listing = self.tart("list", "--format", "json", capture=True).stdout
-        for vm in json.loads(listing or "[]"):
-            if vm.get("Name") == self.vm(role):
-                return vm.get("State") == "running" or vm.get("Running") is True
-        return False
-
-    def start(self, role: str, *, window: bool = False) -> None:
-        """Starts the machine (without a window unless asked) and waits
-        until it takes SSH connections."""
-        if not self.running(role):
-            self.mailbox(role).mkdir(parents=True, exist_ok=True)
-            cmd = ["tart", "run", self.vm(role), f"--dir=lab:{self.mailbox(role)}"]
-            if not window:
-                cmd.insert(3, "--no-graphics")
-            log = (self.root / "logs" / f"tart-{role}.log")
-            log.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.Popen(cmd, stdout=log.open("a"), stderr=subprocess.STDOUT, start_new_session=True)
-        self.wait_ssh(role)
-
-    def wait_ssh(self, role: str, timeout: float = 180.0) -> None:
-        """A fresh machine has an address before its SSH server listens."""
-        deadline = time.monotonic() + timeout
-        address = self.ip(role, wait=int(timeout))
-        while True:
-            try:
-                with socket.create_connection((address, 22), timeout=5):
-                    return
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise LabError(f"{role}: {self.vm(role)} takes no SSH connections after {timeout:.0f} s "
-                                   "(is Remote Login on in the image?)")
-                time.sleep(2)
-
-    def stop(self, role: str) -> None:
-        if self.running(role):
-            self.tart("stop", self.vm(role), check=False)
-
-    def ip(self, role: str, wait: int = 60) -> str:
-        return self.tart("ip", "--wait", str(wait), self.vm(role), capture=True).stdout.strip()
-
-    # ssh
-
-    def ssh_base(self, role: str) -> list[str]:
-        return ["ssh", "-i", str(self.key), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                "-o", "LogLevel=ERROR", "-o", "BatchMode=yes", f"{self.config.get('vm_user', 'admin')}@{self.ip(role)}"]
-
-    def ssh(self, role: str, command: str, *, capture: bool = False, check: bool = True,
-            timeout: float | None = 300) -> subprocess.CompletedProcess:
-        return run(self.ssh_base(role) + [command], capture=capture, check=check, timeout=timeout)
-
-    def authorize(self, role: str) -> None:
-        """Puts the lab's own key on the machine, using the image's password
-        once. The owner's own SSH keys are never used or touched."""
-        if self.key.exists() and run(self.ssh_base(role) + ["true"], check=False, capture=True, timeout=60).returncode == 0:
-            return
-        if not self.key.exists():
-            self.key.parent.mkdir(parents=True, exist_ok=True)
-            run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "moments-sharing-lab", "-f", str(self.key)])
-        askpass = self.root / "ssh" / "askpass.sh"
-        askpass.write_text("#!/bin/sh\necho admin\n")
-        askpass.chmod(0o700)
-        env = dict(os.environ, SSH_ASKPASS=str(askpass), SSH_ASKPASS_REQUIRE="force", DISPLAY=":0")
-        pub = self.key.with_suffix(".pub").read_text()
-        user = self.config.get("vm_user", "admin")
-        run(["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-             f"{user}@{self.ip(role)}",
-             "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"],
-            input_text=pub, env=env)
-
-    # The app inside a machine
-
-    def deploy(self, role: str) -> None:
+    def deploy(self) -> None:
+        """Puts the build where both helpers copy it from."""
         if not self.app.exists():
             raise LabError(f"No build at {self.app}. Run: sharing_lab.py build")
-        target = f"{self.config.get('vm_user', 'admin')}@{self.ip(role)}:Applications/"
-        self.ssh(role, "mkdir -p ~/Applications && rm -rf ~/Applications/Moments.app")
-        run(["rsync", "-a", "-e", " ".join(shlex.quote(p) for p in self.ssh_base(role)[:-1]), str(self.app), target])
+        target = self.shared / "build" / "Moments.app"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(target.parent, 0o755)
+        if target.exists():
+            shutil.rmtree(target)
+        run(["ditto", str(self.app), str(target)])
 
-    def reset_app(self, role: str) -> None:
-        """Quits Moments in the machine and forgets its library and settings,
-        so each run starts from an empty library."""
-        script = " ; ".join([
-            "osascript -e 'tell application id \"%s\" to quit' >/dev/null 2>&1 || true" % BUNDLE_ID,
-            "sleep 2",
-            "pkill -x Moments || true",
-            "rm -rf ~/Library/Application\\ Support/Moments ~/Library/Application\\ Support/Moments\\ Sharing\\ Lab",
-            "rm -rf ~/Library/Saved\\ Application\\ State/%s.savedState" % BUNDLE_ID,
-            "defaults delete %s >/dev/null 2>&1 || true" % BUNDLE_ID,
-        ])
-        self.ssh(role, script)
+    # The helpers
+
+    def helper(self, role: str) -> dict | None:
+        path = self.mailbox(role) / "helper.json"
+        try:
+            return json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def check_helper(self, role: str, *, fresh: float = 30.0, wait: float = 0.0) -> dict:
+        """The helper's heartbeat: the test user is logged in and listening.
+        `wait` gives a helper just let in to its folder time for a beat."""
+        deadline = self.clock() + wait
+        beat = self.helper(role)
+        while (not beat or self.clock() - float(beat.get("time", 0)) > fresh) and self.clock() < deadline:
+            self.sleep(1)
+            beat = self.helper(role)
+        if not beat or self.clock() - float(beat.get("time", 0)) > fresh:
+            raise LabError(f"{role}: the test user {self.user(role)!r} is not logged in, or its helper is not "
+                           "installed (log in to that user once, then switch back)")
+        if beat.get("user") != self.user(role):
+            raise LabError(f"{role}: the helper runs as {beat.get('user')!r}, not {self.user(role)!r}")
+        return beat
+
+    def ask(self, role: str, request: str, argument: str = "", *, timeout: float = 120.0) -> str:
+        """Leaves a request for the helper and waits for its answer."""
+        control = self.control(role)
+        done = control / f"{request}.done"
+        if done.exists():
+            done.unlink()
+        temp = control / f".{request}.request.tmp"
+        temp.write_text(argument)
+        temp.rename(control / f"{request}.request")
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            if done.exists():
+                answer = done.read_text().strip()
+                done.unlink()
+                if not answer.splitlines() or answer.splitlines()[-1] != "ok":
+                    raise LabError(f"{role} helper, {request}: {answer}")
+                return answer
+            self.sleep(1)
+        raise LabError(f"{role} helper, {request}: no answer within {timeout:.0f} s")
 
     def launch(self, role: str) -> None:
-        self.ssh(role, "open -n ~/Applications/Moments.app --args -MomentsSharingLab %s" % shlex.quote(GUEST_LAB))
+        """Moments from the build, from an empty library, listening."""
+        self.ask(role, "launch", timeout=180)
 
     def collect_logs(self, role: str, folder: Path, minutes: int) -> None:
-        result = self.ssh(role, "log show --last %dm --style compact --predicate 'process == \"Moments\"' | tail -n 20000"
-                          % minutes, capture=True, check=False, timeout=600)
-        (folder / f"{role}-app.log").write_text(result.stdout or result.stderr or "")
+        self.ask(role, "logs", str(minutes), timeout=600)
+        shutil.copyfile(self.mailbox(role) / "logs" / "app.log", folder / f"{role}-app.log")
 
-    def udid(self, role: str) -> str:
-        out = self.ssh(role, "system_profiler SPHardwareDataType", capture=True).stdout
-        for line in out.splitlines():
-            if "Provisioning UDID" in line:
-                return line.split(":", 1)[1].strip()
-        raise SystemExit(f"{role}: no Provisioning UDID in system_profiler output")
+    def stop(self, role: str) -> None:
+        self.ask(role, "quit", timeout=60)
 
 
 def build_command(repo: Path, derived: Path, team: str | None) -> list[str]:
@@ -678,46 +683,35 @@ def cmd_init(args) -> None:
         print(f"{path} exists; left as it is")
         return
     path.write_text(json.dumps(CONFIG_TEMPLATE, indent=2) + "\n")
-    print(f"Wrote {path}. Fill in partner.account: the email or phone number the partner's Apple Account signs in with.")
+    print(f"Wrote {path}. Fill in owner.user and partner.user (the macOS users set aside for the lab), "
+          "partner.account (the email or phone number the partner's Apple Account signs in with) and team. "
+          "Then run: sharing_lab.py setup")
 
 
-def cmd_create(args) -> None:
-    lab = Lab.load(args.root)
-    existing = lab.tart("list", "--format", "json", capture=True).stdout
-    names = {vm.get("Name") for vm in json.loads(existing or "[]")}
-    for role in ("owner", "partner"):
-        name = lab.vm(role)
-        if name in names:
-            print(f"{name} exists")
-            continue
-        lab.tart("clone", lab.config["image"], name)
-        lab.tart("set", name, "--cpu", str(lab.config.get("cpu", 4)), "--memory", str(lab.config.get("memory_mb", 6144)))
-        print(f"{name} created")
-    print("Next: sharing_lab.py signin owner (and partner): sign in to the Apple Account in the window.")
+def cmd_setup(args) -> None:
+    lab = Lab.load(args.root, needs_account=False)
+    skipped = lab.setup_shared(strict=False)
+    print(f"Lab folder ready at {lab.shared}. In each test user, open Terminal and paste:")
+    for role in ROLES:
+        print(f"  {lab.user(role)}:  bash {lab.shared}/helper.sh install {role}")
+    if skipped:
+        print(f"Not on this Mac yet: {', '.join(skipped)}. Run setup again once they exist "
+              "(each run also does it).")
 
 
-def cmd_signin(args) -> None:
-    lab = Lab.load(args.root)
-    # A machine running without a window cannot show one: restart it.
-    lab.stop(args.role)
-    lab.start(args.role, window=True)
-    lab.authorize(args.role)
-    print(f"{lab.vm(args.role)} is open in a window. In it: System Settings › Sign in, with the {args.role}'s test "
-          "Apple Account. Then turn off Photos, iCloud Drive, Passwords and Find My in iCloud settings. "
-          "Close the window (or run: sharing_lab.py stop) when done.")
-
-
-def cmd_udid(args) -> None:
-    lab = Lab.load(args.root)
-    for role in ("owner", "partner"):
-        was_running = lab.running(role)
+def cmd_status(args) -> int:
+    lab = Lab.load(args.root, needs_account=False)
+    lab.setup_shared(strict=False)
+    ready = True
+    for role in ROLES:
         try:
-            lab.start(role)
-            lab.authorize(role)
-            print(f"{role}: {lab.udid(role)}")
-        finally:
-            if not was_running:
-                lab.stop(role)
+            beat = lab.check_helper(role)
+            print(f"{role}: {lab.user(role)} logged in, helper listening"
+                  + (f", Moments running (pid {beat['pid']})" if beat.get("pid") else ""))
+        except LabError as error:
+            ready = False
+            print(error)
+    return 0 if ready else 1
 
 
 def cmd_build(args) -> None:
@@ -733,8 +727,11 @@ def cmd_build(args) -> None:
 
 def cmd_stop(args) -> None:
     lab = Lab.load(args.root)
-    for role in ("owner", "partner"):
-        lab.stop(role)
+    for role in ROLES:
+        try:
+            lab.stop(role)
+        except LabError as error:
+            print(error)
 
 
 def cmd_scenario(args) -> int:
@@ -750,20 +747,21 @@ def cmd_run(args) -> int:
 
 
 ROLES = ("owner", "partner")
-SETUP_TITLE = "Machines up, app deployed and listening / 虚拟机启动、App 部署并开始听命令"
+SETUP_TITLE = "Test users logged in, app started and listening / 测试用户在线、App 启动并开始听命令"
 
 
-def prepare(lab, devices: dict[str, Device], *, launch: bool, window: bool = False) -> str:
-    """Gets both apps listening. With `launch`, each machine is started,
-    the app reset, deployed and launched with an empty mailbox; without it,
-    the apps already running are asked for a ping (their hello stays)."""
+def prepare(lab, devices: dict[str, Device], *, launch: bool) -> str:
+    """Gets both apps listening. With `launch`, the build goes to the shared
+    folder and each test user's helper starts it from an empty library with
+    an empty mailbox; without it, the apps already running are asked for a
+    ping (their hello stays)."""
     hellos = {}
     if launch:
+        lab.setup_shared()
         for role in ROLES:
-            lab.start(role, window=window)
-            lab.authorize(role)
-            lab.reset_app(role)
-            lab.deploy(role)
+            lab.check_helper(role, wait=15)
+        lab.deploy()
+        for role in ROLES:
             devices[role].reset()
             lab.launch(role)
         for role in ROLES:
@@ -802,8 +800,8 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
 
 def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: float = 3.0) -> int:
     """Gets the apps listening, runs the scenario and writes the report.
-    Whatever fails, a report is written and (after a launch) the machines
-    are stopped, so nothing runs on all night."""
+    Whatever fails, a report is written and (after a launch) both apps are
+    quit, so nothing runs on all night."""
     started = time.monotonic()
     account = lab.config["partner"]["account"]
     redactor = Redactor(account)
@@ -815,7 +813,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     out = None
     try:
         try:
-            setup.detail = prepare(lab, devices, launch=launch, window=getattr(args, "window", False))
+            setup.detail = prepare(lab, devices, launch=launch)
             setup.status = "passed"
         except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
             setup.status = "failed"
@@ -832,8 +830,8 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                 for role in ROLES:
                     try:
                         lab.stop(role)
-                    except (subprocess.SubprocessError, OSError, SystemExit) as error:
-                        print(f"stopping {role}: {error}", file=sys.stderr)
+                    except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
+                        print(redactor.text(f"stopping {role}: {error}"), file=sys.stderr)
     print(redactor.text(report.to_markdown()))
     print(f"Report: {out}")
     return 0 if report.passed else 1
@@ -844,24 +842,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="lab folder (config, builds, results)")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init", help="write a config template").set_defaults(func=cmd_init)
-    sub.add_parser("create", help="make the two virtual Macs").set_defaults(func=cmd_create)
-    p = sub.add_parser("signin", help="open one virtual Mac in a window to sign in")
-    p.add_argument("role", choices=["owner", "partner"])
-    p.set_defaults(func=cmd_signin)
-    sub.add_parser("udid", help="print the machines' provisioning UDIDs to register").set_defaults(func=cmd_udid)
+    sub.add_parser("setup", help="make the shared folder and print the helper install lines").set_defaults(func=cmd_setup)
+    sub.add_parser("status", help="are both test users logged in with their helper?").set_defaults(func=cmd_status)
     for name, func, help_text in (("build", cmd_build, "development-signed debug build"),
-                                  ("run", cmd_run, "build, start, deploy and run the scenario"),
+                                  ("run", cmd_run, "build, start both apps and run the scenario"),
                                   ("scenario", cmd_scenario, "run the scenario against apps already listening")):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--repo", type=Path, default=REPO)
         p.add_argument("--team", default=None)
-        p.add_argument("--wait", type=float, default=300.0, help="seconds each step waits for the other Mac")
+        p.add_argument("--wait", type=float, default=300.0, help="seconds each step waits for the other side")
         p.add_argument("--no-build", action="store_true")
-        p.add_argument("--keep-running", action="store_true")
-        p.add_argument("--window", action="store_true",
-                       help="start the machines in windows (to answer a prompt inside one)")
+        p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
         p.set_defaults(func=func)
-    sub.add_parser("stop", help="stop both virtual Macs").set_defaults(func=cmd_stop)
+    sub.add_parser("stop", help="quit Moments in both test users").set_defaults(func=cmd_stop)
     args = parser.parse_args(argv)
     result = args.func(args)
     return result if isinstance(result, int) else 0

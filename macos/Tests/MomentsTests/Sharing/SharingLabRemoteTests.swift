@@ -175,13 +175,15 @@ final class SharingLabRemoteTests: XCTestCase {
     }
 
     /// The lab writes synthetic trips into the library, so it starts only
-    /// in a virtual Mac and never in a production-signed build.
-    func testTheLabStartsOnlyInAVirtualMacOutsideProduction() {
-        XCTAssertNil(SharingLab.refusal(environment: "development", isVirtualMachine: true))
-        XCTAssertNil(SharingLab.refusal(environment: "none", isVirtualMachine: true))
-        XCTAssertNotNil(SharingLab.refusal(environment: "development", isVirtualMachine: false))
-        XCTAssertNotNil(SharingLab.refusal(environment: "production", isVirtualMachine: true))
-        XCTAssertNotNil(SharingLab.refusal(environment: "production", isVirtualMachine: false))
+    /// in a user set aside for it and never in a production-signed build.
+    func testTheLabStartsOnlyInAUserSetAsideOutsideProduction() {
+        XCTAssertNil(SharingLab.refusal(environment: "development", isSetAside: true))
+        XCTAssertNil(SharingLab.refusal(environment: "none", isSetAside: true))
+        XCTAssertNotNil(SharingLab.refusal(environment: "development", isSetAside: false))
+        XCTAssertNotNil(SharingLab.refusal(environment: "production", isSetAside: true))
+        XCTAssertNotNil(SharingLab.refusal(environment: "production", isSetAside: false))
+        // The mark is where the helper's installer leaves it.
+        XCTAssertTrue(SharingLab.labUserMark.path.hasSuffix("Library/Application Support/Moments Sharing Lab/lab-user"))
     }
 
     /// The partner's own trip (index 11) takes another week, place and

@@ -29,6 +29,15 @@ public enum MotionStep: String, CaseIterable, Sendable {
 public enum MotionPlatform: Sendable {
     case phone
     case mac
+
+    /// The platform this build runs on.
+    public static var current: MotionPlatform {
+        #if os(macOS)
+        return .mac
+        #else
+        return .phone
+        #endif
+    }
 }
 
 /// A spring's two numbers, in seconds and SwiftUI bounce.

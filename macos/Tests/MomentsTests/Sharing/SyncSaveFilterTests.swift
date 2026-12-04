@@ -72,6 +72,84 @@ final class SyncSaveFilterTests: XCTestCase {
         XCTAssertTrue(SyncSaveFilter.touchesSyncedRecords(deletion))
     }
 
+    /// The main thread is held (a semaphore wait) while another thread
+    /// saves a scan record, then a photo: both saves end anyway, and once
+    /// the main thread is free sharing hears of the photo, with the context
+    /// that saved it. The scan record alone is not handed on.
+    func testABackgroundSaveEndsWhileTheMainThreadIsHeldAndIsHandedOnAfter() throws {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let heard: Heard = Heard()
+        let observer: NSObjectProtocol = SyncSaveFilter.observeSaves { (changes: SyncLocalChanges, source: ObjectIdentifier?) -> Void in
+            heard.calls.append((changes, source))
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let saved: DispatchSemaphore = DispatchSemaphore(value: 0)
+        let outcome: BackgroundSaves = BackgroundSaves()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let scans: ModelContext = ModelContext(container)
+            let photos: ModelContext = ModelContext(container)
+            outcome.scans = ObjectIdentifier(scans)
+            outcome.photos = ObjectIdentifier(photos)
+            scans.insert(FaceScanRecord(id: "scanned"))
+            photos.insert(MediaItem(id: "saved-elsewhere", captureDate: Date(timeIntervalSince1970: 1_700_000_000)))
+            do {
+                try scans.save()
+                try photos.save()
+            } catch {
+                outcome.failed = true
+            }
+            saved.signal()
+        }
+        // Held here: nothing the main thread was given runs meanwhile.
+        XCTAssertEqual(saved.wait(timeout: .now() + 10), .success, "a background save waited for the main thread")
+        XCTAssertFalse(outcome.failed)
+
+        let photos: ObjectIdentifier? = outcome.photos
+        let handedOn: Bool = spin(timeout: 10) { () -> Bool in
+            heard.calls.contains { (call: (changes: SyncLocalChanges, source: ObjectIdentifier?)) -> Bool in call.source == photos }
+        }
+        XCTAssertTrue(handedOn, "sharing heard of the photo once the main thread was free")
+        let photoCall: (changes: SyncLocalChanges, source: ObjectIdentifier?)? = heard.calls.first { (call: (changes: SyncLocalChanges, source: ObjectIdentifier?)) -> Bool in
+            call.source == photos
+        }
+        let savedNames: [String] = photoCall?.changes.saved.map(\.entityName) ?? []
+        XCTAssertEqual(savedNames, ["MediaItem"])
+        // The scan record was saved first, so it would have come first.
+        let scans: ObjectIdentifier? = outcome.scans
+        XCTAssertFalse(heard.calls.contains { (call: (changes: SyncLocalChanges, source: ObjectIdentifier?)) -> Bool in call.source == scans })
+    }
+
+    /// A save on the main thread is handed on too, with the main context.
+    func testAMainThreadSaveIsHandedOnWithItsContext() throws {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let heard: Heard = Heard()
+        let observer: NSObjectProtocol = SyncSaveFilter.observeSaves { (changes: SyncLocalChanges, source: ObjectIdentifier?) -> Void in
+            heard.calls.append((changes, source))
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let context: ModelContext = container.mainContext
+        context.insert(MediaItem(id: "m1", captureDate: Date(timeIntervalSince1970: 1_700_000_000)))
+        try context.save()
+        let main: ObjectIdentifier = ObjectIdentifier(context)
+        let handedOn: Bool = spin(timeout: 10) { () -> Bool in
+            heard.calls.contains { (call: (changes: SyncLocalChanges, source: ObjectIdentifier?)) -> Bool in call.source == main }
+        }
+        XCTAssertTrue(handedOn)
+    }
+
+    /// Lets the main queue run until `condition` holds, or `timeout` passes.
+    private func spin(timeout: TimeInterval, until condition: () -> Bool) -> Bool {
+        let deadline: Date = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        return condition()
+    }
+
     private func savedUserInfo(_ context: ModelContext, _ change: () -> Void) throws -> [AnyHashable: Any]? {
         let captured = Captured()
         let observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: context, queue: nil) { note in
@@ -87,4 +165,17 @@ final class SyncSaveFilterTests: XCTestCase {
 /// The save is posted on this thread, before `save()` returns.
 private final class Captured: @unchecked Sendable {
     var userInfo: [AnyHashable: Any]?
+}
+
+/// What sharing was handed, on the main actor.
+@MainActor
+private final class Heard {
+    var calls: [(changes: SyncLocalChanges, source: ObjectIdentifier?)] = []
+}
+
+/// Written by the saving thread, read after it signalled.
+private final class BackgroundSaves: @unchecked Sendable {
+    var scans: ObjectIdentifier?
+    var photos: ObjectIdentifier?
+    var failed = false
 }

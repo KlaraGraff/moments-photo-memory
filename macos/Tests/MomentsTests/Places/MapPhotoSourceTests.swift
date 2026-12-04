@@ -173,9 +173,18 @@ final class MapPhotoSourceTests: XCTestCase {
         let (store, context) = try makeStore()
         let ready: Bool = await waitUntil { store.photoReplica.isCurrent }
         XCTAssertTrue(ready)
+        // The save's read held in flight, and the store done with the save
+        // (a read that yields gives up when the store's revision moves).
+        let revision: Int = store.revision
+        store.photoReplica.holdsReads = true
+        defer { store.photoReplica.holdsReads = false }
         store.regularItems[2].latitude = 0.33
         try context.save()
+        let applied: Bool = await waitUntil { store.revision != revision }
+        XCTAssertTrue(applied)
+        XCTAssertFalse(store.photoReplica.photosAreCurrent)
         try await assertSameAsModels(store, "sliced, records", path: .records)
+        store.photoReplica.holdsReads = false
         PhotoReplica.isEnabled = false
         let (offStore, _) = try makeStore()
         try await assertSameAsModels(offStore, "sliced, models", path: .models)

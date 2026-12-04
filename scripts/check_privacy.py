@@ -20,6 +20,8 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/design
        'macos/Config/CloudKitSchema.ckdb',
        'macos/Sources/Moments/Assets.xcassets/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/AccentColor.colorset/Contents.json',
+       # The iOS type-check of the sources the Mac and iPhone apps share.
+       'scripts/check_ios_shared.sh','macos/ios-shared-sources.txt',
        # The app icon (Icon Composer bundle: light and dark artwork as SVG).
        'macos/Sources/Moments/AppIcon.icon/icon.json',
        'macos/Sources/Moments/AppIcon.icon/Assets/art-light.svg',

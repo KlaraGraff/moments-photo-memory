@@ -484,19 +484,19 @@ enum PeopleStoreActions {
     static let minimumCardFaces = 3
     /// Local person IDs the user chose to keep apart from a same-named person.
     /// Only opaque IDs are stored here, never names, faces or embeddings.
-    static let keepSeparateKey = "moments.people.keepSeparate"
+    static let keepSeparateKey = PeopleDecisionKeys.keepSeparate
     /// Person ID (or `groupKey` of an unnamed group) → face ID of the key
     /// photo the user picked. Opaque IDs only.
-    static let keyFacesKey = "moments.people.keyFaces"
+    static let keyFacesKey = PeopleDecisionKeys.keyFaces
     /// Pair keys of the "same person?" questions, in asking order. Opaque IDs only.
-    static let questionsKey = "moments.people.questions"
+    static let questionsKey = PeopleDecisionKeys.questions
     /// Pair keys the user answered "no". A "no" is never asked again.
-    static let declinedPairsKey = "moments.people.declinedPairs"
+    static let declinedPairsKey = PeopleDecisionKeys.declinedPairs
     /// "Yes, same person" answers between two unnamed cards, one entry per
     /// answer: the face IDs of each card, comma-separated, the two cards joined
     /// by "|". Opaque IDs only. Every grouping run joins the two cards again
     /// (`PeopleAssignmentPlanner`, rule 3b), so a new import cannot split them.
-    static let sameCardsKey = "moments.people.sameCards"
+    static let sameCardsKey = PeopleDecisionKeys.sameCards
 
     /// Where an unnamed group's key face is kept until it gets a name.
     static func groupKey(_ clusterID: String) -> String { "cluster." + clusterID }
@@ -914,7 +914,7 @@ struct PeopleMediaDescriptor: Sendable {
 actor PeopleScanStore {
     /// Bumped when the grouping rule changes: every existing library regroups
     /// once, so the new rule reaches photos that were scanned before it.
-    static let groupingVersionKey = "moments.people.groupingVersion"
+    static let groupingVersionKey = PeopleDecisionKeys.groupingVersion
     static let groupingVersion = 2
 
     func hasWork(defaults: any DecisionStore = LibraryDecisions.shared) throws -> Bool {

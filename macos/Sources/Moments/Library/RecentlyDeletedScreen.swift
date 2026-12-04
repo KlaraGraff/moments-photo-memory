@@ -34,15 +34,10 @@ struct RecentlyDeletedScreen: View {
     }
 
     /// Photos Moments hid on its own that are still hidden, newest first.
+    /// Filtered and sorted by the keys the store keeps beside each photo,
+    /// so no model is read for it.
     private var autoHidden: [MediaItem] {
-        screenImages.hidden
-            .compactMap { (id: String) -> MediaItem? in store.itemsByID[id] }
-            .filter { (item: MediaItem) -> Bool in item.isScreenshot && item.deletedAt == nil }
-            .sorted { (lhs: MediaItem, rhs: MediaItem) -> Bool in
-                let left: Double = lhs.captureDate?.timeIntervalSinceReferenceDate ?? -Double.infinity
-                let right: Double = rhs.captureDate?.timeIntervalSinceReferenceDate ?? -Double.infinity
-                return left != right ? left > right : lhs.id < rhs.id
-            }
+        store.liveScreenImages(among: screenImages.hidden)
     }
 
     var body: some View {

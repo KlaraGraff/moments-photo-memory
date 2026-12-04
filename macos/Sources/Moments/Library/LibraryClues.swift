@@ -257,10 +257,8 @@ enum PersonClue {
         if let personID = entry.personID {
             showPhotos(ofPerson: personID, name: entry.name, store: store, selection: selection)
         } else if let clusterID = entry.clusterID {
-            var ids = Set<String>()
-            for face in store.faces where face.personID == nil && face.clusterID == clusterID {
-                guard let item = store.itemsByID[face.mediaID], !item.isScreenshot else { continue }
-                ids.insert(face.mediaID)
+            let ids: Set<String> = store.shownPhotoIDs { (face: FaceFacts) -> Bool in
+                face.personID == nil && face.clusterID == clusterID
             }
             selection.showInLibrary(ids, title: String(localized: "Who is this?"), clusterID: clusterID)
         }
@@ -273,10 +271,7 @@ enum PersonClue {
         if let index = store.currentPeopleIndex {
             ids = index.photoIDs(personID: personID)
         } else {
-            for face in store.faces where face.personID == personID {
-                guard let item = store.itemsByID[face.mediaID], !item.isScreenshot else { continue }
-                ids.insert(face.mediaID)
-            }
+            ids = store.shownPhotoIDs { (face: FaceFacts) -> Bool in face.personID == personID }
         }
         selection.showInLibrary(ids, title: name ?? String(localized: "Who is this?"), personID: personID, replacing: replacing)
     }
@@ -290,11 +285,7 @@ enum GroupNaming {
     /// The faces a name goes to: every face still in the group outside
     /// screenshots, the same ones the row of faces counts.
     static func faces(ofGroup clusterID: String, store: LibraryStore) -> [FaceObservation] {
-        let itemsByID: [String: MediaItem] = store.itemsByID
-        return store.faces.filter { (face: FaceObservation) -> Bool in
-            guard face.personID == nil, face.clusterID == clusterID, let item = itemsByID[face.mediaID] else { return false }
-            return !item.isScreenshot
-        }
+        store.faces(where: { (face: FaceFacts) -> Bool in face.personID == nil && face.clusterID == clusterID }, inShownPhotos: true)
     }
 
     /// Names the group (see `PeopleStoreActions.name`) and saves. The face
@@ -318,7 +309,9 @@ enum GroupNaming {
             mergingInto: target,
             keepSeparate: keepSeparate,
             people: people,
-            observations: store.faces,
+            // Naming makes a new person, so the merge that may follow moves
+            // only `faces`: no other face is that person or was said not to be.
+            observations: [],
             context: context
         )
         context.saveOrReport()
@@ -602,16 +595,11 @@ struct LibraryScopeHeading: View {
     /// in the same photos the row of faces counts, so the heading shows the
     /// same face for them as the row and the chapters.
     private var faces: [FaceObservation] {
-        let itemsByID: [String: MediaItem] = store.itemsByID
-        let shown = { (face: FaceObservation) -> Bool in
-            guard let item = itemsByID[face.mediaID] else { return false }
-            return !item.isScreenshot
-        }
         if let personID = scope.personID {
-            return store.faces.filter { (face: FaceObservation) -> Bool in face.personID == personID && shown(face) }
+            return store.faces(where: { (face: FaceFacts) -> Bool in face.personID == personID }, inShownPhotos: true)
         }
         if let clusterID = scope.clusterID {
-            return store.faces.filter { (face: FaceObservation) -> Bool in face.personID == nil && face.clusterID == clusterID && shown(face) }
+            return store.faces(where: { (face: FaceFacts) -> Bool in face.personID == nil && face.clusterID == clusterID }, inShownPhotos: true)
         }
         return []
     }
@@ -814,7 +802,7 @@ struct LibraryScopeHeading: View {
             guard let person = people.first(where: { (person: Person) -> Bool in person.id == personID }) else { return }
             if let target {
                 let shownName: String = target.name ?? pending.name
-                PeopleStoreActions.merge(sourceID: personID, into: target.id, people: people, observations: store.faces, context: modelContext)
+                PeopleStoreActions.merge(sourceID: personID, into: target.id, people: people, observations: store.faces(mergingFrom: personID), context: modelContext)
                 modelContext.saveOrReport()
                 // Both people's photos, now one person's.
                 PersonClue.showPhotos(ofPerson: target.id, name: shownName, store: store, selection: selection, replacing: true)

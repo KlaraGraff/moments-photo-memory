@@ -481,6 +481,11 @@ final class LibraryStoreRecordsTests: XCTestCase {
     /// faces it just added) are loaded in one fetch when a walk reads them
     /// before that save is applied, and the walk sees the saved values.
     func testChangedPlaceholderFacesAreLoadedTogetherForAWalk() async throws {
+        // The test host's record check reads every placeholder's model as it
+        // is registered; off here, so the faces stay unread until the walk.
+        let checked: Bool = LibraryStore.checksRecordReads
+        LibraryStore.checksRecordReads = false
+        defer { LibraryStore.checksRecordReads = checked }
         let context: ModelContext = try makeContext()
         try seed(context)
         let store: LibraryStore = LibraryStore()
@@ -504,6 +509,7 @@ final class LibraryStoreRecordsTests: XCTestCase {
             face.clusterID = "grouped-\(face.id.hasSuffix("1") ? "a" : "b")"
         }
         try other.save()
+        await Task.yield()
         let loadsBefore: Int = store.placeholderFaceLoads
         let grouped: [FaceObservation] = store.faces(where: { (facts: FaceFacts) -> Bool in facts.clusterID?.hasPrefix("grouped-") == true })
         XCTAssertEqual(grouped.count, 60, "the walk should see the saved clusters")

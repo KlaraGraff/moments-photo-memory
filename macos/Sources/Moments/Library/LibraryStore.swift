@@ -2289,6 +2289,7 @@ final class LibraryStore {
             let found: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
             for model in found where unresolved.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model
+                placeholderFaces.remove(model.persistentModelID)
             }
         }
         return result

@@ -68,14 +68,16 @@ enum KnownPlaceStore {
         let covered = Set(TripCoverChoice.decode(defaults.string(forKey: TripCoverChoice.defaultsKey) ?? "").keys)
         var configuration = ImportConfiguration()
         configuration.knownPlaces = book(defaults: defaults)
-        _ = try? TripRegrouping.regroup(
-            context: context,
-            locked: TripAssignmentLocks.lockedIDs(defaults: defaults),
-            covered: covered,
-            sharing: sharing,
-            configuration: configuration
-        )
-        EventSuggestions.suggest(in: context, defaults: defaults)
+        TripEditTimings.step("regroup: trips") {
+            _ = try? TripRegrouping.regroup(
+                context: context,
+                locked: TripAssignmentLocks.lockedIDs(defaults: defaults),
+                covered: covered,
+                sharing: sharing,
+                configuration: configuration
+            )
+        }
+        TripEditTimings.step("regroup: events") { EventSuggestions.suggest(in: context, defaults: defaults) }
     }
 
     // MARK: Places found in the photos
@@ -99,12 +101,18 @@ enum KnownPlaceStore {
     /// The city most of these photos were taken in.
     @MainActor
     static func cityName(of items: [MediaItem]) -> String {
+        mostCommonCity(items.count) { (index: Int) -> String? in cityName(of: items[index]) }
+    }
+
+    /// The most common of the names `name` gives for a sample of the
+    /// indexes below `count`; the same rule for models and records.
+    static func mostCommonCity(_ count: Int, name: (Int) -> String?) -> String {
         var counts: [String: Int] = [:]
         // A sample is enough to tell the most common city.
-        let step = max(1, items.count / 400)
-        for item in stride(from: 0, to: items.count, by: step).map({ items[$0] }) {
-            guard let name = cityName(of: item) else { continue }
-            counts[name, default: 0] += 1
+        let step: Int = max(1, count / 400)
+        for index in stride(from: 0, to: count, by: step) {
+            guard let found = name(index) else { continue }
+            counts[found, default: 0] += 1
         }
         return counts.max { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }?.key
             ?? String(localized: "A place without a name")

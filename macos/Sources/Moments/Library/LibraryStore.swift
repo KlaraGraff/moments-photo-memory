@@ -1999,8 +1999,10 @@ final class LibraryStore {
     /// the other context saved. `model(for:)` alone would hand back a model
     /// this context already holds with the values it read earlier.
     ///
-    /// A photo this store has never seen is new: `model(for:)` has nothing
-    /// stale to return for it and is used directly.
+    /// A photo this store has never seen is new. When the photo replica has
+    /// read it since its save and this context holds no model of it
+    /// (`isUnregistered`), its values come from the record and `model(for:)`
+    /// gives a placeholder; otherwise it is fetched in chunks (`newModels`).
     ///
     /// `MediaItem.id` is not unique in the schema, so one string id can name
     /// several rows. The fetch asks once per distinct string id and then

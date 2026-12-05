@@ -78,10 +78,10 @@ class SpinnerCall:
     """Finds a ProgressView that spins: one with no value (`ProgressView()`,
     `ProgressView("Loading")`, `ProgressView { … }`). A progress bar passes:
     `value:` or `timerInterval:` among its arguments, or a single Progress
-    object (`ProgressView(progress)`)."""
+    object named as one (`ProgressView(progress)`, `ProgressView(model.importProgress)`)."""
 
     START = re.compile(r'\bProgressView\s*([({])')
-    PROGRESS_OBJECT = re.compile(r'\s*[a-z_]\w*(?:\.\w+)*\s*$')
+    PROGRESS_OBJECT = re.compile(r'\s*(?:[a-z_]\w*\.)*\w*[pP]rogress\w*\s*$')
     DETERMINATE = re.compile(r'\b(?:value|timerInterval)\s*:')
 
     def search(self, text: str):
@@ -175,6 +175,9 @@ LINE_RULES = [
 # build take (scan_swift).
 CORE_IMPORT_MESSAGE = ('MomentsCore 要在 Linux 上编译，还要给 iPhone 共用：不能引界面或 Apple 专属框架。要用就放进 '
                        'App（macos/Sources/Moments），或包在 #if canImport(...) 里并给 Linux 留一条路。')
+
+# Rules checked outside LINE_RULES (scan_swift, sheet_shell, scan_catalog, scan).
+OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary', 'catalog-json'}
 
 CATALOG_LANGUAGES = ('de', 'zh-Hans')
 GLOSSARY = (
@@ -779,8 +782,7 @@ def main(argv=None, root: Path = ROOT) -> int:
 def run(args, root: Path) -> int:
     findings = scan(root)
     if args.list:
-        known = sorted({r.id for r in LINE_RULES} | {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages',
-                                                     'glossary', 'catalog-json'})
+        known = sorted({r.id for r in LINE_RULES} | OTHER_RULES)
         if args.list not in known:
             print(f'没有叫 {args.list} 的规则。有这些：{"、".join(known)}')
             return 2

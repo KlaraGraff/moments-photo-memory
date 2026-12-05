@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -133,7 +134,8 @@ class LineRuleTests(unittest.TestCase):
         for source in bars:
             with self.subTest(source=source):
                 self.assertEqual(rules(SCREEN, source + "\n"), [])
-        for source in ('ProgressView("Loading")', "ProgressView { Text(\"x\") }", "ProgressView()\n    .controlSize(.small)"):
+        for source in ('ProgressView("Loading")', "ProgressView { Text(\"x\") }", "ProgressView()\n    .controlSize(.small)",
+                       "ProgressView(label)", "ProgressView(model.statusText)"):
             with self.subTest(source=source):
                 self.assertEqual(rules(SCREEN, source + "\n"), ["raw-spinner"])
 
@@ -554,6 +556,13 @@ class ThisRepositoryTests(unittest.TestCase):
             for path in files:
                 with self.subTest(rule=rule, path=path):
                     self.assertTrue((ROOT / path).exists())
+
+    def test_every_rule_the_script_reports_is_known(self):
+        known = {r.id for r in MODULE.LINE_RULES} | MODULE.OTHER_RULES
+        source = (ROOT / "scripts" / "check_design.py").read_text()
+        reported = set(re.findall(r"Finding\('([\w-]+)'", source)) | set(re.findall(r"add\('([\w-]+)'", source))
+        self.assertGreaterEqual(len(reported), 5)
+        self.assertLessEqual(reported, known)
 
     def test_messages_say_what_to_use(self):
         for rule in MODULE.LINE_RULES:

@@ -2,10 +2,12 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,6 +56,21 @@ class CodeOnlyTests(unittest.TestCase):
         code = MODULE.code_only('let s = "open\nprint(1)\n')
         self.assertIn("print(1)", code)
 
+    def test_strings_inside_an_interpolation_keep_the_lexer_in_step(self):
+        source = (
+            'let s = "\\(names.map { "(" + $0 }.joined()) done"\n'
+            '// print("old debug")\n'
+            'let t = "Color.red"\n'
+            'let r = #"\\#(f(")")) Color.blue"#\n'
+        )
+        code = MODULE.code_only(source)
+        self.assertIn("names.map", code)
+        self.assertIn(".joined()", code)
+        self.assertNotIn("print", code)
+        self.assertNotIn("Color.red", code)
+        self.assertNotIn("Color.blue", code)
+        self.assertNotIn("done", code)
+
 
 class LineRuleTests(unittest.TestCase):
     CASES = {
@@ -81,6 +98,27 @@ class LineRuleTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, rules(SCREEN, f"func f() {{\n    {bad}\n}}\n"))
                 self.assertNotIn(rule, rules(SCREEN, f"func f() {{\n    {good}\n}}\n"))
+
+    def test_more_ways_to_write_the_same_thing(self):
+        cases = {
+            "log": ('os.Logger(subsystem: "s", category: "c")', 'Swift.print("x")'),
+            "ns-alert": ("let a = NSAlert.init()",),
+            "animation-literal": (".animation(Animation.default, value: x)",),
+            "image-decode": ("let i = CIImage(contentsOf: url)",),
+            "silent-save": ("try? ctx.save()",),
+            "whole-table-query": ("@Query private var items: Array<MediaItem>",),
+        }
+        for rule, sources in cases.items():
+            for source in sources:
+                with self.subTest(rule=rule, source=source):
+                    self.assertEqual(rules(SCREEN, source + "\n"), [rule])
+
+    def test_calls_over_several_lines_are_read_whole_and_counted_once(self):
+        self.assertEqual(rules(SCREEN, "let c = Color(\n    red: 0.9,\n    green: 0.8,\n    blue: 0.7\n)\n"), ["color-literal"])
+        self.assertEqual(rules(SCREEN, "field.textFieldStyle(\n    .roundedBorder\n)\n"), ["rounded-field"])
+        self.assertEqual(rules(SCREEN, ".shadow(\n    color: Paper.shadow,\n    radius: 8\n)\n"), [])
+        found = MODULE.scan_swift(SCREEN, "a(\n    b,\n    Color(red: 0.1, green: 0, blue: 0)\n)\n", False)
+        self.assertEqual([(f.rule, f.line) for f in found], [("color-literal", 3)])
 
     def test_bare_with_animation_uses_the_default_curve(self):
         self.assertIn("animation-literal", rules(SCREEN, "withAnimation { open = true }\n"))
@@ -125,6 +163,10 @@ class LineRuleTests(unittest.TestCase):
         self.assertEqual(rules(SCREEN, "// design-allow: image-decode 只读尺寸\nNSImage(data: d)\n"), [])
         self.assertEqual(rules(SCREEN, "// design-allow: image-decode 只读尺寸\n\nNSImage(data: d)\n"), ["image-decode"])
 
+    def test_allow_comment_at_a_line_end_covers_only_that_line(self):
+        found = MODULE.scan_swift(SCREEN, "NSImage(data: a) // design-allow: image-decode 只读尺寸\nNSImage(data: b)\n", False)
+        self.assertEqual([(f.rule, f.line) for f in found], [("image-decode", 2)])
+
     def test_allow_comment_names_one_rule_and_needs_a_reason(self):
         self.assertEqual(rules(SCREEN, "NSImage(data: d) // design-allow: log because\n"), ["image-decode"])
         self.assertEqual(rules(SCREEN, "NSImage(data: d) // design-allow: image-decode\n"), ["image-decode"])
@@ -142,8 +184,30 @@ class LineRuleTests(unittest.TestCase):
         path = CORE + "Map/Route.swift"
         self.assertEqual(rules(path, "import Foundation\nimport SwiftUI\n"), ["core-import"])
         self.assertEqual(rules(path, "#if canImport(SwiftUI)\nimport SwiftUI\n#endif\n"), [])
-        self.assertEqual(rules(path, "#if os(macOS)\nimport AppKit\n#else\nimport UIKit\n#endif\n"), [])
+        self.assertEqual(rules(path, "#if os(macOS)\nimport AppKit\n#elseif canImport(UIKit)\nimport UIKit\n#endif\n"), [])
+        # Linux takes the #else and would fail to import UIKit.
+        self.assertEqual(rules(path, "#if os(macOS)\nimport AppKit\n#else\nimport UIKit\n#endif\n"), ["core-import"])
+        self.assertEqual(rules(path, "#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n"), [])
         self.assertEqual(rules(SCREEN, "import SwiftUI\n"), [])
+
+    def test_core_imports_read_the_branch_linux_takes(self):
+        path = CORE + "Map/Route.swift"
+        self.assertEqual(rules(path, "#if canImport(Foundation)\nimport SwiftUI\n#endif\n"), ["core-import"])
+        self.assertEqual(rules(path, "import struct SwiftUI.Color\n@preconcurrency import Combine\n"), ["core-import", "core-import"])
+        self.assertEqual(rules(path, "#if canImport(UIKit)\nimport UIKit\n#elseif canImport(AppKit)\nimport AppKit\n#endif\n"), [])
+        self.assertEqual(rules(path, "#if os(Linux)\nimport Glibc\n#else\nimport Darwin\n#endif\n"), [])
+        # Linux skips it, but the iPhone build would reach AppKit.
+        self.assertEqual(rules(path, "#if !os(Linux)\nimport AppKit\n#endif\n"), ["core-import"])
+
+    def test_conditions(self):
+        linux, iphone = MODULE.LINUX, MODULE.IPHONE
+        self.assertIs(MODULE.condition("os(macOS) || canImport(AppKit)", iphone), False)
+        self.assertIs(MODULE.condition("!os(macOS)", iphone), True)
+        self.assertIs(MODULE.condition("canImport(UIKit) && !targetEnvironment(simulator)", iphone), None)
+        self.assertIs(MODULE.condition("DEBUG", linux), None)
+        self.assertIs(MODULE.condition("!(os(Linux) || os(Windows))", linux), False)
+        self.assertIs(MODULE.condition("swift(>=5.9) && canImport(Foundation)", linux), True)
+        self.assertIs(MODULE.condition("os(", linux), None)
 
 
 class SheetAndSharedTests(unittest.TestCase):
@@ -157,6 +221,24 @@ class SheetAndSharedTests(unittest.TestCase):
         self.assertEqual(rules(SCREEN, "#if os(macOS)\nimport AppKit\n#endif\n", shared=True), [])
         self.assertEqual(rules(SCREEN, "#if canImport(AppKit)\nimport AppKit\n#endif\n", shared=True), [])
         self.assertEqual(rules(SCREEN, "import AppKit\n", shared=False), [])
+
+    def test_shared_files_read_every_branch(self):
+        ok = (
+            "#if canImport(UIKit)\nimport UIKit\n#elseif canImport(AppKit)\nimport AppKit\n#endif\n",
+            "#if os(iOS)\nimport UIKit\n#else\nimport AppKit\n#endif\n",
+            "#if os(macOS)\n#if DEBUG\nimport AppKit\n#endif\n#endif\n",
+        )
+        for source in ok:
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source, shared=True), [])
+        bad = (
+            "#if !os(macOS)\nimport AppKit\n#endif\n",
+            "#if DEBUG\nimport AppKit\n#endif\n",
+            "#if os(macOS)\nimport SwiftUI\n#endif\nimport Cocoa\n",
+        )
+        for source in bad:
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source, shared=True), ["ios-shared"])
 
 
 class CatalogTests(unittest.TestCase):
@@ -337,10 +419,67 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("#if os(macOS)", out)
 
+    def test_raising_the_list_by_hand_fails_against_the_base(self):
+        listed = {"log": {APP + "Library/Other.swift": 1, APP + "Library/Screen.swift": 2}}
+        self.fixture.write(MODULE.BASELINE, json.dumps({"rules": listed}))
+        self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    print("c")\n}\n')
+        self.fixture.commit("raise")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("名单只能变短", out)
+        self.assertIn("Screen.swift:3:", out)
+
+    def test_listing_a_new_file_fails_against_the_base(self):
+        listed = {"log": {APP + "Library/Other.swift": 1, APP + "Library/Screen.swift": 1, APP + "New.swift": 1}}
+        self.fixture.write(MODULE.BASELINE, json.dumps({"rules": listed}))
+        self.fixture.write(APP + "New.swift", 'print("n")\n')
+        self.fixture.commit("new")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("New.swift:1:", out)
+
+    def test_fixing_one_and_adding_one_elsewhere_fails_even_after_update(self):
+        self.fixture.write(APP + "Library/Other.swift", "func b() {}\n")
+        self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    print("c")\n}\n')
+        self.assertEqual(self.fixture.run("--update")[0], 0)
+        self.fixture.commit("swap")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("Screen.swift:3:", out)
+
+    def test_a_renamed_file_keeps_its_count(self):
+        self.fixture.git("mv", APP + "Library/Screen.swift", APP + "Library/Renamed.swift")
+        self.fixture.commit("rename")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertNotIn("Renamed.swift:2:", out)
+        self.assertIn("--update", out)
+        self.assertEqual(self.fixture.run("--update")[0], 0)
+        self.fixture.commit("lower")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    def test_a_broken_catalog_is_a_plain_message(self):
+        self.fixture.write("macos/Sources/Moments/Localizable.xcstrings", '{"strings": {\n  "A": }\n')
+        self.fixture.commit("broken")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("字串表读不出来", out)
+        self.assertNotIn("Traceback", out)
+
     def test_unknown_base_is_an_error(self):
         code, out = self.fixture.run("--base", "origin/nowhere")
         self.assertEqual(code, 2)
         self.assertIn("git fetch", out)
+
+
+class OutputTests(unittest.TestCase):
+    def test_github_annotation(self):
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            line = MODULE.show("a.swift", 3, "第一行\n    第二行")
+        self.assertEqual(line, "::error file=a.swift,line=3::第一行%0A    第二行")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(MODULE.show("a.swift", 3, "x"), "a.swift:3: x")
 
 
 class ThisRepositoryTests(unittest.TestCase):

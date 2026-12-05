@@ -18,13 +18,16 @@ Code that broke a rule before the rule existed is listed per rule and file
 in scripts/design_baseline.json. A file may only go down on that list:
 more cases than listed fails, and so does fewer in a file the pull request
 changed (run --update to lower the list, so nobody can add the case back
-later). A single line that truly needs an exception says so on that line or
-the line above:
+later). With --base the list is also held to the base branch's, so raising a
+number by hand fails; a renamed file keeps its count. A single line that
+truly needs an exception says so at its end, or on a line of its own just
+above it:
     // design-allow: <rule> <reason>
 
 Usage:
-  check_design.py [--base REF]   check; with --base, mark lines the branch added
-                                 and hold the files it changed to the list
+  check_design.py [--base REF]   check; with --base, mark lines the branch added,
+                                 hold the files it changed to the list and the
+                                 list to REF's
   check_design.py --update       lower the list to what is left (never raises
                                  a rule's total)
   check_design.py --list RULE    print every listed case of one rule
@@ -89,11 +92,13 @@ LINE_RULES = [
          r'\.system\(\s*size\s*:|\bFont\.custom\(|\.custom\(\s*"|\bNSFont\.(?:systemFont|boldSystemFont|'
          r'monospacedSystemFont)\(\s*ofSize|\bNSFont\(\s*name\s*:',
          '字号写死了。正文和说明用系统文字档（.body、.callout、.subheadline、.caption…，会跟着系统的字号'
-         '设置走）；页面标题用 PaperScreenHeader，弹窗标题用 PaperSheet。需要一档新的标题字号，先在 Paper '
-         '里加一个有名字的档位。'),
+         '设置走）；页面标题用 PaperScreenHeader，弹窗标题用 PaperSheet；SF Symbols 图标也用文字档或 '
+         '.imageScale。需要一档新的字号，先在 Paper 里加一个有名字的档位。画进 PDF、明信片这类固定尺寸'
+         '的图，或看不见的占位按钮，在这一行写 `// design-allow: font-size <原因>`。'),
     Rule('animation-literal', 'app-ui',
          r'(?<![\w.])(?:Animation)?\.(?:easeInOut|easeIn|easeOut|linear|spring|interpolatingSpring|'
-         r'interactiveSpring|snappy|smooth|bouncy|timingCurve)\b(?!\s*:)|\bwithAnimation\s*\{|\.animation\(\s*\.default\b',
+         r'interactiveSpring|snappy|smooth|bouncy|timingCurve)\b(?!\s*:)|\bwithAnimation\s*\{|\.animation\(\s*\.default\b|'
+         r'\bAnimation\.default\b',
          '动画写了自己的时长或曲线。从 Motion 的八档里选（Motion.press、quick、move、open、close、toss、'
          'pop；淡入淡出用 Motion.fadeIn、fadeOut、settle），并用 Motion.animation(_, reduceMotion:) 包一层，'
          '让「减弱动态效果」打开时不播。不带参数的 withAnimation { } 用的是系统默认动画，也要换成 Motion '
@@ -107,25 +112,25 @@ LINE_RULES = [
          '输入框用了系统圆角框。用 .textFieldStyle(.paper)：浅色底，聚焦时边缘加深、外面一圈淡光，'
          '全 App 一样。贴在文字里的就地编辑可以用 .plain。'),
     Rule('ns-alert', 'app-ui',
-         r'\bNSAlert\s*\(',
+         r'\bNSAlert\s*(?:\(|\.init\b)',
          '用了 AppKit 的 NSAlert。提示和确认用 SwiftUI 的 .alert 或 .confirmationDialog，'
          '让样子、按钮顺序和快捷键全 App 一致。'),
     Rule('shadow', 'app-ui',
-         re.compile(r'\.shadow\((?![^)\n]*\b(?:Paper|LibraryPalette)\.shadow\b)'),
+         re.compile(r'\.shadow\((?![^)]*\b(?:Paper|LibraryPalette)\.shadow\b)'),
          '阴影没用 Paper 的暖色（Paper.shadow），会是冷灰或黑色。卡片用 paperCard，浮在地图上的面板用 '
          'paperFloatingPanel；确实要自己画阴影，颜色用 Paper.shadow 加透明度。'),
     Rule('log', 'app+core',
-         r'(?<![\w.])(?:print|debugPrint|NSLog|os_log)\s*\(|(?<![\w.])Logger\s*\(',
+         r'(?<![\w.])(?:Swift\.)?(?:print|debugPrint|NSLog)\s*\(|(?<![\w.])(?:os\.)?(?:os_log|Logger)\s*\(',
          '日志要走 MomentsLog（App 唯一的日志出口，进系统日志和诊断报告，并去掉个人信息）。print、NSLog '
          '或自建 Logger 的输出进不了诊断，还可能把个人数据打到控制台。',
          exclude=(APP + 'Diagnostics/MomentsLog.swift',)),
     Rule('silent-save', 'app',
-         r'\btry\?\s*(?:[\w.?]*\.)?\w*[cC]ontext\??\.save\(\s*\)',
+         r'\btry\?\s*(?:[\w.?]*\.)?(?:\w*[cC]ontext|ctx)\??\.save\(\s*\)',
          '保存用 context.saveOrReport()：失败会记日志并在窗口底部提示，改动留在屏幕上等下一次保存，'
          '不会像 try? save() 那样悄悄丢掉。',
          exclude=(APP + 'Diagnostics/SaveProblems.swift',)),
     Rule('image-decode', 'app',
-         r'\b(?:NSImage|UIImage)\s*\(\s*(?:contentsOf|contentsOfFile|data|byReferencing)\b|'
+         r'\b(?:NSImage|UIImage|CIImage)\s*\(\s*(?:contentsOf|contentsOfFile|data|byReferencing)\b|'
          r'\bCGImageSourceCreate(?:WithURL|WithData|Incremental)\b',
          '直接解码图片了。图片要在主线程外解码：用 ImageDecoding 和 ThumbnailCache，从 Apple 照片取图用 '
          'PhotoKitAssetSource。只读元数据、不解码像素的话，在这一行加 '
@@ -135,14 +140,15 @@ LINE_RULES = [
     Rule('whole-table-query', 'app',
          # Matched on the attribute joined with the declaration after it.
          r'@Query\b.*?\bvar\s+\w+\s*:\s*\[\s*(?:MediaItem|FaceObservation)\s*\]',
-         '页面用 @Query 整表读照片或人脸，5 万张时会卡住主线程。照片列表读 LibraryStore，搭页面读 '
-         'PhotoReplica 的记录（见 docs/architecture.md 的 shared paths）。'),
-    Rule('core-import', 'core',
-         r'^\s*import\s+(?:SwiftUI|AppKit|UIKit|SwiftData|Photos|PhotosUI|Vision|MapKit|CloudKit|CoreImage|'
-         r'ImageIO|AVFoundation|CoreML)\b',
-         'MomentsCore 要在 Linux 上编译，还要给 iPhone 共用：不能引界面或 Apple 专属框架。要用就放进 '
-         'App（macos/Sources/Moments），或包在 #if canImport(...) 里并给 Linux 留一条路。'),
+         '用 @Query 读照片或人脸：SwiftData 在主线程上把匹配的行全读进来，5 万张时会卡住（加了筛选条件'
+         '也一样）。照片列表读 LibraryStore，搭页面读 PhotoReplica 的记录（见 docs/architecture.md 的 '
+         'shared paths）。'),
 ]
+
+# MomentsCore imports are read with the #if branches Linux and the iPhone
+# build take (scan_swift).
+CORE_IMPORT_MESSAGE = ('MomentsCore 要在 Linux 上编译，还要给 iPhone 共用：不能引界面或 Apple 专属框架。要用就放进 '
+                       'App（macos/Sources/Moments），或包在 #if canImport(...) 里并给 Linux 留一条路。')
 
 CATALOG_LANGUAGES = ('de', 'zh-Hans')
 GLOSSARY = (
@@ -157,112 +163,273 @@ class Finding:
 
 # ---------------------------------------------------------------- reading Swift
 
-TOKEN = re.compile(r'//[^\n]*|/\*|(#*)("""|")')
+TOP_TOKEN = re.compile(r'//|/\*|(#*)("""|")')
+NESTED_TOKEN = re.compile(r'//|/\*|(#*)("""|")|[()]')
 
 
 def code_only(source: str) -> str:
     """The source with comments and string contents blanked to spaces, so
     line numbers stay and no word inside a comment or string can match.
-    String interpolations count as code."""
-    out, i, n = [], 0, len(source)
+    String interpolations count as code, strings inside them included."""
+    return _code(source, 0, nested=False)[0]
+
+
+def _code(src: str, i: int, nested: bool) -> tuple[str, int]:
+    """Code from i; when nested (inside an interpolation), stop before the
+    `)` that closes it."""
+    out, n, depth = [], len(src), 0
+    token = NESTED_TOKEN if nested else TOP_TOKEN
     while i < n:
-        match = TOKEN.search(source, i)
+        match = token.search(src, i)
         if not match:
-            out.append(source[i:])
-            break
-        out.append(source[i:match.start()])
-        token = match.group(0)
-        if token.startswith('//'):
-            out.append(' ' * len(token))
-            i = match.end()
-        elif token == '/*':
-            depth, j = 1, match.end()
-            while j < n and depth:
-                if source.startswith('/*', j):
-                    depth, j = depth + 1, j + 2
-                elif source.startswith('*/', j):
-                    depth, j = depth - 1, j + 2
+            out.append(src[i:])
+            return ''.join(out), n
+        out.append(src[i:match.start()])
+        text, i = match.group(0), match.end()
+        if text == '//':
+            j = src.find('\n', i)
+            j = n if j < 0 else j
+            out.append(blank(src[match.start():j]))
+            i = j
+        elif text == '/*':
+            depth_c, j = 1, i
+            while j < n and depth_c:
+                if src.startswith('/*', j):
+                    depth_c, j = depth_c + 1, j + 2
+                elif src.startswith('*/', j):
+                    depth_c, j = depth_c - 1, j + 2
                 else:
                     j += 1
-            out.append(blank(source[match.start():j]))
+            out.append(blank(src[match.start():j]))
             i = j
+        elif text == '(':
+            depth += 1
+            out.append(text)
+        elif text == ')':
+            if depth == 0:
+                return ''.join(out), match.start()
+            depth -= 1
+            out.append(text)
         else:
-            hashes, quote = match.group(1), match.group(2)
-            j, closing = match.end(), quote + hashes
-            escape = '\\' + hashes
-            body = []
-            while j < n:
-                if source.startswith(closing, j):
-                    break
-                if source.startswith(escape + '(', j):
-                    # \( ... ) interpolation: keep it as code.
-                    k, depth = j + len(escape) + 1, 1
-                    while k < n and depth:
-                        depth += {'(': 1, ')': -1}.get(source[k], 0)
-                        k += 1
-                    body.append(source[j:k])
-                    j = k
-                    continue
-                if source.startswith(escape, j):
-                    body.append(blank(source[j:j + len(escape) + 1]))
-                    j += len(escape) + 1
-                    continue
-                if quote == '"' and source[j] == '\n':
-                    break  # unterminated single-line string: stop at the line end
-                body.append(blank(source[j]))
-                j += 1
-            out.append(hashes + quote + ''.join(body))
-            if source.startswith(closing, j):
-                out.append(closing)
-                j += len(closing)
-            i = j
-    return ''.join(out)
+            literal, i = _string(src, i, match.group(1), match.group(2))
+            out.append(literal)
+    return ''.join(out), n
+
+
+def _string(src: str, i: int, hashes: str, quote: str) -> tuple[str, int]:
+    """A string literal whose opening ends at i: its delimiters, its
+    interpolations as code and everything else blanked."""
+    out, n = [hashes + quote], len(src)
+    closing, escape = quote + hashes, '\\' + hashes
+    while i < n:
+        if src.startswith(closing, i):
+            out.append(closing)
+            return ''.join(out), i + len(closing)
+        if quote == '"' and src[i] == '\n':
+            return ''.join(out), i  # unterminated: stop at the line end
+        if src.startswith(escape + '(', i):
+            out.append(escape + '(')
+            inner, i = _code(src, i + len(escape) + 1, nested=True)
+            out.append(inner)
+            if i < n:
+                out.append(')')
+                i += 1
+            continue
+        if src.startswith(escape, i) and i + len(escape) < n:
+            out.append(blank(src[i:i + len(escape) + 1]))
+            i += len(escape) + 1
+            continue
+        out.append(blank(src[i]))
+        i += 1
+    return ''.join(out), i
 
 
 def blank(text: str) -> str:
     return re.sub(r'[^\n]', ' ', text)
 
 
+def logical_lines(code_lines: list[str], reach: int = 8) -> list[str]:
+    """Each line joined with the lines after it while its parentheses are
+    open (up to `reach` lines), so a call written over several lines is
+    read whole."""
+    joined = []
+    for number, line in enumerate(code_lines):
+        depth = line.count('(') - line.count(')')
+        parts, k = [line], number + 1
+        while depth > 0 and k < len(code_lines) and k <= number + reach:
+            parts.append(code_lines[k])
+            depth += code_lines[k].count('(') - code_lines[k].count(')')
+            k += 1
+        joined.append(' '.join(parts))
+    return joined
+
+
 ALLOW = re.compile(r'//\s*design-allow:\s*([\w-]+)\s+(\S.*)$')
 
 
-def allowances(source: str) -> dict[int, set[str]]:
-    """Lines (1-based) where a rule is allowed: the comment's line and the next."""
+def allowances(source: str, code_lines: list[str]) -> dict[int, set[str]]:
+    """Lines (1-based) where a rule is allowed: the comment's own line, or,
+    for a comment on a line of its own, the next line."""
     allowed = defaultdict(set)
     for number, line in enumerate(source.splitlines(), 1):
         match = ALLOW.search(line)
         if match:
-            allowed[number].add(match.group(1))
-            allowed[number + 1].add(match.group(1))
+            alone = not code_lines[number - 1].strip() if number <= len(code_lines) else True
+            allowed[number + 1 if alone else number].add(match.group(1))
     return allowed
 
 
-def guarded_lines(code: str, guards: re.Pattern) -> set[int]:
-    """Lines inside an `#if` whose condition matches `guards` (or its #else)."""
-    inside, stack = set(), []
-    for number, line in enumerate(code.splitlines(), 1):
+# ---------------------------------------------------------------- #if branches
+
+# What each build that matters can see. A condition the table cannot decide
+# counts as maybe, and maybe counts as reached.
+LINUX = {
+    'os': {'Linux': True},
+    'canImport': {'Foundation': True, 'FoundationNetworking': True, 'Glibc': True, 'Dispatch': True,
+                  'XCTest': True, 'Testing': True},
+    'apple': False,  # every Apple framework and platform
+}
+IPHONE = {
+    'os': {'iOS': True},
+    'canImport': {'UIKit': True, 'SwiftUI': True, 'Foundation': True, 'AppKit': False, 'Cocoa': False},
+    'apple': None,
+}
+APPLE_PLATFORMS = {'macOS', 'iOS', 'tvOS', 'watchOS', 'visionOS', 'macCatalyst', 'OSX'}
+APPLE_MODULES = {'SwiftUI', 'AppKit', 'UIKit', 'Cocoa', 'SwiftData', 'Photos', 'PhotosUI', 'Vision', 'MapKit',
+                 'CloudKit', 'CoreImage', 'ImageIO', 'AVFoundation', 'CoreML', 'CoreGraphics', 'CoreLocation',
+                 'Combine', 'OSLog', 'os', 'Darwin', 'UniformTypeIdentifiers', 'CoreText', 'QuartzCore'}
+
+CONDITION_TOKEN = re.compile(r'\s*(?:(&&|\|\||!|\(|\))|(\w+)\s*\(([^()]*)\)|(\w+))')
+
+
+def condition(text: str, build: dict):
+    """True, False or None (cannot tell) for an #if condition in `build`."""
+    tokens, pos = [], 0
+    while pos < len(text):
+        match = CONDITION_TOKEN.match(text, pos)
+        if not match:
+            if text[pos:].strip():
+                return None
+            break
+        pos = match.end()
+        if match.group(1):
+            tokens.append(match.group(1))
+        elif match.group(2):
+            tokens.append(('atom', atom(match.group(2), match.group(3).split(',')[0].strip(), build)))
+        else:
+            word = match.group(4)
+            tokens.append(('atom', {'true': True, 'false': False}.get(word)))
+    try:
+        value, rest = _or(tokens)
+    except (IndexError, ValueError):
+        return None
+    return value if not rest else None
+
+
+def atom(kind: str, argument: str, build: dict):
+    if kind == 'os':
+        if argument in build['os']:
+            return build['os'][argument]
+        return False if build is LINUX or argument in APPLE_PLATFORMS or argument == 'Linux' else None
+    if kind == 'canImport':
+        if argument in build['canImport']:
+            return build['canImport'][argument]
+        return build['apple'] if argument in APPLE_MODULES else None
+    if kind in ('swift', 'compiler'):
+        return True
+    return None  # arch, targetEnvironment, flags
+
+
+def _not(v):
+    return None if v is None else not v
+
+
+def _and(a, b):
+    if a is False or b is False:
+        return False
+    return None if a is None or b is None else True
+
+
+def _or_values(a, b):
+    if a is True or b is True:
+        return True
+    return None if a is None or b is None else False
+
+
+def _or(tokens):
+    value, tokens = _and_expr(tokens)
+    while tokens and tokens[0] == '||':
+        right, tokens = _and_expr(tokens[1:])
+        value = _or_values(value, right)
+    return value, tokens
+
+
+def _and_expr(tokens):
+    value, tokens = _unary(tokens)
+    while tokens and tokens[0] == '&&':
+        right, tokens = _unary(tokens[1:])
+        value = _and(value, right)
+    return value, tokens
+
+
+def _unary(tokens):
+    head = tokens[0]
+    if head == '!':
+        value, rest = _unary(tokens[1:])
+        return _not(value), rest
+    if head == '(':
+        value, rest = _or(tokens[1:])
+        if not rest or rest[0] != ')':
+            raise ValueError('unbalanced')
+        return value, rest[1:]
+    if isinstance(head, tuple):
+        return head[1], tokens[1:]
+    raise ValueError(head)
+
+
+def unreached_lines(code_lines: list[str], build: dict) -> set[int]:
+    """Lines (1-based) that `build` certainly skips because of #if."""
+    skipped, stack = set(), []   # each frame: [this branch's value, any earlier branch taken]
+    for number, line in enumerate(code_lines, 1):
         stripped = line.strip()
         if stripped.startswith('#if'):
-            stack.append(bool(guards.search(stripped)))
-        elif stripped.startswith('#endif'):
+            value = condition(stripped[3:], build)
+            stack.append([value, value])
+            continue
+        if stripped.startswith('#elseif') and stack:
+            earlier = stack[-1][1]
+            value = _and(_not(earlier), condition(stripped[7:], build))
+            stack[-1] = [value, _or_values(earlier, value)]
+            continue
+        if stripped.startswith('#else') and stack:
+            earlier = stack[-1][1]
+            stack[-1] = [_not(earlier), True]
+            continue
+        if stripped.startswith('#endif'):
             if stack:
                 stack.pop()
-        elif any(stack):
-            inside.add(number)
-    return inside
+            continue
+        if any(frame[0] is False for frame in stack):
+            skipped.add(number)
+    return skipped
 
 
-CORE_GUARDS = re.compile(r'canImport|os\(')
-MAC_GUARDS = re.compile(r'os\(macOS\)|canImport\(AppKit\)')
+IMPORT = re.compile(r'^\s*(?:@\w+\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?(\w+)')
+CORE_FORBIDDEN = APPLE_MODULES
 
 
 def scan_swift(path: str, source: str, shared: bool) -> list[Finding]:
     code = code_only(source)
     lines = source.splitlines()
     code_lines = code.splitlines()
-    allowed = allowances(source)
+    whole = logical_lines(code_lines)
+    allowed = allowances(source, code_lines)
     findings = []
-    core_guarded = guarded_lines(code, CORE_GUARDS) if path.startswith(CORE) else set()
+
+    def add(rule_id, number, message):
+        if rule_id not in allowed.get(number, ()):
+            findings.append(Finding(rule_id, path, number, lines[number - 1].strip(), message))
+
     for rule in LINE_RULES:
         if not rule.applies(path):
             continue
@@ -275,26 +442,37 @@ def scan_swift(path: str, source: str, shared: bool) -> list[Finding]:
                 joined = ' '.join(code_lines[number - 1:number + 5])
                 start = joined.index('@Query')
                 declared = re.compile(r'\bvar\s+\w+\s*:\s*([^={\n]*)').search(joined, start)
-                element = re.match(r'\s*\[\s*(\w+)\s*\]', declared.group(1)) if declared else None
-                if not element or element.group(1) not in ('MediaItem', 'FaceObservation'):
+                element = re.match(r'\s*(?:\[\s*(\w+)\s*\]|Array\s*<\s*(\w+)\s*>)', declared.group(1)) \
+                    if declared else None
+                if not element or (element.group(1) or element.group(2)) not in ('MediaItem', 'FaceObservation'):
                     continue
-            elif not rule.pattern.search(line):
+            else:
+                # Read the whole call, but only count a match that starts on
+                # this line: the next line is read on its own turn.
+                match = rule.pattern.search(whole[number - 1])
+                if not match or match.start() >= len(line):
+                    continue
+            add(rule.id, number, rule.message)
+    if path.startswith(CORE):
+        linux_skips, iphone_skips = unreached_lines(code_lines, LINUX), unreached_lines(code_lines, IPHONE)
+        for number, line in enumerate(code_lines, 1):
+            match = IMPORT.match(line)
+            if not match:
                 continue
-            if rule.id in allowed.get(number, ()):
-                continue
-            if rule.id == 'core-import' and number in core_guarded:
-                continue
-            findings.append(Finding(rule.id, path, number, lines[number - 1].strip(), rule.message))
+            module = match.group(1)
+            if module in CORE_FORBIDDEN and number not in linux_skips or \
+                    module in ('AppKit', 'Cocoa') and number not in iphone_skips:
+                add('core-import', number, CORE_IMPORT_MESSAGE)
     if path.startswith(APP) and not path.startswith(DESIGN):
         findings += sheet_shell(path, code_lines, lines, allowed)
     if shared:
-        mac_guarded = guarded_lines(code, MAC_GUARDS)
+        iphone_skips = unreached_lines(code_lines, IPHONE)
         for number, line in enumerate(code_lines, 1):
-            if re.match(r'\s*import\s+AppKit\b', line) and number not in mac_guarded \
-                    and 'ios-shared' not in allowed.get(number, ()):
-                findings.append(Finding('ios-shared', path, number, lines[number - 1].strip(), (
+            match = IMPORT.match(line)
+            if match and match.group(1) in ('AppKit', 'Cocoa') and number not in iphone_skips:
+                add('ios-shared', number, (
                     f'这个文件在 iPhone 共用清单里（{SHARED_LIST}），不能直接 import AppKit。'
-                    '包进 #if os(macOS)，或把 Mac 专属的部分搬出这个文件。')))
+                    '包进 #if os(macOS)，或把 Mac 专属的部分搬出这个文件。'))
     return findings
 
 
@@ -390,7 +568,12 @@ def scan(root: Path) -> list[Finding]:
             source = (root / path).read_text(encoding='utf-8')
             findings += scan_swift(path, source, path in shared)
         elif path.endswith('.xcstrings') and path.startswith('macos/'):
-            findings += scan_catalog(path, (root / path).read_text(encoding='utf-8'))
+            try:
+                findings += scan_catalog(path, (root / path).read_text(encoding='utf-8'))
+            except json.JSONDecodeError as error:
+                findings.append(Finding('catalog-json', path, error.lineno, error.msg, (
+                    f'这个字串表读不出来（第 {error.lineno} 行：{error.msg}），多半是手改坏了 JSON。'
+                    '用 Xcode 打开修好，或撤回手改的部分；加字串用 scripts/add_translations.py。')))
     present = set(files)
     for path in sorted(shared - present):
         findings.append(Finding('ios-shared', SHARED_LIST, 1, path, (
@@ -436,10 +619,48 @@ def added_lines(root: Path, base: str) -> dict[str, set[int]]:
     return added
 
 
-def changed_paths(root: Path, base: str) -> set[str]:
-    out = subprocess.run(['git', 'diff', '--name-only', '--no-color', f'{base}...HEAD'],
+def branch_changes(root: Path, base: str) -> tuple[set[str], dict[str, str]]:
+    """(every path the branch touched, old names included; new name → old
+    name for files it renamed)."""
+    out = subprocess.run(['git', 'diff', '--name-status', '-M', '--no-color', f'{base}...HEAD'],
                          cwd=root, capture_output=True, text=True, check=True).stdout
-    return {line for line in out.splitlines() if line}
+    changed, renamed = set(), {}
+    for line in out.splitlines():
+        fields = line.split('\t')
+        if len(fields) < 2:
+            continue
+        changed.update(fields[1:])
+        if fields[0].startswith('R') and len(fields) == 3:
+            renamed[fields[2]] = fields[1]
+    return changed, renamed
+
+
+def base_baseline(root: Path, base: str):
+    """The list as the base branch has it, or None before it had one."""
+    shown = subprocess.run(['git', 'show', f'{base}:{BASELINE}'], cwd=root, capture_output=True, text=True)
+    if shown.returncode != 0:
+        return None
+    return json.loads(shown.stdout)['rules']
+
+
+def allowance(listed, before, renamed):
+    """What each file may hold: the list as the branch has it, but never more
+    than its base listed for that file (or the file it was renamed from), so
+    raising a number by hand gains nothing. Returns (allowance, raised)."""
+    if before is None:
+        return listed, []
+    allowed, raised = {}, []
+    for rule in sorted(set(listed) | set(before)):
+        mine, theirs = listed.get(rule, {}), before.get(rule, {})
+        allowed[rule] = {}
+        for path in sorted(set(mine) | set(theirs) | set(renamed)):
+            old = renamed.get(path)
+            value = mine.get(path, 0) + (mine.get(old, 0) if old else 0)
+            cap = theirs.get(path, 0) + (theirs.get(old, 0) if old else 0)
+            if mine.get(path, 0) > cap:
+                raised.append((rule, path, cap, mine[path]))
+            allowed[rule][path] = min(value, cap)
+    return allowed, raised
 
 
 def show(path: str, line: int, message: str) -> str:
@@ -514,14 +735,23 @@ def main(argv=None, root: Path = ROOT) -> int:
         return 0
     if args.update:
         return update(root, findings)
-    new_lines = changed = None
     if args.base:
         try:
-            new_lines, changed = added_lines(root, args.base), changed_paths(root, args.base)
+            new_lines = added_lines(root, args.base)
+            changed, renamed = branch_changes(root, args.base)
         except subprocess.CalledProcessError:
             print(f'读不到 {args.base} 的历史（先 `git fetch origin main`）。')
             return 2
-    problems, lower, may_lower = compare(findings, load_baseline(root), new_lines, changed)
+        listed = load_baseline(root)
+        allowed, raised = allowance(listed, base_baseline(root, args.base), renamed)
+        problems, _, _ = compare(findings, allowed, new_lines, changed)
+        _, lower, may_lower = compare(findings, listed, new_lines, changed)
+        problems += [show(BASELINE, 1, (
+            f'[{rule}] 名单只能变短：{path} 在 {args.base} 上是 {cap} 处，这里改成了 {value} 处。把名单改回去'
+            '（或跑 --update）；新加的违规要改掉，确实要例外就在那一行写 `// design-allow: <规则> <原因>`。'))
+            for rule, path, cap, value in raised]
+    else:
+        problems, lower, may_lower = compare(findings, load_baseline(root))
     for problem in problems:
         print(problem)
     if lower:
@@ -534,8 +764,9 @@ def main(argv=None, root: Path = ROOT) -> int:
         for line in may_lower:
             print('  ' + line)
     if problems or lower:
-        print(f'规范检查：{len(problems)} 处新违规，{len(lower)} 处名单要收紧。规范见 {UI_SPEC} 和 '
-              'docs/architecture.md；规则写在 scripts/check_design.py 开头。')
+        print(f'规范检查：{len(problems)} 处要改，{len(lower)} 处名单要收紧。改名的文件跑 --update 就行；'
+              '从别的文件搬来的旧代码也算新加的，顺手改掉，或在那一行写 `// design-allow: <规则> <原因>`。'
+              f'规范见 {UI_SPEC} 和 docs/architecture.md；规则写在 scripts/check_design.py 开头。')
         return 1
     print(f'规范检查通过：名单上还有 {len(findings)} 处旧问题，没有新增。')
     return 0

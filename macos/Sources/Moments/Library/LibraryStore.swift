@@ -2352,6 +2352,16 @@ final class LibraryStore {
             times.append(time)
         }
 
+        /// The rows of `lane` in `range`, in one copy per list rather than
+        /// row by row.
+        mutating func append(rowsOf lane: PhotoLane, in range: Range<Int>) {
+            guard !range.isEmpty else { return }
+            models.append(contentsOf: lane.models[range])
+            ids.append(contentsOf: lane.ids[range])
+            pids.append(contentsOf: lane.pids[range])
+            times.append(contentsOf: lane.times[range])
+        }
+
         func same(as other: PhotoLane) -> Bool {
             ids == other.ids && pids == other.pids && times == other.times
                 && models.elementsEqual(other.models, by: { (left: MediaItem, right: MediaItem) -> Bool in left === right })
@@ -2607,40 +2617,87 @@ final class LibraryStore {
     }
 
     /// `lane` with the rows whose id is in `removing` taken out and
-    /// `adding` merged in at their places, in one pass; nil when that is not
-    /// one row per id (a row joining ties one already there, or an id taken
-    /// out names no row or two).
+    /// `adding` merged in at their places; nil when that is not one row per
+    /// id (a row joining ties one already there, or an id taken out names no
+    /// row or two).
+    ///
+    /// The rows that stay are copied in runs between the places where
+    /// something leaves or joins, not one by one: on a 50,000-photo library
+    /// a few new photos were about 0.15 s of the main thread row by row. A
+    /// joining row's place is found by a binary search (the lane is in
+    /// `sortsBefore` order); rows leave by a pass over the ids only when
+    /// some do.
     private static func patched(_ lane: PhotoLane, removing: Set<String>, adding: [LaneEntry], newestFirst: Bool) -> PhotoLane? {
         if removing.isEmpty && adding.isEmpty { return lane }
+        let count: Int = lane.ids.count
         let joining: [LaneEntry] = adding.sorted { (left: LaneEntry, right: LaneEntry) -> Bool in
             sortsBefore(left.time, left.id, right.time, right.id, newestFirst: newestFirst)
         }
-        var next = PhotoLane()
-        next.reserve(lane.ids.count + joining.count)
-        var nextJoining = 0
-        var removed = 0
-        for index in lane.ids.indices {
-            let id: String = lane.ids[index]
-            if !removing.isEmpty, removing.contains(id) {
-                removed += 1
-                continue
+        // Where rows leave, in order.
+        var leavingAt: [Int] = []
+        if !removing.isEmpty {
+            leavingAt.reserveCapacity(removing.count)
+            for index in 0..<count where removing.contains(lane.ids[index]) { leavingAt.append(index) }
+            guard leavingAt.count == removing.count else { return nil }
+        }
+        // Where each joining row goes: before the first row it sorts before.
+        // A row that stays with the same time and id is a tie.
+        var joiningAt: [Int] = []
+        joiningAt.reserveCapacity(joining.count)
+        for entry in joining {
+            let place: Int = insertionIndex(of: entry, in: lane, newestFirst: newestFirst)
+            var before: Int = place - 1
+            while before >= 0, lane.times[before] == entry.time, lane.ids[before] == entry.id {
+                // Only a row that stays ties it; one with that id leaves.
+                if !removing.contains(entry.id) { return nil }
+                before -= 1
             }
-            let time: Double = lane.times[index]
-            while nextJoining < joining.count {
+            joiningAt.append(place)
+        }
+
+        var next = PhotoLane()
+        next.reserve(count - leavingAt.count + joining.count)
+        var copied = 0
+        var nextLeaving = 0
+        var nextJoining = 0
+        while copied < count || nextJoining < joining.count {
+            let leaveStop: Int = nextLeaving < leavingAt.count ? leavingAt[nextLeaving] : count
+            let joinStop: Int = nextJoining < joining.count ? joiningAt[nextJoining] : count
+            let stop: Int = min(leaveStop, joinStop)
+            next.append(rowsOf: lane, in: copied..<stop)
+            copied = stop
+            // Rows joining here go before the row at `stop`, whether it
+            // stays or leaves.
+            while nextJoining < joining.count, joiningAt[nextJoining] == stop {
                 let entry: LaneEntry = joining[nextJoining]
-                if entry.time == time && entry.id == id { return nil }
-                guard sortsBefore(entry.time, entry.id, time, id, newestFirst: newestFirst) else { break }
                 next.append(entry.model, id: entry.id, pid: entry.pid, time: entry.time)
                 nextJoining += 1
             }
-            next.append(lane.models[index], id: id, pid: lane.pids[index], time: time)
+            if nextLeaving < leavingAt.count, leavingAt[nextLeaving] == stop {
+                copied = stop + 1
+                nextLeaving += 1
+            } else if stop == count {
+                // Everything is copied; only rows joining at the end remained.
+                break
+            }
         }
-        while nextJoining < joining.count {
-            let entry: LaneEntry = joining[nextJoining]
-            next.append(entry.model, id: entry.id, pid: entry.pid, time: entry.time)
-            nextJoining += 1
+        return next
+    }
+
+    /// The first position in `lane` whose row `entry` sorts before: where it
+    /// joins.
+    private static func insertionIndex(of entry: LaneEntry, in lane: PhotoLane, newestFirst: Bool) -> Int {
+        var low = 0
+        var high: Int = lane.ids.count
+        while low < high {
+            let middle: Int = low + (high - low) / 2
+            if sortsBefore(entry.time, entry.id, lane.times[middle], lane.ids[middle], newestFirst: newestFirst) {
+                high = middle
+            } else {
+                low = middle + 1
+            }
         }
-        return removed == removing.count ? next : nil
+        return low
     }
 
     /// The order every photo list keeps: by time, then by string id.

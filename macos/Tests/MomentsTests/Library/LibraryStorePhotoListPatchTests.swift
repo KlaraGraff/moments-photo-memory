@@ -142,6 +142,46 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         #endif
     }
 
+    /// New photos, as an import adds them: several after every photo,
+    /// two on one place between photos that share a date (ties by id), one
+    /// with no date (first), one a screen image; then one moved while
+    /// another is trashed. Each patch finds where the photos join and copies
+    /// the rest around them, and the lists come out as a full sort has them.
+    func testNewPhotosJoinWhereAFullSortPutsThem() async throws {
+        let setup = try makeStore()
+        let store: LibraryStore = setup.store
+        let context: ModelContext = setup.context
+        #if DEBUG
+        let patches: Int = store.photoListPatchCount
+        #endif
+        let latest: Date = base.addingTimeInterval(50_000)
+        for index in 0..<4 {
+            context.insert(MediaItem(id: "photo-late-\(index)", captureDate: latest.addingTimeInterval(TimeInterval(index))))
+        }
+        // Live photos 28 and 29 share the first date: "photo-28a" sorts
+        // between them, "photo-27z" before both.
+        context.insert(MediaItem(id: "photo-28a", captureDate: base))
+        context.insert(MediaItem(id: "photo-27z", captureDate: base))
+        context.insert(MediaItem(id: "photo-undated", captureDate: nil))
+        let screenImage = MediaItem(id: "photo-late-screen", captureDate: latest.addingTimeInterval(10))
+        screenImage.isScreenshot = true
+        context.insert(screenImage)
+        var applied: Bool = try await saveAndWait(context, store)
+        XCTAssertTrue(applied)
+        assertListsAsAFullSort(store, context, "after adding")
+        #if DEBUG
+        XCTAssertGreaterThan(store.photoListPatchCount, patches, "patched, not sorted again")
+        #endif
+
+        // One new photo moved to the start, another trashed, in one save.
+        let photos: [MediaItem] = setup.photos
+        photos[6].captureDate = base.addingTimeInterval(-9_000)
+        photos[8].deletedAt = base.addingTimeInterval(3_000)
+        applied = try await saveAndWait(context, store)
+        XCTAssertTrue(applied)
+        assertListsAsAFullSort(store, context, "after moving and trashing")
+    }
+
     /// A new row with an id another live photo has: which one the id map
     /// keeps depends on the order, so every photo is sorted again, and the
     /// lists still come out as a full sort has them.

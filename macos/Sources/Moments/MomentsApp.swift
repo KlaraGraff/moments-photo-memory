@@ -360,8 +360,6 @@ struct MomentsApp: App {
             if UnitTestHostDelegate.isUnitTestHost {
                 // Unit tests only need the process; render nothing and keep the window hidden.
                 UnitTestHostWindowHider()
-            } else if let section = DesignSpecimen.requestedSection {
-                DesignSpecimenView(section: section)
             } else {
                 appContent
             }

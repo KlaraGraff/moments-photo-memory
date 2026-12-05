@@ -439,10 +439,3 @@ struct SharingPickerAnchor: NSViewRepresentable {
         holder.view = nsView
     }
 }
-
-extension Paper {
-    /// The partner's colour on avatars (a muted plum next to terracotta).
-    static let partner = Color(red: 0.541, green: 0.353, blue: 0.549)
-    /// Up to date, joined.
-    static let positive = Color(red: 0.365, green: 0.478, blue: 0.310)
-}

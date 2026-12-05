@@ -107,6 +107,26 @@ class LineRuleTests(unittest.TestCase):
         "log": ('print("loaded")', 'MomentsLog.library.info("loaded")'),
         "silent-save": ("try? modelContext.save()", "modelContext.saveOrReport()"),
         "image-decode": ("let image = NSImage(contentsOf: url)", "let image = await ImageDecoding.thumbnail(url)"),
+        "text-style": (".font(.footnote)", ".font(.caption)"),
+        "corner-radius": (
+            ".background(Paper.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))",
+            ".background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))",
+        ),
+        "corner-style": (
+            ".background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.card))",
+            ".clipShape(.rect(cornerRadius: PaperRadius.photo))",
+        ),
+        "spacing-scale": ("VStack(spacing: 18) {", "VStack(spacing: 16) {"),
+        "white-surface": (".background(Color.white, in: Circle())", ".foregroundStyle(.white)"),
+        "outline": (
+            ".overlay(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous).strokeBorder(Paper.line))",
+            "Divider().overlay(Paper.line)",
+        ),
+        "empty-state": (
+            'ContentUnavailableView("No photos", systemImage: "photo")',
+            'PaperEmptyState(symbol: "photo", title: title)',
+        ),
+        "palette": ("typealias Palette = Paper", "let tone = Paper.ink"),
     }
 
     def test_each_rule_catches_its_case_and_passes_the_shared_way(self):
@@ -153,6 +173,52 @@ class LineRuleTests(unittest.TestCase):
                        "ProgressView(label)", "ProgressView(model.statusText)"):
             with self.subTest(source=source):
                 self.assertEqual(rules(SCREEN, source + "\n"), ["raw-spinner"])
+
+    def test_spacing_above_eight_points_keeps_to_the_steps(self):
+        self.assertEqual(MODULE.paper_steps(), frozenset({10.0, 12.0, 14.0, 16.0, 20.0, 24.0, 32.0, 40.0, 48.0}))
+        free = (
+            ".padding(.vertical, 5)", ".padding(7)", "HStack(spacing: 3) {", ".padding(2.5)",
+            ".padding(.horizontal, PaperMetrics.screenInset)", "VStack(spacing: 10 * scale) {",
+            ".padding([.top, .bottom], 24)", "Grid(horizontalSpacing: 12, verticalSpacing: 10) {",
+            "LazyVGrid(columns: columns, spacing: 16) {", ".lineSpacing(3)",
+        )
+        for source in free:
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source + "\n"), [])
+        off = (
+            ".padding(.horizontal, 34)", "HStack(alignment: .top, spacing: 22) {", ".padding(13)",
+            ".padding([.leading, .trailing], 18)", "Grid(horizontalSpacing: 13, verticalSpacing: 10) {",
+            ".padding(EdgeInsets(top: 4, leading: 18, bottom: 4, trailing: 18))",
+        )
+        for source in off:
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source + "\n"), ["spacing-scale"])
+
+    def test_text_styles_and_serif_titles(self):
+        for source in (".font(.subheadline)", ".font(.footnote.monospacedDigit())",
+                       ".font(.system(.title3, design: .serif).weight(.medium))",
+                       ".font(.system(.footnote, design: .serif).italic())"):
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source + "\n"), ["text-style"])
+        for source in (".font(.caption2.weight(.semibold))", ".font(.system(.body, design: .serif))",
+                       ".font(PaperType.title)", ".font(.headline)", ".font(.title2)"):
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source + "\n"), [])
+
+    def test_corners(self):
+        self.assertEqual(rules(SCREEN, ".cornerRadius(8)\n"), ["corner-radius", "corner-style"])
+        self.assertEqual(rules(SCREEN, ".cornerRadius(radius)\n"), ["corner-style"])
+        self.assertEqual(rules(SCREEN, "RoundedRectangle(cornerRadius: size / 2)\n"), ["corner-style"])
+        self.assertEqual(rules(SCREEN, "RoundedRectangle(\n    cornerRadius: PaperRadius.card,\n    style: .continuous\n)\n"), [])
+        self.assertEqual(rules(SCREEN, "let r = RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous)\n"), [])
+
+    def test_white_only_on_photos_and_the_accent(self):
+        self.assertEqual(rules(SCREEN, ".fill(selected ? Color.white : Paper.accent)\n"), ["white-surface"])
+        self.assertEqual(rules(SCREEN, ".background(.white.opacity(0.4))\n"), ["white-surface"])
+        for source in (".foregroundStyle(.white, Paper.accent)", ".foregroundStyle(selected ? Color.white : Paper.ink)",
+                       ".background(Paper.raised)", ".fill(whiteBalance)"):
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source + "\n"), [])
 
     def test_bare_with_animation_uses_the_default_curve(self):
         self.assertIn("animation-literal", rules(SCREEN, "withAnimation { open = true }\n"))
@@ -544,6 +610,37 @@ class RepositoryTests(unittest.TestCase):
         code, out = self.fixture.run()
         self.assertEqual(code, 0, out)
         self.assertIn("提示", out)
+
+    def test_a_new_rule_lists_its_cases_only_when_asked(self):
+        self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    let c = ContentUnavailableView("x", systemImage: "y")\n}\n')
+        self.fixture.commit("an old empty page")
+        code, out = self.fixture.run("--update")
+        self.assertEqual(code, 1)
+        self.assertIn("empty-state", out)
+        self.assertEqual(self.fixture.run("--update", "--add-rule", "log")[0], 2)
+        self.assertEqual(self.fixture.run("--update", "--add-rule", "no-such-rule")[0], 2)
+        code, out = self.fixture.run("--update", "--add-rule", "empty-state")
+        self.assertEqual(code, 0, out)
+        self.assertIn("新规则", out)
+        listed = json.loads((self.fixture.root / MODULE.BASELINE).read_text())["rules"]
+        self.assertEqual(listed["empty-state"], {APP + "Library/Screen.swift": 1})
+        self.assertIn("outline", listed)
+        self.assertEqual(listed["outline"], {})
+        self.fixture.commit("list the new rule")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+        # Once the list names a rule, even with nothing listed, a hand-made
+        # entry is capped by the base's list again.
+        self.fixture.git("checkout", "-q", "main")
+        self.fixture.git("merge", "-q", "work")
+        self.fixture.git("checkout", "-q", "-b", "more")
+        self.fixture.write(APP + "Library/Other.swift", 'func b() {\n    print("b")\n    let c = ContentUnavailableView("x", systemImage: "y")\n}\n')
+        data = json.loads((self.fixture.root / MODULE.BASELINE).read_text())
+        data["rules"]["empty-state"][APP + "Library/Other.swift"] = 1
+        self.fixture.write(MODULE.BASELINE, json.dumps(data))
+        self.fixture.commit("raise by hand")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1, out)
 
     def test_update_never_raises_a_total_but_allows_a_move(self):
         self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    print("c")\n}\n')

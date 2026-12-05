@@ -307,8 +307,7 @@ struct ImportStatusView: View {
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("import.resume")
             } else if case .failed(let message) = controller.state {
-                Text(message)
-                    .foregroundStyle(.red)
+                PaperStatus(.problem, message)
                     .lineLimit(1)
                     .help(message)
                 if controller.canRetry {

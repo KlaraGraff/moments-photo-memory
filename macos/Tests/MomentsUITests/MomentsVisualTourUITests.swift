@@ -70,10 +70,10 @@ final class MomentsVisualTourUITests: XCTestCase {
     /// The Library: photos, the row of faces, selection, menus, filters,
     /// search, the sheets reached from a photo, and the bars after a change.
     func test01Library() {
-        begin("01", "图库", arguments: ["-MomentsUITestPeople"])
+        begin("01", "时刻", arguments: ["-MomentsUITestPeople"])
         guard let photo = firstPhoto() else { return finish() }
         let photoID = String(photo.identifier.dropFirst("library.photo.".count))
-        shot("01", "图库首页（有人物行）")
+        shot("01", "时刻（有人物行）")
 
         let photos = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
         let second = photos.element(boundBy: 1)
@@ -83,7 +83,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             settle(0.4)
             shot("02", "选中两张照片")
         } else {
-            missing("02", "选中两张照片", "图库里不到两张照片")
+            missing("02", "选中两张照片", "「时刻」里不到两张照片")
         }
         photo.click()
         settle(0.3)
@@ -443,11 +443,11 @@ final class MomentsVisualTourUITests: XCTestCase {
     func test03Stack() {
         begin("03", "连拍", arguments: ["-MomentsUITestBurst"])
         guard let stack = findPrefix("library.stack.", timeout: 20) else {
-            missing("01", "图库里的连拍", "没有连拍")
+            missing("01", "「时刻」里的连拍", "没有连拍")
             return finish()
         }
         settle(0.6)
-        shot("01", "图库里的连拍")
+        shot("01", "「时刻」里的连拍")
         stack.doubleClick()
         if find("viewer.stack") != nil {
             settle(1.0)
@@ -545,17 +545,17 @@ final class MomentsVisualTourUITests: XCTestCase {
                 missing("08", "篇章：更多菜单", "「更多」没有出菜单")
             }
             escape()
-            if openMenuItem(more, identifier: "trips.exportBook", title: "Export Memory Book…") {
+            if openMenuItem(more, identifier: "trips.exportBook", title: "Make a Memory Book…") {
                 if find("memoryBook.sheet") != nil {
                     settle(1.5)
-                    shot("09", "导出回忆册")
+                    shot("09", "做成回忆册")
                 } else {
-                    missing("09", "导出回忆册", "没有打开回忆册")
+                    missing("09", "做成回忆册", "没有打开回忆册")
                 }
                 if let cancel = find("memoryBook.cancel", timeout: 3) { cancel.click() } else { escape() }
                 waitForNoSheet()
             } else {
-                missing("09", "导出回忆册", "「更多」里没有导出回忆册")
+                missing("09", "做成回忆册", "「更多」里没有「做成回忆册」")
             }
             if openMenuItem(more, identifier: "trips.nottrip", title: "This is not a trip…") {
                 if app.sheets.firstMatch.waitForExistence(timeout: timeout) {
@@ -571,7 +571,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             }
         } else {
             missing("08", "篇章：更多菜单", "篇章没有「更多」")
-            missing("09", "导出回忆册", "篇章没有「更多」")
+            missing("09", "做成回忆册", "篇章没有「更多」")
             missing("10", "这不是旅行", "篇章没有「更多」")
         }
         back()
@@ -778,14 +778,14 @@ final class MomentsVisualTourUITests: XCTestCase {
             export.click()
             if find("memoryArchive.sheet") != nil {
                 settle(0.8)
-                shot("04", "导出全部回忆", base: settings)
+                shot("04", "把回忆存成文字", base: settings)
             } else {
-                missing("04", "导出全部回忆", "没有打开导出")
+                missing("04", "把回忆存成文字", "没有打开「把回忆存成文字」")
             }
             if let cancel = find("memoryArchive.cancel", timeout: 3) { cancel.click() } else { escape() }
             waitForNoSheet()
         } else {
-            missing("04", "导出全部回忆", "设置里没有「导出全部回忆」")
+            missing("04", "把回忆存成文字", "设置里没有「把回忆存成文字」")
         }
 
         for _ in 0..<6 { page?.scroll(byDeltaX: 0, deltaY: 420) }
@@ -852,7 +852,7 @@ final class MomentsVisualTourUITests: XCTestCase {
                 missing("02", "没保存上的提示", "双击篇章名不能改名")
             }
         } else {
-            missing("02", "没保存上的提示", "图库里没有篇章名")
+            missing("02", "没保存上的提示", "「时刻」里没有篇章名")
         }
         finish()
     }
@@ -866,9 +866,9 @@ final class MomentsVisualTourUITests: XCTestCase {
         begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path])
         if find("library.firstLaunch", timeout: 20) != nil || find("library.importFolder", timeout: 2) != nil {
             settle(0.8)
-            shot("01", "图库：还没有照片")
+            shot("01", "时刻：还没有照片")
         } else {
-            missing("01", "图库：还没有照片", "空图库没有引导")
+            missing("01", "时刻：还没有照片", "空的「时刻」没有引导")
         }
         if let trips = find("sidebar.trips") {
             trips.click()
@@ -900,14 +900,14 @@ final class MomentsVisualTourUITests: XCTestCase {
     /// Importing from Apple Photos, last: it asks for Photos access, and the
     /// system's prompt covers everything after it.
     func test13PhotosImport() {
-        begin("13", "从「照片」导入", arguments: [])
+        begin("13", "从「照片」App 导入", arguments: [])
         guard find("sidebar.library") != nil else { return finish() }
         app.typeKey("p", modifierFlags: [.command, .shift])
         if app.sheets.firstMatch.waitForExistence(timeout: timeout) {
             settle(1.5)
-            shot("01", "从「照片」导入")
+            shot("01", "从「照片」App 导入")
         } else {
-            missing("01", "从「照片」导入", "⇧⌘P 没有打开")
+            missing("01", "从「照片」App 导入", "⇧⌘P 没有打开")
         }
         declinePhotosAccess()
         escape()
@@ -1056,7 +1056,7 @@ final class MomentsVisualTourUITests: XCTestCase {
 
     private func firstPhoto() -> XCUIElement? {
         guard let photo = findPrefix("library.photo.", timeout: 30) else {
-            missing("00", "图库", "图库里没有照片")
+            missing("00", "时刻", "「时刻」里没有照片")
             return nil
         }
         settle(1.0)

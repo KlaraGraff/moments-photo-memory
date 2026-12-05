@@ -5,7 +5,8 @@ name: macOS UI tests
 # Synthetic data only: demo seed plus generated fixture photos.
 # Pull requests run the core list in scripts/ui_core_tests.txt; main runs the
 # whole suite in batches (main-batch.yml), as two jobs (see `plan`). A pull
-# request touching the UI tests (other than the page probe's), the core list
+# request touching the UI tests (other than the page probe's or the release
+# tour's), the core list
 # or this workflow, or a high-risk one (stored data and its migrations, the
 # sync format and CloudKit schema, backups, entitlements, signing, a version
 # bump), also runs the whole suite.
@@ -148,7 +149,7 @@ jobs:
             mode=core
             reason="pull request leaves the UI tests, core list, and workflow unchanged"
             if changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA"); then
-              if printf '%s\n' "$changed" | grep -v '^macos/Tests/MomentsUITests/MomentsPageProbeUITests\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
+              if printf '%s\n' "$changed" | grep -Ev '^macos/Tests/MomentsUITests/(MomentsPageProbeUITests|MomentsVisualTourUITests)\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
                 mode=full
                 reason="pull request changes the UI tests, core list, or workflow"
               fi

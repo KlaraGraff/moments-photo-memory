@@ -16,6 +16,21 @@ SPEC = importlib.util.spec_from_file_location("check_design", ROOT / "scripts" /
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+_ACTIONS = None
+
+
+def setUpModule():
+    # Messages are printed as Actions annotations under GITHUB_ACTIONS; these
+    # tests read the plain form (OutputTests covers the other).
+    global _ACTIONS
+    _ACTIONS = os.environ.pop("GITHUB_ACTIONS", None)
+
+
+def tearDownModule():
+    if _ACTIONS is not None:
+        os.environ["GITHUB_ACTIONS"] = _ACTIONS
+
+
 APP = MODULE.APP
 CORE = MODULE.CORE
 SCREEN = APP + "Library/Screen.swift"

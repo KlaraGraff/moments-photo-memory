@@ -1,0 +1,589 @@
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+
+ROOT = Path(__file__).resolve().parent.parent
+SPEC = importlib.util.spec_from_file_location("check_design", ROOT / "scripts" / "check_design.py")
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+
+_ACTIONS = None
+
+
+def setUpModule():
+    # Messages are printed as Actions annotations under GITHUB_ACTIONS; these
+    # tests read the plain form (OutputTests covers the other).
+    global _ACTIONS
+    _ACTIONS = os.environ.pop("GITHUB_ACTIONS", None)
+
+
+def tearDownModule():
+    if _ACTIONS is not None:
+        os.environ["GITHUB_ACTIONS"] = _ACTIONS
+
+
+APP = MODULE.APP
+CORE = MODULE.CORE
+SCREEN = APP + "Library/Screen.swift"
+
+
+def rules(path, source, shared=False):
+    return [f.rule for f in MODULE.scan_swift(path, source, shared)]
+
+
+class CodeOnlyTests(unittest.TestCase):
+    def test_keeps_lines_and_blanks_comments_and_strings(self):
+        source = 'let a = "Color.red" // Color.blue\n/* print(1)\n */ let b = 2\n'
+        code = MODULE.code_only(source)
+        self.assertEqual(code.count("\n"), source.count("\n"))
+        self.assertNotIn("Color.red", code)
+        self.assertNotIn("Color.blue", code)
+        self.assertNotIn("print", code)
+        self.assertIn("let b = 2", code)
+
+    def test_interpolation_is_code(self):
+        code = MODULE.code_only('let s = "\\(Color.red) and Color.blue"\n')
+        self.assertIn("Color.red", code)
+        self.assertNotIn("Color.blue", code)
+
+    def test_nested_comments_raw_and_multiline_strings(self):
+        source = (
+            '/* a /* b */ print(1) */ let x = 1\n'
+            'let r = #"Color.red \\(y) "quoted" "#\n'
+            'let m = """\n    print(2)\n    """\n'
+            'let e = "a\\"b print(3)"\n'
+        )
+        code = MODULE.code_only(source)
+        self.assertNotIn("print", code)
+        self.assertNotIn("Color.red", code)
+        self.assertIn("let x = 1", code)
+        self.assertIn("let e =", code)
+
+    def test_unterminated_string_stops_at_line_end(self):
+        code = MODULE.code_only('let s = "open\nprint(1)\n')
+        self.assertIn("print(1)", code)
+
+    def test_strings_inside_an_interpolation_keep_the_lexer_in_step(self):
+        source = (
+            'let s = "\\(names.map { "(" + $0 }.joined()) done"\n'
+            '// print("old debug")\n'
+            'let t = "Color.red"\n'
+            'let r = #"\\#(f(")")) Color.blue"#\n'
+        )
+        code = MODULE.code_only(source)
+        self.assertIn("names.map", code)
+        self.assertIn(".joined()", code)
+        self.assertNotIn("print", code)
+        self.assertNotIn("Color.red", code)
+        self.assertNotIn("Color.blue", code)
+        self.assertNotIn("done", code)
+
+
+class LineRuleTests(unittest.TestCase):
+    CASES = {
+        "color-literal": (
+            "Color(red: 0.9, green: 0.8, blue: 0.7)",
+            "Color(hue: hue, saturation: 0.4, brightness: 0.9)",
+        ),
+        "system-color": (".foregroundStyle(.red)", ".foregroundStyle(.white)"),
+        "font-size": (".font(.system(size: 13))", ".font(.callout)"),
+        "animation-literal": (
+            "withAnimation(.easeInOut(duration: 0.2)) { open = true }",
+            "withAnimation(Motion.animation(Motion.quick, reduceMotion: reduce)) { open = true }",
+        ),
+        "raw-spinner": ("ProgressView()", "ProgressView(value: 0.5)"),
+        "rounded-field": (".textFieldStyle(.roundedBorder)", ".textFieldStyle(.paper)"),
+        "ns-alert": ("let alert = NSAlert()", ".alert(\"Delete?\", isPresented: $asking) {}"),
+        "shadow": (".shadow(color: .black.opacity(0.2), radius: 4)", ".shadow(color: Paper.shadow, radius: 4)"),
+        "log": ('print("loaded")', 'MomentsLog.library.info("loaded")'),
+        "silent-save": ("try? modelContext.save()", "modelContext.saveOrReport()"),
+        "image-decode": ("let image = NSImage(contentsOf: url)", "let image = await ImageDecoding.thumbnail(url)"),
+    }
+
+    def test_each_rule_catches_its_case_and_passes_the_shared_way(self):
+        for rule, (bad, good) in self.CASES.items():
+            with self.subTest(rule=rule):
+                self.assertIn(rule, rules(SCREEN, f"func f() {{\n    {bad}\n}}\n"))
+                self.assertNotIn(rule, rules(SCREEN, f"func f() {{\n    {good}\n}}\n"))
+
+    def test_more_ways_to_write_the_same_thing(self):
+        cases = {
+            "log": ('os.Logger(subsystem: "s", category: "c")', 'Swift.print("x")'),
+            "ns-alert": ("let a = NSAlert.init()",),
+            "animation-literal": (".animation(Animation.default, value: x)",),
+            "image-decode": ("let i = CIImage(contentsOf: url)",),
+            "silent-save": ("try? ctx.save()",),
+            "whole-table-query": ("@Query private var items: Array<MediaItem>",),
+        }
+        for rule, sources in cases.items():
+            for source in sources:
+                with self.subTest(rule=rule, source=source):
+                    self.assertEqual(rules(SCREEN, source + "\n"), [rule])
+
+    def test_calls_over_several_lines_are_read_whole_and_counted_once(self):
+        self.assertEqual(rules(SCREEN, "let c = Color(\n    red: 0.9,\n    green: 0.8,\n    blue: 0.7\n)\n"), ["color-literal"])
+        self.assertEqual(rules(SCREEN, "field.textFieldStyle(\n    .roundedBorder\n)\n"), ["rounded-field"])
+        self.assertEqual(rules(SCREEN, ".shadow(\n    color: Paper.shadow,\n    radius: 8\n)\n"), [])
+        found = MODULE.scan_swift(SCREEN, "a(\n    b,\n    Color(red: 0.1, green: 0, blue: 0)\n)\n", False)
+        self.assertEqual([(f.rule, f.line) for f in found], [("color-literal", 3)])
+
+    def test_progress_bars_are_not_spinners(self):
+        bars = (
+            'ProgressView("Copying", value: done, total: count)',
+            'ProgressView("Copying \\(name)", value: Double(done), total: 3)',
+            "ProgressView(progress)",
+            "ProgressView(model.importProgress)",
+            "ProgressView(timerInterval: start...end)",
+            "ProgressView(\n    value: done,\n    total: count\n)",
+            ".progressViewStyle(.linear)",
+        )
+        for source in bars:
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source + "\n"), [])
+        for source in ('ProgressView("Loading")', "ProgressView { Text(\"x\") }", "ProgressView()\n    .controlSize(.small)",
+                       "ProgressView(label)", "ProgressView(model.statusText)"):
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source + "\n"), ["raw-spinner"])
+
+    def test_bare_with_animation_uses_the_default_curve(self):
+        self.assertIn("animation-literal", rules(SCREEN, "withAnimation { open = true }\n"))
+
+    def test_motion_names_are_not_animation_literals(self):
+        source = "static let move = Animation.spring(duration: 0.3)\nlet curve = spring: 0.2\n"
+        self.assertEqual(rules(SCREEN, "let a = Motion.move\nlet spring: Double = 1\n"), [])
+        self.assertIn("animation-literal", rules(SCREEN, source))
+
+    def test_strings_and_comments_do_not_count(self):
+        source = (
+            'let help = "Use .foregroundStyle(.red) and print(x)"\n'
+            "// withAnimation(.easeInOut) { }\n"
+            "/* NSAlert() */\n"
+        )
+        self.assertEqual(rules(SCREEN, source), [])
+
+    def test_design_folder_may_define_the_palette(self):
+        source = "static let ink = Color(red: 0.2, green: 0.2, blue: 0.2)\n.font(.system(size: 28))\n"
+        self.assertEqual(rules(APP + "Design/Paper.swift", source), [])
+        self.assertEqual(sorted(rules(SCREEN, source)), ["color-literal", "font-size"])
+
+    def test_ui_rules_do_not_apply_to_the_package(self):
+        self.assertEqual(rules(CORE + "Design/Tempo.swift", "let a = Animation.easeOut(duration: 1)\n"), [])
+
+    def test_log_applies_to_the_package_but_not_to_the_logger(self):
+        self.assertEqual(rules(CORE + "Trips/Trip.swift", 'print("x")\n'), ["log"])
+        self.assertEqual(rules(APP + "Diagnostics/MomentsLog.swift", 'let l = Logger(subsystem: "s", category: "c")\n'), [])
+        self.assertEqual(rules(SCREEN, "items.forEach { debugPrint($0) }\n"), ["log"])
+        self.assertEqual(rules(SCREEN, "model.print(page)\n"), [])
+
+    def test_saves_of_other_things_are_not_silent_saves(self):
+        self.assertEqual(rules(SCREEN, "try? cache.save()\ntry? self.store.save()\n"), [])
+        self.assertEqual(rules(SCREEN, "try? item.modelContext?.save()\n"), ["silent-save"])
+        self.assertEqual(rules(SCREEN, "try? self.backgroundContext.save()\n"), ["silent-save"])
+
+    def test_shared_decoders_may_decode(self):
+        self.assertEqual(rules(APP + "Library/ImageDecoding.swift", "CGImageSourceCreateWithURL(url as CFURL, nil)\n"), [])
+
+    def test_allow_comment_on_the_line_or_above(self):
+        self.assertEqual(rules(SCREEN, "NSImage(data: d) // design-allow: image-decode 只读尺寸\n"), [])
+        self.assertEqual(rules(SCREEN, "// design-allow: image-decode 只读尺寸\nNSImage(data: d)\n"), [])
+        self.assertEqual(rules(SCREEN, "// design-allow: image-decode 只读尺寸\n\nNSImage(data: d)\n"), ["image-decode"])
+
+    def test_allow_comment_at_a_line_end_covers_only_that_line(self):
+        found = MODULE.scan_swift(SCREEN, "NSImage(data: a) // design-allow: image-decode 只读尺寸\nNSImage(data: b)\n", False)
+        self.assertEqual([(f.rule, f.line) for f in found], [("image-decode", 2)])
+
+    def test_allow_comment_names_one_rule_and_needs_a_reason(self):
+        self.assertEqual(rules(SCREEN, "NSImage(data: d) // design-allow: log because\n"), ["image-decode"])
+        self.assertEqual(rules(SCREEN, "NSImage(data: d) // design-allow: image-decode\n"), ["image-decode"])
+
+    def test_whole_table_query(self):
+        self.assertEqual(rules(SCREEN, "@Query private var items: [MediaItem]\n"), ["whole-table-query"])
+        self.assertEqual(
+            rules(SCREEN, "@Query(sort: \\MediaItem.capturedAt)\nprivate var faces:\n    [FaceObservation]\n"),
+            ["whole-table-query"],
+        )
+        self.assertEqual(rules(SCREEN, "@Query(filter: #Predicate<MediaItem> { $0.isDeleted })\nprivate var tags: [Tag]\n"), [])
+        self.assertEqual(rules(SCREEN, "@Query private var trash: [Trash]\nvar items: [MediaItem] = []\n"), [])
+
+    def test_core_imports(self):
+        path = CORE + "Map/Route.swift"
+        self.assertEqual(rules(path, "import Foundation\nimport SwiftUI\n"), ["core-import"])
+        self.assertEqual(rules(path, "#if canImport(SwiftUI)\nimport SwiftUI\n#endif\n"), [])
+        self.assertEqual(rules(path, "#if os(macOS)\nimport AppKit\n#elseif canImport(UIKit)\nimport UIKit\n#endif\n"), [])
+        # Linux takes the #else and would fail to import UIKit.
+        self.assertEqual(rules(path, "#if os(macOS)\nimport AppKit\n#else\nimport UIKit\n#endif\n"), ["core-import"])
+        self.assertEqual(rules(path, "#if canImport(CoreGraphics)\nimport CoreGraphics\n#endif\n"), [])
+        self.assertEqual(rules(SCREEN, "import SwiftUI\n"), [])
+
+    def test_core_imports_read_the_branch_linux_takes(self):
+        path = CORE + "Map/Route.swift"
+        self.assertEqual(rules(path, "#if canImport(Foundation)\nimport SwiftUI\n#endif\n"), ["core-import"])
+        self.assertEqual(rules(path, "import struct SwiftUI.Color\n@preconcurrency import Combine\n"), ["core-import", "core-import"])
+        self.assertEqual(rules(path, "#if canImport(UIKit)\nimport UIKit\n#elseif canImport(AppKit)\nimport AppKit\n#endif\n"), [])
+        self.assertEqual(rules(path, "#if os(Linux)\nimport Glibc\n#else\nimport Darwin\n#endif\n"), [])
+        # Linux skips it, but the iPhone build would reach AppKit.
+        self.assertEqual(rules(path, "#if !os(Linux)\nimport AppKit\n#endif\n"), ["core-import"])
+
+    def test_conditions(self):
+        linux, iphone = MODULE.LINUX, MODULE.IPHONE
+        self.assertIs(MODULE.condition("os(macOS) || canImport(AppKit)", iphone), False)
+        self.assertIs(MODULE.condition("!os(macOS)", iphone), True)
+        self.assertIs(MODULE.condition("canImport(UIKit) && !targetEnvironment(simulator)", iphone), None)
+        self.assertIs(MODULE.condition("DEBUG", linux), None)
+        self.assertIs(MODULE.condition("!(os(Linux) || os(Windows))", linux), False)
+        self.assertIs(MODULE.condition("swift(>=5.9) && canImport(Foundation)", linux), True)
+        self.assertIs(MODULE.condition("os(", linux), None)
+
+
+class SheetAndSharedTests(unittest.TestCase):
+    def test_sheet_without_paper_sheet(self):
+        self.assertEqual(rules(SCREEN, "struct RenameSheet: View {\n    var body: some View { Text(\"x\") }\n}\n"), ["sheet-shell"])
+        self.assertEqual(rules(SCREEN, "struct RenameSheet: View {\n    var body: some View { PaperSheet(title: \"x\") {} }\n}\n"), [])
+        self.assertEqual(rules(SCREEN, "struct Picker<T>: View {}\nstruct SheetModel {}\n"), [])
+
+    def test_shared_files_keep_appkit_behind_a_guard(self):
+        self.assertEqual(rules(SCREEN, "import AppKit\n", shared=True), ["ios-shared"])
+        self.assertEqual(rules(SCREEN, "#if os(macOS)\nimport AppKit\n#endif\n", shared=True), [])
+        self.assertEqual(rules(SCREEN, "#if canImport(AppKit)\nimport AppKit\n#endif\n", shared=True), [])
+        self.assertEqual(rules(SCREEN, "import AppKit\n", shared=False), [])
+
+    def test_shared_files_read_every_branch(self):
+        ok = (
+            "#if canImport(UIKit)\nimport UIKit\n#elseif canImport(AppKit)\nimport AppKit\n#endif\n",
+            "#if os(iOS)\nimport UIKit\n#else\nimport AppKit\n#endif\n",
+            "#if os(macOS)\n#if DEBUG\nimport AppKit\n#endif\n#endif\n",
+        )
+        for source in ok:
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source, shared=True), [])
+        bad = (
+            "#if !os(macOS)\nimport AppKit\n#endif\n",
+            "#if DEBUG\nimport AppKit\n#endif\n",
+            "#if os(macOS)\nimport SwiftUI\n#endif\nimport Cocoa\n",
+        )
+        for source in bad:
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source, shared=True), ["ios-shared"])
+
+
+class CatalogTests(unittest.TestCase):
+    @staticmethod
+    def catalog(strings):
+        return json.dumps({"sourceLanguage": "en", "strings": strings, "version": "1.0"}, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def unit(value):
+        return {"stringUnit": {"state": "translated", "value": value}}
+
+    def test_missing_language(self):
+        text = self.catalog({"Chapters": {"localizations": {"de": self.unit("Kapitel")}}})
+        findings = MODULE.scan_catalog("macos/Sources/Moments/Localizable.xcstrings", text)
+        self.assertEqual([f.rule for f in findings], ["catalog-languages"])
+        self.assertIn("中文", findings[0].message)
+        self.assertGreater(findings[0].line, 1)
+
+    def test_complete_stale_and_untranslatable_entries_pass(self):
+        text = self.catalog({
+            "Chapters": {"localizations": {"de": self.unit("Kapitel"), "zh-Hans": self.unit("篇章")}},
+            "Old": {"extractionState": "stale", "localizations": {}},
+            "%lld": {},
+            "ID": {"shouldTranslate": False},
+        })
+        self.assertEqual(MODULE.scan_catalog("x.xcstrings", text), [])
+
+    def test_plural_variations_count_as_translated(self):
+        plural = {"variations": {"plural": {"one": self.unit("1 篇章"), "other": self.unit("%lld 篇章")}}}
+        text = self.catalog({"%lld chapters": {"localizations": {"de": plural, "zh-Hans": plural}}})
+        self.assertEqual(MODULE.scan_catalog("x.xcstrings", text), [])
+
+    def test_glossary(self):
+        text = self.catalog({"Chapters": {"localizations": {"de": self.unit("Kapitel"), "zh-Hans": self.unit("章节")}}})
+        findings = MODULE.scan_catalog("x.xcstrings", text)
+        self.assertEqual([f.rule for f in findings], ["glossary"])
+        self.assertIn("篇章", findings[0].message)
+
+
+def finding(rule, path, line=1):
+    return MODULE.Finding(rule, path, line, "text", "message")
+
+
+class CompareTests(unittest.TestCase):
+    def test_more_than_listed_fails_with_the_new_line(self):
+        found = [finding("log", "a.swift", 3), finding("log", "a.swift", 9)]
+        problems, lower, may = MODULE.compare(found, {"log": {"a.swift": 1}}, {"a.swift": {9}}, {"a.swift"})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("a.swift:9:", problems[0])
+        self.assertIn("名单上有 1 处，现在 2 处", problems[0])
+        self.assertEqual((lower, may), ([], []))
+
+    def test_unknown_new_line_shows_every_case(self):
+        found = [finding("log", "a.swift", 3), finding("log", "a.swift", 9)]
+        problems, _, _ = MODULE.compare(found, {"log": {"a.swift": 1}})
+        self.assertEqual(len(problems), 2)
+
+    def test_new_file_fails(self):
+        problems, _, _ = MODULE.compare([finding("shadow", "b.swift")], {})
+        self.assertEqual(len(problems), 1)
+
+    def test_fewer_must_be_lowered_only_where_the_branch_changed(self):
+        baseline = {"log": {"a.swift": 2, "b.swift": 1}}
+        found = [finding("log", "a.swift")]
+        problems, lower, may = MODULE.compare(found, baseline, {}, {"a.swift"})
+        self.assertEqual(problems, [])
+        self.assertEqual(len(lower), 1)
+        self.assertIn("a.swift", lower[0])
+        self.assertEqual(len(may), 1)
+        self.assertIn("b.swift", may[0])
+        _, lower, may = MODULE.compare(found, baseline)
+        self.assertEqual((len(lower), len(may)), (0, 2))
+
+
+class Fixture:
+    """A small git repository with app code, a baseline and a branch."""
+
+    def __init__(self, directory):
+        self.root = Path(directory)
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.email", "test@example.invalid")
+        self.git("config", "user.name", "Test")
+        self.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n}\n')
+        self.write(APP + "Library/Other.swift", 'func b() {\n    print("b")\n}\n')
+        self.write("macos/ios-shared-sources.txt", "Library/Other.swift\n")
+        self.write(MODULE.BASELINE, json.dumps({"rules": {"log": {APP + "Library/Other.swift": 1, APP + "Library/Screen.swift": 1}}}))
+        self.git("add", "-A")
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "start")
+        self.git("checkout", "-q", "-b", "work")
+
+    def write(self, path, text):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+
+    def run(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = MODULE.main(list(argv), root=self.root)
+        return code, out.getvalue()
+
+
+class RepositoryTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.fixture = Fixture(self.directory.name)
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_clean_fixture_passes(self):
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+        self.assertIn("规范检查通过", out)
+
+    def test_added_case_fails_and_points_at_it(self):
+        self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    NSLog("b")\n}\n')
+        self.fixture.commit("log more")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("Screen.swift:3:", out)
+        self.assertNotIn("Screen.swift:2:", out)
+        self.assertIn("MomentsLog", out)
+
+    def test_fixing_a_case_needs_the_list_lowered(self):
+        self.fixture.write(APP + "Library/Screen.swift", "func a() {}\n")
+        self.fixture.commit("fix")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("--update", out)
+        self.assertEqual(self.fixture.run("--update")[0], 0)
+        self.fixture.commit("lower")
+        self.assertEqual(self.fixture.run("--base", "main")[0], 0)
+        listed = json.loads((self.fixture.root / MODULE.BASELINE).read_text())["rules"]["log"]
+        self.assertNotIn(APP + "Library/Screen.swift", listed)
+
+    def test_a_fix_elsewhere_is_only_a_note(self):
+        self.fixture.write(APP + "Library/Screen.swift", "func a() {}\n")
+        self.fixture.commit("fix")
+        self.fixture.git("checkout", "-q", "main")
+        self.fixture.git("merge", "-q", "work")
+        code, out = self.fixture.run()
+        self.assertEqual(code, 0, out)
+        self.assertIn("提示", out)
+
+    def test_update_never_raises_a_total_but_allows_a_move(self):
+        self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    print("c")\n}\n')
+        code, out = self.fixture.run("--update")
+        self.assertEqual(code, 1)
+        self.assertIn("名单只能变短", out)
+        self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    print("c")\n}\n')
+        self.fixture.write(APP + "Library/Other.swift", "func b() {}\n")
+        self.assertEqual(self.fixture.run("--update")[0], 0)
+
+    def test_list_prints_a_rule(self):
+        code, out = self.fixture.run("--list", "log")
+        self.assertEqual(code, 0)
+        self.assertIn(APP + "Library/Screen.swift:2:", out)
+
+    def test_shared_list_names_a_file_that_is_gone(self):
+        self.fixture.write("macos/ios-shared-sources.txt", "Library/Other.swift\nLibrary/Gone.swift\n")
+        self.fixture.commit("list")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("Gone.swift 不存在了", out)
+
+    def test_shared_file_importing_appkit(self):
+        self.fixture.write(APP + "Library/Other.swift", 'import AppKit\nfunc b() {\n    print("b")\n}\n')
+        self.fixture.commit("appkit")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("#if os(macOS)", out)
+
+    def test_raising_the_list_by_hand_fails_against_the_base(self):
+        listed = {"log": {APP + "Library/Other.swift": 1, APP + "Library/Screen.swift": 2}}
+        self.fixture.write(MODULE.BASELINE, json.dumps({"rules": listed}))
+        self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    print("c")\n}\n')
+        self.fixture.commit("raise")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("名单只能变短", out)
+        self.assertIn("Screen.swift:3:", out)
+
+    def test_listing_a_new_file_fails_against_the_base(self):
+        listed = {"log": {APP + "Library/Other.swift": 1, APP + "Library/Screen.swift": 1, APP + "New.swift": 1}}
+        self.fixture.write(MODULE.BASELINE, json.dumps({"rules": listed}))
+        self.fixture.write(APP + "New.swift", 'print("n")\n')
+        self.fixture.commit("new")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("New.swift:1:", out)
+
+    def test_fixing_one_and_adding_one_elsewhere_fails_even_after_update(self):
+        self.fixture.write(APP + "Library/Other.swift", "func b() {}\n")
+        self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    print("c")\n}\n')
+        self.assertEqual(self.fixture.run("--update")[0], 0)
+        self.fixture.commit("swap")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("Screen.swift:3:", out)
+
+    def test_a_renamed_file_keeps_its_count(self):
+        self.fixture.git("mv", APP + "Library/Screen.swift", APP + "Library/Renamed.swift")
+        self.fixture.commit("rename")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertNotIn("Renamed.swift:2:", out)
+        self.assertIn("--update", out)
+        self.assertEqual(self.fixture.run("--update")[0], 0)
+        self.fixture.commit("lower")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    def test_a_broken_catalog_is_a_plain_message(self):
+        self.fixture.write("macos/Sources/Moments/Localizable.xcstrings", '{"strings": {\n  "A": }\n')
+        self.fixture.commit("broken")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("字串表读不出来", out)
+        self.assertNotIn("Traceback", out)
+
+    def test_a_branch_behind_its_base_is_not_blamed_for_what_the_base_fixed(self):
+        self.fixture.write(APP + "Library/New.swift", "func n() {}\n")
+        self.fixture.commit("unrelated")
+        self.fixture.git("checkout", "-q", "main")
+        self.fixture.write(APP + "Library/Screen.swift", "func a() {}\n")
+        self.fixture.write(MODULE.BASELINE, json.dumps({"rules": {"log": {APP + "Library/Other.swift": 1}}}))
+        self.fixture.commit("fix on main")
+        self.fixture.git("checkout", "-q", "work")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    def test_a_base_without_a_list_takes_the_branch_list(self):
+        self.fixture.git("checkout", "-q", "main")
+        self.fixture.git("rm", "-q", MODULE.BASELINE)
+        self.fixture.commit("no list yet")
+        self.fixture.git("checkout", "-q", "-b", "start-list")
+        self.fixture.write(MODULE.BASELINE, json.dumps({"rules": {"log": {APP + "Library/Other.swift": 1, APP + "Library/Screen.swift": 1}}}))
+        self.fixture.commit("list")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    def test_deleting_a_listed_file_lowers_the_list(self):
+        self.fixture.git("rm", "-q", APP + "Library/Screen.swift")
+        self.fixture.commit("delete")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("--update", out)
+        self.assertEqual(self.fixture.run("--update")[0], 0)
+        self.fixture.commit("lower")
+        self.assertEqual(self.fixture.run("--base", "main")[0], 0)
+
+    def test_a_broken_list_is_a_plain_message(self):
+        self.fixture.write(MODULE.BASELINE, '{"rules": {\n<<<<<<< HEAD\n')
+        self.fixture.commit("conflict")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 2)
+        self.assertIn("合并冲突", out)
+
+    def test_list_names_the_rules_when_one_is_unknown(self):
+        code, out = self.fixture.run("--list", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn("raw-spinner", out)
+
+    def test_unknown_base_is_an_error(self):
+        code, out = self.fixture.run("--base", "origin/nowhere")
+        self.assertEqual(code, 2)
+        self.assertIn("git fetch", out)
+
+
+class OutputTests(unittest.TestCase):
+    def test_github_annotation(self):
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            line = MODULE.show("a.swift", 3, "第一行\n    第二行")
+        self.assertEqual(line, "::error file=a.swift,line=3::第一行%0A    第二行")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(MODULE.show("a.swift", 3, "x"), "a.swift:3: x")
+
+
+class ThisRepositoryTests(unittest.TestCase):
+    def test_this_repository_matches_its_list(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = MODULE.main([])
+        self.assertEqual(code, 0, out.getvalue())
+
+    def test_every_listed_file_exists(self):
+        for rule, files in MODULE.load_baseline(ROOT).items():
+            for path in files:
+                with self.subTest(rule=rule, path=path):
+                    self.assertTrue((ROOT / path).exists())
+
+    def test_every_rule_the_script_reports_is_known(self):
+        known = {r.id for r in MODULE.LINE_RULES} | MODULE.OTHER_RULES
+        source = (ROOT / "scripts" / "check_design.py").read_text()
+        reported = set(re.findall(r"Finding\('([\w-]+)'", source)) | set(re.findall(r"add\('([\w-]+)'", source))
+        self.assertGreaterEqual(len(reported), 5)
+        self.assertLessEqual(reported, known)
+
+    def test_messages_say_what_to_use(self):
+        for rule in MODULE.LINE_RULES:
+            with self.subTest(rule=rule.id):
+                self.assertRegex(rule.message, r"用|走|放进")
+
+
+if __name__ == "__main__":
+    unittest.main()

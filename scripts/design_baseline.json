@@ -32,7 +32,7 @@
    "macos/Sources/Moments/Notes/PhotoNoteViews.swift": 2,
    "macos/Sources/Moments/Places/KnownPlacesViews.swift": 6,
    "macos/Sources/Moments/Places/ManualLocationSheet.swift": 6,
-   "macos/Sources/Moments/Postcards/PostcardSheet.swift": 5,
+   "macos/Sources/Moments/Postcards/PostcardSheet.swift": 4,
    "macos/Sources/Moments/Settings/SendDiagnosticsSheet.swift": 3,
    "macos/Sources/Moments/Stacks/StackViews.swift": 2,
    "macos/Sources/Moments/Timeline/ChapterJudgeViews.swift": 7,

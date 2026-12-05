@@ -198,7 +198,7 @@ struct PostcardSheet: View {
                     }
                 }
                 .frame(height: 128)
-                .background(Paper.well, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                 .paperFocusRing(false)
                 if let fitNote {
                     Text(fitNote)

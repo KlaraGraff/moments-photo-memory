@@ -1057,7 +1057,7 @@ def main(argv=None, root: Path = ROOT) -> int:
     parser.add_argument('--update', action='store_true', help='lower the list to what is left')
     parser.add_argument('--list', metavar='RULE', help='print every case of one rule')
     parser.add_argument('--add-rule', metavar='RULE', action='append', default=[],
-                        help='with --update: list the cases of a rule just added to the check')
+                        help='list the cases of a rule just added to the check (implies --update)')
     args = parser.parse_args(argv)
     try:
         return run(args, root)

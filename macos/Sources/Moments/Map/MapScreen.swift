@@ -65,10 +65,15 @@ struct MapScreen: View {
     /// The globe's routes, capped: a close view's snapshot keeps every segment,
     /// so the globe must never hand that whole list to MapKit.
     @State private var globeSegments: [RouteSegment] = []
+    /// The lines MapKit draws: segments that meet end to end joined into one
+    /// polyline each. Hundreds of separate polylines can freeze Apple's map
+    /// engine for minutes, so they are never drawn one by one.
+    @State private var globeTrails: [RouteTrail] = []
     /// Below the globe, only the pins and routes the camera can see.
     @State private var viewport: MapViewport?
     @State private var visibleClusters: [PlaceCluster] = []
     @State private var visibleSegments: [RouteSegment] = []
+    @State private var visibleTrails: [RouteTrail] = []
     /// Name and photo count of every merged pin, keyed "world|id" or
     /// "near|id" so the two lists never overwrite each other's entries.
     @State private var mergedNames: [String: String] = [:]
@@ -211,8 +216,9 @@ struct MapScreen: View {
             if worldInput?.signature != input.signature { worldInput = input }
             #if DEBUG
             let segmentCount: Int = isWorldView ? globeSegments.count : visibleSegments.count
+            let trailCount: Int = isWorldView ? globeTrails.count : visibleTrails.count
             let clusterCount: Int = isWorldView ? worldClusters.count : visibleClusters.count
-            PageProbe.note("routes \(segmentCount), pins \(clusterCount), world view \(isWorldView)")
+            PageProbe.note("routes \(segmentCount) in \(trailCount) lines, pins \(clusterCount), world view \(isWorldView)")
             PageProbe.contentReady(token: probeToken)
             #endif
             // A photo's small map: fly to that photo once the pins exist.
@@ -311,14 +317,18 @@ struct MapScreen: View {
         // Worked out once per render instead of inside every pin.
         let selectedID = selectedCluster?.id
         return Map(position: $cameraPosition, interactionModes: [.pan, .zoom, .rotate, .pitch]) {
-            ForEach(isWorldView ? globeSegments : visibleSegments) { segment in
-                if let from = segment.from.center, let to = segment.to.center {
-                    let coordinates = [from.coordinate, to.coordinate]
-                    MapPolyline(MKGeodesicPolyline(coordinates: coordinates, count: coordinates.count))
-                        .stroke(Paper.accent.opacity(0.8), lineWidth: isWorldView ? 2.5 : 3)
-                        .mapOverlayLevel(level: .aboveRoads)
+            // One polyline per run of joined segments; each pair of points in
+            // it is still its own great-circle arc, so the lines look the same.
+            ForEach(isWorldView ? globeTrails : visibleTrails) { trail in
+                let coordinates: [CLLocationCoordinate2D] = trail.points.map(\.coordinate)
+                MapPolyline(MKGeodesicPolyline(coordinates: coordinates, count: coordinates.count))
+                    .stroke(Paper.accent.opacity(0.8), lineWidth: isWorldView ? 2.5 : 3)
+                    .mapOverlayLevel(level: .aboveRoads)
+            }
 
-                    if !isWorldView, !snapshot.twoWayRouteIDs.contains(segment.id) {
+            ForEach(isWorldView ? [] : visibleSegments) { segment in
+                if let from = segment.from.center, let to = segment.to.center {
+                    if !snapshot.twoWayRouteIDs.contains(segment.id) {
                         Annotation(coordinate: midpoint(from, to), anchor: .center) {
                             Image(systemName: "arrowtriangle.right.fill")
                                 .font(.caption2)
@@ -972,7 +982,10 @@ struct MapScreen: View {
         // keeps every segment (`limit: .max`), so the globe gets at most 400 of
         // them and never draws a close-up route list.
         let worldSegments = MapRoutes.longest(snapshot.routeSegments, limit: 400)
-        if worldSegments != globeSegments { globeSegments = worldSegments }
+        if worldSegments != globeSegments {
+            globeSegments = worldSegments
+            globeTrails = RouteTrails.trails(worldSegments)
+        }
         worldCellDegrees = 0
         updateWorldClusters()
         updateVisibleClusters()
@@ -996,7 +1009,10 @@ struct MapScreen: View {
         guard !isWorldView, let viewport else {
             clearMergedEntries(withPrefix: Self.nearKeyPrefix)
             if !visibleClusters.isEmpty { visibleClusters = [] }
-            if !visibleSegments.isEmpty { visibleSegments = [] }
+            if !visibleSegments.isEmpty {
+                visibleSegments = []
+                visibleTrails = []
+            }
             return
         }
 
@@ -1026,6 +1042,7 @@ struct MapScreen: View {
         let segments = MapRoutes.longest(viewport.segments(snapshot.routeSegments), limit: 400)
         if segments != visibleSegments {
             visibleSegments = segments
+            visibleTrails = RouteTrails.trails(segments)
         }
     }
 

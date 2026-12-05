@@ -118,9 +118,10 @@ class FakeHub:
     """main() against a scripted GitHub: commits newest first, each with
     files, an optional batch status, and the batch runs found."""
 
-    def __init__(self, commits, runs=(), fail_dispatch=None, created='2026-12-03T00:00:00Z', daily_due=()):
-        self.commits, self.runs, self.calls = commits, list(runs), []
-        self.fail_dispatch, self.created = fail_dispatch, created
+    def __init__(self, commits, runs=(), fail_dispatch=None, created='2026-12-03T00:00:00Z', daily_due=(),
+                 fail_daily=None):
+        self.commits, self.runs, self.calls, self.descriptions = commits, list(runs), [], []
+        self.fail_dispatch, self.fail_daily, self.created = fail_dispatch, fail_daily, created
         self.due = set(daily_due)
 
     def api(self, path):
@@ -143,10 +144,12 @@ class FakeHub:
 
     def status(self, sha, state, desc, url=None):
         self.calls.append(('status', sha, state))
+        self.descriptions.append(desc)
 
     def dispatch(self, workflow, extra):
-        self.calls.append(('dispatch', workflow, 'daily') if 'daily_check=true' in extra else ('dispatch', workflow))
-        if workflow == self.fail_dispatch:
+        daily = 'daily_check=true' in extra
+        self.calls.append(('dispatch', workflow, 'daily') if daily else ('dispatch', workflow))
+        if workflow == (self.fail_daily if daily else self.fail_dispatch):
             raise subprocess.CalledProcessError(1, 'gh', stderr='HTTP 500')
 
     def batch_runs(self, since, workflows, daily=()):
@@ -263,13 +266,76 @@ class GateRun(unittest.TestCase):
         self.assertEqual(self.run_gate(hub), 1)
         self.assertEqual(hub.calls, [('status', 'b', 'failure')])
 
-    def test_a_batch_whose_daily_run_never_appears_becomes_an_error(self):
+    def test_a_batch_whose_daily_run_never_appears_closes_on_the_rest(self):
+        # A daily run that could not start: the batch closes on its regular
+        # runs once they are done, and does not hold up the next batch.
         started = 'Mac batch started for 3 merge(s): macos.yml; daily check on macos-15: macos.yml'
         regular = dict(status='completed', conclusion='success', name='macOS', html_url='u', display_title='macOS',
                        created_at=minutes_ago(50))
         hub = FakeHub([dict(sha='b', files=[APP], status='pending', started=started)], runs=[regular], created=minutes_ago(60))
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [('status', 'b', 'success')])
+        self.assertEqual(hub.descriptions, ['Mac batch (macos.yml) passed'])
+        # Not before the half hour a dispatched run has to show up.
+        hub = FakeHub([dict(sha='b', files=[APP], status='pending', started=started)],
+                      runs=[dict(regular, created_at=minutes_ago(5))], created=minutes_ago(10))
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [])
+        # Regular runs still missing after the half hour: an error, as before.
+        hub = FakeHub([dict(sha='b', files=[APP], status='pending', started=started)], created=minutes_ago(60))
         self.assertEqual(self.run_gate(hub), 1)
         self.assertEqual(hub.calls, [('status', 'b', 'error')])
+
+    def test_a_daily_run_that_cannot_start_leaves_the_batch_running(self):
+        hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
+                       dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'],
+                      fail_daily='macos.yml')
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'),
+                                     ('dispatch', 'macos.yml', 'daily'), ('dispatch', 'ui-tests.yml', 'daily')])
+
+    def test_a_red_daily_run_rerun_green_turns_the_batch_green(self):
+        started = 'Mac batch started for 3 merge(s): macos.yml; daily check on macos-15: macos.yml'
+        regular = dict(status='completed', conclusion='success', name='macOS', html_url='u', display_title='macOS')
+        daily = dict(regular, name='Daily check on macos-15: macOS', display_title='Daily check on macos-15: macOS')
+        red = 'Mac batch (macos.yml) and daily check on macos-15: macOS on macos-15 failure'
+        hub = FakeHub([dict(sha='b', files=[APP], status='failure', desc=red, started=started)], runs=[regular, daily])
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [('status', 'b', 'success')])
+        self.assertEqual(hub.descriptions, ['Mac batch (macos.yml) and daily check on macos-15 passed'])
+
+    def test_the_longest_start_fits_a_status_and_reads_back(self):
+        # GitHub keeps 140 characters of a status; the closing run reads the
+        # workflows back from them.
+        commits = [dict(sha=f'c{n}', files=[APP]) for n in range(gate.LOOKBACK - 1, 0, -1)]
+        hub = FakeHub(commits + [dict(sha='c0', files=[APP], status='success')], daily_due=list(gate.WORKFLOWS))
+        self.run_gate(hub, '--force')
+        description = hub.descriptions[0]
+        self.assertLessEqual(len(description), 140, description)
+        self.assertEqual(gate.started_workflows(description), list(gate.WORKFLOWS))
+        self.assertEqual(gate.daily_workflows(description), list(gate.WORKFLOWS))
+
+    def test_batch_runs_reads_the_newest_regular_and_daily_run_of_each_workflow(self):
+        class Hub(gate.GitHub):
+            def __init__(self, pages):
+                super().__init__('acme/app', True)
+                self.pages = pages
+
+            def api(self, path):
+                return dict(workflow_runs=self.pages[path.split('/')[2]])
+
+        bot, person = dict(login=gate.BOT), dict(login='someone')
+        run = lambda n, title, actor=bot: dict(id=n, display_title=title, name=title, triggering_actor=actor,
+                                                created_at=f'2026-12-05T0{n}:00:00Z')
+        mac = [run(1, 'macOS'), run(2, 'macOS'), run(3, 'Daily check on macos-15: macOS'),
+               run(4, 'macOS', person), run(5, 'Daily check on macos-15: macOS', person)]
+        ui = [run(6, 'macOS UI tests'), run(7, 'Daily check on macos-15: macOS UI tests')]
+        hub = Hub({'macos.yml': mac, 'ui-tests.yml': ui})
+        ids = lambda runs: sorted(r['id'] for r in runs)
+        self.assertEqual(ids(hub.batch_runs('2026-12-05T00:00:00Z', ['macos.yml', 'ui-tests.yml'], ['macos.yml'])), [2, 3, 6])
+        self.assertEqual(ids(hub.batch_runs('2026-12-05T00:00:00Z', ['macos.yml', 'ui-tests.yml'],
+                                            ['macos.yml', 'ui-tests.yml'])), [2, 3, 6, 7])
+        self.assertEqual(ids(hub.batch_runs('2026-12-05T00:00:00Z', ['macos.yml'])), [2])
 
     def test_daily_due_reads_the_bots_last_daily_run(self):
         class Hub(gate.GitHub):
@@ -312,7 +378,7 @@ class DailyCheck(unittest.TestCase):
         for name, text in (('macos.yml', MAC), ('ui-tests.yml', UI)):
             with self.subTest(workflow=name):
                 self.assertIn('      daily_check:\n', text)
-                self.assertIn("run-name: \"${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner, github.workflow) || '' }}\"", text)
+                self.assertIn("run-name: \"${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner || 'the default Mac', github.workflow) || '' }}\"", text)
                 self.assertTrue('Daily check on {0}'.startswith(gate.DAILY_TITLE))
                 self.assertIn('uses: ./.github/actions/newest-xcode', text)
         self.assertEqual(gate.DAILY['ui-tests.yml'], ['-f', 'suite=smoke', '-f', 'runner=macos-15', '-f', 'daily_check=true'])
@@ -324,6 +390,22 @@ class DailyCheck(unittest.TestCase):
         self.assertEqual(choose(['README.txt'], event='workflow_dispatch'), 'full')
         plan = UI[UI.index('  plan:'):UI.index('  ui:')]
         self.assertIn("ALLOW_IMAGE: 'true'", plan)
+
+    def test_the_ui_daily_check_never_runs_on_the_owners_mac(self):
+        # It writes the app's defaults on its Mac; the owner's Mac would keep
+        # them if the job were cut off before it puts them back.
+        plan = UI[UI.index('  plan:'):UI.index('  ui:')]
+        refuse = plan.index("- name: Keep the daily check on GitHub's Macs")
+        self.assertLess(plan.index('- name: Pick the Mac'), refuse)
+        self.assertLess(refuse, plan.index('- name: Choose the UI tests'))
+        self.assertIn("if: inputs.daily_check && steps.mac.outputs.self == 'true'", plan[refuse:])
+        self.assertIn('exit 1', step_script(plan, "Keep the daily check on GitHub's Macs"))
+
+    def test_the_daily_check_keeps_its_own_build_cache(self):
+        lines = [l.strip() for l in MAC.splitlines() if 'deriveddata-' in l and 'echo' not in l]
+        self.assertEqual(len(lines), 3)
+        for line in lines:
+            self.assertIn("deriveddata-${{ runner.os }}${{ inputs.daily_check && '-daily' || '' }}-", line)
 
     def test_the_ui_keeps_the_release_builds_default_of_the_photo_replica(self):
         # PhotoReplica.isEnabled: the default under `#else` (Release). While it

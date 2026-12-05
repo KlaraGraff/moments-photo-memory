@@ -9,7 +9,7 @@ name: macOS
 # MomentsCore tests on the oldest macOS the app supports.
 # The daily check's runs carry their own title, so the batch and a reader of
 # the run list tell them from the regular runs.
-run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner, github.workflow) || '' }}"
+run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner || 'the default Mac', github.workflow) || '' }}"
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -166,10 +166,12 @@ jobs:
             macos/.derivedData/*
             !macos/.derivedData/Logs
             !macos/.derivedData/Index.noindex
-          key: deriveddata-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml') }}-${{ github.sha }}
+          # The daily check builds on another macOS without the Release
+          # build and the app icon, so it keeps a cache of its own.
+          key: deriveddata-${{ runner.os }}${{ inputs.daily_check && '-daily' || '' }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml') }}-${{ github.sha }}
           restore-keys: |
-            deriveddata-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml') }}-
-            deriveddata-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+            deriveddata-${{ runner.os }}${{ inputs.daily_check && '-daily' || '' }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/project.yml') }}-
+            deriveddata-${{ runner.os }}${{ inputs.daily_check && '-daily' || '' }}-${{ steps.xcode.outputs.version }}-
       - name: Set up XcodeGen
         id: xcodegen
         uses: ./.github/actions/setup-xcodegen

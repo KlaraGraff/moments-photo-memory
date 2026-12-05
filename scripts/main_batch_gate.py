@@ -21,6 +21,8 @@ ends, and hourly, and does three things:
    list with the app keeping the Release build's defaults. The batch waits
    for these runs too, and turns red when one fails. Their runs are told
    from the regular ones by their title ("Daily check on macos-15: ...").
+   A daily run that could not be started never holds up or fails a batch:
+   the batch closes on its other runs, and the next batch tries again.
 
 Usage: main_batch_gate.py [--dry-run] [--force]   (needs gh; GH_TOKEN in CI)
 """
@@ -230,10 +232,17 @@ def main(argv=None, hub=None):
         workflows = started_workflows(start.get('description'))
         daily = daily_workflows(start.get('description'))
         runs = hub.batch_runs(start['created_at'], workflows, daily)
-        expected = len(workflows) + len(daily)
-        result = batch_result(runs, workflows) if len(runs) == expected else None
+        regular = [r for r in runs if not is_daily(r)]
         age = hours_since(start['created_at'])
-        if result is None and s['state'] == 'pending' and len(runs) < expected and age > 0.5:
+        result = None
+        if len(runs) == len(workflows) + len(daily):
+            result = batch_result(runs, workflows)
+        elif len(regular) == len(workflows) and age > 0.5:
+            # A daily run that never appeared could not be started (the
+            # gate warned when it tried): the batch closes on the rest, and
+            # the next batch starts the daily check again.
+            result = batch_result(runs, workflows)
+        if result is None and s['state'] == 'pending' and len(regular) < len(workflows) and age > 0.5:
             result = ('error', f"Mac batch ({', '.join(workflows)}): its runs were not found")
         if result is None:
             if s['state'] == 'pending':
@@ -278,14 +287,23 @@ def main(argv=None, hub=None):
         try:
             for w in started:
                 hub.dispatch(w, WORKFLOWS[w])
-            for w in daily:
-                hub.dispatch(w, DAILY[w])
         except subprocess.CalledProcessError as e:
             hub.status(head, 'error', f'Mac batch could not start: {e.stderr.strip()[:100]}')
             return 1
+        # A daily run that cannot start must not undo the batch: an errored
+        # batch is started again on the next run, which would start its
+        # regular runs a second time while the first ones still run.
+        failed_daily = []
+        for w in daily:
+            try:
+                hub.dispatch(w, DAILY[w])
+            except subprocess.CalledProcessError as e:
+                failed_daily.append(w)
+                print(f'::warning::The {DAILY_LABEL} of {w} could not start ({e.stderr.strip()[:100]}); '
+                      'the batch closes without it and the next batch tries again')
         line = f"Started {', '.join(started)} on `{head[:7]}` for {len(app)} merge(s)"
         if daily:
-            line += f", with the {DAILY_LABEL} of {', '.join(daily)}"
+            line += f", with the {DAILY_LABEL} of {', '.join(w for w in daily if w not in failed_daily) or 'none'}"
     elif app:
         line = f'Not due: {len(app)} merge(s) waiting, {waited:.1f} h; starts at {MIN_MERGES} or {MAX_WAIT_HOURS} h'
     else:

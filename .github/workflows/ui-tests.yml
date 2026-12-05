@@ -31,7 +31,7 @@ name: macOS UI tests
 # defaults: main as the two people's Macs run it, on the oldest macOS the app
 # supports. Its runs carry their own title, so the batch and a reader of the
 # run list tell them from the regular runs.
-run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner, github.workflow) || '' }}"
+run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner || 'the default Mac', github.workflow) || '' }}"
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -59,7 +59,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite goes to the owner''s Mac while it is reachable, else to a GitHub Mac, and always to a GitHub Mac when maple set the MAC_UI_RUNNER repository variable to "hosted"; the page probe stays on a GitHub Mac, where its earlier results were measured)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac, or a GitHub image such as macos-15 (default: the UI suite goes to the owner''s Mac while it is reachable, else to a GitHub Mac, and always to a GitHub Mac when maple set the MAC_UI_RUNNER repository variable to "hosted"; the page probe stays on a GitHub Mac, where its earlier results were measured)'
         required: false
         default: ''
       suite:
@@ -145,6 +145,14 @@ jobs:
           # A manual run may name a GitHub image (the daily check: macos-15).
           ALLOW_IMAGE: 'true'
         run: python3 scripts/mac_pick.py pick --lane window
+      # The daily check changes the app's saved settings on the Mac it runs
+      # on (see "Keep the Release build's defaults"), so it never runs on the
+      # owner's Mac, where another run would find them changed.
+      - name: Keep the daily check on GitHub's Macs
+        if: inputs.daily_check && steps.mac.outputs.self == 'true'
+        run: |
+          echo "::error::The daily check changes the app's saved settings on its Mac, so it runs only on GitHub's Macs: run it with runner macos-15 (as main's batch does) or hosted."
+          exit 1
       - name: Choose the UI tests
         id: pick
         env:

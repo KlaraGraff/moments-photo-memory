@@ -645,44 +645,83 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
             build-for-testing
-      - name: Run the tour in Chinese and English
+      # Review run (branch claude/project-thread-wlfm39 only, never merged):
+      # the tour in Chinese at the smallest window, then the review's own
+      # states (MomentsReviewUITests) with synthetic folders and a fake AI
+      # service on this Mac. only_testing "review" skips the tour, "tour"
+      # skips the review.
+      - name: Make the review's synthetic folders
+        if: inputs.only_testing != 'tour'
+        run: |
+          root="$RUNNER_TEMP/review"
+          mkdir -p "$root"
+          swift scripts/make_synthetic_photo_folder.swift "$root/big1" 2500 1600 1200
+          swift scripts/make_synthetic_photo_folder.swift "$root/big2" 2500 1600 1200
+          swift scripts/make_synthetic_photo_folder.swift "$root/mid" 500 1600 1200
+          swift scripts/make_synthetic_photo_folder.swift "$root/small" 40 800 600
+          swift scripts/make_synthetic_photo_folder.swift "$root/mixed" 30 640 480
+          for i in 1 2 3 4 5 6 7 8 9 10; do head -c 30000 /dev/urandom > "$root/mixed/IMG_9$(printf %03d $i).jpg"; done
+          mkdir -p "$root/junk" "$root/shots"
+          for i in 1 2 3 4 5; do head -c 30000 /dev/urandom > "$root/junk/IMG_8$(printf %03d $i).jpg"; done
+          for i in 1 2 3 4 5 6; do cp "$root/small/IMG_0000$i.jpg" "$root/shots/截屏2026-11-30 10.00.0$i.png"; done
+          cp "$root/small/IMG_00007.jpg" "$root/shots/Screenshot 2026-11-30 at 10.00.07.png"
+          du -sh "$root"/*
+      - name: Run the tour (small window) and the review states
         env:
           ONLY_TESTING: ${{ inputs.only_testing }}
         run: |
-          set -f  # test IDs are words, never file globs
-          only=()
-          for t in $ONLY_TESTING; do only+=("-only-testing:$t"); done
-          if ((${#only[@]} == 0)); then only=("-only-testing:MomentsUITests/MomentsVisualTourUITests"); fi
-          printf 'tour selection:'; printf ' %s' "${only[@]}"; printf '\n'
           status=0
-          for language in zh-Hans en; do
-            echo "TOUR-LANGUAGE $language"
-            # The variable reaches the tests without its TEST_RUNNER_ prefix.
-            TEST_RUNNER_MOMENTS_TOUR_LANGUAGE="$language" xcodebuild \
+          if [ "$ONLY_TESTING" != "review" ]; then
+            echo "TOUR-LANGUAGE zh-Hans (900 x 600)"
+            TEST_RUNNER_MOMENTS_TOUR_LANGUAGE=zh-Hans TEST_RUNNER_MOMENTS_TOUR_SMALL=1 xcodebuild \
               -project macos/Moments.xcodeproj \
               -scheme MomentsUITests \
               -destination 'platform=macOS' \
               -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-              -resultBundlePath "$RUNNER_TEMP/tour-$language.xcresult" \
+              -resultBundlePath "$RUNNER_TEMP/tour-zh-Hans.xcresult" \
               CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
-              "${only[@]}" \
+              "-only-testing:MomentsUITests/MomentsVisualTourUITests" \
               test-without-building || status=1
-            # A system question the last group left open (Photos access)
-            # would cover the next language's first shots.
             killall UserNotificationCenter 2>/dev/null || true
-          done
+          fi
+          if [ "$ONLY_TESTING" != "tour" ]; then
+            # A public-looking name for this Mac, to see what the app says
+            # when an http:// address is a domain name.
+            echo "127.0.0.1 fake-ai.example" | sudo tee -a /etc/hosts
+            sudo dscacheutil -flushcache || true
+            sudo killall -HUP mDNSResponder || true
+            python3 review/fake_ai_server.py 8765 "$RUNNER_TEMP/review/fake-ai.log" &
+            server=$!
+            sleep 1
+            curl -s -o /dev/null -w 'fake service answers %{http_code}\n' -X POST http://127.0.0.1:8765/v1/chat/completions -d '{"model":"ok"}' || true
+            TEST_RUNNER_MOMENTS_REVIEW=1 TEST_RUNNER_MOMENTS_REVIEW_FOLDERS="$RUNNER_TEMP/review" xcodebuild \
+              -project macos/Moments.xcodeproj \
+              -scheme MomentsUITests \
+              -destination 'platform=macOS' \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              -resultBundlePath "$RUNNER_TEMP/review.xcresult" \
+              CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
+              "-only-testing:MomentsUITests/MomentsReviewUITests" \
+              test-without-building || status=1
+            kill "$server" 2>/dev/null || true
+          fi
           exit $status
       - name: Export the shots
         if: always()
         run: |
-          for language in zh-Hans en; do
-            result="$RUNNER_TEMP/tour-$language.xcresult"
-            [ -d "$result" ] || { echo "no result bundle for $language"; continue; }
-            mkdir -p "$RUNNER_TEMP/tour-shots/$language"
-            # One language that cannot be exported still leaves the other.
-            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/tour-shots/$language" \
-              || { echo "::warning::could not export the $language shots"; rm -rf "$RUNNER_TEMP/tour-shots/$language"; }
+          for name in tour-zh-Hans review; do
+            result="$RUNNER_TEMP/$name.xcresult"
+            [ -d "$result" ] || { echo "no result bundle for $name"; continue; }
+            mkdir -p "$RUNNER_TEMP/tour-shots/$name"
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/tour-shots/$name" \
+              || { echo "::warning::could not export the $name shots"; rm -rf "$RUNNER_TEMP/tour-shots/$name"; }
           done
+      - name: Print the fake AI service's log
+        if: always()
+        run: |
+          echo "FAKE-AI-LOG-BEGIN"
+          cat "$RUNNER_TEMP/review/fake-ai.log" 2>/dev/null || echo "(no log)"
+          echo "FAKE-AI-LOG-END"
       # Pillow draws the overview. The wheel is downloaded once per version
       # and kept in the Actions cache (keyed on the requirements file).
       - name: Set up Python
@@ -723,8 +762,8 @@ jobs:
       - name: Print test failures
         if: always()
         run: |
-          for language in zh-Hans en; do
-            result="$RUNNER_TEMP/tour-$language.xcresult"
+          for language in tour-zh-Hans review; do
+            result="$RUNNER_TEMP/$language.xcresult"
             [ -d "$result" ] || continue
             xcrun xcresulttool get test-results summary --path "$result" --compact > "$RUNNER_TEMP/summary-$language.json" || continue
             python3 - "$RUNNER_TEMP/summary-$language.json" "$language" <<'PY'

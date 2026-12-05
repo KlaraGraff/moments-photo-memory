@@ -945,13 +945,16 @@ final class MomentsVisualTourUITests: XCTestCase {
     private func launch(_ arguments: [String]) {
         let locale: String = language == "zh-Hans" ? "zh_CN" : language
         app = XCUIApplication()
-        app.launchArguments = ["-MomentsUITesting", "-AppleLanguages", "(\(language))", "-AppleLocale", locale] + arguments
+        // Review run: the smallest window the app allows (900 x 600).
+        let small: Bool = ProcessInfo.processInfo.environment["MOMENTS_TOUR_SMALL"] == "1"
+        let size: [String] = small ? ["-MomentsUITestStartSmall"] : []
+        app.launchArguments = ["-MomentsUITesting", "-AppleLanguages", "(\(language))", "-AppleLocale", locale] + size + arguments
         app.launch()
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout), "Moments is not the frontmost app")
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout), "Moments opened no window")
         // A wide window, as most people use it, so side columns show.
-        zoomWindow()
+        if !small { zoomWindow() }
     }
 
     /// Ends a group: every stop that could not be reached fails it, now that

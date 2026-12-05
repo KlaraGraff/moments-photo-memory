@@ -335,7 +335,8 @@ struct LibraryView: View {
     }
 
     /// Cheap values the body reads on every evaluation (counts and
-    /// revisions), for `LibraryBodyProbe`.
+    /// revisions), for `LibraryBodyProbe`. Not `people`: the body reads it
+    /// only while a search is typed, and reading a query fetches it.
     private var bodyProbeParts: [(String, Int)] {
         var filters = Hasher()
         combineFilters(into: &filters)
@@ -346,7 +347,6 @@ struct LibraryView: View {
             ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
             ("stacks.generation", stacks.generation),
             ("trips query", allTrips.count),
-            ("people query", people.count),
             ("stack records query", stackRecords.count),
             ("place notes query", placeNotes.count),
             ("collection memories query", collectionMemories.count),

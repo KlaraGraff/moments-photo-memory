@@ -27,6 +27,9 @@ ImageIO goes into `macos/MomentsCore`, so Linux checks it in minutes.
 
 Each of these is the one way the app does something. Use it instead of
 writing a second one; when it cannot do what you need, extend it.
+`scripts/check_design.py` stops new code that goes around saving, logging,
+image decoding, the photo lists (an `@Query` of every photo or face), the
+Paper design layer, motion, and the boundary of `MomentsCore`.
 
 | What | The one way | Where |
 |---|---|---|
@@ -82,6 +85,7 @@ gets a row here (checked).
 | Check | Stops | Runs in |
 |---|---|---|
 | `scripts/check_docs.py` | a current document naming a path, file or test that is gone; a CI table or a table here that no longer matches; code a document describes changing without that document | `guard.yml`, every PR and `main` |
+| `scripts/check_design.py` | new hard-coded colours, font sizes and animations; bypassing the shared spinner, text field, sheet shell, alerts and shadows; logging, saving, image decoding, whole-table photo queries, `MomentsCore` imports and shared-with-iPhone files going around the shared paths above; catalog entries without German or Chinese, 章节 for Chapters. Older cases are listed in `scripts/design_baseline.json` and may only go down | `guard.yml`, every PR and `main` |
 | `scripts/check_privacy.py` | a file outside the source allowlist, real paths, credentials, embedded media, a changed pinned binary | `linux.yml` |
 | `scripts/check_date_operators.sh` | `>=` or `<=` between two `Date`s in source (it runs `scripts/check_date_operators.py` on the type-checked syntax tree) | `linux.yml` for the package, `macos.yml` for the app |
 | `scripts/check_date_operators.py` | the same, called by the shell script above | as above |

@@ -338,6 +338,10 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: library page")
+        #endif
         Group {
             if LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {
                 FirstLaunchImportView {
@@ -448,6 +452,9 @@ struct LibraryView: View {
                 results
             }
         }
+        // New photos Moments adds by itself float over the photos rather
+        // than push them down (AutomaticPhotosImportBar).
+        .overlay(alignment: .bottom) { AutomaticPhotosImportBar() }
         // Tests read the count here; people see it in the title bar.
         .background(alignment: .topLeading) {
             Text(String(cachedVisibleCount))
@@ -771,7 +778,7 @@ struct LibraryView: View {
         applySectionMemories(memories)
         if selection.visibleItemIDs != result.publishedIDs { selection.visibleItemIDs = result.publishedIDs }
         if selection.libraryFiltersActive != criteria.isFiltered { selection.libraryFiltersActive = criteria.isFiltered }
-        selection.selectedItemIDs.formIntersection(selection.visibleItemIDs ?? [])
+        trimSelectionToVisible()
         if let focus = selection.focusedItemID,
            !result.filteredIDs.contains(focus),
            !selection.shouldRevealSelectionInLibrary {
@@ -1166,7 +1173,7 @@ struct LibraryView: View {
         let publishedVisible = passes.publishedIDs
         if selection.visibleItemIDs != publishedVisible { selection.visibleItemIDs = publishedVisible }
         if selection.libraryFiltersActive != criteria.isFiltered { selection.libraryFiltersActive = criteria.isFiltered }
-        selection.selectedItemIDs.formIntersection(selection.visibleItemIDs ?? [])
+        trimSelectionToVisible()
         if let focus = selection.focusedItemID,
            !filtered.contains(where: { $0.id == focus }),
            !selection.shouldRevealSelectionInLibrary {
@@ -1300,7 +1307,7 @@ struct LibraryView: View {
         // filtered ids are the last regroup's.
         if selection.visibleItemIDs != old.publishedIDs { selection.visibleItemIDs = old.publishedIDs }
         if selection.libraryFiltersActive != criteria.isFiltered { selection.libraryFiltersActive = criteria.isFiltered }
-        selection.selectedItemIDs.formIntersection(selection.visibleItemIDs ?? [])
+        trimSelectionToVisible()
         if let focus = selection.focusedItemID,
            !old.filteredIDs.contains(focus),
            !selection.shouldRevealSelectionInLibrary {
@@ -1345,6 +1352,16 @@ struct LibraryView: View {
         cachedSectionMemories = memories
     }
 
+    /// Drops from the selection what the grid no longer shows. Written only
+    /// when something leaves it: the selection is observed by every photo
+    /// on screen (its frame, marks, menu), and an assignment that kept every
+    /// id still made each of them draw again after every regroup.
+    private func trimSelectionToVisible() {
+        let visible: Set<String> = selection.visibleItemIDs ?? []
+        guard !selection.selectedItemIDs.isSubset(of: visible) else { return }
+        selection.selectedItemIDs.formIntersection(visible)
+    }
+
     private func revealRequestedSelectionIfNeeded(in sections: [LibrarySection], using proxy: ScrollViewProxy) {
         guard selection.shouldRevealSelectionInLibrary,
               let focus = selection.focusedItemID else { return }
@@ -1387,16 +1404,16 @@ struct LibraryView: View {
         selection.shouldRevealSelectionInLibrary = false
     }
 
+    /// Moves when a reveal is asked for, the photo in focus changes, or a
+    /// grid is set (`gridGeneration`, moved by every write of the sections).
+    /// It hashed every section's photo ids before, on each evaluation of the
+    /// page's body: 50,000 ids on a large library, many times after an import.
     private var revealTrigger: Int {
         var hasher = Hasher()
         hasher.combine(selection.shouldRevealSelectionInLibrary)
         hasher.combine(selection.focusedItemID)
-        for section in cachedSections {
-            hasher.combine(section.id)
-            for itemID in section.itemIDs {
-                hasher.combine(itemID)
-            }
-        }
+        hasher.combine(Self.gridGeneration)
+        hasher.combine(cachedSections.count)
         return hasher.finalize()
     }
 }
@@ -1516,6 +1533,10 @@ private struct LibrarySectionView: View {
     /// (One HStack per row instead of a grid scrolled with several times
     /// more stalls on 2,000 photos.)
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: library section")
+        #endif
         VStack(alignment: .leading, spacing: 13) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 // Like a moment title in Photos: click selects the section's
@@ -1628,6 +1649,10 @@ private struct LibraryPhotoCell: View {
     var probeToken: UInt64? = nil
 
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: photo cell")
+        #endif
         VStack(alignment: .leading, spacing: 9) {
             ZStack(alignment: .topLeading) {
                 Button {
@@ -1745,6 +1770,10 @@ private struct LibraryPhotoMarks: View {
     let isCompact: Bool
 
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: photo marks")
+        #endif
         HStack(spacing: 6) {
             Button {
                 selection.click(item.id, command: true)
@@ -1775,6 +1804,10 @@ private struct LibraryPhotoSelectionFrame: View {
     let cornerRadius: CGFloat
 
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: photo selection frame")
+        #endif
         if selection.isSelected(itemID) {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(LibraryPalette.accent, lineWidth: 3)
@@ -2039,6 +2072,10 @@ struct MemoryEditor: View {
 
     @ViewBuilder
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: memory editor")
+        #endif
         if isLarge {
             field
         } else if floats {

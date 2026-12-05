@@ -3,6 +3,7 @@ import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
+import Observation
 import UniformTypeIdentifiers
 import SwiftUI
 
@@ -157,13 +158,20 @@ final class ThumbnailCache {
             .appending(path: "Thumbnails", directoryHint: .isDirectory)
     }
 
-    private static func key(_ id: String, _ width: Int, _ height: Int) -> NSString {
-        "\(id)-\(width)x\(height)" as NSString
+    /// Photos whose look changed in Apple Photos since their thumbnails
+    /// were made; a cell showing one loads it again.
+    let editions = ThumbnailEditions()
+
+    /// Held in memory under the photo's edition, so one from before an
+    /// edit in Photos is never found again.
+    private func key(_ id: String, _ width: Int, _ height: Int) -> NSString {
+        let edition = editions.count(of: id)
+        return (edition == 0 ? "\(id)-\(width)x\(height)" : "\(id)#\(edition)-\(width)x\(height)") as NSString
     }
 
     /// A thumbnail that is already in memory, for drawing it in the first frame.
     func cachedImage(for id: String, width: Int, height: Int) -> NSImage? {
-        cache.object(forKey: Self.key(id, width, height))
+        cache.object(forKey: key(id, width, height))
     }
 
     func image(for item: MediaItem, width: Int, height: Int) async -> NSImage? {
@@ -171,12 +179,12 @@ final class ThumbnailCache {
     }
 
     func image(for source: ThumbnailSource, width: Int, height: Int) async -> NSImage? {
-        let key = Self.key(source.id, width, height)
+        let cacheKey = key(source.id, width, height)
         #if DEBUG
         ScrollProbe.count("thumbnail.request")
         PageProbe.tally("thumbnail request")
         #endif
-        if let cached = cache.object(forKey: key) { return cached }
+        if let cached = cache.object(forKey: cacheKey) { return cached }
         #if DEBUG
         PageProbe.tally("thumbnail request not in memory")
         #endif
@@ -193,7 +201,7 @@ final class ThumbnailCache {
         }
         guard let result else { return nil }
         let image = NSImage(cgImage: result.image, size: NSSize(width: result.image.width, height: result.image.height))
-        if result.isFinal { cache.setObject(image, forKey: key, cost: result.image.bytesPerRow * result.image.height) }
+        if result.isFinal { cache.setObject(image, forKey: cacheKey, cost: result.image.bytesPerRow * result.image.height) }
         return image
     }
 
@@ -304,6 +312,48 @@ final class ThumbnailCache {
         }
     }
 
+    /// Makes the thumbnails of photos edited in Apple Photos (cropped,
+    /// colors adjusted, or the edit reverted) again: every one of `redo`,
+    /// and those of `ifSavedBefore` saved before the given time. Saved files
+    /// go first, then the copies in memory, so a cell that loads again gets
+    /// the new look.
+    func followPhotosEdits(redo: Set<String>, ifSavedBefore: [String: Date]) async {
+        guard !redo.isEmpty || !ifSavedBefore.isEmpty else { return }
+        var changed = redo
+        if let directory {
+            let removed = await Task.detached(priority: .utility) {
+                Self.removeFiles(in: directory, redo: redo, ifSavedBefore: ifSavedBefore)
+            }.value
+            changed.formUnion(removed)
+        }
+        guard !changed.isEmpty else { return }
+        editions.bump(changed)
+        PhotoViewerImageCache.shared.forget(changed)
+    }
+
+    /// One read of the folder for the whole batch. Returns the photos whose
+    /// files were removed.
+    nonisolated static func removeFiles(in directory: URL, redo: Set<String>, ifSavedBefore: [String: Date]) -> Set<String> {
+        let manager = FileManager.default
+        guard let names = try? manager.contentsOfDirectory(atPath: directory.path) else { return [] }
+        var idsByFileName: [String: String] = [:]
+        for id in redo.union(ifSavedBefore.keys) { idsByFileName[fileName(for: id)] = id }
+        var removed = Set<String>()
+        for name in names {
+            // "<file name>-<width>x<height>.jpg"; the size has no dash.
+            guard let dash = name.lastIndex(of: "-"), let id = idsByFileName[String(name[..<dash])] else { continue }
+            let url = directory.appending(path: name)
+            if !redo.contains(id) {
+                guard let editedAt = ifSavedBefore[id],
+                      let savedAt = (try? manager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+                      savedAt < editedAt else { continue }
+            }
+            try? manager.removeItem(at: url)
+            removed.insert(id)
+        }
+        return removed
+    }
+
     /// Photos identifiers contain "/", which cannot be in a file name.
     nonisolated private static func fileName(for id: String) -> String {
         id.replacingOccurrences(of: "/", with: "_")
@@ -320,6 +370,23 @@ final class ThumbnailCache {
                 try? manager.removeItem(at: directory.appending(path: name))
             }
         }
+    }
+}
+
+/// How many times each photo's look changed in Apple Photos while Moments
+/// was open. Cells read it, so the ones showing an edited photo load again.
+@MainActor
+@Observable
+final class ThumbnailEditions {
+    private(set) var counts: [String: Int] = [:]
+
+    func count(of id: String) -> Int { counts[id] ?? 0 }
+
+    func bump(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        var next = counts
+        for id in ids { next[id, default: 0] += 1 }
+        counts = next
     }
 }
 
@@ -365,7 +432,7 @@ struct ThumbnailView: View {
             .clipped()
             // Clipping hides the overflow but not its clicks.
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .task(id: "\(source.id)-\(width)x\(height)") {
+            .task(id: "\(source.id)#\(ThumbnailCache.shared.editions.count(of: source.id))-\(width)x\(height)") {
                 if let cached = ThumbnailCache.shared.cachedImage(for: source.id, width: width, height: height) {
                     image = cached
                     #if DEBUG

@@ -3399,16 +3399,9 @@ private struct TripDatesControl<Content: View>: View {
     let onApply: (Date, Date) -> Void
     @ViewBuilder let label: () -> Content
     @State private var isEditing = false
-    @State private var start = Date.now
-    @State private var end = Date.now
-    /// Made when the popover opens, so the preview follows the pickers cheaply.
-    @State private var preview: ((Date, Date) -> TripEdits.Plan)?
 
     var body: some View {
         Button {
-            start = startDate ?? photoDates.min() ?? .now
-            end = endDate ?? photoDates.max() ?? start
-            preview = makePreview()
             isEditing = true
         } label: {
             label().contentShape(Rectangle())
@@ -3417,18 +3410,56 @@ private struct TripDatesControl<Content: View>: View {
         .help(String(localized: "Change the dates"))
         .accessibilityIdentifier(identifier)
         .popover(isPresented: $isEditing, arrowEdge: .bottom) {
-            popover
+            TripDatesEditor(
+                opened: ChapterDatesDraft.opening(
+                    start: startDate,
+                    end: endDate,
+                    photoDates: photoDates,
+                    today: .now,
+                    calendar: .current
+                ),
+                photoDates: photoDates,
+                makePreview: makePreview,
+                onClose: { isEditing = false },
+                onApply: onApply
+            )
         }
+    }
+}
+
+/// The popover's pickers. They hold their own dates, made with the popover
+/// from the chapter's days, so the first frame already shows those days.
+private struct TripDatesEditor: View {
+    /// The days the popover opened on: Apply stays off until one changes.
+    let opened: ChapterDatesDraft
+    let photoDates: [Date]
+    let makePreview: () -> (Date, Date) -> TripEdits.Plan
+    let onClose: () -> Void
+    let onApply: (Date, Date) -> Void
+    @State private var start: Date
+    @State private var end: Date
+    /// Made when the popover opens, so the preview follows the pickers cheaply.
+    @State private var preview: ((Date, Date) -> TripEdits.Plan)?
+
+    init(
+        opened: ChapterDatesDraft,
+        photoDates: [Date],
+        makePreview: @escaping () -> (Date, Date) -> TripEdits.Plan,
+        onClose: @escaping () -> Void,
+        onApply: @escaping (Date, Date) -> Void
+    ) {
+        self.opened = opened
+        self.photoDates = photoDates
+        self.makePreview = makePreview
+        self.onClose = onClose
+        self.onApply = onApply
+        _start = State(initialValue: opened.start)
+        _end = State(initialValue: opened.end)
     }
 
     private var calendar: Calendar { .current }
 
-    private var isUnchanged: Bool {
-        guard let current = startDate, let currentEnd = endDate else { return false }
-        return calendar.isDate(current, inSameDayAs: start) && calendar.isDate(currentEnd, inSameDayAs: end)
-    }
-
-    private var popover: some View {
+    var body: some View {
         let plan = preview?(start, max(start, end)) ?? TripEdits.Plan()
         let elsewhere = plan.elsewhere.values.reduce(0) { $0 + $1.count }
         return VStack(alignment: .leading, spacing: 14) {
@@ -3461,11 +3492,6 @@ private struct TripDatesControl<Content: View>: View {
             .foregroundStyle(Paper.ink)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("trips.dates.preview")
-            #if DEBUG
-            Text(verbatim: "start=\(start.formatted(.iso8601)) end=\(end.formatted(.iso8601)) stored=\(startDate?.formatted(.iso8601) ?? "nil")…\(endDate?.formatted(.iso8601) ?? "nil") preview=\(preview != nil) unchanged=\(isUnchanged)")
-                .font(.caption2)
-                .accessibilityIdentifier("trips.dates.debug")
-            #endif
             HStack {
                 Button(String(localized: "Use photo dates")) {
                     if let first = photoDates.min(), let last = photoDates.max() {
@@ -3475,19 +3501,22 @@ private struct TripDatesControl<Content: View>: View {
                 }
                 .disabled(photoDates.isEmpty)
                 Spacer(minLength: 16)
-                Button(String(localized: "Cancel")) { isEditing = false }
+                Button(String(localized: "Cancel")) { onClose() }
                     .keyboardShortcut(.cancelAction)
                 Button(String(localized: "Apply")) {
-                    isEditing = false
+                    onClose()
                     onApply(start, max(start, end))
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(isUnchanged)
+                .disabled(!opened.differs(start: start, end: end, calendar: calendar))
                 .accessibilityIdentifier("trips.dates.apply")
             }
         }
         .padding(16)
         .frame(minWidth: 320)
+        .onAppear {
+            if preview == nil { preview = makePreview() }
+        }
     }
 }
 

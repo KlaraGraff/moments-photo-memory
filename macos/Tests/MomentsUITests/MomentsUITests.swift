@@ -1588,7 +1588,8 @@ final class MomentsUITests: XCTestCase {
 
     /// The date editor opens on the chapter's own days, never today; Apply
     /// stays off until a date really changes, so opening and closing it
-    /// changes nothing; and a new start keeps the end where it was.
+    /// changes nothing; Cancel forgets a change; and a new start keeps the
+    /// end where it was.
     func testTripDatesOpenOnTheChaptersDaysAndApplyOnlyAChange() {
         let app = launch(language: "en")
         element(in: app, identifier: "sidebar.trips").click()
@@ -1617,19 +1618,27 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout), "Escape did not close the date editor")
         XCTAssertEqual(dates.label, line, "Opening and closing the date editor changed the chapter's dates")
 
-        // One day later at the start only: the end stays on its day.
+        // A new start, then Cancel: nothing changes, and the next time the
+        // editor opens on the chapter's days again.
         dates.click()
         XCTAssertTrue(start.waitForExistence(timeout: launchTimeout), "The date editor did not open again")
         diagnose(app, "opened again")
-        // The month comes first in English dates (1/1/2000); the right arrow
-        // goes on to the day.
-        start.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).click()
-        app.typeKey(.rightArrow, modifierFlags: [])
-        app.typeKey(.upArrow, modifierFlags: [])
-        let enabled = NSPredicate(format: "isEnabled == true")
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: enabled, evaluatedWith: apply)], timeout: launchTimeout), .completed, "Apply stayed off after the start changed")
+        moveStartOneDayLater(app, start: start)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: apply)], timeout: launchTimeout), .completed, "Apply stayed off after the start changed")
         diagnose(app, "start moved")
         XCTAssertNotEqual(text(of: start), openedStart, "The start did not change")
+        XCTAssertEqual(text(of: end), openedEnd, "Moving the start moved the end")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout), "Escape did not close the date editor")
+        XCTAssertEqual(dates.label, line, "Cancel changed the chapter's dates")
+
+        // The same new start, applied: the end stays on its day.
+        dates.click()
+        XCTAssertTrue(start.waitForExistence(timeout: launchTimeout), "The date editor did not open a third time")
+        XCTAssertEqual(text(of: start), openedStart, "The editor kept a start that was cancelled")
+        moveStartOneDayLater(app, start: start)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: apply)], timeout: launchTimeout), .completed, "Apply stayed off after the start changed")
+        let movedStart: String = text(of: start)
         XCTAssertEqual(text(of: end), openedEnd, "Moving the start moved the end")
         capture(app, named: "trips-dates-02-start-moved-evidence")
         apply.click()
@@ -1641,14 +1650,23 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(applied.contains("2000") && !applied.contains(thisYear), "Apply moved the chapter's end to today: \(applied)")
         capture(app, named: "trips-dates-03-applied-evidence")
 
-        // Opened again, it shows the new start and the same end, with Apply off.
+        // Opened again: the new start, the same end, Apply off.
         dates.click()
         XCTAssertTrue(end.waitForExistence(timeout: launchTimeout), "The date editor did not open after Apply")
         diagnose(app, "opened after Apply")
+        XCTAssertEqual(text(of: start), movedStart, "The applied start did not stay")
         XCTAssertEqual(text(of: end), openedEnd, "The end moved when only the start changed")
         XCTAssertFalse(apply.isEnabled, "Apply is on again before any date changed")
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout))
+    }
+
+    /// One day later in the start field. The month comes first in English
+    /// dates (1/1/2000), so the right arrow goes on to the day.
+    private func moveStartOneDayLater(_ app: XCUIApplication, start: XCUIElement) {
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).click()
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.upArrow, modifierFlags: [])
     }
 
     /// What a date field shows, as the accessibility value reads it.

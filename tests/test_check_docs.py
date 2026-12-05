@@ -363,6 +363,19 @@ public enum MotionStep: String, CaseIterable, Sendable {
     case glass
 }
 
+public enum MotionPlatform: Sendable {
+    case phone
+    case mac
+
+    public static var current: MotionPlatform {
+        #if os(macOS)
+        return .mac
+        #else
+        return .phone
+        #endif
+    }
+}
+
 extension MotionStep {
     public func tempo(on platform: MotionPlatform) -> MotionTempo? {
         switch (self, platform) {
@@ -392,6 +405,11 @@ enum Motion {
     static let press = Animation.tempo(.press)
     static let pop = Animation.tempo(.pop)
     static let settle = Animation.easeOut(duration: MotionTiming.settle)
+    static let confirmationLifetime: Duration = .seconds(MotionTiming.confirmationLifetime)
+
+    static func animation(_ animation: Animation, reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : animation
+    }
 }
 
 extension Animation {
@@ -635,6 +653,7 @@ class MotionGuideTests(unittest.TestCase):
              "    public static let staggerStep: Double = 0.04\n    #endif\n"),
             (CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
              "    public static let staggerStep2 = 1, maxStaggered = 6\n"),
+            (CORE + "Design/MotionTempo.swift", "        return .mac\n", "        return .phone\n"),
             ("macos/Sources/Moments/Design/Paper.swift", "return .spring(duration: tempo.duration, bounce: tempo.bounce)",
              "return .spring(duration: tempo.duration * 1.5, bounce: tempo.bounce)"),
         ):
@@ -662,8 +681,9 @@ class MotionGuideTests(unittest.TestCase):
         self.change("macos/Sources/Moments/Design/Paper.swift", "static let press = Animation.tempo(.press)",
                     "static let press = Animation.spring(duration: 0.2)")
         messages = self.messages()
-        self.assertEqual(len(messages), 1)
-        self.assertIn("没有用 `Animation.tempo(.press)`", messages[0])
+        self.assertTrue(any("不认得" in m for m in messages), messages)
+        self.assertTrue(any("没有用 `Animation.tempo(.press)`" in m for m in messages), messages)
+        self.assertFalse(any("删掉这一行" in m for m in messages), messages)
 
     def test_a_constant_with_attributes_is_still_read(self):
         self.change(CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04",
@@ -755,6 +775,47 @@ class MotionGuideTests(unittest.TestCase):
         messages = self.messages()
         self.assertEqual(len(messages), 1)
         self.assertIn("没有写死的数", messages[0])
+
+    def test_every_member_of_motion_plays_what_the_guide_shows(self):
+        paper = "macos/Sources/Moments/Design/Paper.swift"
+        for old, new in (
+            ("Animation.easeOut(duration: MotionTiming.settle)", "Animation.easeOut(duration: 0.25)"),
+            ("Animation.easeOut(duration: MotionTiming.settle)", "Animation.easeOut(duration: MotionTiming.settle * 2)"),
+            ("Animation.easeOut(duration: MotionTiming.settle)", "Animation.easeOut(duration: MotionTiming.fadeIn)"),
+            (".seconds(MotionTiming.confirmationLifetime)", ".seconds(4)"),
+            ("reduceMotion ? nil : animation", "reduceMotion ? .easeOut(duration: 0.5) : animation"),
+            ("    static let settle =", "    static let slow = Animation.easeOut(duration: 0.9)\n    static let settle ="),
+        ):
+            with self.subTest(new=new):
+                self.change(paper, old, new)
+                try:
+                    messages = self.messages()
+                    self.assertEqual(len(messages), 1, messages)
+                    self.assertIn("不认得", messages[0])
+                finally:
+                    self.change(paper, new, old)
+
+    def test_a_motion_member_written_per_platform_is_unreadable(self):
+        self.change("macos/Sources/Moments/Design/Paper.swift", "    static let pop = Animation.tempo(.pop)\n",
+                    "    #if os(iOS)\n    static let pop = Animation.tempo(.pop)\n    #else\n"
+                    "    static let pop = Animation.spring(duration: 0.5, bounce: 0.3)\n    #endif\n")
+        messages = self.messages()
+        self.assertTrue(messages)
+        self.assertTrue(all("读不懂" in m for m in messages), messages)
+
+    def test_members_moved_to_another_file_are_still_found(self):
+        paper = "macos/Sources/Moments/Design/Paper.swift"
+        self.change(paper, "    static let pop = Animation.tempo(.pop)\n", "")
+        self.repo.write("macos/Sources/Moments/Design/MotionExtras.swift",
+                        "extension Motion {\n    static let pop = Animation.tempo(.pop)\n}\n")
+        self.assertEqual(self.messages(), [])
+        text = (self.repo.root / paper).read_text()
+        start = text.index("extension View {")
+        (self.repo.root / paper).write_text(text[:start])
+        self.repo.write("macos/Sources/Moments/Design/Entrance.swift", text[start:])
+        self.assertEqual(self.messages(), [])
+        self.change("macos/Sources/Moments/Design/Entrance.swift", "base: Double = 0.08", "base: Double = 0.2")
+        self.assertEqual(len(self.messages()), 1)
 
     def test_a_constant_added_in_an_extension_elsewhere_needs_a_row(self):
         self.repo.write(CORE + "Design/More.swift", "extension MotionTiming {\n    static let linger: Double = 0.7\n}\n")

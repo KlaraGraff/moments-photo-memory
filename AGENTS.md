@@ -163,6 +163,7 @@ Cloud threads build on the owner's Mac only through its sessions (see Threads an
 - `guard.yml` runs `scripts/check_docs.py` on every PR and on `main`, in about a second. It fails when a current document (this file and `docs/`) names a path, file or test that does not exist; when the CI table above or a checked table in `docs/architecture.md` (directories, checks) no longer matches the repository; or when a PR changes code that a document describes without changing that document (workflows: this file's CI section; the sharing lab: `docs/sharing-lab.md`). If the document truly needs no change, add a line `Docs-not-needed: <reason>` to the PR description or to a commit message; editing the description runs the check again.
 - Update `docs/architecture.md` in the same PR that adds or removes a directory of Swift sources, a top-level folder or a `scripts/check_*` check, or moves one of the shared paths it lists.
 - Each message says what to change. Fix the document or the code; never loosen a check or widen its exceptions to get green.
+- Finished or superseded plans, audits and acceptance records move to `docs/archive/` (in the project folder: `archive/`, keeping the original path), with a first line saying they are history and not a reason to change code, and a row in `docs/archive/README.md`. Move, never delete, and never change the original text.
 - A docs-only edit pushed straight to `main` (see Merging) runs `python3 scripts/check_docs.py` first as well, so `main` never turns red on a stale path.
 
 ## Before marking a PR ready

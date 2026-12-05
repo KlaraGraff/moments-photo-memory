@@ -176,6 +176,39 @@ final class PhotoStackKeyTests: XCTestCase {
         withExtendedLifetime(container) {}
     }
 
+    /// Handed the store's list after the first detection, the model puts
+    /// it together off the main thread and folds the same stacks as from
+    /// the photos' models.
+    func testTheStoreListPutTogetherOffTheMainThreadFoldsTheSame() async throws {
+        let context: ModelContext = try makeContext()
+        _ = try insertSyntheticPhotos(context)
+        let store: LibraryStore = makeStore(context: context)
+        let stacks: PhotoStackModel = makeStacks()
+        let fromModels: PhotoStackIndex = makeStacks().update(items: store.items, decisions: [], waits: true)
+        XCTAssertFalse(fromModels.stacks.isEmpty, "the fixture folds a stack")
+
+        // A first detection on another list, so the next runs in the background.
+        let subset: [MediaItem] = store.items.filter { (item: MediaItem) -> Bool in item.id == "stack-key-video" }
+        _ = stacks.update(items: subset, decisions: [], waits: true)
+        let before: Int = stacks.generation
+        _ = stacks.update(
+            items: store.items,
+            decisions: [],
+            photosKey: store.stackFieldsKey,
+            photoCount: store.items.count,
+            storePhotos: store.liveStackPhotoList()
+        )
+        let detected: Bool = await waitUntil(timeout: 5) { () -> Bool in stacks.generation != before }
+        XCTAssertTrue(detected, "detected again in the background")
+        let memberIDs: (PhotoStackIndex) -> [[String]] = { (index: PhotoStackIndex) -> [[String]] in
+            index.stacks.values.map { (stack: PhotoStack) -> [String] in stack.memberIDs }.sorted { (left: [String], right: [String]) -> Bool in
+                left.joined() < right.joined()
+            }
+        }
+        XCTAssertEqual(memberIDs(stacks.index), memberIDs(fromModels))
+        withExtendedLifetime(container) {}
+    }
+
     /// The store's own list of stack photos is the list the model would read
     /// from the store's photos itself, after inserts, edits and deletes, and
     /// folds the same way.
@@ -205,7 +238,7 @@ final class PhotoStackKeyTests: XCTestCase {
                 waits: true,
                 photosKey: store.stackFieldsKey,
                 photoCount: store.items.count,
-                storePhotos: store.liveStackPhotos
+                storePhotos: store.liveStackPhotoList()
             )
             let fromModels: PhotoStackIndex = makeStacks().update(items: store.items, decisions: [], waits: true)
             XCTAssertEqual(members(fromStore), members(fromModels), label)

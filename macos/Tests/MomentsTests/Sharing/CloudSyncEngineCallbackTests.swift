@@ -2,12 +2,12 @@ import XCTest
 @testable import Moments
 
 /// Since macOS 27, `CKSyncEngine` traps when a task descended from one of
-/// its delegate callbacks awaits `fetchChanges` or `sendChanges`; it tells
-/// that lineage by the task-local context a plain `Task` inherits. Both lab
+/// its delegate callbacks awaits `fetchChanges` or `sendChanges`. Both lab
 /// apps crashed that way on their first sync after the invitation (sharing
-/// lab, 2026-12-05). The engine needs iCloud, so these tests check the
-/// mechanism the fix relies on, and that the app's only calls into the
-/// engine go through it.
+/// lab, 2026-12-05). Apple doesn't say how the engine tells that lineage;
+/// the fix assumes the task-local context a plain `Task` copies. The engine
+/// needs iCloud, so these tests check that mechanism; a Linux check
+/// (tests/test_sync_engine_calls.py) keeps every engine call inside it.
 final class CloudSyncEngineCallbackTests: XCTestCase {
     private enum Lineage {
         @TaskLocal static var insideCallback = false

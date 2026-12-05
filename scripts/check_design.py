@@ -12,7 +12,10 @@ are ignored) and fails, in about a second, when code adds:
                 @Query of photos or faces in a view, UI or Apple-only
                 frameworks in MomentsCore, AppKit in a file the iPhone app
                 shares
-  copy          a catalog entry without German or Chinese, 章节 for Chapters
+  copy          a catalog entry without German or Chinese; a word or mark
+                that the glossary in docs/design/copy.md rules out (章节
+                for Chapters…); half-width punctuation, or no space
+                between Chinese and Latin letters or digits, in Chinese
 
 Code that broke a rule before the rule existed is listed per rule and file
 in scripts/design_baseline.json. A file may only go down on that list:
@@ -177,11 +180,119 @@ CORE_IMPORT_MESSAGE = ('MomentsCore 要在 Linux 上编译，还要给 iPhone �
                        'App（macos/Sources/Moments），或包在 #if canImport(...) 里并给 Linux 留一条路。')
 
 # Rules checked outside LINE_RULES (scan_swift, sheet_shell, scan_catalog, scan).
-OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary', 'catalog-json'}
+OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary',
+               'copy-punctuation', 'catalog-json'}
 
 CATALOG_LANGUAGES = ('de', 'zh-Hans')
-GLOSSARY = (
-    ('章节', '篇章', 'Chapters 的中文是「篇章」，不用「章节」（maple 定的）。'),
+
+# The copy guide holds two tables the catalog check reads, so the guide and
+# the check can never disagree: the glossary (a new term is one row there,
+# not a change here) and the entries maple approved as they are.
+COPY_SPEC = 'docs/design/copy.md'
+LANGUAGES = {'中文': 'zh-Hans', '德文': 'de', '英文': 'en'}
+LANGUAGE_NAMES = {code: name for name, code in LANGUAGES.items()}
+COPY_RULES = ('glossary', 'copy-punctuation')
+GLOSSARY_HEADER = ['语言', '不要写', '要写', '为什么']
+EXCEPTIONS_HEADER = ['英文键', '规则', '原因']
+# A pull request that takes a term out of the glossary says why in a commit
+# message, since only maple changing a term is a reason.
+GLOSSARY_REMOVED = re.compile(r'^[ \t]*Glossary-removed[ \t]*[:：][ \t]*([^\s<].{3,}?)\s*$', re.I | re.M)
+
+
+class Term:
+    def __init__(self, language: str, wrong: str, right: str, why: str):
+        self.language, self.wrong, self.right, self.why = language, wrong, right, why
+
+
+class CopyGuide:
+    def __init__(self, terms: list[Term], exceptions: dict[str, set[str]]):
+        self.terms, self.exceptions = terms, exceptions
+
+
+class BadCopyGuide(Exception):
+    def __init__(self, line: int, message: str):
+        super().__init__(message)
+        self.line = line
+
+
+def read_table(text: str, name: str, header: list[str]) -> tuple[int, list[tuple[int, list[str]]]]:
+    """(line of the start marker, [(line, cells)]) of the one table between
+    `<!-- NAME -->` and `<!-- end NAME -->`. It starts with exactly `header`
+    and the line under it; anything else that is not a full row is an error,
+    so a mistyped row never quietly stops checking."""
+    start, end, rows, seen = None, None, [], 0
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if re.fullmatch(rf'<!--\s*{name}\s*-->', stripped):
+            if start is not None:
+                raise BadCopyGuide(number, f'{COPY_SPEC} 里有两张 {name} 表。只留一张（`<!-- {name} -->` 只写一次）。')
+            start = number
+            continue
+        if re.fullmatch(rf'<!--\s*end {name}\s*-->', stripped):
+            if start is None or end is not None:
+                raise BadCopyGuide(number, f'{COPY_SPEC} 里 `<!-- end {name} -->` 前面没有对应的 `<!-- {name} -->`。')
+            end = number
+            continue
+        if start is None or end is not None or not stripped:
+            continue
+        seen += 1
+        cells = [c.strip() for c in stripped.strip('|').split('|')] if stripped.startswith('|') else []
+        if seen == 1:
+            if cells != header:
+                raise BadCopyGuide(number, (
+                    f'{COPY_SPEC} 的 {name} 表第一行要是表头「| {" | ".join(header)} |」。'))
+            continue
+        if seen == 2:
+            if not re.fullmatch(r'\|[\s:|-]+\|', stripped):
+                raise BadCopyGuide(number, f'{COPY_SPEC} 的 {name} 表第二行要是表头下面的「|---|…|」。')
+            continue
+        if len(cells) != len(header) or '\\' in stripped:
+            raise BadCopyGuide(number, (
+                f'{COPY_SPEC} 第 {number} 行读不懂：每行 {len(header)} 格（{" | ".join(header)}），'
+                '格子里不能有竖线或反斜杠。'))
+        rows.append((number, cells))
+    if start is None or end is None:
+        raise BadCopyGuide(start or 1, (
+            f'{COPY_SPEC} 里找不到完整的 {name} 表（`<!-- {name} -->` 到 `<!-- end {name} -->`）。'
+            '它是字串表检查的规则来源，请恢复。'))
+    return start, rows
+
+
+def code_cell(cell: str) -> str | None:
+    match = re.fullmatch(r'`([^`]+)`', cell)
+    return match.group(1) if match else None
+
+
+def read_copy_guide(text: str) -> CopyGuide:
+    start, rows = read_table(text, 'glossary', GLOSSARY_HEADER)
+    terms = []
+    for number, (language, wrong, right, why) in rows:
+        if language not in LANGUAGES or not code_cell(wrong) or not code_cell(right) or not re.search(r'\w', why):
+            raise BadCopyGuide(number, (
+                f'术语表第 {number} 行读不懂：语言写 中文、德文 或 英文，两个写法都用反引号括起来，并写上为什么。'))
+        terms.append(Term(LANGUAGES[language], code_cell(wrong), code_cell(right), why))
+    if not terms:
+        raise BadCopyGuide(start, f'{COPY_SPEC} 的术语表是空的。它是字串表检查的规则来源，请恢复。')
+    exceptions: dict[str, set[str]] = defaultdict(set)
+    for number, (key, rule, why) in read_table(text, 'copy-exceptions', EXCEPTIONS_HEADER)[1]:
+        if not code_cell(key) or rule not in COPY_RULES or len(why) < 2 or not re.search(r'\w', why):
+            raise BadCopyGuide(number, (
+                f'例外表第 {number} 行读不懂：英文键用反引号括起来，规则写 {" 或 ".join(COPY_RULES)}，'
+                '原因写清 maple 哪天定的。'))
+        exceptions[code_cell(key)].add(rule)
+    return CopyGuide(terms, dict(exceptions))
+
+
+# Chinese typography the catalogs already follow everywhere.
+HAN = '\u3400-\u4dbf\u4e00-\u9fff'
+CHINESE_MARKS = (
+    (re.compile(rf'[{HAN}] ?[,.:;?!]|(?<=\w)[,.:;?!] ?[{HAN}]'),
+     '中文里的逗号、句号、冒号、分号、问号、叹号用全角（，。：；？！）。'),
+    (re.compile(rf'[{HAN}]\(|\)[{HAN}]'),
+     '中文里的括号用全角（）。'),
+    (re.compile(rf'[{HAN}](?:[A-Za-z0-9]|%(?:\d+\$)?(?:lld|ld|d|f|\.\df))|[A-Za-z0-9%][{HAN}]'),
+     '汉字和英文、数字、数字占位（%lld）之间空一格，比如「在这台 Mac 上」「%lld 张照片」；'
+     '名字、地名这类 %@ 占位紧挨汉字，不空格（「关于%@」）。'),
 )
 
 
@@ -524,7 +635,9 @@ def sheet_shell(path, code_lines, lines, allowed) -> list[Finding]:
 
 # ---------------------------------------------------------------- catalogs
 
-def scan_catalog(path: str, text: str) -> list[Finding]:
+def scan_catalog(path: str, text: str, guide: CopyGuide | None = None) -> list[Finding]:
+    glossary = guide.terms if guide else []
+    exceptions = guide.exceptions if guide else {}
     findings = []
     data = json.loads(text)
     lines = text.splitlines()
@@ -547,11 +660,26 @@ def scan_catalog(path: str, text: str) -> list[Finding]:
             names = '、'.join({'de': '德文', 'zh-Hans': '中文'}[m] for m in missing)
             findings.append(Finding('catalog-languages', path, line_of(key), key, (
                 f'字串「{key}」少了{names}。用 scripts/add_translations.py 补上：英文是键，中文和德文都要有。')))
-        for value in values(localizations.get('zh-Hans')):
-            for wrong, right, why in GLOSSARY:
-                if wrong in value:
+        texts = {
+            'en': [key] + [v for v in values(localizations.get('en')) if v != key],
+            'de': values(localizations.get('de')),
+            'zh-Hans': values(localizations.get('zh-Hans')),
+        }
+        allowed = exceptions.get(key, set())
+        for term in glossary if 'glossary' not in allowed else ():
+            for value in texts[term.language]:
+                if term.wrong in value:
                     findings.append(Finding('glossary', path, line_of(value), value, (
-                        f'中文「{value}」里用了「{wrong}」，应为「{right}」。{why}')))
+                        f'{LANGUAGE_NAMES[term.language]}「{value}」里写了「{term.wrong}」，应为「{term.right}」。'
+                        f'{term.why}（术语表见 {COPY_SPEC}）')))
+        for value in texts['zh-Hans'] if 'copy-punctuation' not in allowed else ():
+            # A name or place (%@) may sit right against anything; three
+            # dots are the glossary's to report.
+            plain = re.sub(r'%(\d+\$)?@', '§', value).replace('...', '…').replace('%%', '%')
+            for pattern, why in CHINESE_MARKS:
+                if pattern.search(plain):
+                    findings.append(Finding('copy-punctuation', path, line_of(value), value, (
+                        f'中文「{value}」：{why}（文案规范见 {COPY_SPEC}）')))
     return findings
 
 
@@ -588,17 +716,59 @@ def shared_files(root: Path) -> set[str]:
             if line.strip() and not line.lstrip().startswith('#')}
 
 
+def load_copy_guide(root: Path, findings: list[Finding]) -> CopyGuide | None:
+    spec = root / COPY_SPEC
+    if not spec.exists():
+        findings.append(Finding('glossary', COPY_SPEC, 1, COPY_SPEC, (
+            f'文案规范 {COPY_SPEC} 不见了。它的术语表是字串表检查的规则来源，请恢复。')))
+        return None
+    try:
+        return read_copy_guide(spec.read_text(encoding='utf-8'))
+    except BadCopyGuide as error:
+        findings.append(Finding('glossary', COPY_SPEC, error.line, COPY_SPEC, str(error)))
+        return None
+
+
+def glossary_removals(root: Path, base: str) -> list[str]:
+    """Terms the branch took out of the glossary without saying why."""
+    fork = subprocess.run(['git', 'merge-base', base, 'HEAD'], cwd=root, capture_output=True, text=True,
+                          check=True).stdout.strip()
+    shown = subprocess.run(['git', 'show', f'{fork}:{COPY_SPEC}'], cwd=root, capture_output=True, text=True)
+    spec = root / COPY_SPEC
+    if shown.returncode != 0 or not spec.exists():
+        return []
+    try:
+        before = {(t.language, t.wrong) for t in read_copy_guide(shown.stdout).terms}
+        now = {(t.language, t.wrong) for t in read_copy_guide(spec.read_text(encoding='utf-8')).terms}
+    except BadCopyGuide:
+        return []  # reported by the scan
+    gone = sorted(before - now)
+    if not gone:
+        return []
+    messages = subprocess.run(['git', 'log', '--format=%B', f'{fork}..HEAD'], cwd=root, capture_output=True,
+                              text=True, check=True).stdout
+    if GLOSSARY_REMOVED.search(messages):
+        return []
+    names = '、'.join(f'{LANGUAGE_NAMES[language]}「{wrong}」' for language, wrong in gone)
+    return [show(COPY_SPEC, 1, (
+        f'[glossary] 术语表少了 {names} 这几行。术语表只许变长：只有 maple 改了主意才删，那时在提交说明里加一行 '
+        '`Glossary-removed: <maple 哪天怎么说的>`；不是有意删的，把这几行加回来。'))]
+
+
 def scan(root: Path) -> list[Finding]:
     files = tracked(root)
     shared = shared_files(root)
     findings = []
+    guide, loaded = None, False
     for path in files:
         if path.endswith('.swift') and path.startswith((APP, CORE)):
             source = (root / path).read_text(encoding='utf-8')
             findings += scan_swift(path, source, path in shared)
         elif path.endswith('.xcstrings') and path.startswith('macos/'):
+            if not loaded:
+                guide, loaded = load_copy_guide(root, findings), True
             try:
-                findings += scan_catalog(path, (root / path).read_text(encoding='utf-8'))
+                findings += scan_catalog(path, (root / path).read_text(encoding='utf-8'), guide)
             except json.JSONDecodeError as error:
                 findings.append(Finding('catalog-json', path, error.lineno, error.msg, (
                     f'这个字串表读不出来（第 {error.lineno} 行：{error.msg}），多半是手改坏了 JSON。'
@@ -807,6 +977,7 @@ def run(args, root: Path) -> int:
             f'[{rule}] 名单只能变短：{path} 在 {args.base} 上是 {cap} 处，这里改成了 {value} 处。把名单改回去'
             '（或跑 --update）；新加的违规要改掉，确实要例外就在那一行写 `// design-allow: <规则> <原因>`。'))
             for rule, path, cap, value in raised]
+        problems += glossary_removals(root, args.base)
     else:
         problems, lower, may_lower = compare(findings, load_baseline(root))
     for problem in problems:

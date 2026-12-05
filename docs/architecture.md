@@ -46,7 +46,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Pages and navigation | the sidebar's destinations and the back button's stops | `macos/Sources/Moments/SelectionModel.swift`, the window in `macos/Sources/Moments/Views.swift` |
 | Look: colours, fields, cards, sheets, screen titles, waiting, confirmations | the Paper design layer | `macos/Sources/Moments/Design/Paper.swift`; principles in `docs/ui-quality-principles.md` |
 | Motion | the eight tempos, shared with the iPhone app, through `Motion` | `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift`, `Motion` in `Paper.swift` |
-| User-visible text | String Catalogs with English, German and Chinese; add with the script | `macos/Sources/Moments/Resources/Localizable.xcstrings`, `scripts/add_translations.py` |
+| User-visible text | String Catalogs with English, German and Chinese; add with the script; fixed terms and punctuation in the copy guide | `macos/Sources/Moments/Resources/Localizable.xcstrings`, `scripts/add_translations.py`, `docs/design/copy.md` |
 | Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
 | Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the Production schema generated from the package | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py` |
 | App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh` |
@@ -70,7 +70,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Settings | `macos/Sources/Moments/Settings/SettingsView.swift` (one page) and the section's own file |
 | A stored field | `macos/Sources/Moments/Models.swift`: a new schema version, a migration stage and a test that opens the previous version's store (see Data compatibility in `AGENTS.md`) |
 | A field that is shared with the partner | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift`, then regenerate `macos/Config/CloudKitSchema.ckdb` |
-| A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese |
+| A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese; the words to use in `docs/design/copy.md` |
 | A file the iPhone app will share | `macos/ios-shared-sources.txt` |
 | A UI test that every PR runs | `scripts/ui_core_tests.txt` |
 | A stop in the release tour (a new page, sheet, menu or empty state) | `macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift`; `scripts/preflight.py` runs it before a release and `scripts/contact_sheet.py` lays out its overview |
@@ -86,7 +86,7 @@ gets a row here (checked).
 | Check | Stops | Runs in |
 |---|---|---|
 | `scripts/check_docs.py` | a current document naming a path, file or test that is gone; a CI table or a table here that no longer matches; code a document describes changing without that document | `guard.yml`, every PR and `main` |
-| `scripts/check_design.py` | new hard-coded colours, font sizes and animations; bypassing the shared spinner, text field, sheet shell, alerts and shadows; logging, saving, image decoding, whole-table photo queries, `MomentsCore` imports and shared-with-iPhone files going around the shared paths above; catalog entries without German or Chinese, 章节 for Chapters. Older cases are listed in `scripts/design_baseline.json` and may only go down | `guard.yml`, every PR and `main` |
+| `scripts/check_design.py` | new hard-coded colours, font sizes and animations; bypassing the shared spinner, text field, sheet shell, alerts and shadows; logging, saving, image decoding, whole-table photo queries, `MomentsCore` imports and shared-with-iPhone files going around the shared paths above; catalog entries without German or Chinese, words and marks the glossary in `docs/design/copy.md` rules out, half-width punctuation or missing spaces in Chinese. Older cases are listed in `scripts/design_baseline.json` and may only go down | `guard.yml`, every PR and `main` |
 | `scripts/check_privacy.py` | a file outside the source allowlist, real paths, credentials, embedded media, a changed pinned binary | `linux.yml` |
 | `scripts/check_date_operators.sh` | `>=` or `<=` between two `Date`s in source (it runs `scripts/check_date_operators.py` on the type-checked syntax tree) | `linux.yml` for the package, `macos.yml` for the app |
 | `scripts/check_date_operators.py` | the same, called by the shell script above | as above |
@@ -165,7 +165,7 @@ sharing lab (`docs/sharing-lab.md`) drive the app.
 |---|---|
 | `.github` | CI workflows and a shared setup action (see CI in `AGENTS.md`) |
 | `demo` | The web prototype's synthetic sample data |
-| `docs` | This map, design rules, and design records of single features |
+| `docs` | This map, design rules and the sharing lab; `docs/archive/` keeps finished plans and records (history, never a reason to change code) |
 | `macos` | The app, its package, tests, configuration and project spec (`macos/project.yml`) |
 | `scripts` | Repository checks, CI helpers, release and measuring tools |
 | `src` | The web prototype (reference only) |

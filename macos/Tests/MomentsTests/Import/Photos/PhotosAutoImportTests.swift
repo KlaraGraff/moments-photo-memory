@@ -357,7 +357,205 @@ final class PhotosAutoImportTests: XCTestCase {
         XCTAssertEqual(relaunched.pendingNewAssetIdentifiers, ["synthetic-auto-range-later"])
     }
 
+    func testAPhotoDeletedInPhotosGoesToRecentlyDeletedAndComesBackWhenRestored() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-follow-plain"), asset("synthetic-follow-kept", offset: 60)])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        // Someone wrote under one of them.
+        let context = container.mainContext
+        let kept = try XCTUnwrap(item("synthetic-follow-kept", in: context))
+        context.insert(Memory(text: "Synthetic memory", mediaItem: kept))
+        try context.save()
+
+        source.assets = []
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-follow-plain", "synthetic-follow-kept"]))
+        try await wait(controller) { $0.missingAssetCount == 1 }
+        let plain = try XCTUnwrap(item("synthetic-follow-plain", in: ModelContext(container)))
+        XCTAssertNotNil(plain.deletedAt, "nobody wrote under it: it follows Photos into Recently Deleted")
+        XCTAssertEqual(plain.deletedBy, MomentsAccount.localID)
+        let stayed = try XCTUnwrap(item("synthetic-follow-kept", in: ModelContext(container)))
+        XCTAssertNil(stayed.deletedAt, "a photo with a memory stays")
+        XCTAssertEqual(stayed.photosAssetMissing, true)
+        XCTAssertTrue(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-plain"))
+        XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-kept"))
+
+        // Restored in Photos: it comes back, and is not a new photo.
+        source.assets = [asset("synthetic-follow-plain")]
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-follow-plain"]))
+        try await waitUntil {
+            guard let found = try? self.item("synthetic-follow-plain", in: ModelContext(container)) else { return false }
+            return found.deletedAt == nil
+        }
+        let back = try XCTUnwrap(item("synthetic-follow-plain", in: ModelContext(container)))
+        XCTAssertEqual(back.photosAssetMissing, false)
+        XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-plain"))
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertTrue(controller.pendingNewAssetIdentifiers.isEmpty)
+        XCTAssertFalse(controller.isAutomaticImport)
+    }
+
+    func testAPhotoWithACommentOrANoteStays() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-follow-comment"), asset("synthetic-follow-note", offset: 60)])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        let context = container.mainContext
+        let commented = try XCTUnwrap(item("synthetic-follow-comment", in: context))
+        // An empty memory with the partner's comment under it.
+        let memory = Memory(text: "", mediaItem: commented)
+        context.insert(memory)
+        context.insert(Comment(memoryID: memory.id, text: "Synthetic comment", authorAccountID: "synthetic-partner"))
+        let noted = try XCTUnwrap(item("synthetic-follow-note", in: context))
+        context.insert(PhotoNote(mediaID: noted.id, text: "Synthetic note"))
+        try context.save()
+
+        source.assets = []
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-follow-comment", "synthetic-follow-note"]))
+        try await wait(controller) { $0.missingAssetCount == 2 }
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        XCTAssertTrue(items.allSatisfy { (item: MediaItem) -> Bool in item.deletedAt == nil })
+    }
+
+    func testTurnedOffADeletedPhotoIsOnlyMarked() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-follow-off")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        controller.addsNewPhotosAutomatically = false
+
+        source.assets = []
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-follow-off"]))
+        try await wait(controller) { $0.missingAssetCount == 1 }
+        let marked = try XCTUnwrap(item("synthetic-follow-off", in: ModelContext(container)))
+        XCTAssertNil(marked.deletedAt)
+        XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-off"))
+    }
+
+    /// With access to only some photos, a photo taken out of that selection
+    /// looks deleted: it is only marked.
+    func testWithAccessToSomePhotosADeletedPhotoIsOnlyMarked() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-follow-limited")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        source.status = .limited
+
+        source.assets = []
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-follow-limited"]))
+        try await wait(controller) { $0.missingAssetCount == 1 }
+        let marked = try XCTUnwrap(item("synthetic-follow-limited", in: ModelContext(container)))
+        XCTAssertNil(marked.deletedAt)
+        XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-limited"))
+    }
+
+    func testAPhotoDeletedInMomentsByHandIsNotBroughtBackByPhotos() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-follow-by-hand")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        let context = container.mainContext
+        let photo = try XCTUnwrap(item("synthetic-follow-by-hand", in: context))
+        RecentlyDeleted.moveToTrash([photo], context: context)
+
+        // Photos says the asset is there again (for example after an edit
+        // round trip): the photo stays in Recently Deleted.
+        XCTAssertEqual(try PhotosLibraryStore.followRestores(localIdentifiers: ["synthetic-follow-by-hand"], in: container), [])
+        XCTAssertNotNil(try XCTUnwrap(item("synthetic-follow-by-hand", in: ModelContext(container))).deletedAt)
+    }
+
+    func testADeletionUndoneAtOnceInPhotosLeavesThePhoto() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-follow-undo")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+
+        // Deleted and, right away, put back with Undo in Photos.
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-follow-undo"]))
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-follow-undo"]))
+        try await followingSettles(controller)
+        let photo = try XCTUnwrap(item("synthetic-follow-undo", in: ModelContext(container)))
+        XCTAssertNil(photo.deletedAt)
+        XCTAssertEqual(photo.photosAssetMissing, false)
+        XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-undo"))
+        XCTAssertTrue(controller.pendingNewAssetIdentifiers.isEmpty, "not a new photo")
+    }
+
+    func testAPhotoBroughtBackByHandAndDeletedByHandStaysDeleted() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-follow-hand-again")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        source.assets = []
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-follow-hand-again"]))
+        try await followingSettles(controller)
+        XCTAssertTrue(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-hand-again"))
+
+        // Brought back by hand, then deleted by hand.
+        let context = container.mainContext
+        let photo = try XCTUnwrap(item("synthetic-follow-hand-again", in: context))
+        RecentlyDeleted.recover([photo], context: context)
+        XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-hand-again"))
+        RecentlyDeleted.moveToTrash([photo], context: context)
+
+        // Restored in Photos: it stays in Recently Deleted.
+        source.assets = [asset("synthetic-follow-hand-again")]
+        XCTAssertEqual(try PhotosLibraryStore.followRestores(localIdentifiers: ["synthetic-follow-hand-again"], in: container), [])
+        XCTAssertNotNil(try XCTUnwrap(item("synthetic-follow-hand-again", in: ModelContext(container))).deletedAt)
+    }
+
+    func testThePartnersPhotoIsNeverDeletedWithPhotos() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-follow-partner")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        let context = container.mainContext
+        let photo = try XCTUnwrap(item("synthetic-follow-partner", in: context))
+        photo.ownerAccountID = "synthetic-partner"
+        try context.save()
+
+        // An identifier from another library that happens to match.
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-follow-partner"]))
+        try await followingSettles(controller)
+        XCTAssertNil(try XCTUnwrap(item("synthetic-follow-partner", in: ModelContext(container))).deletedAt)
+        XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-partner"))
+    }
+
     // MARK: - Helpers
+
+    /// Waits until the Photos changes sent so far have been followed.
+    private func followingSettles(_ controller: PhotosImportController) async throws {
+        try await Task.sleep(nanoseconds: 200_000_000)
+        await controller.followTask?.value
+    }
+
+    private func item(_ localIdentifier: String, in context: ModelContext) throws -> MediaItem? {
+        try context.fetch(FetchDescriptor<MediaItem>()).first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == localIdentifier }
+    }
+
+    private func waitUntil(_ predicate: @escaping @MainActor () -> Bool) async throws {
+        for _ in 0..<500 {
+            if predicate() { return }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTFail("Timed out")
+    }
 
     private func makeDefaults() throws -> UserDefaults {
         let name = "Moments-PhotosAutoImportTests-\(UUID().uuidString)"
@@ -416,9 +614,10 @@ private final class AutoPhotosSource: PhotosAssetSource {
         self.assets = assets
     }
 
-    var authorizationStatus: PhotosAuthorizationStatus { .authorized }
+    var status: PhotosAuthorizationStatus = .authorized
+    var authorizationStatus: PhotosAuthorizationStatus { status }
 
-    func requestAuthorization() async -> PhotosAuthorizationStatus { .authorized }
+    func requestAuthorization() async -> PhotosAuthorizationStatus { status }
 
     func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] {
         switch selection {

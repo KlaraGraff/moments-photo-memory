@@ -21,6 +21,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         /// iCloud refuses saves for lack of space; the changes wait on
         /// this Mac meanwhile.
         var storageFull = false
+        /// The library was restored from a backup, and this Mac is going
+        /// over the whole shared zone again with what the backup brought
+        /// back (`SyncStateStore.forgetProgressAfterRestore`).
+        var catchingUp = false
     }
 
     let database: CKDatabase
@@ -145,6 +149,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let saved = state.engineState(for: scope)
             .flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
         announcesArrivals = saved != nil
+        // After a restore the engine starts without its state, so it
+        // fetches the whole zone; until that is done the page says so.
+        status.catchingUp = state.isCatchingUpAfterRestore
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
@@ -275,6 +282,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engine = nil
         inFlight.removeAll()
         clearStorageHold()
+        status.catchingUp = false
         try state.reset()
     }
 
@@ -421,6 +429,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !zoneFetchFailed {
                 onFetchCompleted?(fetchBroughtShare)
                 fetchBroughtShare = false
+                // The whole zone is here and merged with the restored
+                // library; what it still has to send shows as waiting.
+                if status.catchingUp {
+                    status.catchingUp = false
+                    do {
+                        try state.finishCatchingUpAfterRestore()
+                    } catch {
+                        report(error: error)
+                    }
+                }
             }
             // The first download is done; from now on new words are news.
             announcesArrivals = true
@@ -611,6 +629,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engine = nil
         inFlight.removeAll()
         clearStorageHold()
+        status.catchingUp = false
         try? state.reset()
         onShareEnded?()
     }

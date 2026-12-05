@@ -520,7 +520,7 @@ final class SharingController {
             scope: role == .owner ? .privateDatabase : .sharedDatabase,
             zoneID: CKRecordZone.ID(zoneName: Self.zoneName, ownerName: zoneOwner),
             accounts: accounts,
-            stateFolder: folder.appending(path: role.rawValue, directoryHint: .isDirectory),
+            stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: role),
             previews: SharedPreviewFiles(folder: SharedPreviewFiles.defaultFolder ?? folder.appending(path: "previews"))
         )
         self.engine = engine

@@ -13,7 +13,7 @@ wrong" for everything except one final check with the real accounts.
 |---|---|---|
 | `SharingLabMailbox` (`macos/MomentsCore/Sources/MomentsCore/SharingLab/`) | the app, tested on Linux | the folder the script and the app talk through: `inbox/<n>.json` commands, `outbox/<n>.json` answers (named after the command's file), `hello.json` once the app listens |
 | `SharingLabRemote` (`macos/Sources/Moments/Sharing/SharingLab.swift`, debug builds only) | the app in each test user | carries the commands out through the real `SharingController`, store and sync engine |
-| `scripts/sharing_lab_helper.sh` | each test user, as a login agent | on request, starts Moments from the lab's build with an empty library, quits it, or saves its log when the app cannot |
+| `scripts/sharing_lab_helper.sh` | each test user, as a login agent | on request, starts Moments from the lab's build with an empty library, starts it again on the library it has (`relaunch`, for the restore step), quits it, or saves its log when the app cannot |
 | `scripts/sharing_lab.py` | the owner's own user | builds the app, has both helpers start it, runs the scenario, writes the report |
 | `/Users/Shared/MomentsLab` | shared | owned by the user that runs the lab: the build and the helper (writable by that user only), and one folder per side (mailbox, helper requests, log) that only that user and the side's test user can open |
 
@@ -30,8 +30,15 @@ sending back), `snapshot`, `leave`, `stopSharing`, `wipeCloud`, `saveLog`
 `pretendStorageFull` (`full` true or false: while on, nothing is saved to
 CloudKit and each save is refused the way CloudKit refuses it when iCloud
 storage is full, and the sync engine forgets it; everything after that is
-the app's own handling, and the log says the lab did it) and `retryStorage`
-(what the app does when a full iCloud's wait is over, without the wait).
+the app's own handling, and the log says the lab did it), `retryStorage`
+(what the app does when a full iCloud's wait is over, without the wait),
+`backup` (a backup of the library like the daily one; answers its folder
+name) and `restoreBackup` (`backup`: that folder's name; asks for its
+restore as Restore… in Settings does, short of starting the app again: the
+restore runs when the helper's `relaunch` starts it). Every answer carries
+the app's status, with `sync.catchingUp` (after a restore, until the whole
+shared zone has been fetched again) and `restore` (the backup's date, or why
+the restore failed, once a launch carried one out).
 
 The scenario: both signed in on the development environment → leftovers
 removed → synthetic trips on both sides → invite → accept in code → the owner
@@ -42,12 +49,17 @@ the memory he writes waits on his Mac and his page says so; space comes
 back, but until the app's next try its own passes send nothing and she
 does not get it; then the wait is over and it reaches her with nobody
 pressing Sync now → the same with a memory she writes (the shared trip
-uses his storage) → she leaves and her words stay with him → he stops
-sharing. Most steps sync both sides while they wait (the full-iCloud steps
+uses his storage) → he restores a backup made a moment before: sharing goes
+on by itself, the memory he wrote after the backup stays with her and comes
+back to him, a change only his Mac had (a private trip's new name) is
+undone, and each then writes once more and the other gets it → she leaves
+and her words stay with him → he stops sharing. Most steps sync both sides while they wait (the full-iCloud steps
 sync only the other Mac, so that nothing but the app's own try sends the
-memory) and record how long the other side took. The apps are never
-relaunched during a run, so anything a person would only see after
-reopening the app fails its step.
+memory) and record how long the other side took. Only the restore step
+starts an app again (his), because a restore runs at the next launch, as
+after Restore… in Settings; otherwise the apps are never relaunched during
+a run, so anything a person would only see after reopening the app fails
+its step.
 
 ## Safety
 
@@ -173,6 +185,9 @@ These stay on the owner's final check with the real accounts:
   change, the stricter case), a send where only some saves fit (a preview
   with its file refused while small records go), both Macs refused at once,
   the waits themselves (10, 30, then 60 minutes) and the try at launch;
+- a restore by her, or on a new Mac (only his restore on his own Mac runs in
+  the lab; `RestoreFromBackupSyncTests` covers hers, and a backup carries no
+  sharing settings to a new Mac);
 - the real accounts' regions and settings, and two separate Macs.
 
 Regions: Apple does not document whether CloudKit sharing works between every

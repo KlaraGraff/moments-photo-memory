@@ -122,21 +122,27 @@ final class SimulatedDevice {
     let coordinator: SyncCoordinator
     let driver: InMemorySyncDriver
     let folder: URL
+    /// Whether the folder is this device's own temporary one, removed with it.
+    private let ownsFolder: Bool
 
+    /// `stateFolder` puts the sync state where a test laid it out (the
+    /// app's `<account>/<role>` folder, say); by default a temporary folder.
     init(
         account: String,
         partner: String?,
         server: InMemorySyncServer,
         database: SyncDatabaseScope,
         records: [SyncRecord] = [],
+        stateFolder: URL? = nil,
         transport: @escaping (SyncRecord, String) -> SyncRecord = { (record: SyncRecord, _: String) -> SyncRecord in record }
     ) throws {
-        let folder = SyncFixtures.temporaryFolder()
+        let folder: URL = stateFolder ?? SyncFixtures.temporaryFolder()
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let local = InMemorySyncLocalStore(records)
         let accounts = SyncAccountMap(currentAccountID: account, partnerAccountID: partner)
         let coordinator = SyncCoordinator(accounts: accounts, state: state, database: database, local: local)
         self.folder = folder
+        self.ownsFolder = stateFolder == nil
         self.local = local
         self.coordinator = coordinator
         self.driver = InMemorySyncDriver(coordinator: coordinator, server: server, transport: transport)
@@ -158,6 +164,6 @@ final class SimulatedDevice {
     }
 
     deinit {
-        try? FileManager.default.removeItem(at: folder)
+        if ownsFolder { try? FileManager.default.removeItem(at: folder) }
     }
 }

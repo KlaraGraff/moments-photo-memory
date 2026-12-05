@@ -4,7 +4,8 @@
 # Runs inside a macOS user set aside for the lab, signed in to the Apple
 # Account that plays one side (owner or partner). The lab script, running in
 # the Mac owner's own user, asks it through files in the lab's shared folder
-# to start Moments from a fresh library, to quit it, or to save its log.
+# to start Moments from a fresh library, to start it again on the library it
+# has, to quit it, or to save its log.
 #
 #   bash /Users/Shared/MomentsLab/helper.sh install owner|partner
 #       (once, in the test user: installs a login agent that runs `serve`)
@@ -156,7 +157,7 @@ quit_app() {
 # sync state, listening to this role's mailbox. The last run's library is
 # kept aside (one copy), never just deleted.
 launch_app() {
-  local role="$1" i=0 problem
+  local role="$1" problem
   problem="$(lab_problem)"
   if [ -n "$problem" ]; then
     echo "error: $problem"
@@ -180,6 +181,31 @@ launch_app() {
     echo "error: could not copy the build"
     return
   fi
+  start_app "$role"
+}
+
+# Quits Moments and starts the same copy again on the library, settings and
+# sync state it has: a restore asked for in the app runs at this launch,
+# before the store opens, as after "Restore…" in Settings.
+relaunch_app() {
+  local role="$1" problem
+  problem="$(lab_problem)"
+  if [ -n "$problem" ]; then
+    echo "error: $problem"
+    return
+  fi
+  if [ ! -d "$HOME/Applications/Moments.app" ]; then
+    echo "error: Moments was never started here (no $HOME/Applications/Moments.app)"
+    return
+  fi
+  quit_app >/dev/null
+  start_app "$role"
+}
+
+# Opens the lab's copy of Moments, listening to this role's mailbox, and
+# waits for its process.
+start_app() {
+  local role="$1" i=0
   # Not hidden (-j): its window must load for the app to start the lab.
   # Nobody sees it; this session is in the background.
   open -n -g "$HOME/Applications/Moments.app" --args -MomentsSharingLab "$SHARED/$role"
@@ -266,6 +292,7 @@ serve() {
         beating=$!
         case "$name" in
           launch) result="$(launch_app "$role" 2>&1)" ;;
+          relaunch) result="$(relaunch_app "$role" 2>&1)" ;;
           quit) result="$(quit_app 2>&1)" ;;
           logs) result="$(save_log "$role" "$argument" 2>&1)" ;;
           crashes) result="$(save_crashes "$role" "$argument" 2>&1)" ;;

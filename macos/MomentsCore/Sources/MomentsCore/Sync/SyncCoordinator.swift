@@ -888,6 +888,18 @@ public final class SyncCoordinator {
             return nil
         }
         if landsOnOwnUnsharedPhoto(server) { return nil }
+        // After a restore from a backup this device knows no server
+        // versions yet, and the restored library may hold words the zone
+        // never got (an edit still waiting to be sent when the backup was
+        // made). Whether or not a reconcile has queued it yet, a record held
+        // here that differs from the zone's copy is merged like an edit made
+        // here: the newer words win and the others are kept, instead of the
+        // zone's copy simply replacing it.
+        if base == nil, state.isCatchingUpAfterRestore, pending.pending(key) == nil,
+           let mine = local.record(for: key), accounts.canEdit(mine), pushOnly?(mine) ?? true,
+           Self.comparable(mine).digest != Self.comparable(server).digest {
+            pending.enqueueSave(key)
+        }
         // Edited here but not queued yet (reconcile runs a moment after
         // saves settle): treat it as a pending edit, so the fetch merges
         // instead of overwriting it. Checked against the zone's copy from

@@ -8,14 +8,21 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 }
 
 /// Everything the sync layer must remember between launches, kept in one
-/// folder per iCloud account under the app's Application Support folder:
+/// folder per iCloud account under the library's `Sync` folder
+/// (``accountFolder(root:accountID:)``):
 ///
-/// - `engine-<scope>.state`: the engine's opaque state (`CKSyncEngine.State.Serialization`).
-/// - `pending.json`: the ``SyncPendingQueue``.
-/// - `settings.json`: the ``SharingScope`` and the partner's account.
-/// - `bases/<shard>.json`: the last server version of each record, for
-///   three-way merges. 256 shard files, so saving a batch rewrites only the
-///   shards it touched even with 50,000 photos.
+/// - `settings.json`: the ``SharingScope``, which side of the share this
+///   account is on, and the partner's account.
+/// - `<role>/` (``engineFolder(accountFolder:role:)``): the sync engine's own
+///   store, with
+///   - `engine-<scope>.state`: the engine's opaque state (`CKSyncEngine.State.Serialization`).
+///   - `pending.json`: the ``SyncPendingQueue``.
+///   - `bases/<shard>.json`: the last server version of each record, for
+///     three-way merges. 256 shard files, so saving a batch rewrites only the
+///     shards it touched even with 50,000 photos.
+///   - `names.json`: the IDs behind hashed record names.
+///   - `restored-from-backup.json`, while the engine catches up after the
+///     library was restored from a backup (``forgetProgressAfterRestore(root:restoredAt:)``).
 ///
 /// Every write goes to a temporary file first and is then renamed into
 /// place, so a crash leaves the old file or the new one, never half of one.
@@ -76,6 +83,8 @@ public final class SyncStateStore {
     private var names: [String: SyncRecordKey]?
     private var namesDirty = false
     private var dirtyShards = Set<Int>()
+    /// ``isCatchingUpAfterRestore`` once read.
+    private var catchingUp: Bool?
 
     /// `folder` should be account-specific, so signing in with another
     /// iCloud account never reuses this account's state.
@@ -88,6 +97,67 @@ public final class SyncStateStore {
     /// hashed so it never appears in a path.
     public static func accountFolder(root: URL, accountID: String) -> URL {
         root.appendingPathComponent("account-" + SyncDigest.hex(accountID), isDirectory: true)
+    }
+
+    /// Where the sync engine for one side of the share keeps its state,
+    /// inside an account folder.
+    public static func engineFolder(accountFolder: URL, role: Role) -> URL {
+        accountFolder.appendingPathComponent(role.rawValue, isDirectory: true)
+    }
+
+    private static let settingsFileName = "settings.json"
+    private static let restoredFileName = "restored-from-backup.json"
+
+    private struct RestoreMark: Codable {
+        var restoredAt: Date
+    }
+
+    /// After the library under `root`'s parent was restored from a backup.
+    /// What every account here last synced describes the library that was
+    /// replaced: kept beside an older library, the next sync would read
+    /// records made after the backup as deleted here and delete them for the
+    /// other person too. So the engine's state, the server versions, the
+    /// record names and the changes waiting to be sent (changes to the
+    /// replaced library, worked out again from the restored one) are
+    /// forgotten. The sharing settings stay: whether this Mac shares, as
+    /// which side, which trips, and with whom. An account that shares is
+    /// marked, so its engine fetches the whole zone again, merges it with
+    /// the restored library and says it is catching up until it has
+    /// (``isCatchingUpAfterRestore``). Nothing is deleted by this: what the
+    /// restored library lacks comes back from the zone, and what only it
+    /// has is sent again. A missing root is nothing to do.
+    public static func forgetProgressAfterRestore(root: URL, restoredAt: Date, fileManager: FileManager = .default) throws {
+        guard let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        for folder in folders where folder.lastPathComponent.hasPrefix("account-") {
+            let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
+                .flatMap { try? decoder.decode(Settings.self, from: $0) }
+            for item in try fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            where item.lastPathComponent != settingsFileName {
+                try fileManager.removeItem(at: item)
+            }
+            guard let role = settings?.role else { continue }
+            let engine = engineFolder(accountFolder: folder, role: role)
+            try fileManager.createDirectory(at: engine, withIntermediateDirectories: true)
+            try encoder.encode(RestoreMark(restoredAt: restoredAt))
+                .write(to: engine.appendingPathComponent(restoredFileName), options: .atomic)
+        }
+    }
+
+    /// The library was restored from a backup and this engine has not yet
+    /// fetched the whole zone since (``forgetProgressAfterRestore(root:restoredAt:)``).
+    /// Read once: the sync layer asks for every record it fetches.
+    public var isCatchingUpAfterRestore: Bool {
+        if let catchingUp { return catchingUp }
+        let marked = fileManager.fileExists(atPath: folder.appendingPathComponent(Self.restoredFileName).path)
+        catchingUp = marked
+        return marked
+    }
+
+
+    /// The whole zone has been fetched and merged since the restore.
+    public func finishCatchingUpAfterRestore() throws {
+        try removeIfPresent(folder.appendingPathComponent(Self.restoredFileName))
+        catchingUp = false
     }
 
     /// What the saved sync settings under `root` say about sharing on this
@@ -256,6 +326,7 @@ public final class SyncStateStore {
         dirtyShards.removeAll()
         names = nil
         namesDirty = false
+        catchingUp = false
         if fileManager.fileExists(atPath: folder.path) {
             try fileManager.removeItem(at: folder)
         }

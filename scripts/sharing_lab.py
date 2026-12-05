@@ -243,6 +243,14 @@ def memories(snapshot: dict, *, text: str | None = None) -> list[dict]:
     return [m for m in found if text is None or m.get("text") == text]
 
 
+def wrote(snapshot: dict, photo: str, text: str, *, mine: bool) -> bool:
+    """Whether the photo has a memory by this Mac's person (`mine`) or the
+    other one with `text` as one of its lines: writing on a photo again adds
+    a line to that person's memory there."""
+    return any(m.get("photo") == photo and m.get("mine") is mine and text in (m.get("text") or "").split("\n")
+               for m in memories(snapshot))
+
+
 # MARK: Scenario
 
 
@@ -310,10 +318,14 @@ class Scenario:
 
     def __init__(self, owner: Device, partner: Device, partner_account: str, *, run_id: str | None = None,
                  wait_timeout: float = 300.0, poll: float = 3.0,
-                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+                 relaunch: Callable[[str], None] | None = None):
         self.owner = owner
         self.partner = partner
         self.partner_account = partner_account
+        # Starts one side's app again on the library it has (the helper's
+        # `relaunch`), for the restore step.
+        self.relaunch = relaunch
         self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.wait_timeout = wait_timeout
         self.poll = poll
@@ -372,6 +384,7 @@ class Scenario:
              self.step_full_owner),
             ("full-partner", "Full while she writes: her memory waits, then goes by itself / 她写时空间满：回忆先留着，之后自动补传",
              self.step_full_partner),
+            ("restore", "Owner restores a backup; sharing goes on / 你从备份恢复，共享照常", self.step_restore),
             ("leave", "Partner leaves; owner keeps her words / 对方退出，她写的话留在你这边", self.step_leave),
             ("stop", "Owner stops sharing / 停止共享", self.step_stop),
         ]
@@ -569,6 +582,71 @@ class Scenario:
         # writes into it waits when that is full.
         return self.held_while_full(self.partner, self.owner, "lab-trip-1-p1",
                                     f"Lab memory from the partner while iCloud was full {self.run_id}")
+
+    def step_restore(self) -> str:
+        """He restores a backup of his library while they share. The app is
+        started again for this step only: a restore runs at the next launch,
+        before the library opens, as after Restore… in Settings. Sharing
+        goes on by itself; the memory he wrote after the backup, which she
+        has, stays with her and comes back to him; a change only his Mac
+        had (a private trip's new name) is undone; then each writes once
+        more and the other gets it."""
+        if self.relaunch is None:
+            raise LabError("owner: this run cannot start the app again, which a restore needs")
+        name = self.owner.send("backup").get("backup")
+        if not name:
+            raise LabError("owner: the backup gave no folder name")
+        after = f"Lab memory from the owner after the backup {self.run_id}"
+        self.owner.send("writeMemory", photo="lab-trip-1-p0", text=after)
+        self.wait_for(self.partner, "showing the owner's memory written after the backup",
+                      lambda s: wrote(s, "lab-trip-1-p0", after, mine=False))
+        private = (trip(self.owner.send("snapshot"), "lab-private") or {}).get("name")
+        self.owner.send("renameTrip", trip="lab-private", name=f"Lab Private after the backup {self.run_id}")
+        if not self.owner.send("restoreBackup", backup=name).get("restorePending"):
+            raise LabError("owner: the restore was not scheduled")
+
+        self.owner.reset()
+        self.relaunch(self.owner.name)
+        hello = self.owner.wait_hello(timeout=180)
+        restore = hello.get("restore")
+        if not restore:
+            raise LabError("owner: no restore ran when the app started again")
+        if restore.get("failure"):
+            raise LabError(f"owner: the restore failed: {restore['failure']}")
+        # The page says it is going over everything again until the first
+        # whole fetch is done; a quick fetch may end before the first look.
+        seen = any(bool((status.get("sync") or {}).get("catchingUp"))
+                   for status in (hello, self.owner.send("ping")))
+
+        def sharing_again(s: dict) -> bool:
+            nonlocal seen
+            if s.get("phase") == "notShared":
+                raise LabError("owner: sharing is off after the restore (phase notShared)")
+            catching_up = bool((s.get("sync") or {}).get("catchingUp"))
+            seen = seen or catching_up
+            return s.get("phase") == "sharedOwner" and not catching_up
+        self.wait_for(self.owner, "sharing again after the restore", sharing_again, sync_both=False)
+        for _ in range(2):
+            self.owner.send("sync")
+            self.partner.send("sync")
+        if not wrote(self.partner.send("snapshot"), "lab-trip-1-p0", after, mine=False):
+            raise LabError("partner: the owner's memory written after the backup is gone after he restored")
+        owner = self.wait_for(self.owner, "showing his memory written after the backup again",
+                              lambda s: wrote(s, "lab-trip-1-p0", after, mine=True), sync_both=False)
+        renamed = (trip(owner, "lab-private") or {}).get("name")
+        if renamed != private:
+            raise LabError(f"owner: the private trip is called {renamed!r} after the restore, not {private!r} "
+                           "as in the backup: the library was not restored")
+
+        hers = f"Lab memory from the partner after the restore {self.run_id}"
+        self.partner.send("writeMemory", photo="lab-trip-1-p2", text=hers)
+        self.wait_for(self.owner, "showing the partner's memory written after the restore",
+                      lambda s: wrote(s, "lab-trip-1-p2", hers, mine=False))
+        his = f"Lab memory from the owner after the restore {self.run_id}"
+        self.owner.send("writeMemory", photo="lab-trip-1-p0", text=his)
+        self.wait_for(self.partner, "showing the owner's memory written after the restore",
+                      lambda s: wrote(s, "lab-trip-1-p0", his, mine=False))
+        return f"catching up shown: {'yes' if seen else 'no (done before the first look)'}"
 
     def step_leave(self) -> str:
         self.partner.send("leave")
@@ -838,6 +916,22 @@ class Lab:
         """Moments from the build, from an empty library, listening."""
         self.ask(role, "launch", timeout=180)
 
+    def relaunch(self, role: str) -> None:
+        """Moments again on the library it has, listening as before: a
+        restore asked for in the app runs as it starts. Needs this version
+        of the helper, which is copied in first; one still running the
+        version before restarts itself with it within seconds."""
+        self.install_helper_script()
+        for attempt in range(3):
+            try:
+                self.ask(role, "relaunch", timeout=180)
+                return
+            except LabError as error:
+                if "unknown request" in str(error) and attempt < 2:
+                    self.sleep(10)
+                    continue
+                raise
+
     def collect_logs(self, role: str, folder: Path, minutes: int, device: Device | None = None) -> None:
         """The app's own log: the app saves it if it still listens (macOS
         lets a process read its own log), otherwise the helper tries. The
@@ -1086,7 +1180,8 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     devices = {role: Device(role, lab.mailbox(role), poll=poll) for role in ROLES}
     for role, device in devices.items():
         device.gone = lambda role=role: lab.app_gone(role)
-    scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll)
+    scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
+                        relaunch=lab.relaunch)
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)

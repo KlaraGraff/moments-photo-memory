@@ -25,8 +25,8 @@ struct LibraryLocation: Sendable {
     /// A restore asked for in Settings, carried out at the next launch before
     /// the store opens.
     var pendingRestoreURL: URL { folder.appending(path: "restore-pending.json") }
-    /// Sharing's sync state (the server's version of each record). Never
-    /// backed up, and dropped when a backup is restored.
+    /// Sharing's settings and sync state (`SyncStateStore`). Never backed
+    /// up; a restore keeps the settings and forgets how far syncing had got.
     var syncStateFolder: URL { folder.appending(path: "Sync", directoryHint: .isDirectory) }
     var storeName: String { storeURL.lastPathComponent }
     var supportName: String { "." + storeURL.deletingPathExtension().lastPathComponent + "_SUPPORT" }
@@ -361,15 +361,16 @@ enum LibraryBackup {
                 previous = LibraryDecisionKeys.snapshot(defaults)
                 LibraryDecisionKeys.apply(values, to: defaults, keys: keys)
             }
-            // The sync state describes the library being replaced. Kept with an
-            // older store, the next sync would read records made after the
-            // backup as deleted here and delete them for the other person
-            // too. Without it, sharing fetches everything again and merges;
-            // nothing is deleted. Dropped before the swap, so a crash in
-            // between can't leave the old state next to the restored store.
-            if fileManager.fileExists(atPath: location.syncStateFolder.path) {
-                try fileManager.removeItem(at: location.syncStateFolder)
-            }
+            // How far sharing had synced describes the library being
+            // replaced. Kept with an older store, the next sync would read
+            // records made after the backup as deleted here and delete them
+            // for the other person too. So it is forgotten, and sharing
+            // fetches everything again and merges; nothing is deleted. The
+            // sharing settings stay, so sharing goes on by itself (before,
+            // a restore turned it off without a word). Done before the
+            // swap, so a crash in between can't leave the old state next to
+            // the restored store.
+            try SyncStateStore.forgetProgressAfterRestore(root: location.syncStateFolder, restoredAt: now)
             do {
                 try swapIn(backupFolder: backupFolder, location: location)
             } catch {

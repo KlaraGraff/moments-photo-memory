@@ -12,7 +12,10 @@ are ignored) and fails, in about a second, when code adds:
                 @Query of photos or faces in a view, UI or Apple-only
                 frameworks in MomentsCore, AppKit in a file the iPhone app
                 shares
-  copy          a catalog entry without German or Chinese, 章节 for Chapters
+  copy          a catalog entry without German or Chinese; a word or mark
+                that the glossary in docs/design/copy.md rules out (章节
+                for Chapters…); half-width punctuation, or no space
+                between Chinese and Latin letters or digits, in Chinese
 
 Code that broke a rule before the rule existed is listed per rule and file
 in scripts/design_baseline.json. A file may only go down on that list:
@@ -177,11 +180,67 @@ CORE_IMPORT_MESSAGE = ('MomentsCore 要在 Linux 上编译，还要给 iPhone �
                        'App（macos/Sources/Moments），或包在 #if canImport(...) 里并给 Linux 留一条路。')
 
 # Rules checked outside LINE_RULES (scan_swift, sheet_shell, scan_catalog, scan).
-OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary', 'catalog-json'}
+OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary',
+               'copy-punctuation', 'catalog-json'}
 
 CATALOG_LANGUAGES = ('de', 'zh-Hans')
-GLOSSARY = (
-    ('章节', '篇章', 'Chapters 的中文是「篇章」，不用「章节」（maple 定的）。'),
+
+# The glossary is the table between `<!-- glossary -->` and
+# `<!-- end glossary -->` in the copy guide, so the guide and the check
+# can never disagree: a new term is one row there, not a change here.
+COPY_SPEC = 'docs/design/copy.md'
+LANGUAGES = {'中文': 'zh-Hans', '德文': 'de', '英文': 'en'}
+LANGUAGE_NAMES = {code: name for name, code in LANGUAGES.items()}
+
+
+class Term:
+    def __init__(self, language: str, wrong: str, right: str, why: str):
+        self.language, self.wrong, self.right, self.why = language, wrong, right, why
+
+
+class BadGlossary(Exception):
+    def __init__(self, line: int, message: str):
+        super().__init__(message)
+        self.line = line
+
+
+def read_glossary(text: str) -> list[Term]:
+    """The rows of the copy guide's glossary: language | `wrong` | `right` | why."""
+    terms, start = [], None
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if re.fullmatch(r'<!--\s*glossary\s*-->', stripped):
+            start = number
+            continue
+        if start is None:
+            continue
+        if re.fullmatch(r'<!--\s*end glossary\s*-->', stripped):
+            return terms
+        if not stripped.startswith('|'):
+            continue
+        cells = [c.strip() for c in stripped.strip('|').split('|')]
+        if len(cells) < 4 or not cells[1].startswith('`'):
+            continue  # the header and the line under it
+        wrong, right = cells[1].strip('`'), cells[2].strip('`')
+        if cells[0] not in LANGUAGES or not wrong:
+            raise BadGlossary(number, (
+                f'术语表第 {number} 行读不懂：第一列写 中文、德文 或 英文，第二列是用反引号括起来的错误写法。'))
+        terms.append(Term(LANGUAGES[cells[0]], wrong, right, cells[3]))
+    raise BadGlossary(start or 1, (
+        f'{COPY_SPEC} 里找不到完整的术语表（`<!-- glossary -->` 到 `<!-- end glossary -->`）。'
+        '它是这条检查的规则来源，请恢复。'))
+
+
+# Chinese typography the catalogs already follow everywhere.
+HAN = '\u3400-\u4dbf\u4e00-\u9fff'
+CHINESE_MARKS = (
+    (re.compile(rf'[{HAN}][,.:;?!]'),
+     '中文里的逗号、句号、冒号、分号、问号、叹号用全角（，。：；？！）。'),
+    (re.compile(rf'[{HAN}]\(|\)[{HAN}]'),
+     '中文里的括号用全角（）。'),
+    (re.compile(rf'[{HAN}](?:[A-Za-z0-9]|%(?:\d+\$)?(?:lld|ld|d|f|\.\df))|[A-Za-z0-9][{HAN}]'),
+     '汉字和英文、数字、数字占位（%lld）之间空一格，比如「在这台 Mac 上」「%lld 张照片」；'
+     '名字、地名这类 %@ 占位紧挨汉字，不空格（「关于%@」）。'),
 )
 
 
@@ -524,7 +583,7 @@ def sheet_shell(path, code_lines, lines, allowed) -> list[Finding]:
 
 # ---------------------------------------------------------------- catalogs
 
-def scan_catalog(path: str, text: str) -> list[Finding]:
+def scan_catalog(path: str, text: str, glossary: list[Term] = ()) -> list[Finding]:
     findings = []
     data = json.loads(text)
     lines = text.splitlines()
@@ -547,11 +606,24 @@ def scan_catalog(path: str, text: str) -> list[Finding]:
             names = '、'.join({'de': '德文', 'zh-Hans': '中文'}[m] for m in missing)
             findings.append(Finding('catalog-languages', path, line_of(key), key, (
                 f'字串「{key}」少了{names}。用 scripts/add_translations.py 补上：英文是键，中文和德文都要有。')))
-        for value in values(localizations.get('zh-Hans')):
-            for wrong, right, why in GLOSSARY:
-                if wrong in value:
+        texts = {
+            'en': [key] + [v for v in values(localizations.get('en')) if v != key],
+            'de': values(localizations.get('de')),
+            'zh-Hans': values(localizations.get('zh-Hans')),
+        }
+        for term in glossary:
+            for value in texts[term.language]:
+                if term.wrong in value:
                     findings.append(Finding('glossary', path, line_of(value), value, (
-                        f'中文「{value}」里用了「{wrong}」，应为「{right}」。{why}')))
+                        f'{LANGUAGE_NAMES[term.language]}「{value}」里写了「{term.wrong}」，应为「{term.right}」。'
+                        f'{term.why}（术语表见 {COPY_SPEC}）')))
+        for value in texts['zh-Hans']:
+            # A name or place (%@) sits right against the characters.
+            plain = re.sub(r'%(\d+\$)?@', '名', value)
+            for pattern, why in CHINESE_MARKS:
+                if pattern.search(plain):
+                    findings.append(Finding('copy-punctuation', path, line_of(value), value, (
+                        f'中文「{value}」：{why}（文案规范见 {COPY_SPEC}）')))
     return findings
 
 
@@ -588,17 +660,33 @@ def shared_files(root: Path) -> set[str]:
             if line.strip() and not line.lstrip().startswith('#')}
 
 
+def load_glossary(root: Path, findings: list[Finding]) -> list[Term]:
+    spec = root / COPY_SPEC
+    if not spec.exists():
+        findings.append(Finding('glossary', COPY_SPEC, 1, COPY_SPEC, (
+            f'文案规范 {COPY_SPEC} 不见了。它的术语表是字串表检查的规则来源，请恢复。')))
+        return []
+    try:
+        return read_glossary(spec.read_text(encoding='utf-8'))
+    except BadGlossary as error:
+        findings.append(Finding('glossary', COPY_SPEC, error.line, COPY_SPEC, str(error)))
+        return []
+
+
 def scan(root: Path) -> list[Finding]:
     files = tracked(root)
     shared = shared_files(root)
     findings = []
+    glossary = None
     for path in files:
         if path.endswith('.swift') and path.startswith((APP, CORE)):
             source = (root / path).read_text(encoding='utf-8')
             findings += scan_swift(path, source, path in shared)
         elif path.endswith('.xcstrings') and path.startswith('macos/'):
+            if glossary is None:
+                glossary = load_glossary(root, findings)
             try:
-                findings += scan_catalog(path, (root / path).read_text(encoding='utf-8'))
+                findings += scan_catalog(path, (root / path).read_text(encoding='utf-8'), glossary)
             except json.JSONDecodeError as error:
                 findings.append(Finding('catalog-json', path, error.lineno, error.msg, (
                     f'这个字串表读不出来（第 {error.lineno} 行：{error.msg}），多半是手改坏了 JSON。'

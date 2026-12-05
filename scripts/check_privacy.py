@@ -62,6 +62,9 @@ def allowed(name):
         return True
     if path.parts[:2] == ('.github', 'workflows') and path.suffix in {'.yml', '.yaml'}:
         return True
+    # The design guides (copy, motion, UI): text only, no pictures.
+    if len(path.parts) == 3 and path.parts[:2] == ('docs', 'design') and path.suffix == '.md':
+        return True
     if len(path.parts) == 4 and path.parts[:2] == ('.github', 'actions') and path.name in {'action.yml', 'action.yaml'}:
         return True
     return (len(path.parts)==2 and path.parts[0] in {'src','scripts','tests'}

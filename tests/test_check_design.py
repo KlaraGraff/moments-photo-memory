@@ -305,11 +305,64 @@ class CatalogTests(unittest.TestCase):
         text = self.catalog({"%lld chapters": {"localizations": {"de": plural, "zh-Hans": plural}}})
         self.assertEqual(MODULE.scan_catalog("x.xcstrings", text), [])
 
+    GUIDE = (
+        "# 文案\n\n<!-- glossary -->\n"
+        "| 语言 | 不要写 | 要写 | 为什么 |\n|---|---|---|---|\n"
+        "| 中文 | `章节` | `篇章` | maple 定的。 |\n"
+        "| 德文 | `Bibliothek` | `Mediathek` | wie Apple. |\n"
+        "| 英文 | `...` | `…` | one character. |\n"
+        "<!-- end glossary -->\n"
+    )
+
     def test_glossary(self):
+        glossary = MODULE.read_glossary(self.GUIDE)
+        self.assertEqual([(t.language, t.wrong, t.right) for t in glossary],
+                         [("zh-Hans", "章节", "篇章"), ("de", "Bibliothek", "Mediathek"), ("en", "...", "…")])
         text = self.catalog({"Chapters": {"localizations": {"de": self.unit("Kapitel"), "zh-Hans": self.unit("章节")}}})
-        findings = MODULE.scan_catalog("x.xcstrings", text)
+        findings = MODULE.scan_catalog("x.xcstrings", text, glossary)
         self.assertEqual([f.rule for f in findings], ["glossary"])
         self.assertIn("篇章", findings[0].message)
+        self.assertIn(MODULE.COPY_SPEC, findings[0].message)
+
+    def test_glossary_reads_each_language_where_it_lives(self):
+        glossary = MODULE.read_glossary(self.GUIDE)
+        text = self.catalog({
+            "Library": {"localizations": {"de": self.unit("Bibliothek"), "zh-Hans": self.unit("图库")}},
+            "Choose...": {"localizations": {"de": self.unit("Auswählen…"), "zh-Hans": self.unit("选择…")}},
+            # The German word in a Chinese text, or the reverse, is not checked.
+            "Bibliothek": {"localizations": {"de": self.unit("Mediathek"), "zh-Hans": self.unit("Bibliothek 章")}},
+        })
+        found = sorted((f.rule, f.text) for f in MODULE.scan_catalog("x.xcstrings", text, glossary))
+        self.assertEqual(found, [("glossary", "Bibliothek"), ("glossary", "Choose...")])
+
+    def test_the_guide_in_the_repository_reads(self):
+        glossary = MODULE.read_glossary((ROOT / MODULE.COPY_SPEC).read_text(encoding="utf-8"))
+        self.assertIn(("zh-Hans", "章节", "篇章"), [(t.language, t.wrong, t.right) for t in glossary])
+
+    def test_a_broken_glossary_says_so(self):
+        with self.assertRaises(MODULE.BadGlossary):
+            MODULE.read_glossary("# 文案\n没有表\n")
+        with self.assertRaises(MODULE.BadGlossary):
+            MODULE.read_glossary("<!-- glossary -->\n| 中文 | `章节` | `篇章` | x |\n")
+        with self.assertRaises(MODULE.BadGlossary) as caught:
+            MODULE.read_glossary("<!-- glossary -->\n| 法文 | `x` | `y` | z |\n<!-- end glossary -->\n")
+        self.assertEqual(caught.exception.line, 2)
+
+    def test_chinese_marks(self):
+        def marks(value):
+            text = self.catalog({"Key": {"localizations": {"de": self.unit("Wert"), "zh-Hans": self.unit(value)}}})
+            return [f.rule for f in MODULE.scan_catalog("x.xcstrings", text)]
+
+        good = ("在这台 Mac 上。", "%lld 张照片", "从%1$@到%2$@，%3$@", "关于%@", "第 %1$lld 张，共 %2$lld 张",
+                "从「照片」App 导入", "起始日期（YYYY-MM-DD）", "AI · 原为%@", "好的？是！")
+        for value in good:
+            with self.subTest(value=value):
+                self.assertEqual(marks(value), [])
+        bad = ("好的,走吧", "完成.", "注意:这里", "是吗?", "日期(可选)", "(可选)日期", "在这台Mac上", "共%lld张",
+               "%lld张", "第1张", "AI整理")
+        for value in bad:
+            with self.subTest(value=value):
+                self.assertEqual(marks(value), ["copy-punctuation"])
 
 
 def finding(rule, path, line=1):
@@ -433,6 +486,26 @@ class RepositoryTests(unittest.TestCase):
         self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    print("c")\n}\n')
         self.fixture.write(APP + "Library/Other.swift", "func b() {}\n")
         self.assertEqual(self.fixture.run("--update")[0], 0)
+
+    def test_catalog_terms_come_from_the_copy_guide(self):
+        catalog = json.dumps({"sourceLanguage": "en", "version": "1.0", "strings": {"Chapters": {"localizations": {
+            "de": {"stringUnit": {"state": "translated", "value": "Kapitel"}},
+            "zh-Hans": {"stringUnit": {"state": "translated", "value": "章节"}}}}}}, ensure_ascii=False)
+        self.fixture.write("macos/Sources/Moments/Resources/Localizable.xcstrings", catalog)
+        self.fixture.commit("catalog")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn(MODULE.COPY_SPEC + ":1:", out)
+        self.assertIn("不见了", out)
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE)
+        self.fixture.commit("guide")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("应为「篇章」", out)
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE.replace("| 中文 | `章节` | `篇章` | maple 定的。 |\n", ""))
+        self.fixture.commit("drop the term")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
 
     def test_list_prints_a_rule(self):
         code, out = self.fixture.run("--list", "log")

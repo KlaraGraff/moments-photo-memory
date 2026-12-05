@@ -631,10 +631,21 @@ final class LibraryStore {
     /// model for each (`model(for:)`, nothing read), instead of fetching
     /// every new row's values on the main thread. Emptied after each apply.
     @ObservationIgnored private var batchRecords: [PersistentIdentifier: PhotoRecord] = [:]
-    /// Whether new photo rows are taken from the replica's records when it
-    /// has them (on by default); `-MomentsHubRecords NO` turns it off, so
+    /// The new face rows of the batch being applied that the replica had
+    /// already read, with their records, as `batchRecords` for photos:
+    /// `upsertFace` takes their facts from these and the store holds a
+    /// placeholder, so a face's crop and features are read only when shown
+    /// or compared. Emptied after each apply.
+    @ObservationIgnored private var batchFaceRecords: [PersistentIdentifier: FaceRecord] = [:]
+    /// The faces held as placeholders (registered from a record) whose
+    /// values no fetch has loaded since. A walk that has to read some of
+    /// them from their models (`currentFaceRows`) loads them in one fetch
+    /// first, instead of one store read each.
+    @ObservationIgnored private var placeholderFaces: Set<PersistentIdentifier> = []
+    /// Whether new photo and face rows are taken from the replica's records
+    /// when it has them (on by default); `-MomentsHubRecords NO` turns it off, so
     /// one build can measure both ways.
-    static var takesNewPhotosFromRecords: Bool = {
+    static var takesNewRowsFromRecords: Bool = {
         let defaults: UserDefaults = UserDefaults.standard
         return defaults.object(forKey: "MomentsHubRecords") == nil ? true : defaults.bool(forKey: "MomentsHubRecords")
     }()
@@ -645,6 +656,12 @@ final class LibraryStore {
     /// model, and a difference is counted here (the model's values win).
     static var checksRecordReads: Bool = UnitTestHostDelegate.isUnitTestHost
     @ObservationIgnored private(set) var recordReadMismatches = 0
+    /// New face rows taken from a record, and face records that differed
+    /// from their model, as for photos.
+    @ObservationIgnored private(set) var facesFromRecords = 0
+    @ObservationIgnored private(set) var faceRecordMismatches = 0
+    /// How many walks loaded placeholder faces in one fetch, for tests.
+    @ObservationIgnored private(set) var placeholderFaceLoads = 0
     /// Tests: while true, saves wait to be applied; set back to false, what
     /// waits is applied at once.
     @ObservationIgnored var holdsApplies = false {
@@ -920,6 +937,7 @@ final class LibraryStore {
         faceByFaceID = [:]
         facePIDsByPhoto = [:]
         faceRejections = [:]
+        placeholderFaces = []
         faceSum = 0
         faceFactsGeneration &+= 1
         // Every face is read below: nothing waits to be applied any more.
@@ -1256,7 +1274,10 @@ final class LibraryStore {
         #endif
         guard let context else { return }
         // The records of this batch's new photos are for this batch only.
-        defer { batchRecords = [:] }
+        defer {
+            batchRecords = [:]
+            batchFaceRecords = [:]
+        }
         // What earlier slices of this batch touched joins this slice's; the
         // last slice rebuilds the lists and bumps `revision` once for all.
         // Taken over rather than merged into an empty one, so a batch of
@@ -1588,13 +1609,14 @@ final class LibraryStore {
 
     private func upsertFace(_ id: PersistentIdentifier, model: FaceObservation, touched: inout Touched) {
         if let old = faceHash[id] { faceSum &-= old }
-        let facts = Self.facts(of: model)
+        // A new face the replica had read comes from its record: its model
+        // is a placeholder nothing has read.
+        let (facts, rejected): (FaceFacts, Set<String>) = faceRead(id, model: model)
         let hash = Self.hash(of: facts)
         faceHash[id] = hash
         faceSum &+= hash
         let existed = faceByPID[id] != nil
         faceByPID[id] = model
-        let rejected: Set<String> = model.rejectedPersonIDSet
         faceRejections[id] = rejected.isEmpty ? nil : rejected
         if let oldID = faceIDs[id], oldID != facts.id, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         faceIDs[id] = facts.id
@@ -1616,10 +1638,34 @@ final class LibraryStore {
         if !existed { touched.faces = true }
     }
 
+    /// A face's facts and rejected people from this batch's record of it,
+    /// else from its model.
+    private func faceRead(_ id: PersistentIdentifier, model: FaceObservation) -> (FaceFacts, Set<String>) {
+        guard let record = batchFaceRecords[id] else { return (Self.facts(of: model), model.rejectedPersonIDSet) }
+        let rejected: Set<String> = Self.personIDSet(record.rejectedPersonIDs)
+        #if DEBUG
+        if Self.checksRecordReads {
+            let facts: FaceFacts = Self.facts(of: model)
+            let modelRejected: Set<String> = model.rejectedPersonIDSet
+            if facts != record.facts || modelRejected != rejected {
+                faceRecordMismatches += 1
+                return (facts, modelRejected)
+            }
+        }
+        #endif
+        return (record.facts, rejected)
+    }
+
+    /// `FaceObservation.rejectedPersonIDSet` for the stored string.
+    private static func personIDSet(_ stored: String) -> Set<String> {
+        Set(stored.split(separator: ",").map(String.init).filter { (id: String) -> Bool in !id.isEmpty })
+    }
+
     private func removeFace(_ id: PersistentIdentifier, touched: inout Touched) {
         if let old = faceHash.removeValue(forKey: id) { faceSum &-= old }
         let model: FaceObservation? = faceByPID.removeValue(forKey: id)
         faceRejections[id] = nil
+        placeholderFaces.remove(id)
         if let oldID = faceIDs.removeValue(forKey: id), let model, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         if let facts = faceFacts.removeValue(forKey: id) {
             forgetFace(id, inPhoto: facts.mediaID)
@@ -1694,6 +1740,7 @@ final class LibraryStore {
         if unappliedFacesUnknown {
             // A full fetch is coming; until then read every model, as before,
             // but never one a known save deleted.
+            loadPlaceholderFaces(placeholderFaces.subtracting(gone))
             for (pid, model) in faceByPID where !gone.contains(pid) {
                 let facts: FaceFacts = Self.facts(of: model)
                 let rejected: Set<String> = model.rejectedPersonIDSet
@@ -1709,6 +1756,7 @@ final class LibraryStore {
                 rows.append(FaceRow(pid: pid, facts: facts, rejected: rejected))
             }
             if !fresh {
+                loadPlaceholderFaces(changed.intersection(placeholderFaces).subtracting(gone))
                 for pid in changed where !gone.contains(pid) {
                     // A face not fetched yet is not walked, as before.
                     guard let model = faceByPID[pid] else { continue }
@@ -1726,6 +1774,23 @@ final class LibraryStore {
             }
         }
         return rows
+    }
+
+    /// Loads these placeholder faces' values with one fetch per chunk, so a
+    /// walk that reads their models does not read the store once per face.
+    /// A face a save deleted meanwhile is not returned, and stays unread.
+    private func loadPlaceholderFaces(_ ids: Set<PersistentIdentifier>) {
+        guard !ids.isEmpty, let context else { return }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: load placeholder faces", since: probeStarted) }
+        placeholderFaceLoads += 1
+        #endif
+        for chunk in Array(ids).chunked(every: Self.fetchChunkSize) {
+            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            let found: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
+            for model in found { placeholderFaces.remove(model.persistentModelID) }
+        }
     }
 
     /// The live photos that are not screen images (`regularIDs`), as a set.
@@ -2015,7 +2080,7 @@ final class LibraryStore {
         var newPIDs: [PersistentIdentifier] = []
         // The replica answers for the new rows it has read since their save;
         // asked once, as it answers for none while a related row waits.
-        let replica: PhotoReplica? = Self.takesNewPhotosFromRecords && photoReplica.answersRecords ? photoReplica : nil
+        let replica: PhotoReplica? = Self.takesNewRowsFromRecords && photoReplica.answersRecords ? photoReplica : nil
         #if DEBUG
         var fromRecords = 0
         #endif
@@ -2100,6 +2165,12 @@ final class LibraryStore {
         return held == nil
     }
 
+    /// The same for a face row.
+    private static func isUnregisteredFace(_ id: PersistentIdentifier, in context: ModelContext) -> Bool {
+        let held: FaceObservation? = context.registeredModel(for: id)
+        return held == nil
+    }
+
     /// Rows the store does not list yet (an import's or a face scan's), by
     /// persistent id: fetched a chunk at a time, so their values arrive with
     /// one query per chunk. One `model(for:)` each handed back faults whose
@@ -2149,14 +2220,33 @@ final class LibraryStore {
         var wantedIDs = Set<String>()
         var wantedPIDs = Set<PersistentIdentifier>()
         var newPIDs: [PersistentIdentifier] = []
+        let replica: PhotoReplica? = Self.takesNewRowsFromRecords && photoReplica.isReady ? photoReplica : nil
+        #if DEBUG
+        var fromRecords = 0
+        #endif
         for id in ids where id.entityName == String(describing: FaceObservation.self) {
             if let known = faceIDs[id] {
                 wantedIDs.insert(known)
                 wantedPIDs.insert(id)
+            } else if let replica, Self.isUnregisteredFace(id, in: context), let record = replica.currentFaceRecord(at: id),
+                      let placeholder = context.model(for: id) as? FaceObservation {
+                // As for a new photo: the record the replica read off the
+                // main thread, and a placeholder; a face this context holds
+                // already is fetched, as its model may hold older values.
+                batchFaceRecords[id] = record
+                placeholderFaces.insert(id)
+                result[id] = placeholder
+                #if DEBUG
+                fromRecords += 1
+                #endif
             } else {
                 newPIDs.append(id)
             }
         }
+        #if DEBUG
+        facesFromRecords += fromRecords
+        if fromRecords > 0 { PageProbe.event("store: \(fromRecords) new faces from the replica's records") }
+        #endif
         let newFaces: [PersistentIdentifier: FaceObservation] = Self.newModels(newPIDs, in: context) { (chunk: [PersistentIdentifier]) throws -> [FaceObservation] in
             let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
             let found: [FaceObservation] = try context.fetch(descriptor)
@@ -2175,6 +2265,7 @@ final class LibraryStore {
             guard let found: [FaceObservation] = try? context.fetch(descriptor), !found.isEmpty else { continue }
             for model in found where wantedPIDs.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model
+                placeholderFaces.remove(model.persistentModelID)
             }
             for id in chunk { unresolved.remove(id) }
         }
@@ -2198,6 +2289,7 @@ final class LibraryStore {
             let found: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
             for model in found where unresolved.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model
+                placeholderFaces.remove(model.persistentModelID)
             }
         }
         return result

@@ -487,6 +487,9 @@ final class PhotoReplica {
     /// Memory and face rows to read again.
     @ObservationIgnored private var dirtyMemoryRows: Set<PersistentIdentifier> = []
     @ObservationIgnored private var dirtyFaceRows: Set<PersistentIdentifier> = []
+    /// The face rows a rows read in flight is reading: their records are
+    /// the old ones until it is in.
+    @ObservationIgnored private var faceRowsInFlight: Set<PersistentIdentifier> = []
     /// Overrides, favorites, tag links and memories saved that no known
     /// photo was read with: their photo (or an override's place) is found
     /// in the background. Every photo is answered with nil meanwhile, as any
@@ -623,6 +626,20 @@ final class PhotoReplica {
     func currentRecord(at row: PersistentIdentifier) -> PhotoRecord? {
         guard answersRecords, let record = tables.recordByRow[row], !dirtyIDs.contains(record.id) else { return nil }
         return record
+    }
+
+    /// The record of this face row, or nil when it is not known to be
+    /// current: before the faces are read (also after starting from a
+    /// snapshot, which holds none), while a save to this face waits or is
+    /// being read, and while a full read runs (it started from saves whose
+    /// rows it no longer lists as waiting). For `LibraryStore`, which
+    /// registers a face row it has not seen from its record instead of
+    /// fetching the row on the main thread.
+    func currentFaceRecord(at row: PersistentIdentifier) -> FaceRecord? {
+        takeSaves()
+        guard isReady, !everythingUncertain, !facesUnread, !readIsFull, !dirtyFaceRows.contains(row),
+              !faceRowsInFlight.contains(row) else { return nil }
+        return tables.faceByRow[row]
     }
 
     /// Whether `record(for:)` answers for the photos not waiting to be read
@@ -960,6 +977,7 @@ final class PhotoReplica {
         relatedToLocate = []
         let memories: [PersistentIdentifier] = Array(dirtyMemoryRows)
         let faces: [PersistentIdentifier] = Array(dirtyFaceRows)
+        faceRowsInFlight = dirtyFaceRows
         dirtyRows = []
         dirtyMemoryRows = []
         dirtyFaceRows = []
@@ -1373,6 +1391,7 @@ final class PhotoReplica {
 
     private func apply(_ read: ReplicaRowsRead, idsRead: Set<String>, unplacedRead: Set<PersistentIdentifier>, marks: SmallTableMarks) {
         reading = nil
+        faceRowsInFlight = []
         readLocatesRows = false
         readTouchesPhotos = false
         #if DEBUG

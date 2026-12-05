@@ -148,11 +148,11 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
     /// another is trashed. Each patch finds where the photos join and copies
     /// the rest around them, and the lists come out as a full sort has them.
     func testNewPhotosJoinWhereAFullSortPutsThem() async throws {
-        let setup = try makeStore()
+        let setup: (context: ModelContext, store: LibraryStore, photos: [MediaItem]) = try makeStore()
         let store: LibraryStore = setup.store
         let context: ModelContext = setup.context
         #if DEBUG
-        let patches: Int = store.photoListPatchCount
+        var patches: Int = store.photoListPatchCount
         #endif
         let latest: Date = base.addingTimeInterval(50_000)
         for index in 0..<4 {
@@ -163,7 +163,7 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         context.insert(MediaItem(id: "photo-28a", captureDate: base))
         context.insert(MediaItem(id: "photo-27z", captureDate: base))
         context.insert(MediaItem(id: "photo-undated", captureDate: nil))
-        let screenImage = MediaItem(id: "photo-late-screen", captureDate: latest.addingTimeInterval(10))
+        let screenImage: MediaItem = MediaItem(id: "photo-late-screen", captureDate: latest.addingTimeInterval(10))
         screenImage.isScreenshot = true
         context.insert(screenImage)
         var applied: Bool = try await saveAndWait(context, store)
@@ -171,15 +171,20 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         assertListsAsAFullSort(store, context, "after adding")
         #if DEBUG
         XCTAssertGreaterThan(store.photoListPatchCount, patches, "patched, not sorted again")
+        patches = store.photoListPatchCount
         #endif
 
-        // One new photo moved to the start, another trashed, in one save.
+        // A live photo moved to the start and another trashed, in one save:
+        // rows leave and join the live lists, and join the trash first.
         let photos: [MediaItem] = setup.photos
         photos[6].captureDate = base.addingTimeInterval(-9_000)
         photos[8].deletedAt = base.addingTimeInterval(3_000)
         applied = try await saveAndWait(context, store)
         XCTAssertTrue(applied)
         assertListsAsAFullSort(store, context, "after moving and trashing")
+        #if DEBUG
+        XCTAssertGreaterThan(store.photoListPatchCount, patches, "patched too, not sorted again")
+        #endif
     }
 
     /// A new row with an id another live photo has: which one the id map

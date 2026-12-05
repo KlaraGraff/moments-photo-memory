@@ -334,9 +334,11 @@ struct LibraryView: View {
         ]
     }
 
-    /// Cheap values the body reads on every evaluation (counts and
-    /// revisions), for `LibraryBodyProbe`. Not `people`: the body reads it
-    /// only while a search is typed, and reading a query fetches it.
+    /// Cheap values the body itself reads on every evaluation (through
+    /// `groupingKey` and `memoriesKey`), for `LibraryBodyProbe`. Nothing read
+    /// only inside a closure or on some paths (the grid's sections, the
+    /// selection, `people`, `placeNotes`): reading it here would make the
+    /// body depend on it, and reading a query fetches it.
     private var bodyProbeParts: [(String, Int)] {
         var filters = Hasher()
         combineFilters(into: &filters)
@@ -348,13 +350,9 @@ struct LibraryView: View {
             ("stacks.generation", stacks.generation),
             ("trips query", allTrips.count),
             ("stack records query", stackRecords.count),
-            ("place notes query", placeNotes.count),
             ("collection memories query", collectionMemories.count),
-            ("sections", cachedSections.count),
-            ("grid generation", Self.gridGeneration),
-            ("visible count", cachedVisibleCount),
-            ("grouped", hasGrouped ? 1 : 0),
-            ("reveal", revealTrigger)
+            // A static counter, observed by nobody: every new grid moves it.
+            ("grid generation", Self.gridGeneration)
         ]
     }
     #endif

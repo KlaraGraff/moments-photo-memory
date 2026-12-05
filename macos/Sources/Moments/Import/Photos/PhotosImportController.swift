@@ -52,6 +52,16 @@ private struct StoredPhotosImportScope: Codable {
     }
 }
 
+extension PhotosImportSelection {
+    /// The scope later photos are checked against. A date range was how far
+    /// back to import; photos taken after its last day are newer still, so
+    /// it counts from its first day on.
+    var forNewPhotos: PhotosImportSelection {
+        guard case .dateRange(let start, _) = self else { return self }
+        return .dateRange(start: start, end: .distantFuture)
+    }
+}
+
 @MainActor
 @Observable
 public final class PhotosImportController {
@@ -83,11 +93,66 @@ public final class PhotosImportController {
     /// How many missing photos the note showed when it was closed.
     private var dismissedMissingCount = 0
 
+    /// Whether new photos in Apple Photos come in without a click: on until
+    /// it is turned off in the import sheet.
+    public var addsNewPhotosAutomatically: Bool {
+        get { automaticPreference }
+        set {
+            automaticPreference = newValue
+            userDefaults.set(newValue, forKey: Self.automaticDefaultsKey)
+            if newValue { automaticStopped = false }
+            scheduleAutomaticImport()
+        }
+    }
+    /// New photos found in Photos are added without a click right now: the
+    /// setting is on, something was imported from Photos before, Photos can
+    /// be read, and no automatic import was cancelled or failed this session.
+    public var addsNewPhotosByItself: Bool {
+        automaticPreference && !automaticStopped && lastImportSelection != nil && authorizationStatus.canRead
+    }
+    /// The running (or last) import was started by Moments itself.
+    public private(set) var isAutomaticImport = false
+    /// How many new photos the running automatic import is adding.
+    public private(set) var automaticImportCount = 0
+    private var automaticPreference: Bool
+    /// A cancelled or failed automatic import is not started again by
+    /// itself until the person imports, or Moments opens again.
+    private var automaticStopped = false
+    /// When the first photo still waiting was found.
+    private var waitingSince: Date?
+    /// Photos' last change while Moments was open.
+    private var lastPhotosChange: Date?
+    private let launchedAt = Date.now
+    private let automaticTiming: PhotosAutoImportTiming
+    private let secondsSinceInput: @MainActor () -> Double?
+    private var automaticTask: Task<Void, Never>?
+    private var resultHideTask: Task<Void, Never>?
+    /// Counts counts and imports, so one that was replaced (cancelled by the
+    /// next) and ends late changes nothing.
+    private var taskRun = 0
+    /// The new photos the running import is adding.
+    private var inFlightIdentifiers = Set<String>()
+    /// Counts imports only (not counts), so the result of one is hidden
+    /// only while it is still the last import.
+    private var importRun = 0
+    /// The launch catch-up is working out what is new; nothing is added
+    /// by itself until it knows.
+    private var isCatchingUp = false
+    /// New assets are being checked against the scope; they are not in the
+    /// waiting list yet, so the change token must not move past them.
+    private var scopeChecksRunning = 0
+    /// Whether another import (a folder) is running; an automatic import
+    /// waits for it. Set by the app.
+    var otherImportIsRunning: @MainActor () -> Bool = { false }
+
     private let importer: PhotosImporter
     private let userDefaults: UserDefaults
     private var task: Task<Void, Never>?
     private var albumTask: Task<Void, Never>?
     private var changeTask: Task<Void, Never>?
+    /// When the photos now waiting for the short scope-check wait began to
+    /// arrive.
+    private var scopeCheckBatchStartedAt: Date?
     private var pendingScopeCheckIdentifiers = Set<String>()
     private var deletedDuringScopeCheck = Set<String>()
     private var container: ModelContainer?
@@ -96,10 +161,20 @@ public final class PhotosImportController {
     // Read in the nonisolated deinit to stop observing; only mutated on the main actor.
     nonisolated(unsafe) private var changeObservation: (any PhotosChangeObservation)?
 
-    public init(importer: PhotosImporter, userDefaults: UserDefaults = .standard) {
+    public init(
+        importer: PhotosImporter,
+        userDefaults: UserDefaults = .standard,
+        automaticTiming: PhotosAutoImportTiming = PhotosAutoImportTiming(),
+        secondsSinceInput: (@MainActor () -> Double?)? = nil
+    ) {
         self.importer = importer
         self.userDefaults = userDefaults
+        self.automaticTiming = automaticTiming
+        // How long the person has left the keyboard and mouse alone (tests
+        // pass their own clock).
+        self.secondsSinceInput = secondsSinceInput ?? { MainThreadTurns.secondsSinceInput }
         self.dismissedMissingCount = userDefaults.integer(forKey: Self.dismissedMissingDefaultsKey)
+        self.automaticPreference = userDefaults.object(forKey: Self.automaticDefaultsKey) as? Bool ?? true
     }
 
     public var isRunning: Bool { state == .previewing || state == .importing }
@@ -108,7 +183,7 @@ public final class PhotosImportController {
         self.container = container
         if let data = userDefaults.data(forKey: Self.lastImportScopeDefaultsKey),
            let stored = try? JSONDecoder().decode(StoredPhotosImportScope.self, from: data) {
-            lastImportSelection = stored.selection
+            lastImportSelection = stored.selection?.forNewPhotos
         }
     }
 
@@ -120,6 +195,7 @@ public final class PhotosImportController {
                 let container = self.container
                 let deletedIdentifiers = Set(event.deletedLocalIdentifiers)
                 pendingNewAssetIdentifiers.removeAll { deletedIdentifiers.contains($0) }
+                scheduleAutomaticImport()
                 pendingScopeCheckIdentifiers.subtract(deletedIdentifiers)
                 deletedDuringScopeCheck.formUnion(deletedIdentifiers)
                 queueInsertedIdentifiers(event.insertedLocalIdentifiers)
@@ -157,41 +233,71 @@ public final class PhotosImportController {
     }
 
     public func preview(selection: PhotosImportSelection) {
+        // Counting never stops an import that is running.
+        guard state != .importing else { return }
         task?.cancel()
+        automaticTask?.cancel()
+        automaticTask = nil
+        taskRun += 1
+        let run = taskRun
         state = .previewing
         preview = nil
         task = Task { [weak self] in
             guard let self else { return }
+            // Waiting photos are looked at again once counting ends.
+            defer { if run == self.taskRun { self.scheduleAutomaticImport() } }
             do {
                 let value = try await importer.preview(selection: selection)
-                guard !Task.isCancelled else { return }
+                guard run == taskRun else { return }
+                guard !Task.isCancelled else {
+                    // Stopped while counting: never left looking busy.
+                    state = .cancelled
+                    return
+                }
                 authorizationStatus = await importer.requestAccess()
                 if authorizationStatus.canRead { registerChangeObservationIfNeeded() }
+                guard run == taskRun else { return }
                 preview = value
                 state = .idle
             } catch is CancellationError {
+                guard run == taskRun else { return }
                 state = .cancelled
             } catch {
+                guard run == taskRun else { return }
                 state = .failed(error.localizedDescription)
             }
         }
     }
 
     public func start(selection: PhotosImportSelection) {
-        start(selection: selection, changeScope: selection)
+        start(selection: selection, changeScope: selection.forNewPhotos)
     }
 
     private func start(
         selection: PhotosImportSelection,
         changeScope: PhotosImportSelection?,
-        clearingPendingIdentifiers: Set<String>? = nil
+        clearingPendingIdentifiers: Set<String>? = nil,
+        automatic: Bool = false
     ) {
         guard let container else { return }
         task?.cancel()
+        automaticTask?.cancel()
+        automaticTask = nil
+        resultHideTask?.cancel()
         PlaceNameBackfillScheduler.shared.beginImport()
         lastImportSelection = changeScope
         persistLastImportSelection(changeScope)
         lastAttempt = (selection, changeScope, clearingPendingIdentifiers)
+        taskRun += 1
+        importRun += 1
+        let run = taskRun
+        isAutomaticImport = automatic
+        automaticImportCount = automatic ? clearingPendingIdentifiers?.count ?? 0 : 0
+        inFlightIdentifiers = clearingPendingIdentifiers ?? []
+        // Photos found from here on wait from when they arrive.
+        waitingSince = nil
+        if !automatic { automaticStopped = false }
+        progress = ImportProgress(phase: .scanning, completed: 0, total: automaticImportCount, message: "")
         state = .importing
         showsResult = false
         summary = nil
@@ -206,17 +312,35 @@ public final class PhotosImportController {
                 let gate = ProgressGate<ImportProgress.Phase>()
                 let value = try await importer.importPhotos(selection: selection, container: container) { [weak self] progress in
                     guard gate.shouldPass(phase: progress.phase, completed: progress.completed, total: progress.total) else { return }
-                    Task { @MainActor [weak self] in self?.progress = progress }
+                    Task { @MainActor [weak self] in
+                        // A replaced import's late updates never reach the new one.
+                        guard let self, self.taskRun == run else { return }
+                        self.progress = progress
+                    }
                 }
-                guard !Task.isCancelled else { return }
+                guard run == taskRun else { return }
+                guard !Task.isCancelled else {
+                    // Cancelled as it finished: what was saved stays.
+                    endCancelled(automatic: automatic)
+                    return
+                }
+                inFlightIdentifiers = []
                 if let clearingPendingIdentifiers {
                     pendingNewAssetIdentifiers.removeAll { clearingPendingIdentifiers.contains($0) }
                 }
                 summary = value
                 state = .finished
-                showsResult = true
+                if automatic {
+                    // Said once in the status bar, then gone by itself.
+                    showsResult = value.importedCount > 0
+                    if showsResult { hideAutomaticResultLater() }
+                } else {
+                    showsResult = true
+                }
                 saveChangeTokenIfCaughtUp()
                 refreshMissingCount()
+                // Photos that arrived while this import ran.
+                scheduleAutomaticImport()
                 // After a regroup still running on the edit worker; the
                 // library may be closed by then: nothing to suggest.
                 BackgroundTripEdits.whenIdle { [weak container] in
@@ -224,33 +348,119 @@ public final class PhotosImportController {
                 }
                 NotificationCenter.default.post(name: .momentsPeopleScanRequested, object: nil)
             } catch is CancellationError {
-                progress = ImportProgress(phase: .cancelled, completed: progress.completed, total: progress.total, message: String(localized: "Apple Photos import cancelled"))
-                state = .cancelled
-                showsResult = true
+                // Replaced by a newer import: that one owns the status now.
+                guard run == taskRun else { return }
+                endCancelled(automatic: automatic)
             } catch {
+                guard run == taskRun else { return }
+                inFlightIdentifiers = []
                 if case PhotosImportError.noAssets = error, let clearingPendingIdentifiers {
                     pendingNewAssetIdentifiers.removeAll { clearingPendingIdentifiers.contains($0) }
                     summary = ImportSummary(importedCount: 0, skippedCount: 0, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [], conflicts: [])
                     state = .finished
                     saveChangeTokenIfCaughtUp()
+                    scheduleAutomaticImport()
                 } else {
                     state = .failed(error.localizedDescription)
                     showsResult = true
+                    // Try Again stays in the status bar; no retrying in a loop.
+                    if automatic { automaticStopped = true }
+                    scheduleAutomaticImport()
                 }
             }
         }
     }
 
+    private func endCancelled(automatic: Bool) {
+        inFlightIdentifiers = []
+        progress = ImportProgress(phase: .cancelled, completed: progress.completed, total: progress.total, message: String(localized: "Apple Photos import cancelled"))
+        state = .cancelled
+        showsResult = true
+        // Stopped by hand: not started again by itself this session.
+        if automatic { automaticStopped = true }
+        scheduleAutomaticImport()
+    }
+
     public func importPendingChanges() {
+        importPendingChanges(automatic: false)
+    }
+
+    private func importPendingChanges(automatic: Bool) {
         let ids = pendingNewAssetIdentifiers
         guard !ids.isEmpty else { return }
-        start(selection: .identifiers(ids), changeScope: lastImportSelection ?? .identifiers(ids), clearingPendingIdentifiers: Set(ids))
+        start(selection: .identifiers(ids), changeScope: lastImportSelection ?? .identifiers(ids), clearingPendingIdentifiers: Set(ids), automatic: automatic)
+    }
+
+    /// Starts adding the waiting photos once the timing allows: Photos quiet
+    /// for a minute (at most five), the opening page shown, and the person
+    /// ten seconds away from the keyboard and mouse. Asked again whenever
+    /// photos arrive or an import ends; it never polls Photos.
+    private func scheduleAutomaticImport() {
+        automaticTask?.cancel()
+        automaticTask = nil
+        // The photos the running import is adding are not waiting.
+        guard pendingNewAssetIdentifiers.contains(where: { !inFlightIdentifiers.contains($0) }) else {
+            waitingSince = nil
+            return
+        }
+        if waitingSince == nil { waitingSince = Date.now }
+        // Started again when the running count or import ends.
+        // At launch, once the catch-up knows what is new.
+        guard addsNewPhotosByItself, !isRunning, !isCatchingUp else { return }
+        automaticTask = Task { [weak self] in
+            while true {
+                guard let delay = self?.secondsUntilAutomaticImport() else { return }
+                if delay <= 0 { break }
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(min(delay, 3_600) * 1_000_000_000))
+                } catch {
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled, self.addsNewPhotosByItself, !self.isRunning, !self.isCatchingUp else { return }
+            self.automaticTask = nil
+            self.importPendingChanges(automatic: true)
+        }
+    }
+
+    /// Seconds until the waiting photos may be added; `nil` when none wait.
+    /// While a folder import runs, it looks again every few seconds (a flag
+    /// in memory; Photos is not asked).
+    private func secondsUntilAutomaticImport() -> TimeInterval? {
+        let now = Date.now
+        let lastInput = secondsSinceInput().map { now.addingTimeInterval(-$0) }
+        guard let start = automaticTiming.start(waitingSince: waitingSince, lastChange: lastPhotosChange, lastInput: lastInput, launchedAt: launchedAt) else { return nil }
+        let delay = start.timeIntervalSince(now)
+        if delay <= 0, otherImportIsRunning() { return 5 }
+        return delay
+    }
+
+    private func hideAutomaticResultLater() {
+        resultHideTask?.cancel()
+        let seconds = automaticTiming.resultShownFor
+        let run = importRun
+        resultHideTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+            } catch {
+                return
+            }
+            // Only this import's result; a newer import's stays. Counting
+            // photos meanwhile does not keep it.
+            guard let self, run == self.importRun, self.isAutomaticImport, self.state != .importing else { return }
+            self.showsResult = false
+        }
     }
 
     /// The new assets an import of the last scope would bring in. Photos
     /// answers for every scope, so a new screenshot, which is never
     /// imported, does not show up as a new photo.
     private func insertedIdentifiers(in identifiers: [String]) async -> [String] {
+        guard !identifiers.isEmpty, lastImportSelection != nil else { return [] }
+        // Removed from Moments for good: never new again, even when Photos'
+        // history still lists it as added.
+        let removed = PhotosRemovedInMoments.identifiers()
+        let identifiers = identifiers.filter { !removed.contains($0) }
         guard !identifiers.isEmpty, let selection = lastImportSelection else { return [] }
         do {
             return try await importer.source.filterLocalIdentifiers(identifiers, in: selection)
@@ -282,6 +492,7 @@ public final class PhotosImportController {
     }
 
     public func dismissResult() {
+        resultHideTask?.cancel()
         showsResult = false
     }
 
@@ -309,6 +520,12 @@ public final class PhotosImportController {
         let source = importer.source
         guard lastImportSelection != nil, source.authorizationStatus.canRead else { return }
         authorizationStatus = source.authorizationStatus
+        isCatchingUp = true
+        defer {
+            isCatchingUp = false
+            // Photos added while Moments was closed come in by themselves.
+            scheduleAutomaticImport()
+        }
         registerChangeObservationIfNeeded()
         let entries = await Task.detached(priority: .utility) {
             PhotosLibraryStore.entries(in: container)
@@ -387,7 +604,7 @@ public final class PhotosImportController {
             alreadyImported: known
         )
         refreshMissingCount()
-        if pendingNewAssetIdentifiers.isEmpty, canMoveToken {
+        if pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0, canMoveToken {
             // Everything up to now is in the library: next time, look from here.
             if let token = history?.token ?? source.currentChangeToken() {
                 saveChangeToken(token)
@@ -399,7 +616,10 @@ public final class PhotosImportController {
     /// the library, so it moves only when nothing is waiting. Asset
     /// identifiers are never written to user defaults.
     private func saveChangeTokenIfCaughtUp() {
-        guard pendingNewAssetIdentifiers.isEmpty, let token = importer.source.currentChangeToken() else { return }
+        // The launch catch-up saves the token itself once it has queued
+        // what it found.
+        guard !isCatchingUp, pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0,
+              let token = importer.source.currentChangeToken() else { return }
         saveChangeToken(token)
     }
 
@@ -430,6 +650,11 @@ public final class PhotosImportController {
         lastImportSelection = nil
         userDefaults.removeObject(forKey: Self.lastImportScopeDefaultsKey)
         changeTask?.cancel()
+        changeTask = nil
+        scopeCheckBatchStartedAt = nil
+        automaticTask?.cancel()
+        automaticTask = nil
+        waitingSince = nil
         pendingScopeCheckIdentifiers.removeAll()
         pendingNewAssetIdentifiers = []
         pendingDeletedAssetCount = 0
@@ -441,6 +666,7 @@ public final class PhotosImportController {
     private static let changeTokenDefaultsKey = "Moments.photosImport.changeToken"
     private static let changeTokenDateDefaultsKey = "Moments.photosImport.changeTokenSavedAt"
     private static let dismissedMissingDefaultsKey = "Moments.photosImport.dismissedMissingCount"
+    static let automaticDefaultsKey = "Moments.photosImport.addsNewPhotosAutomatically"
 
     private func persistLastImportSelection(_ selection: PhotosImportSelection?) {
         guard let selection,
@@ -452,6 +678,11 @@ public final class PhotosImportController {
     private func queueInsertedIdentifiers(_ identifiers: [String]) {
         guard !identifiers.isEmpty else { return }
         pendingScopeCheckIdentifiers.formUnion(identifiers)
+        // Each new photo restarts the short wait, but only for a few
+        // seconds: a steady stream (iCloud bringing photos one by one) is
+        // still looked at, so the longest wait for an import holds.
+        if changeTask != nil, let started = scopeCheckBatchStartedAt, Date.now.timeIntervalSince(started) > 3 { return }
+        if changeTask == nil { scopeCheckBatchStartedAt = Date.now }
         changeTask?.cancel()
         changeTask = Task { [weak self] in
             do {
@@ -467,10 +698,18 @@ public final class PhotosImportController {
             // A later change starts its own debounce task while this scope check
             // finishes, so cancellation cannot discard the taken identifiers.
             self.changeTask = nil
+            self.scopeCheckBatchStartedAt = nil
             // Assets deleted while the scope check ran must not come back as new.
+            self.scopeChecksRunning += 1
             let scoped = await self.insertedIdentifiers(in: candidates)
                 .filter { !self.deletedDuringScopeCheck.contains($0) }
+            self.scopeChecksRunning -= 1
             self.pendingNewAssetIdentifiers = Array(Set(self.pendingNewAssetIdentifiers + scoped)).sorted()
+            // iCloud brings photos one by one: the automatic import waits
+            // until no photo it would add has arrived for a while. Edits and
+            // screenshots do not count.
+            if !scoped.isEmpty { self.lastPhotosChange = Date.now }
+            self.scheduleAutomaticImport()
         }
     }
 }
@@ -519,12 +758,16 @@ public struct PhotosImportStatusView: View {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos")!)
                     }
                 default:
+                    // An import running (also one Moments started for new
+                    // photos) finishes first.
                     if controller.preview != nil {
                         Button("Import") { onImport() }
                             .keyboardShortcut(.defaultAction)
                             .buttonStyle(.borderedProminent)
+                            .disabled(controller.state == .importing)
                     } else {
                         Button("Count selection") { controller.preview(selection: selection) }
+                            .disabled(controller.state == .importing)
                     }
                 }
             }
@@ -622,12 +865,16 @@ public struct PhotosImportSheet: View {
                     controller.start(selection: selection)
                 }
                 .paperWell(padding: 12)
-                if !controller.pendingNewAssetIdentifiers.isEmpty {
+                Toggle("Add new photos automatically from now on", isOn: $controller.addsNewPhotosAutomatically)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("photosImport.automatic")
+                if !controller.pendingNewAssetIdentifiers.isEmpty, !controller.addsNewPhotosByItself {
                     HStack(alignment: .firstTextBaseline) {
                         Text(String(localized: "\(controller.pendingNewAssetIdentifiers.count) new photos in Apple Photos"))
                             .foregroundStyle(Paper.muted)
                         Spacer(minLength: 8)
                         Button("Import new photos") { controller.importPendingChanges() }
+                            .disabled(controller.state == .importing)
                     }
                 }
             }

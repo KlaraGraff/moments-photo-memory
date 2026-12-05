@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import Darwin
+import MomentsCore
 import QuartzCore
 import SwiftData
 
@@ -244,10 +245,11 @@ enum PageProbe {
     }
 
     /// The window is up; without a stress import the pages are measured now.
-    static func attach(container: ModelContainer, selection: SelectionModel, people: PeopleScanController, stacks: PhotoStackAnalyzer, importer: ImportController? = nil) {
+    static func attach(container: ModelContainer, selection: SelectionModel, people: PeopleScanController, stacks: PhotoStackAnalyzer, importer: ImportController? = nil, photos: PhotosImportController? = nil) {
         guard isEnabled, !started else { return }
         started = true
         self.importer = importer
+        self.photosImport = photos
         self.container = container
         self.selection = selection
         self.people = people
@@ -312,6 +314,29 @@ enum PageProbe {
             FolderImporter(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
         })
     }
+
+    /// The app's Apple Photos import controller. With a stress library it
+    /// reads a small synthetic Photos library (`newPhotosSource`) instead of
+    /// PhotoKit, keeps its settings in a throwaway defaults suite and adds
+    /// new photos without waiting, so the automatic import is measured
+    /// through the app's own controller: the pages and the pre-build see it
+    /// running as they would.
+    static func makePhotosImportController() -> PhotosImportController {
+        let arguments: [String] = ProcessInfo.processInfo.arguments
+        guard arguments.contains("-MomentsUITestPageProbe"), arguments.contains("-MomentsUITestStressLibrary"),
+              arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory"),
+              let defaults = UserDefaults(suiteName: probePhotosDefaultsSuite) else {
+            return PhotosImportController(importer: PhotosImporter(source: PhotoKitAssetSource()))
+        }
+        defaults.removePersistentDomain(forName: probePhotosDefaultsSuite)
+        let importer = PhotosImporter(source: newPhotosSource, geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+        return PhotosImportController(importer: importer, userDefaults: defaults, automaticTiming: .immediate)
+    }
+
+    private static let probePhotosDefaultsSuite = "Moments-PageProbe-AutoImport"
+    /// The synthetic Photos library behind `makePhotosImportController()`.
+    static let newPhotosSource = ProbeNewPhotosSource()
+    private static weak var photosImport: PhotosImportController?
 
     /// Folder import mode: the folder imported as Import Folder imports it
     /// (files read, thumbnails, places, trips), then the face scan and burst
@@ -595,6 +620,7 @@ enum PageProbe {
             try? await Task.sleep(for: .seconds(1))
             await bulkEdits(context: context)
             await faceEdits(context: context)
+            await photosAutoImport()
         }
         if let container {
             await sharingPhases(container: container)
@@ -720,6 +746,46 @@ enum PageProbe {
         } describe: {
             "regrouping on the edit worker"
         }
+    }
+
+    /// Twenty photos that iCloud brought into Apple Photos, added by
+    /// themselves as the automatic import adds them: a change from a small
+    /// synthetic Photos library (its photos join the stress library's), the
+    /// import into the whole library, the chapters they join and the work it
+    /// sets off (faces, place names), until the main thread settles. The
+    /// import controller is the app's own (see `makePhotosImportController`),
+    /// with no waiting before it starts and its settings in a throwaway
+    /// defaults suite.
+    private static func photosAutoImport() async {
+        let name = "add 20 new photos from Apple Photos"
+        guard ran(name) else { return }
+        guard let controller = photosImport else {
+            note("auto import: no Apple Photos import controller")
+            return
+        }
+        defer { UserDefaults(suiteName: probePhotosDefaultsSuite)?.removePersistentDomain(forName: probePhotosDefaultsSuite) }
+        // The import this library last had from Photos; not timed. Then
+        // what it set off (faces, bursts) ends before the phase starts.
+        controller.start(selection: .all)
+        while controller.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+        guard controller.state == .finished else {
+            note("auto import: the first import ended as \(controller.state)")
+            return
+        }
+        try? await Task.sleep(for: .seconds(2))
+        for _ in 0..<600 where people?.isScanning == true || stacks?.isRunning == true {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        try? await Task.sleep(for: .seconds(3))
+        let source = newPhotosSource
+        await measure(name, timeout: 180, quiet: 3, waitsForContent: false, sampleInterval: 4_000, keepingOnlyStretchesOf: 0.1) {
+            source.addNewPhotos(20)
+        } until: {
+            controller.isAutomaticImport && controller.state != .importing && people?.isScanning != true
+        } describe: {
+            "automatic import \(controller.isAutomaticImport ? "started" : "waiting"), \(controller.state), faces scanning \(people?.isScanning == true ? "yes" : "no")"
+        }
+        note("auto import: \(controller.summary?.importedCount ?? 0) added, \(controller.isAutomaticImport ? "by itself" : "not started")")
     }
 
     /// A face moved from the person on the most photos to another named
@@ -1538,4 +1604,70 @@ private final class PageProbeStatus: @unchecked Sendable {
         )
     }
 }
+/// Apple Photos stand-in for the automatic import phase: one photo at first,
+/// then new ones on request, announced as Photos announces them. All data is
+/// generated; the identifiers carry the stress library's prefix, so PhotoKit
+/// is never asked about them.
+final class ProbeNewPhotosSource: PhotosAssetSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var assets: [PhotosAssetDescriptor] = []
+    private var handler: (@Sendable (PhotosChangeEvent) -> Void)?
+
+    init() {
+        assets = [Self.asset(0)]
+    }
+
+    var authorizationStatus: PhotosAuthorizationStatus { .authorized }
+    func requestAuthorization() async -> PhotosAuthorizationStatus { .authorized }
+
+    func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard case .identifiers(let identifiers) = selection else { return assets }
+        let wanted = Set(identifiers)
+        return assets.filter { (asset: PhotosAssetDescriptor) -> Bool in wanted.contains(asset.localIdentifier) }
+    }
+
+    func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
+        lock.lock()
+        self.handler = handler
+        lock.unlock()
+        return Observation()
+    }
+
+    func thumbnailData(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? {
+        nil
+    }
+
+    /// `count` new photos, as iCloud brings them: one change event.
+    func addNewPhotos(_ count: Int) {
+        lock.lock()
+        let first = assets.count
+        let added = (first..<(first + count)).map { (index: Int) -> PhotosAssetDescriptor in Self.asset(index) }
+        assets += added
+        let handler = self.handler
+        lock.unlock()
+        handler?(PhotosChangeEvent(insertedLocalIdentifiers: added.map { (asset: PhotosAssetDescriptor) -> String in asset.localIdentifier }))
+    }
+
+    /// A day after the stress library's last day, a minute apart, around its
+    /// home.
+    private static func asset(_ index: Int) -> PhotosAssetDescriptor {
+        let day = Date(timeIntervalSince1970: 1_767_225_600 + 86_400)
+        let offset: Double = Double(index % 7) * 0.0004
+        return PhotosAssetDescriptor(
+            localIdentifier: StressLibrary.identifierPrefix + "auto-\(index)",
+            creationDate: day.addingTimeInterval(Double(index) * 60),
+            location: GeoPoint(latitude: 21.31 + offset, longitude: 31.73 - offset),
+            mediaType: .image,
+            pixelWidth: 4_032,
+            pixelHeight: 3_024
+        )
+    }
+
+    private final class Observation: PhotosChangeObservation {
+        func invalidate() {}
+    }
+}
+
 #endif

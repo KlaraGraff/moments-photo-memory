@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// Apple Photos in the window's import status bar: an import running, how it
-/// ended once the import sheet is closed, new photos found in Photos (also
-/// those added while Moments was closed), photos deleted in Photos, and
+/// Apple Photos in the window's import status bar: an import running (also
+/// one Moments started by itself for new photos), how it ended once the
+/// import sheet is closed, new photos found in Photos that wait for a click
+/// (also those added while Moments was closed), photos deleted in Photos, and
 /// photos found again after the library moved to another Mac. Each line uses
 /// the folder import's own row style.
 struct PhotosImportStatusRows: View {
@@ -17,8 +18,11 @@ struct PhotosImportStatusRows: View {
             || photos.relinkedCount > 0
     }
 
+    /// New photos wait for a click only when they do not come in by
+    /// themselves (turned off in the import sheet, or an automatic import
+    /// was stopped).
     private static func showsNewPhotos(_ photos: PhotosImportController) -> Bool {
-        !photos.pendingNewAssetIdentifiers.isEmpty && !photos.isRunning
+        !photos.pendingNewAssetIdentifiers.isEmpty && !photos.isRunning && !photos.addsNewPhotosByItself
     }
 
     var body: some View {
@@ -32,8 +36,14 @@ struct PhotosImportStatusRows: View {
                         ProgressView()
                             .controlSize(.small)
                     }
-                    Text(photos.progress.message)
-                        .lineLimit(1)
+                    if photos.isAutomaticImport {
+                        Text(String(localized: "Adding \(photos.automaticImportCount) new photos from Apple Photos"))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    } else {
+                        Text(photos.progress.message)
+                            .lineLimit(1)
+                    }
                     Text("\(photos.progress.completed)/\(photos.progress.total)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(Paper.muted)
@@ -47,9 +57,16 @@ struct PhotosImportStatusRows: View {
                     switch photos.state {
                     case .finished:
                         if let summary = photos.summary {
-                            Text(String(localized: "\(summary.importedCount) imported · \(summary.skippedCount) already present"))
-                                .monospacedDigit()
-                                .lineLimit(1)
+                            if photos.isAutomaticImport {
+                                // Closes by itself after a few seconds.
+                                Text(String(localized: "Added \(summary.importedCount) new photos"))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            } else {
+                                Text(String(localized: "\(summary.importedCount) imported · \(summary.skippedCount) already present"))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
                         }
                     case .cancelled:
                         Text(photos.progress.message)

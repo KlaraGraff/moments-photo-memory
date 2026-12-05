@@ -7,6 +7,14 @@ import XCTest
 
 @MainActor
 final class PhotosImportTests: XCTestCase {
+    /// Settings for one test, never the app's own.
+    private func makeTestDefaults() throws -> UserDefaults {
+        let name = "Moments-PhotosImportTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
     func testSyntheticAssetMetadataMapsPhotosFieldsWithoutLibraryAccess() {
         let asset = PhotosAssetDescriptor(
             localIdentifier: "synthetic-local-a",
@@ -258,7 +266,7 @@ final class PhotosImportTests: XCTestCase {
         ])
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let importer = PhotosImporter(source: source, geocoder: SyntheticPhotosGeocoder(), geocodeCache: ImportGeocodeCache())
-        let controller = PhotosImportController(importer: importer)
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeTestDefaults())
         controller.configure(container: container)
         controller.start(selection: .albums(["synthetic-album-a"]))
         try await waitForController(controller) { $0.state == .finished }
@@ -282,18 +290,21 @@ final class PhotosImportTests: XCTestCase {
         ])
         let dateContainer = try MomentsPersistence.makeContainer(inMemory: true)
         let dateImporter = PhotosImporter(source: dateSource, geocoder: SyntheticPhotosGeocoder(), geocodeCache: ImportGeocodeCache())
-        let dateController = PhotosImportController(importer: dateImporter)
+        let dateController = PhotosImportController(importer: dateImporter, userDefaults: try makeTestDefaults())
         dateController.configure(container: dateContainer)
         let end = date.addingTimeInterval(3_600)
         dateController.start(selection: .dateRange(start: date, end: end))
         try await waitForController(dateController) { $0.state == .finished }
+        // A date range counts from its first day on: a photo taken after its
+        // last day is new too, one from before its first day is not.
         dateSource.assets += [
             PhotosAssetDescriptor(localIdentifier: "synthetic-date-in-scope", creationDate: date.addingTimeInterval(120), mediaType: .image, pixelWidth: 10, pixelHeight: 10),
-            PhotosAssetDescriptor(localIdentifier: "synthetic-date-out-of-scope", creationDate: date.addingTimeInterval(7_200), mediaType: .image, pixelWidth: 10, pixelHeight: 10)
+            PhotosAssetDescriptor(localIdentifier: "synthetic-date-later", creationDate: date.addingTimeInterval(7_200), mediaType: .image, pixelWidth: 10, pixelHeight: 10),
+            PhotosAssetDescriptor(localIdentifier: "synthetic-date-before", creationDate: date.addingTimeInterval(-7_200), mediaType: .image, pixelWidth: 10, pixelHeight: 10)
         ]
-        dateSource.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-date-in-scope", "synthetic-date-out-of-scope"]))
+        dateSource.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-date-in-scope", "synthetic-date-later", "synthetic-date-before"]))
         try await waitForController(dateController) { !$0.pendingNewAssetIdentifiers.isEmpty }
-        XCTAssertEqual(dateController.pendingNewAssetIdentifiers, ["synthetic-date-in-scope"])
+        XCTAssertEqual(dateController.pendingNewAssetIdentifiers, ["synthetic-date-in-scope", "synthetic-date-later"])
     }
 
     func testPhotosChangesKeepBatchWhenAnotherEventArrivesDuringScopeCheck() async throws {
@@ -303,7 +314,7 @@ final class PhotosImportTests: XCTestCase {
         ])
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let importer = PhotosImporter(source: source, geocoder: SyntheticPhotosGeocoder(), geocodeCache: ImportGeocodeCache())
-        let controller = PhotosImportController(importer: importer)
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeTestDefaults())
         controller.configure(container: container)
         controller.start(selection: .albums(["synthetic-scope-album"]))
         try await waitForController(controller) { $0.state == .finished }
@@ -358,7 +369,7 @@ final class PhotosImportTests: XCTestCase {
         ])
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let importer = PhotosImporter(source: source, geocoder: SyntheticPhotosGeocoder(), geocodeCache: ImportGeocodeCache())
-        let controller = PhotosImportController(importer: importer)
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeTestDefaults())
         controller.configure(container: container)
         controller.start(selection: .all)
         try await waitForController(controller) { $0.state == .finished }
@@ -380,7 +391,7 @@ final class PhotosImportTests: XCTestCase {
         ])
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let importer = PhotosImporter(source: source, geocoder: SyntheticPhotosGeocoder(), geocodeCache: ImportGeocodeCache())
-        let controller = PhotosImportController(importer: importer)
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeTestDefaults())
         controller.configure(container: container)
         controller.start(selection: .all)
         try await waitForController(controller) { $0.state == .finished }

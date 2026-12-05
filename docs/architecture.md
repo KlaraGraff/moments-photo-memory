@@ -1,0 +1,168 @@
+# Architecture map
+
+Where everything in this repository lives, which shared paths every change
+goes through, and which file to open for a given kind of change, so that
+nobody has to read the whole repository first. Rules live in `AGENTS.md`;
+this file only says where things are. `scripts/check_docs.py` keeps it
+true: every path named here must exist, and the directory tables below must
+list exactly the directories that hold Swift sources.
+
+## The parts
+
+| Part | Where | Builds and tests on |
+|---|---|---|
+| Logic with no UI or Apple frameworks: trip finding, places, people maths, sync rules, search, layouts, motion tempos | `macos/MomentsCore` (Swift package) | Linux in every PR (`linux.yml`), and the Mac |
+| The Mac app: SwiftUI screens, the SwiftData store, Vision, MapKit, PhotoKit, CloudKit | `macos/Sources/Moments` | the Mac only (`macos.yml`, `ui-tests.yml`) |
+| App files the planned iPhone app will share | listed in `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh` type-checks them for iOS |
+| Unit tests of the package | `macos/MomentsCore/Tests/MomentsCoreTests`, one folder per package folder | Linux and the Mac |
+| Unit tests of the app | `macos/Tests/MomentsTests`, one folder per app folder | the Mac |
+| UI tests | `macos/Tests/MomentsUITests`; the tests a PR runs are listed in `scripts/ui_core_tests.txt` | the Mac |
+| Repository checks and tools | `scripts/`, their tests in `tests/` | Linux |
+| The web prototype: an interaction reference only, never extended | `src/`, `vendor/`, `demo/` | Linux (`tests/check-*.mjs`) |
+
+New logic that needs none of AppKit, SwiftUI, SwiftData, CoreGraphics or
+ImageIO goes into `macos/MomentsCore`, so Linux checks it in minutes.
+
+## The shared paths
+
+Each of these is the one way the app does something. Use it instead of
+writing a second one; when it cannot do what you need, extend it.
+
+| What | The one way | Where |
+|---|---|---|
+| Stored data | SwiftData models of the current schema version, with every older version kept and a migration stage for each step | `macos/Sources/Moments/Models.swift` (`SchemaV1` … `SchemaV11`, `MomentsMigrationPlan`), frozen older shapes in `SchemaV7Frozen.swift` and `SchemaV10Frozen.swift` |
+| Saving | `context.saveOrReport()`: a failed save is logged and shown, never dropped | `macos/Sources/Moments/Diagnostics/SaveProblems.swift` |
+| Logging | `MomentsLog`, the app's one logger | `macos/Sources/Moments/Diagnostics/MomentsLog.swift` |
+| The library's photos, faces and places for every page | `LibraryStore`: fetched once for all pages, then patched from each save | `macos/Sources/Moments/Library/LibraryStore.swift` |
+| Reading photos to build a page off the main thread | the photo replica's records and snapshots; pages only read it, and a missing field is added there | `macos/Sources/Moments/Library/PhotoReplica.swift`, `ReplicaRecords.swift`, `ReplicaSnapshotFile.swift` |
+| Background work on the main thread | ask the shared turn budget before each unit of work | `macos/Sources/Moments/MainThreadTurns.swift`, `macos/MomentsCore/Sources/MomentsCore/Scheduling/` |
+| Images | decoded off the main thread; thumbnails from the cache; loads from Apple Photos through one source | `macos/Sources/Moments/Library/ImageDecoding.swift`, `ThumbnailCache.swift`, `macos/Sources/Moments/Import/Photos/PhotoKitAssetSource.swift` |
+| Deleting photos | every way of deleting goes through one place, into Recently Deleted | `macos/Sources/Moments/Library/DeletionViews.swift`, `RecentlyDeleted.swift` |
+| Hand corrections | one undoable correction each | `macos/Sources/Moments/Corrections/CorrectionUndo.swift` |
+| Trip and chapter edits | on a context of their own, off the main thread | `macos/Sources/Moments/Timeline/TripEditWorker.swift`, `TripEdits.swift` |
+| Pages and navigation | the sidebar's destinations and the back button's stops | `macos/Sources/Moments/SelectionModel.swift`, the window in `macos/Sources/Moments/Views.swift` |
+| Look: colours, fields, cards, sheets, screen titles, waiting, confirmations | the Paper design layer | `macos/Sources/Moments/Design/Paper.swift`; principles in `docs/ui-quality-principles.md` |
+| Motion | the eight tempos, shared with the iPhone app, through `Motion` | `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift`, `Motion` in `Paper.swift` |
+| User-visible text | String Catalogs with English, German and Chinese; add with the script | `macos/Sources/Moments/Resources/Localizable.xcstrings`, `scripts/add_translations.py` |
+| Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
+| Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the Production schema generated from the package | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py` |
+| App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh` |
+
+## Where to change what
+
+| To change | Open |
+|---|---|
+| A colour, field, card, sheet shell, screen title or confirmation | `macos/Sources/Moments/Design/Paper.swift` |
+| How long or how springy something moves | `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift` |
+| A page in the sidebar | `macos/Sources/Moments/SelectionModel.swift` and `macos/Sources/Moments/Views.swift` |
+| The Library page, its grid, filters or search | `macos/Sources/Moments/Library/` (`LibraryView.swift`, `LibraryFilterBar.swift`, `LibrarySearchIndex.swift`) |
+| The large photo viewer and its info column | `macos/Sources/Moments/Library/PhotoViewer.swift`, `PhotoInfoPanel.swift`, `ViewerFlight.swift` |
+| The Chapters page | `macos/Sources/Moments/Timeline/TripsScreen.swift` and the views beside it |
+| How trips are found | `macos/MomentsCore/Sources/MomentsCore/Places/TripSegmenter.swift` |
+| What kind of chapter a trip is | `macos/MomentsCore/Sources/MomentsCore/Chapters/` and `macos/Sources/Moments/Timeline/ChapterJudging.swift` |
+| The map | `macos/Sources/Moments/Map/`, with the camera maths in `macos/MomentsCore/Sources/MomentsCore/Places/` |
+| People and faces | `macos/Sources/Moments/People/`, with the grouping maths in `macos/MomentsCore/Sources/MomentsCore/People/` |
+| The memory under a photo, and AI organizing | `macos/Sources/Moments/Notes/` |
+| Importing | `macos/Sources/Moments/Import/` (folders) and `macos/Sources/Moments/Import/Photos/` (Apple Photos) |
+| Settings | `macos/Sources/Moments/Settings/SettingsView.swift` (one page) and the section's own file |
+| A stored field | `macos/Sources/Moments/Models.swift`: a new schema version, a migration stage and a test that opens the previous version's store (see Data compatibility in `AGENTS.md`) |
+| A field that is shared with the partner | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift`, then regenerate `macos/Config/CloudKitSchema.ckdb` |
+| A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese |
+| A file the iPhone app will share | `macos/ios-shared-sources.txt` |
+| A UI test that every PR runs | `scripts/ui_core_tests.txt` |
+| A CI job | `.github/workflows/`, and the CI table in `AGENTS.md` |
+| A page probe phase or measurement | `macos/Sources/Moments/PageProbe.swift`, `scripts/page_probe_summary.py` |
+
+## Repository checks
+
+Every `scripts/check_*` check, what it stops and where it runs. A new check
+gets a row here (checked).
+
+<!-- checks: scripts/check_* -->
+| Check | Stops | Runs in |
+|---|---|---|
+| `scripts/check_docs.py` | a current document naming a path, file or test that is gone; a CI table or a table here that no longer matches; code a document describes changing without that document | `guard.yml`, every PR and `main` |
+| `scripts/check_privacy.py` | a file outside the source allowlist, real paths, credentials, embedded media, a changed pinned binary | `linux.yml` |
+| `scripts/check_date_operators.sh` | `>=` or `<=` between two `Date`s in source (it runs `scripts/check_date_operators.py` on the type-checked syntax tree) | `linux.yml` for the package, `macos.yml` for the app |
+| `scripts/check_date_operators.py` | the same, called by the shell script above | as above |
+| `scripts/check_date_symbols.sh` | a built app that imports Foundation's `Date.>=` or `Date.<=` | `macos.yml` |
+| `scripts/check_app_archs.sh` | a binary in the app bundle that is not arm64 only | `macos.yml` |
+| `scripts/check_ios_shared.sh` | a file listed in `macos/ios-shared-sources.txt` that does not type-check for iOS | `macos.yml` |
+| `scripts/check_localization.py` | a user-visible string without German or Chinese, a key listed twice in a catalog | `macos.yml` |
+| `scripts/check_ui_core_tests.py` | a test in `scripts/ui_core_tests.txt` that no longer exists | `ui-tests.yml` |
+<!-- end checks -->
+
+## Test-only code inside the app
+
+Debug builds carry measuring and seeding code that only runs when a UI test
+passes its launch argument (see `macos/Sources/Moments/MomentsApp.swift`):
+`DemoSeeder.swift` and `StressLibrary.swift` make synthetic libraries;
+`PageProbe.swift`, `ScrollProbe.swift`, `ResizeProbe.swift`, `FlashProbe.swift`
+and `MainThreadSampler.swift` measure; `UnitTestHost.swift` keeps the unit-test
+host windowless; `macos/Sources/Moments/Sharing/SharingLab.swift` lets the
+sharing lab (`docs/sharing-lab.md`) drive the app.
+
+## Directories of the app
+
+<!-- directories: macos/Sources/Moments -->
+| Directory | What lives here |
+|---|---|
+| `macos/Sources/Moments` | The app and its window (`MomentsApp.swift`, `Views.swift`), pages and navigation (`SelectionModel.swift`), the stored data model and its migrations (`Models.swift`, the frozen schemas, `AppIdentityMigration.swift`), the main-thread budget, and the test-only seeders and probes |
+| `macos/Sources/Moments/Backup` | The automatic daily backup, restoring a library, and Settings' backup rows |
+| `macos/Sources/Moments/Corrections` | Hand corrections to dates, places and people, each undoable |
+| `macos/Sources/Moments/Decisions` | Choices the person made about their library, kept in the store |
+| `macos/Sources/Moments/Design` | The shared look (`Paper.swift`: palette, motion, fields, cards, sheets, screen titles, waiting, confirmations, ink reveal), date comparison helpers, the title bar's double click |
+| `macos/Sources/Moments/Diagnostics` | The one logger and the save guard |
+| `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |
+| `macos/Sources/Moments/Footprints` | City-level place names for the footprint counts |
+| `macos/Sources/Moments/Import` | Folder import, metadata reading, organizing photos into trips after an import, duplicates, screenshots and screen images, filling in place names |
+| `macos/Sources/Moments/Import/Photos` | Importing from Apple Photos, image loads from Photos, catching up with Photos' changes, the import status rows |
+| `macos/Sources/Moments/Library` | The Library page (grid, filters, search, selection, keyboard), the large viewer, the shared photo lists (`LibraryStore`), the read-only photo replica, thumbnails and decoding, deletion and Recently Deleted, comments under memories |
+| `macos/Sources/Moments/Map` | The large map, the small map growing into it, where the map reads its photos |
+| `macos/Sources/Moments/Notes` | The memory field under a photo, AI organizing of what was written, applying it with undo, AI settings, author names |
+| `macos/Sources/Moments/People` | Finding and recognizing faces (bundled SFace model), the People screen, relations, groups, the stored People answers |
+| `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model |
+| `macos/Sources/Moments/Postcards` | The print-ready postcard sheet and its renderer |
+| `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics |
+| `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database, record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
+| `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
+| `macos/Sources/Moments/Timeline` | The Chapters page and its cards, trip grouping and edits, chapter kinds and judging, long stays, events, route maps, building the page ahead of time |
+<!-- end directories -->
+
+## Directories of the package
+
+<!-- directories: macos/MomentsCore/Sources/MomentsCore -->
+| Directory | What lives here |
+|---|---|
+| `macos/MomentsCore/Sources/MomentsCore/Backup` | Which backups are kept |
+| `macos/MomentsCore/Sources/MomentsCore/Chapters` | Chapter kinds, the rule judge, the question put to a language model, the person's own decisions |
+| `macos/MomentsCore/Sources/MomentsCore/Collections` | Grouping related media, screenshots and screen images |
+| `macos/MomentsCore/Sources/MomentsCore/Design` | The eight motion tempos and timings shared by the Mac and iPhone apps, removal motion, the viewer's zoom path |
+| `macos/MomentsCore/Sources/MomentsCore/Diagnostics` | The diagnostics journal, report and upload, the save guard's core, sync diagnostics |
+| `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, Apple Photos' change history, progress throttling, duplicates across sources |
+| `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
+| `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |
+| `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |
+| `macos/MomentsCore/Sources/MomentsCore/Places` | Finding trips (`TripSegmenter.swift`), clustering places, routes, the map's viewport, camera flight and pins, known places, long stays, big days, Set Location rules |
+| `macos/MomentsCore/Sources/MomentsCore/Postcards` | Where everything sits on a postcard |
+| `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes |
+| `macos/MomentsCore/Sources/MomentsCore/Search` | How search folds and compares words, the search index, the index of everything written |
+| `macos/MomentsCore/Sources/MomentsCore/SharingLab` | The mailbox the sharing lab and the app talk through |
+| `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
+| `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, an in-memory server for tests |
+<!-- end directories -->
+
+## Top-level folders
+
+<!-- directories: . -->
+| Directory | What lives here |
+|---|---|
+| `.github` | CI workflows and a shared setup action (see CI in `AGENTS.md`) |
+| `demo` | The web prototype's synthetic sample data |
+| `docs` | This map, design rules, and design records of single features |
+| `macos` | The app, its package, tests, configuration and project spec (`macos/project.yml`) |
+| `scripts` | Repository checks, CI helpers, release and measuring tools |
+| `src` | The web prototype (reference only) |
+| `tests` | Tests of the scripts and the web prototype |
+| `vendor` | Third-party code the web prototype uses |
+<!-- end directories -->

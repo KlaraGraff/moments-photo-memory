@@ -319,7 +319,7 @@ struct MapScreen: View {
         return Map(position: $cameraPosition, interactionModes: [.pan, .zoom, .rotate, .pitch]) {
             // One polyline per run of joined segments; each pair of points in
             // it is still its own great-circle arc, so the lines look the same.
-            ForEach(MapExperiment.noContent ? [] : (isWorldView ? globeTrails : visibleTrails)) { trail in
+            ForEach(MapExperiment.noContent || MapExperiment.noLines ? [] : (isWorldView ? globeTrails : visibleTrails)) { trail in
                 let coordinates: [CLLocationCoordinate2D] = trail.points.map(\.coordinate)
                 MapPolyline(MKGeodesicPolyline(coordinates: coordinates, count: coordinates.count))
                     .stroke(Paper.accent.opacity(0.8), lineWidth: isWorldView ? 2.5 : 3)
@@ -342,7 +342,7 @@ struct MapScreen: View {
                 }
             }
 
-            ForEach(MapExperiment.noContent ? [] : (isWorldView ? worldClusters : visibleClusters)) { cluster in
+            ForEach(MapExperiment.noContent || MapExperiment.noPins ? [] : (isWorldView ? worldClusters : visibleClusters)) { cluster in
                 if let center = cluster.center {
                     Annotation(coordinate: center.coordinate, anchor: .bottom) {
                         photoPin(cluster, selectedID: selectedID)
@@ -1441,8 +1441,12 @@ enum MapExperiment {
     #if DEBUG
     static let noContent = UserDefaults.standard.string(forKey: "MomentsMapExperiment") == "noContent"
     static let flat = UserDefaults.standard.string(forKey: "MomentsMapExperiment") == "flat"
+    static let noLines = UserDefaults.standard.string(forKey: "MomentsMapExperiment") == "noLines"
+    static let noPins = UserDefaults.standard.string(forKey: "MomentsMapExperiment") == "noPins"
     #else
     static let noContent = false
     static let flat = false
+    static let noLines = false
+    static let noPins = false
     #endif
 }

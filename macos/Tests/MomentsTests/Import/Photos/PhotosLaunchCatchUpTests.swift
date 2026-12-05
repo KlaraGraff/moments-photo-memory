@@ -419,6 +419,42 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         XCTAssertEqual(source.authorizationRequests, 0)
     }
 
+    /// With Moments following Photos, a photo deleted while Moments was
+    /// closed goes to Recently Deleted at launch, and one restored while it
+    /// was closed comes back.
+    func testDeletionsAndRestoresWhileClosedAreFollowedAtLaunch() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(true, forKey: PhotosImportController.automaticDefaultsKey)
+        let source = LaunchPhotosSource(assets: [
+            asset("synthetic-launch-follow-gone", album: nil),
+            asset("synthetic-launch-follow-back", album: nil, offset: 60)
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        // Deleted in Photos earlier, while Moments was open.
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: ["synthetic-launch-follow-back"], in: container), ["synthetic-launch-follow-back"])
+
+        source.assets = [asset("synthetic-launch-follow-back", album: nil, offset: 60)]
+        source.historyResult = PhotosHistory(
+            batches: [PhotosChangeBatch(inserted: ["synthetic-launch-follow-back"], deleted: ["synthetic-launch-follow-gone"])],
+            token: token("t2")
+        )
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        let gone = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-follow-gone" })
+        let back = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-follow-back" })
+        XCTAssertNotNil(gone.deletedAt)
+        XCTAssertNil(back.deletedAt)
+        XCTAssertEqual(back.photosAssetMissing, false)
+        XCTAssertTrue(relaunched.pendingNewAssetIdentifiers.isEmpty, "a restored photo is not a new one")
+        XCTAssertEqual(relaunched.missingAssetCount, 0)
+    }
+
     // MARK: - Helpers
 
     private static let tokenKey = "Moments.photosImport.changeToken"

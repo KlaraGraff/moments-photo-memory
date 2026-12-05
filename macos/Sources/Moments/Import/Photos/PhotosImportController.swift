@@ -121,6 +121,13 @@ public final class PhotosImportController {
     public var addsNewPhotosByItself: Bool {
         automaticPreference && !automaticStopped && lastImportSelection != nil && authorizationStatus.canRead
     }
+    /// Moments follows Apple Photos: photos deleted there go to Recently
+    /// Deleted here (unless someone wrote under them) and come back when
+    /// restored there. Part of the same setting as adding new photos; off,
+    /// a deleted photo is only marked as no longer in Photos.
+    var followsPhotosDeletions: Bool {
+        automaticPreference && lastImportSelection != nil
+    }
     /// The running (or last) import was started by Moments itself.
     public private(set) var isAutomaticImport = false
     /// How many new photos the running automatic import is adding.
@@ -171,6 +178,13 @@ public final class PhotosImportController {
     /// When the photos now waiting for the short scope-check wait began to
     /// arrive.
     private var scopeCheckBatchStartedAt: Date?
+    /// The last Photos change being followed; the next waits for it.
+    private(set) var followTask: Task<Void, Never>?
+    /// Photos changes queued or being followed, new photos among them.
+    private var followsWaiting = 0
+    /// The launch could not compare the library: the token stays where it
+    /// was this session, so the next launch compares again.
+    private var tokenHeldBack = false
     private var pendingScopeCheckIdentifiers = Set<String>()
     private var deletedDuringScopeCheck = Set<String>()
     private var container: ModelContainer?
@@ -211,21 +225,23 @@ public final class PhotosImportController {
         changeObservation = importer.source.observeChanges { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let container = self.container
                 let deletedIdentifiers = Set(event.deletedLocalIdentifiers)
                 pendingNewAssetIdentifiers.removeAll { deletedIdentifiers.contains($0) }
                 scheduleAutomaticImport()
                 pendingScopeCheckIdentifiers.subtract(deletedIdentifiers)
                 deletedDuringScopeCheck.formUnion(deletedIdentifiers)
-                queueInsertedIdentifiers(event.insertedLocalIdentifiers)
                 pendingDeletedAssetCount += event.deletedLocalIdentifiers.count
-                if let container, !event.deletedLocalIdentifiers.isEmpty {
-                    let deleted = event.deletedLocalIdentifiers
-                    // Off the main thread: the store has 50,000 photos to look through.
-                    await Task.detached(priority: .utility) {
-                        _ = try? PhotosLibraryStore.markMissing(localIdentifiers: deleted, in: container)
-                    }.value
-                    self.refreshMissingCount()
+                // One event after the other: a deletion undone at once in
+                // Photos finds the deletion already followed.
+                let previous = followTask
+                followsWaiting += 1
+                followTask = Task { @MainActor [weak self] in
+                    await previous?.value
+                    guard let self else { return }
+                    await self.followAddedAndRemoved(event)
+                    self.followsWaiting -= 1
+                    // The token waits for the changes still to be followed.
+                    if self.followsWaiting == 0 { self.saveChangeTokenIfCaughtUp() }
                 }
             }
         }
@@ -233,6 +249,28 @@ public final class PhotosImportController {
 
     deinit {
         changeObservation?.invalidate()
+    }
+
+    /// New photos are offered; deleted ones are followed into Recently
+    /// Deleted (or only marked), and restored ones come back.
+    private func followAddedAndRemoved(_ event: PhotosChangeEvent) async {
+        let follows = followsPhotosDeletions
+        // Restored in Photos after Moments followed its deletion: the photo
+        // comes back, it is not a new one (also after following was turned
+        // off, so it is not left to be deleted for good).
+        let restoring = !event.insertedLocalIdentifiers.isEmpty
+            ? Set(event.insertedLocalIdentifiers).intersection(PhotosDeletedWithPhotos.identifiers())
+            : []
+        queueInsertedIdentifiers(event.insertedLocalIdentifiers.filter { !restoring.contains($0) })
+        guard let container, !event.deletedLocalIdentifiers.isEmpty || !restoring.isEmpty else { return }
+        let deleted = event.deletedLocalIdentifiers
+        let restored = Array(restoring)
+        let trashes = follows && importer.source.authorizationStatus == .authorized
+        // Off the main thread: the store has 50,000 photos to look through.
+        await Task.detached(priority: .utility) {
+            Self.followPhotos(deleted: deleted, restored: restored, trashing: trashes, in: container)
+        }.value
+        refreshMissingCount()
     }
 
     public func requestAccess() async {
@@ -606,8 +644,12 @@ public final class PhotosImportController {
             var mapping: [String: String] = [:]
             if !lookups.isEmpty { mapping = await source.localIdentifiers(forCloudIdentifiers: lookups) }
             let plan = PhotosLibraryReconciliation.plan(entries, present: present, localForCloud: mapping)
+            // Photos Moments followed into Recently Deleted that Photos has
+            // again come back; photos found missing are only marked.
+            let restored = Array(present.intersection(PhotosDeletedWithPhotos.identifiers()))
             _ = await Task.detached(priority: .utility) {
                 try? PhotosLibraryStore.apply(plan, in: container)
+                _ = try? PhotosLibraryStore.followRestores(localIdentifiers: restored, in: container)
             }.value
             known.formUnion(plan.relinked.values)
             relinkedCount += plan.relinked.count
@@ -625,15 +667,19 @@ public final class PhotosImportController {
                     // Nothing could be compared: keep the old token, so the
                     // next launch looks again instead of skipping ahead.
                     canMoveToken = false
+                    tokenHeldBack = true
                 }
             }
         } else if let net {
             deleted = net.deleted
             inserted = await insertedIdentifiers(in: net.inserted)
-            if !net.deleted.isEmpty {
+            let follows = followsPhotosDeletions
+            let restored = Array(Set(net.inserted).intersection(PhotosDeletedWithPhotos.identifiers()))
+            if !net.deleted.isEmpty || !restored.isEmpty {
                 let gone = net.deleted
+                let trashes = follows && source.authorizationStatus == .authorized
                 _ = await Task.detached(priority: .utility) {
-                    try? PhotosLibraryStore.markMissing(localIdentifiers: gone, in: container)
+                    Self.followPhotos(deleted: gone, restored: restored, trashing: trashes, in: container)
                 }.value
             }
         }
@@ -645,11 +691,29 @@ public final class PhotosImportController {
             alreadyImported: known
         )
         refreshMissingCount()
-        if pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0, canMoveToken {
+        if pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0, followsWaiting == 0, canMoveToken {
             // Everything up to now is in the library: next time, look from here.
             if let token = history?.token ?? source.currentChangeToken() {
                 saveChangeToken(token)
             }
+        }
+    }
+
+    /// What Moments does when photos were deleted or restored in Apple
+    /// Photos: follows the deletions into Recently Deleted, or (turned off,
+    /// or with access to only some photos, where a photo taken out of the
+    /// selection looks deleted) only marks them. Photos restored there
+    /// always come back.
+    nonisolated private static func followPhotos(deleted: [String], restored: [String], trashing: Bool, in container: ModelContainer) {
+        if !deleted.isEmpty {
+            if trashing {
+                _ = try? PhotosLibraryStore.followDeletions(localIdentifiers: deleted, in: container)
+            } else {
+                _ = try? PhotosLibraryStore.markMissing(localIdentifiers: deleted, in: container)
+            }
+        }
+        if !restored.isEmpty {
+            _ = try? PhotosLibraryStore.followRestores(localIdentifiers: restored, in: container)
         }
     }
 
@@ -659,7 +723,7 @@ public final class PhotosImportController {
     private func saveChangeTokenIfCaughtUp() {
         // The launch catch-up saves the token itself once it has queued
         // what it found.
-        guard !isCatchingUp, pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0,
+        guard !isCatchingUp, !tokenHeldBack, followsWaiting == 0, pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0,
               let token = importer.source.currentChangeToken() else { return }
         saveChangeToken(token)
     }
@@ -699,6 +763,7 @@ public final class PhotosImportController {
         pendingScopeCheckIdentifiers.removeAll()
         pendingNewAssetIdentifiers = []
         pendingDeletedAssetCount = 0
+        tokenHeldBack = false
         userDefaults.removeObject(forKey: Self.changeTokenDefaultsKey)
         userDefaults.removeObject(forKey: Self.changeTokenDateDefaultsKey)
     }

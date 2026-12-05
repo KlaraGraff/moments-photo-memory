@@ -3429,6 +3429,9 @@ private struct TripDatesControl<Content: View>: View {
 
 /// The popover's pickers. They hold their own dates, made with the popover
 /// from the chapter's days, so the first frame already shows those days.
+/// (Set from the button instead, the end picker, held to "not before the
+/// start", kept showing the moment the page was built, not the chapter's
+/// last day.)
 private struct TripDatesEditor: View {
     /// The days the popover opened on: Apply stays off until one changes.
     let opened: ChapterDatesDraft
@@ -3503,6 +3506,7 @@ private struct TripDatesEditor: View {
                 Spacer(minLength: 16)
                 Button(String(localized: "Cancel")) { onClose() }
                     .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("trips.dates.cancel")
                 Button(String(localized: "Apply")) {
                     onClose()
                     onApply(start, max(start, end))

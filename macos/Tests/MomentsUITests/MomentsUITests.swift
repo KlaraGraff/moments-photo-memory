@@ -1600,15 +1600,15 @@ final class MomentsUITests: XCTestCase {
         let start = element(in: app, identifier: "trips.dates.start")
         let end = element(in: app, identifier: "trips.dates.end")
         let apply = element(in: app, identifier: "trips.dates.apply")
+        let cancel = element(in: app, identifier: "trips.dates.cancel")
 
+        // It opens on the chapter's own days (the demo chapter's photos are
+        // from 2000), not on today, and Apply waits for a change.
         dates.click()
         XCTAssertTrue(end.waitForExistence(timeout: launchTimeout), "The date editor did not open")
         let openedStart: String = text(of: start)
         let openedEnd: String = text(of: end)
-        diagnose(app, "opened (card \(line))")
         capture(app, named: "trips-dates-01-opened-evidence")
-        Thread.sleep(forTimeInterval: 1.5)
-        diagnose(app, "1.5 s after opening")
         XCTAssertTrue(openedStart.contains("2000"), "The start opened on \(openedStart), not on the chapter's first day")
         XCTAssertTrue(openedEnd.contains("2000") && !openedEnd.contains(thisYear), "The end opened on \(openedEnd), not on the chapter's last day")
         XCTAssertFalse(apply.isEnabled, "Apply is on before any date changed")
@@ -1619,17 +1619,16 @@ final class MomentsUITests: XCTestCase {
         XCTAssertEqual(dates.label, line, "Opening and closing the date editor changed the chapter's dates")
 
         // A new start, then Cancel: nothing changes, and the next time the
-        // editor opens on the chapter's days again.
+        // editor opens on the chapter's days again. (Escape stays with the
+        // date field being typed in, so the button closes it.)
         dates.click()
         XCTAssertTrue(start.waitForExistence(timeout: launchTimeout), "The date editor did not open again")
-        diagnose(app, "opened again")
         moveStartOneDayLater(app, start: start)
         XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: apply)], timeout: launchTimeout), .completed, "Apply stayed off after the start changed")
-        diagnose(app, "start moved")
         XCTAssertNotEqual(text(of: start), openedStart, "The start did not change")
         XCTAssertEqual(text(of: end), openedEnd, "Moving the start moved the end")
-        app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout), "Escape did not close the date editor")
+        cancel.click()
+        XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout), "Cancel did not close the date editor")
         XCTAssertEqual(dates.label, line, "Cancel changed the chapter's dates")
 
         // The same new start, applied: the end stays on its day.
@@ -1646,19 +1645,31 @@ final class MomentsUITests: XCTestCase {
         let changed = NSPredicate(format: "label != %@", line)
         XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: changed, evaluatedWith: dates)], timeout: launchTimeout), .completed, "Apply did not change the chapter's dates")
         let applied: String = dates.label
-        print("DIAG applied: card \(applied)")
         XCTAssertTrue(applied.contains("2000") && !applied.contains(thisYear), "Apply moved the chapter's end to today: \(applied)")
         capture(app, named: "trips-dates-03-applied-evidence")
 
         // Opened again: the new start, the same end, Apply off.
         dates.click()
         XCTAssertTrue(end.waitForExistence(timeout: launchTimeout), "The date editor did not open after Apply")
-        diagnose(app, "opened after Apply")
         XCTAssertEqual(text(of: start), movedStart, "The applied start did not stay")
         XCTAssertEqual(text(of: end), openedEnd, "The end moved when only the start changed")
         XCTAssertFalse(apply.isEnabled, "Apply is on again before any date changed")
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout))
+        app.terminate()
+
+        // The same editor in Chinese, for the side-by-side with the
+        // review's mock-up.
+        let chinese = launch(language: "zh-Hans")
+        element(in: chinese, identifier: "sidebar.trips").click()
+        let chineseDates = element(in: chinese, identifier: "trips.card.dates.journeyA")
+        XCTAssertTrue(chineseDates.waitForExistence(timeout: launchTimeout), "The chapter card shows no dates in Chinese")
+        chineseDates.click()
+        let chineseApply = element(in: chinese, identifier: "trips.dates.apply")
+        XCTAssertTrue(chineseApply.waitForExistence(timeout: launchTimeout), "The date editor did not open in Chinese")
+        XCTAssertFalse(chineseApply.isEnabled, "Apply is on before any date changed (Chinese)")
+        capture(chinese, named: "trips-dates-04-opened-zh-evidence")
+        chinese.typeKey(.escape, modifierFlags: [])
     }
 
     /// One day later in the start field. The month comes first in English
@@ -1673,17 +1684,6 @@ final class MomentsUITests: XCTestCase {
     private func text(of field: XCUIElement) -> String {
         let value: Any = field.value ?? ""
         return "\(value)"
-    }
-
-    /// Prints the date editor's fields and state to the log (temporary).
-    private func diagnose(_ app: XCUIApplication, _ moment: String) {
-        let start: String = text(of: element(in: app, identifier: "trips.dates.start"))
-        let end: String = text(of: element(in: app, identifier: "trips.dates.end"))
-        let apply: Bool = element(in: app, identifier: "trips.dates.apply").isEnabled
-        let preview: String = element(in: app, identifier: "trips.dates.preview").label
-        let debug = element(in: app, identifier: "trips.dates.debug")
-        let state: String = debug.exists ? debug.label : "-"
-        print("DIAG \(moment): start=\(start) end=\(end) apply=\(apply) preview=\(preview) state=\(state)")
     }
 
     func testPlusOnTripsStartsANewTrip() {

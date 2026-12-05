@@ -25,6 +25,13 @@ name: macOS UI tests
 # hand, suite "tour", usually from scripts/preflight.py before a release. It
 # always runs on a GitHub Mac, lays the shots out on one overview image per
 # language (scripts/contact_sheet.py) and prints them in its log.
+#
+# Once a day a batch also runs the core list on GitHub's macOS 15 image with
+# `daily_check` (main-batch.yml), with the app keeping the Release build's
+# defaults: main as the two people's Macs run it, on the oldest macOS the app
+# supports. Its runs carry their own title, so the batch and a reader of the
+# run list tell them from the regular runs.
+run-name: "${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner, github.workflow) || '' }}"
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -88,6 +95,10 @@ on:
         description: 'Page probe: camera-sized synthetic photo files for "folder import" (a real folder import, then faces); 0 leaves it out'
         required: false
         default: '2000'
+      daily_check:
+        description: 'Smoke suite: main''s daily check (main-batch.yml starts it with runner macos-15): the core list (scripts/ui_core_tests.txt), with the app keeping the Release build''s defaults (the photo replica off) instead of Debug''s; to tell which of the two a failure comes from, run it again with runner "hosted" (newest macOS, Release defaults), or with only_testing on macos-15 (Debug defaults)'
+        type: boolean
+        default: false
 
 # A new push to a pull request cancels that pull request's older run, so
 # superseded runs never hold one of the few hosted Macs. Manual runs (main's
@@ -131,6 +142,8 @@ jobs:
           FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           MANUAL: ${{ inputs.runner }}
           SWITCH: ${{ vars.MAC_UI_RUNNER }}
+          # A manual run may name a GitHub image (the daily check: macos-15).
+          ALLOW_IMAGE: 'true'
         run: python3 scripts/mac_pick.py pick --lane window
       - name: Choose the UI tests
         id: pick
@@ -138,6 +151,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           ONLY_TESTING: ${{ inputs.only_testing }}
+          DAILY_CHECK: ${{ inputs.daily_check }}
         run: |
           set -f
           mode=full
@@ -145,6 +159,9 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ -n "$ONLY_TESTING" ]; then
             mode=only
             reason="workflow_dispatch set only_testing"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$DAILY_CHECK" = true ]; then
+            mode=core
+            reason="the daily check runs the core list"
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             mode=core
             reason="pull request leaves the UI tests, core list, and workflow unchanged"
@@ -209,6 +226,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Use the newest Xcode on GitHub's macOS 15 image
+        uses: ./.github/actions/newest-xcode
       # On the owner's Mac the build folder outlives the job (outside the
       # checkout, which is cleaned every run). Files get the time of their
       # last commit so Xcode rebuilds only what changed, as in macos.yml.
@@ -270,6 +289,18 @@ jobs:
         run: find "$RUNNER_TEMP/synthetic-trip-folder" -type f -exec touch {} +
       - name: Clear old hang stacks
         run: rm -f /tmp/moments-stuck-auto-*.log 2>/dev/null || true
+      # Debug and Release builds differ in one default: the photo replica is
+      # on in Debug and off in Release (PhotoReplica.isEnabled) until the
+      # performance plan's checkpoint. The daily check runs the app the way
+      # a Release build does: the app reads this stored default as it would
+      # the launch argument -MomentsPhotoReplica NO, and it is taken out
+      # again after the tests. tests/test_main_batch.py fails when the
+      # Release default changes and this step does not.
+      - name: Keep the Release build's defaults (daily check)
+        if: inputs.daily_check
+        run: |
+          defaults write com.momentsphotomemory.Moments MomentsPhotoReplica -bool NO
+          echo "the app runs with the photo replica off, as a Release build does"
       - name: Run UI smoke suite and import check
         env:
           TEST_RUNNER_MOMENTS_UI_IMPORT_FOLDER: ${{ runner.temp }}/synthetic-trip-folder
@@ -316,6 +347,9 @@ jobs:
             -skip-testing:MomentsUITests/MomentsPageProbeUITests \
             -skip-testing:MomentsUITests/MomentsVisualTourUITests \
             test
+      - name: Put the app's defaults back (daily check)
+        if: always() && inputs.daily_check
+        run: defaults delete com.momentsphotomemory.Moments MomentsPhotoReplica 2>/dev/null || true
       - name: Print hang stacks
         if: always()
         run: |

@@ -1,6 +1,7 @@
 from pathlib import Path
 import importlib.util
 import os
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -12,6 +13,8 @@ spec = importlib.util.spec_from_file_location('main_batch_gate', ROOT / 'scripts
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 UI = (ROOT / '.github/workflows/ui-tests.yml').read_text()
+MAC = (ROOT / '.github/workflows/macos.yml').read_text()
+REPLICA = (ROOT / 'macos/Sources/Moments/Library/PhotoReplica.swift').read_text()
 HIGH_RISK = ['macos/Sources/Moments/Models.swift',
              'macos/Sources/Moments/SchemaV10Frozen.swift',
              'macos/Sources/Moments/AppIdentityMigration.swift',
@@ -41,7 +44,7 @@ def step_script(text, name):
     return textwrap.dedent('\n'.join(body))
 
 
-def choose(files, contents=None, base_files=None):
+def choose(files, contents=None, base_files=None, event='pull_request', extra_env=None):
     """Run the workflow's own "Choose the UI tests" step on a throwaway
     repository whose pull request changes `files`."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -55,8 +58,8 @@ def choose(files, contents=None, base_files=None):
             p.write_text((contents or {}).get(f, 'changed\n'))
         git('add', '-A'); git('commit', '-qm', 'head'); head = git('rev-parse', 'HEAD')
         out = Path(tmp, 'out.txt')
-        env = dict(os.environ, GITHUB_EVENT_NAME='pull_request', BASE_SHA=base, HEAD_SHA=head,
-                   ONLY_TESTING='', GITHUB_OUTPUT=str(out))
+        env = dict(os.environ, GITHUB_EVENT_NAME=event, BASE_SHA=base, HEAD_SHA=head,
+                   ONLY_TESTING='', GITHUB_OUTPUT=str(out), **(extra_env or {}))
         subprocess.run(['bash', '-c', step_script(UI, 'Choose the UI tests')], cwd=tmp, env=env,
                        check=True, capture_output=True, text=True)
         return dict(l.split('=', 1) for l in out.read_text().splitlines())['mode']
@@ -90,14 +93,34 @@ class GateDecision(unittest.TestCase):
         state, desc = gate.batch_result([run('completed', 'success'), run('completed', 'failure', 'macOS UI tests')])
         self.assertEqual(state, 'failure'); self.assertIn('macOS UI tests failure', desc)
 
+    def test_a_failed_daily_check_says_so(self):
+        daily = dict(status='completed', conclusion='failure', name='macOS UI tests',
+                     display_title='Daily check on macos-15: macOS UI tests')
+        regular = dict(status='completed', conclusion='success', name='macOS UI tests', display_title='macOS UI tests')
+        state, desc = gate.batch_result([regular, daily], ['ui-tests.yml'])
+        self.assertEqual(state, 'failure')
+        self.assertIn('macOS UI tests on macos-15 failure', desc)
+        self.assertLessEqual(len(desc), 140)
+        state, desc = gate.batch_result([regular, dict(daily, conclusion='success')], ['ui-tests.yml'])
+        self.assertEqual((state, desc), ('success', 'Mac batch (ui-tests.yml) and daily check on macos-15 passed'))
+
+    def test_the_daily_runs_are_told_apart_by_their_title(self):
+        self.assertTrue(gate.is_daily(dict(display_title='Daily check on macos-15: macOS')))
+        self.assertFalse(gate.is_daily(dict(display_title='macOS')))
+        self.assertFalse(gate.is_daily(dict(name='macOS')))
+        self.assertEqual(gate.daily_workflows('Mac batch started for 3 merge(s): macos.yml, ui-tests.yml'), [])
+        self.assertEqual(gate.daily_workflows('Mac batch started for 3 merge(s): macos.yml, ui-tests.yml; '
+                                              'daily check on macos-15: ui-tests.yml'), ['ui-tests.yml'])
+
 
 class FakeHub:
     """main() against a scripted GitHub: commits newest first, each with
     files, an optional batch status, and the batch runs found."""
 
-    def __init__(self, commits, runs=(), fail_dispatch=None, created='2026-12-03T00:00:00Z'):
+    def __init__(self, commits, runs=(), fail_dispatch=None, created='2026-12-03T00:00:00Z', daily_due=()):
         self.commits, self.runs, self.calls = commits, list(runs), []
         self.fail_dispatch, self.created = fail_dispatch, created
+        self.due = set(daily_due)
 
     def api(self, path):
         if path.startswith('commits?'):
@@ -121,13 +144,16 @@ class FakeHub:
         self.calls.append(('status', sha, state))
 
     def dispatch(self, workflow, extra):
-        self.calls.append(('dispatch', workflow))
+        self.calls.append(('dispatch', workflow, 'daily') if 'daily_check=true' in extra else ('dispatch', workflow))
         if workflow == self.fail_dispatch:
             raise subprocess.CalledProcessError(1, 'gh', stderr='HTTP 500')
 
-    def batch_runs(self, since, workflows):
-        return [r for r in self.runs if r.get('workflow', 'macos.yml') in workflows
+    def batch_runs(self, since, workflows, daily=()):
+        return [r for r in self.runs if r.get('workflow', 'macos.yml') in (daily if gate.is_daily(r) else workflows)
                 and r.get('created_at', '2026-12-03T00:00:01Z') >= since]
+
+    def daily_due(self, workflow):
+        return workflow in self.due
 
 
 APP = 'macos/Sources/Moments/Models.swift'
@@ -210,6 +236,59 @@ class GateRun(unittest.TestCase):
         self.assertEqual(self.run_gate(hub), 1)
         self.assertEqual(hub.calls, [('status', 'b', 'error')])
 
+    def test_once_a_day_a_batch_also_starts_the_daily_check(self):
+        hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
+                       dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'])
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'),
+                                     ('dispatch', 'macos.yml', 'daily'), ('dispatch', 'ui-tests.yml', 'daily')])
+
+    def test_the_daily_check_follows_the_workflows_the_batch_starts(self):
+        hub = FakeHub([dict(sha='c1', files=['scripts/check_localization.py']), dict(sha='c0', files=[APP], status='success')],
+                      daily_due=['macos.yml', 'ui-tests.yml'])
+        self.run_gate(hub, '--force')
+        self.assertEqual([c for c in hub.calls if c[0] == 'dispatch'], [('dispatch', 'macos.yml'), ('dispatch', 'macos.yml', 'daily')])
+
+    def test_a_batch_waits_for_its_daily_runs_and_a_red_one_turns_it_red(self):
+        started = 'Mac batch started for 3 merge(s): macos.yml; daily check on macos-15: macos.yml'
+        regular = dict(status='completed', conclusion='success', name='macOS', html_url='u', display_title='macOS')
+        daily = dict(regular, display_title='Daily check on macos-15: macOS', status='in_progress', conclusion=None)
+        hub = FakeHub([dict(sha='b', files=[APP], status='pending', started=started)], runs=[regular, daily])
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [])
+        hub = FakeHub([dict(sha='b', files=[APP], status='pending', started=started)],
+                      runs=[regular, dict(daily, status='completed', conclusion='failure')])
+        self.assertEqual(self.run_gate(hub), 1)
+        self.assertEqual(hub.calls, [('status', 'b', 'failure')])
+
+    def test_a_batch_whose_daily_run_never_appears_becomes_an_error(self):
+        started = 'Mac batch started for 3 merge(s): macos.yml; daily check on macos-15: macos.yml'
+        regular = dict(status='completed', conclusion='success', name='macOS', html_url='u', display_title='macOS',
+                       created_at=minutes_ago(50))
+        hub = FakeHub([dict(sha='b', files=[APP], status='pending', started=started)], runs=[regular], created=minutes_ago(60))
+        self.assertEqual(self.run_gate(hub), 1)
+        self.assertEqual(hub.calls, [('status', 'b', 'error')])
+
+    def test_daily_due_reads_the_bots_last_daily_run(self):
+        class Hub(gate.GitHub):
+            def __init__(self, runs):
+                super().__init__('acme/app', True)
+                self.runs = runs
+
+            def api(self, path):
+                return dict(workflow_runs=self.runs)
+
+        bot = dict(login=gate.BOT)
+        daily = lambda hours, **kw: dict(dict(display_title='Daily check on macos-15: macOS', triggering_actor=bot,
+                                              created_at=(datetime.now(timezone.utc) - timedelta(hours=hours)).strftime('%Y-%m-%dT%H:%M:%SZ')), **kw)
+        self.assertTrue(Hub([]).daily_due('macos.yml'))
+        self.assertFalse(Hub([daily(2)]).daily_due('macos.yml'))
+        self.assertTrue(Hub([daily(21)]).daily_due('macos.yml'))
+        self.assertFalse(Hub([daily(30), daily(5)]).daily_due('macos.yml'))
+        # A run someone started by hand, or a regular batch run, is not the daily check.
+        self.assertTrue(Hub([daily(2, triggering_actor=dict(login='someone'))]).daily_due('macos.yml'))
+        self.assertTrue(Hub([daily(2, display_title='macOS')]).daily_due('macos.yml'))
+
     def test_a_failed_start_is_marked_as_an_error(self):
         hub = FakeHub([dict(sha='c1', files=[APP]), dict(sha='c0', files=[APP], status='success')],
                       fail_dispatch='ui-tests.yml')
@@ -222,6 +301,48 @@ class GateRun(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertEqual(gate.repo_from_url(url), 'acme/app' if 'github.com' in url else None)
         self.assertEqual(gate.started_workflows('Mac batch started for 3 merge(s): macos.yml'), ['macos.yml'])
+
+
+class DailyCheck(unittest.TestCase):
+    """The daily check's half in the two workflows."""
+
+    def test_both_workflows_take_the_gates_inputs_and_title_their_runs(self):
+        for name, text in (('macos.yml', MAC), ('ui-tests.yml', UI)):
+            with self.subTest(workflow=name):
+                self.assertIn('      daily_check:\n', text)
+                self.assertIn("run-name: \"${{ inputs.daily_check && format('Daily check on {0}: {1}', inputs.runner, github.workflow) || '' }}\"", text)
+                self.assertTrue('Daily check on {0}'.startswith(gate.DAILY_TITLE))
+                self.assertIn('uses: ./.github/actions/newest-xcode', text)
+        self.assertEqual(gate.DAILY['ui-tests.yml'], ['-f', 'suite=smoke', '-f', 'runner=macos-15', '-f', 'daily_check=true'])
+        self.assertEqual(gate.DAILY['macos.yml'], ['-f', 'runner=macos-15', '-f', 'daily_check=true'])
+
+    def test_the_ui_picks_the_core_list_and_may_name_an_image(self):
+        self.assertEqual(choose(['README.txt'], event='workflow_dispatch', extra_env=dict(DAILY_CHECK='true')), 'core')
+        self.assertEqual(choose(['README.txt'], event='workflow_dispatch', extra_env=dict(DAILY_CHECK='false')), 'full')
+        self.assertEqual(choose(['README.txt'], event='workflow_dispatch'), 'full')
+        plan = UI[UI.index('  plan:'):UI.index('  ui:')]
+        self.assertIn("ALLOW_IMAGE: 'true'", plan)
+
+    def test_the_ui_keeps_the_release_builds_default_of_the_photo_replica(self):
+        # PhotoReplica.isEnabled: the default under `#else` (Release). While it
+        # is off, the daily check turns the replica off; once Release turns it
+        # on, that step has to go (or say what else Release changes).
+        body = REPLICA[REPLICA.index('static var isEnabled'):]
+        body = body[:body.index('}()')]
+        release = re.search(r'#else\s+let byDefault: Bool = (true|false)\s+#endif', body)
+        self.assertIsNotNone(release, 'PhotoReplica.isEnabled no longer reads as "#else let byDefault: Bool = …": '
+                                      'update this test and the daily check\'s Release defaults in ui-tests.yml together')
+        sets_off = 'defaults write com.momentsphotomemory.Moments MomentsPhotoReplica -bool NO' in UI
+        self.assertEqual(sets_off, release.group(1) == 'false',
+                         "PhotoReplica's Release default changed: change the step 'Keep the Release build's "
+                         "defaults (daily check)' in ui-tests.yml to match")
+
+    def test_the_app_skips_only_checks_of_the_source_and_sdk(self):
+        skipped = {m.group(1) for m in re.finditer(r"- name: ([^\n]+)\n(?:        [^\n]*\n)*?        if: [^\n]*!inputs\.daily_check", MAC)}
+        self.assertEqual(skipped, {
+            'Check the source does not compare Dates with >= or <=', 'Build Release app',
+            'Check the Release app is Apple silicon only', 'Compile native UI smoke tests',
+            'Check the shared sources type-check for iOS', 'Did MomentsCore change', 'Export localizations'})
 
 
 class HighRiskPullRequests(unittest.TestCase):

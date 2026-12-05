@@ -1,0 +1,27 @@
+name: Use the newest Xcode on GitHub's macOS 15 image
+description: >-
+  GitHub's macos-15 image keeps Xcode 16.4 as its default, while the owner
+  builds releases with the newest Xcode. On that image this points the rest
+  of the job (DEVELOPER_DIR) at the newest Xcode the image has, leaving out
+  betas and release candidates. On any other Mac, the owner's included, it
+  changes nothing.
+runs:
+  using: composite
+  steps:
+    - name: Use the newest Xcode on GitHub's macOS 15 image
+      shell: bash
+      run: |
+        set -euo pipefail
+        os="$(sw_vers -productVersion)"
+        if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || [ "${os%%.*}" != 15 ]; then
+          echo "macOS $os on ${RUNNER_ENVIRONMENT:-an unknown runner}: Xcode stays as it is"
+          exit 0
+        fi
+        newest="$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -viE 'beta|_rc|release.?candidate' | sort -V | tail -1 || true)"
+        if [ -z "$newest" ]; then
+          echo "::warning::No Xcode_*.app on this image; keeping the default Xcode"
+          exit 0
+        fi
+        echo "DEVELOPER_DIR=$newest/Contents/Developer" >> "$GITHUB_ENV"
+        echo "macOS $os, GitHub's image: building with $newest"
+        DEVELOPER_DIR="$newest/Contents/Developer" xcodebuild -version

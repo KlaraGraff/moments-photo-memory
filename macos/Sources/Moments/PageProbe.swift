@@ -330,7 +330,10 @@ enum PageProbe {
         }
         defaults.removePersistentDomain(forName: probePhotosDefaultsSuite)
         let importer = PhotosImporter(source: newPhotosSource, geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
-        return PhotosImportController(importer: importer, userDefaults: defaults, automaticTiming: .immediate)
+        // No waiting before it starts; "Added N new photos" stays as long
+        // as it does for people, so the phase sees it go.
+        let timing = PhotosAutoImportTiming(quiet: 0, longestWait: 0, idle: 0, afterLaunch: 0)
+        return PhotosImportController(importer: importer, userDefaults: defaults, automaticTiming: timing)
     }
 
     private static let probePhotosDefaultsSuite = "Moments-PageProbe-AutoImport"
@@ -752,7 +755,9 @@ enum PageProbe {
     /// themselves as the automatic import adds them: a change from a small
     /// synthetic Photos library (its photos join the stress library's), the
     /// import into the whole library, the chapters they join and the work it
-    /// sets off (faces, place names), until the main thread settles. The
+    /// sets off (faces, place names), until "Added 20 new photos" has gone
+    /// and the main thread settles. The first import's own line stays in the
+    /// status rows meanwhile, as it does for people who did not close it. The
     /// import controller is the app's own (see `makePhotosImportController`),
     /// with no waiting before it starts and its settings in a throwaway
     /// defaults suite.
@@ -781,9 +786,9 @@ enum PageProbe {
         await measure(name, timeout: 180, quiet: 3, waitsForContent: false, sampleInterval: 4_000, keepingOnlyStretchesOf: 0.1) {
             source.addNewPhotos(20)
         } until: {
-            controller.isAutomaticImport && controller.state != .importing && people?.isScanning != true
+            controller.isAutomaticImport && controller.state != .importing && !controller.showsResult && people?.isScanning != true
         } describe: {
-            "automatic import \(controller.isAutomaticImport ? "started" : "waiting"), \(controller.state), faces scanning \(people?.isScanning == true ? "yes" : "no")"
+            "automatic import \(controller.isAutomaticImport ? "started" : "waiting"), \(controller.state), line \(controller.showsResult ? "showing" : "gone"), faces scanning \(people?.isScanning == true ? "yes" : "no")"
         }
         note("auto import: \(controller.summary?.importedCount ?? 0) added, \(controller.isAutomaticImport ? "by itself" : "not started")")
     }

@@ -71,6 +71,100 @@ final class PhotosAutoImportTests: XCTestCase {
         try await wait(controller) { !$0.showsResult }
     }
 
+    /// The line about the person's own import stays in the status rows
+    /// while new photos come in by themselves: if it went, the photos would
+    /// move and the whole Library would be laid out again. The new photos
+    /// show in the floating line instead.
+    func testThePersonsResultLineStaysWhileNewPhotosComeIn() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-auto-keep-old")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        let line = PhotosImportController.StatusResult.finished(importedCount: 1, skippedCount: 0)
+        XCTAssertEqual(controller.statusResult, line)
+        XCTAssertTrue(PhotosImportStatusRows.hasContent(controller))
+
+        source.identifierFetchDelayNanoseconds = 300_000_000
+        source.assets.append(asset("synthetic-auto-keep-new", offset: 60))
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-auto-keep-new"]))
+        try await wait(controller) { $0.isAutomaticImport && $0.state == .importing }
+        XCTAssertEqual(controller.statusResult, line, "the line stays while new photos come in")
+        XCTAssertTrue(PhotosImportStatusRows.hasContent(controller))
+        XCTAssertFalse(AutomaticPhotosImportBar.showsResult(controller))
+
+        try await wait(controller) { $0.isAutomaticImport && $0.state == .finished }
+        XCTAssertEqual(controller.statusResult, line)
+        XCTAssertTrue(PhotosImportStatusRows.hasContent(controller))
+        XCTAssertTrue(AutomaticPhotosImportBar.showsResult(controller), "\"Added 1 new photo\" floats over the photos")
+
+        controller.dismissResult()
+        XCTAssertNil(controller.statusResult)
+        XCTAssertFalse(PhotosImportStatusRows.hasContent(controller))
+        XCTAssertFalse(AutomaticPhotosImportBar.showsResult(controller))
+    }
+
+    /// Counting a selection while "Added N new photos" shows ends that line
+    /// and puts nothing in the status rows: no empty row with only a close
+    /// button, no counting error with Try Again.
+    func testCountingWhileNewPhotosShowLeavesTheStatusRowsEmpty() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-auto-empty-old")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        controller.dismissResult()
+
+        source.assets.append(asset("synthetic-auto-empty-new", offset: 60))
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-auto-empty-new"]))
+        try await wait(controller) { $0.isAutomaticImport && $0.state == .finished }
+        XCTAssertTrue(AutomaticPhotosImportBar.showsResult(controller))
+        XCTAssertFalse(PhotosImportStatusRows.hasContent(controller), "new photos added by themselves float, not in the rows")
+
+        source.allFetchDelayNanoseconds = 300_000_000
+        controller.preview(selection: .all)
+        XCTAssertFalse(AutomaticPhotosImportBar.showsResult(controller))
+        XCTAssertFalse(PhotosImportStatusRows.hasContent(controller))
+        try await wait(controller) { $0.state != .previewing }
+        XCTAssertFalse(AutomaticPhotosImportBar.showsResult(controller))
+        XCTAssertFalse(PhotosImportStatusRows.hasContent(controller))
+        XCTAssertNil(controller.statusResult)
+    }
+
+    /// Resume on a stopped import of the person's runs that import again,
+    /// also after Moments added new photos by itself meanwhile.
+    func testResumeRunsThePersonsImportAfterNewPhotosCameIn() async throws {
+        let defaults = try makeDefaults()
+        let source = AutoPhotosSource(assets: [asset("synthetic-auto-resume-old")])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        source.allFetchDelayNanoseconds = 5_000_000_000
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .importing }
+        // Past asking for access, so Photos' changes are watched.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        controller.cancel()
+        try await wait(controller) { $0.state == .cancelled }
+        guard case .cancelled = controller.statusResult else {
+            return XCTFail("the stopped import shows with Resume, not \(String(describing: controller.statusResult))")
+        }
+
+        source.allFetchDelayNanoseconds = 0
+        source.assets.append(asset("synthetic-auto-resume-new", offset: 60))
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-auto-resume-new"]))
+        try await wait(controller) { $0.isAutomaticImport && $0.state == .finished }
+        XCTAssertEqual(controller.summary?.importedCount, 1)
+        guard case .cancelled = controller.statusResult else {
+            return XCTFail("the stopped import still shows, not \(String(describing: controller.statusResult))")
+        }
+
+        controller.retry()
+        try await wait(controller) { !$0.isAutomaticImport && $0.state == .finished }
+        XCTAssertEqual(controller.statusResult, .finished(importedCount: 1, skippedCount: 1), "Resume imports all photos again, not only the new one")
+    }
+
     /// iCloud can bring photos one by one for a long time: they are still
     /// looked at while they keep coming, not only once they stop.
     func testPhotosArrivingOneByOneAreLookedAtWhileTheyKeepComing() async throws {

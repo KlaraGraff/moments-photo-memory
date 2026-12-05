@@ -82,8 +82,19 @@ public final class PhotosImportController {
     public private(set) var preview: PhotosImportPreview?
     public private(set) var progress = ImportProgress(phase: .scanning, completed: 0, total: 0, message: "")
     public private(set) var summary: ImportSummary?
-    /// The status bar shows how the last import ended until it is closed.
+    /// How the last import ended is showing: for one Moments started by
+    /// itself, "Added N new photos" until it goes by itself; otherwise the
+    /// line in the status rows until it is closed.
     public private(set) var showsResult = false
+    /// The status rows' line about how an import ended: the person's own,
+    /// or an automatic one that was stopped or failed. It stays until it is
+    /// closed, also while Moments adds new photos by itself or a selection
+    /// is counted: a line that went and came back would move the photos
+    /// and lay the whole Library out again each time.
+    public private(set) var statusResult: StatusResult?
+    /// The import Resume or Try Again on that line runs again: still the
+    /// same one after Moments added new photos by itself meanwhile.
+    private var statusResultAttempt: Attempt?
     /// Photos still in the library whose Apple Photos asset was deleted.
     public private(set) var missingAssetCount = 0
     /// Photos found again in this Mac's Apple Photos by their cloud
@@ -114,6 +125,13 @@ public final class PhotosImportController {
     public private(set) var isAutomaticImport = false
     /// How many new photos the running automatic import is adding.
     public private(set) var automaticImportCount = 0
+
+    /// How an import ended, as the status rows say it.
+    public enum StatusResult: Equatable {
+        case finished(importedCount: Int, skippedCount: Int)
+        case cancelled(message: String)
+        case failed(message: String)
+    }
     private var automaticPreference: Bool
     /// A cancelled or failed automatic import is not started again by
     /// itself until the person imports, or Moments opens again.
@@ -157,7 +175,8 @@ public final class PhotosImportController {
     private var deletedDuringScopeCheck = Set<String>()
     private var container: ModelContainer?
     private var lastImportSelection: PhotosImportSelection?
-    private var lastAttempt: (selection: PhotosImportSelection, changeScope: PhotosImportSelection?, clearing: Set<String>?)?
+    private typealias Attempt = (selection: PhotosImportSelection, changeScope: PhotosImportSelection?, clearing: Set<String>?)
+    private var lastAttempt: Attempt?
     // Read in the nonisolated deinit to stop observing; only mutated on the main actor.
     nonisolated(unsafe) private var changeObservation: (any PhotosChangeObservation)?
 
@@ -235,6 +254,8 @@ public final class PhotosImportController {
     public func preview(selection: PhotosImportSelection) {
         // Counting never stops an import that is running.
         guard state != .importing else { return }
+        // "Added N new photos" goes; the status rows' line stays.
+        if isAutomaticImport { dismissAutomaticResult() }
         task?.cancel()
         automaticTask?.cancel()
         automaticTask = nil
@@ -300,6 +321,12 @@ public final class PhotosImportController {
         progress = ImportProgress(phase: .scanning, completed: 0, total: automaticImportCount, message: "")
         state = .importing
         showsResult = false
+        // The person's own import shows its progress where the last one's
+        // line was; one Moments starts by itself leaves that line alone.
+        if !automatic {
+            statusResult = nil
+            statusResultAttempt = nil
+        }
         summary = nil
         task = Task { [weak self] in
             defer { PlaceNameBackfillScheduler.shared.endImport() }
@@ -336,6 +363,7 @@ public final class PhotosImportController {
                     if showsResult { hideAutomaticResultLater() }
                 } else {
                     showsResult = true
+                    statusResult = .finished(importedCount: value.importedCount, skippedCount: value.skippedCount)
                 }
                 saveChangeTokenIfCaughtUp()
                 refreshMissingCount()
@@ -363,6 +391,8 @@ public final class PhotosImportController {
                 } else {
                     state = .failed(error.localizedDescription)
                     showsResult = true
+                    statusResult = .failed(message: error.localizedDescription)
+                    statusResultAttempt = lastAttempt
                     // Try Again stays in the status bar; no retrying in a loop.
                     if automatic { automaticStopped = true }
                     scheduleAutomaticImport()
@@ -376,6 +406,8 @@ public final class PhotosImportController {
         progress = ImportProgress(phase: .cancelled, completed: progress.completed, total: progress.total, message: String(localized: "Apple Photos import cancelled"))
         state = .cancelled
         showsResult = true
+        statusResult = .cancelled(message: progress.message)
+        statusResultAttempt = lastAttempt
         // Stopped by hand: not started again by itself this session.
         if automatic { automaticStopped = true }
         scheduleAutomaticImport()
@@ -487,11 +519,19 @@ public final class PhotosImportController {
     /// Runs the import that failed or was cancelled again, with the same
     /// selection.
     public func retry() {
-        guard let lastAttempt, !isRunning else { return }
-        start(selection: lastAttempt.selection, changeScope: lastAttempt.changeScope, clearingPendingIdentifiers: lastAttempt.clearing)
+        guard let attempt = statusResultAttempt ?? lastAttempt, !isRunning else { return }
+        start(selection: attempt.selection, changeScope: attempt.changeScope, clearingPendingIdentifiers: attempt.clearing)
     }
 
+    /// Closes the status rows' line, and "Added N new photos" with it.
     public func dismissResult() {
+        resultHideTask?.cancel()
+        showsResult = false
+        statusResult = nil
+        statusResultAttempt = nil
+    }
+
+    private func dismissAutomaticResult() {
         resultHideTask?.cancel()
         showsResult = false
     }

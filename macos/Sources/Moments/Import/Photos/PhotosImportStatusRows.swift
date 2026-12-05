@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// Apple Photos in the window's import status bar: an import running (also
-/// one Moments started by itself for new photos), how it ended once the
-/// import sheet is closed, new photos found in Photos that wait for a click
-/// (also those added while Moments was closed), photos deleted in Photos, and
-/// photos found again after the library moved to another Mac. Each line uses
-/// the folder import's own row style.
+/// Apple Photos in the window's import status bar: an import the person
+/// started, how it ended once the import sheet is closed (also an automatic
+/// one that was stopped or failed), new photos found in Photos that wait for
+/// a click (also those added while Moments was closed), photos deleted in
+/// Photos, and photos found again after the library moved to another Mac.
+/// Each line uses the folder import's own row style. New photos Moments adds
+/// by itself show in `AutomaticPhotosImportBar` instead.
 struct PhotosImportStatusRows: View {
     @Environment(PhotosImportController.self) private var photos
 
@@ -13,11 +14,17 @@ struct PhotosImportStatusRows: View {
     /// New photos Moments adds by itself are not shown here but in
     /// `AutomaticPhotosImportBar`.
     static func hasContent(_ photos: PhotosImportController) -> Bool {
-        (photos.state == .importing && !photos.isAutomaticImport)
-            || (photos.showsResult && !AutomaticPhotosImportBar.showsResult(photos))
+        showsProgress(photos)
+            || photos.statusResult != nil
             || showsNewPhotos(photos)
             || photos.showsMissingNotice
             || photos.relinkedCount > 0
+    }
+
+    /// An import the person started; one Moments started by itself floats
+    /// over the photos instead, and any line from before stays meanwhile.
+    private static func showsProgress(_ photos: PhotosImportController) -> Bool {
+        photos.state == .importing && !photos.isAutomaticImport
     }
 
     /// New photos wait for a click only when they do not come in by
@@ -29,7 +36,7 @@ struct PhotosImportStatusRows: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if photos.state == .importing, !photos.isAutomaticImport {
+            if Self.showsProgress(photos) {
                 row {
                     if let fraction = photos.progress.fraction {
                         ProgressView(value: fraction)
@@ -48,20 +55,20 @@ struct PhotosImportStatusRows: View {
                         .accessibilityIdentifier("photosImport.cancel")
                 }
                 .accessibilityIdentifier("photosImport.progress")
-            } else if photos.showsResult, !AutomaticPhotosImportBar.showsResult(photos) {
+            } else if let result = photos.statusResult {
                 row {
-                    switch photos.state {
-                    case .finished:
-                        if let summary = photos.summary {
-                            Text(String(localized: "\(summary.importedCount) imported · \(summary.skippedCount) already present"))
-                                .monospacedDigit()
-                                .lineLimit(1)
-                        }
-                    case .cancelled:
-                        Text(photos.progress.message)
+                    switch result {
+                    case .finished(let importedCount, let skippedCount):
+                        Text(String(localized: "\(importedCount) imported · \(skippedCount) already present"))
+                            .monospacedDigit()
                             .lineLimit(1)
+                    case .cancelled(let message):
+                        Text(message)
+                            .lineLimit(1)
+                        // Not while Moments adds new photos by itself.
                         Button("Resume") { photos.retry() }
                             .buttonStyle(.borderless)
+                            .disabled(photos.isRunning)
                             .accessibilityIdentifier("photosImport.resume")
                     case .failed(let message):
                         Text(message)
@@ -70,9 +77,8 @@ struct PhotosImportStatusRows: View {
                             .help(message)
                         Button("Try Again") { photos.retry() }
                             .buttonStyle(.borderless)
+                            .disabled(photos.isRunning)
                             .accessibilityIdentifier("photosImport.retry")
-                    default:
-                        EmptyView()
                     }
                     closeButton("photosImport.result.close") { photos.dismissResult() }
                 }
@@ -140,50 +146,76 @@ struct PhotosImportStatusRows: View {
 /// gone by itself. It floats rather than taking a row above the photos: a
 /// row that comes and goes by itself would move the photos under the
 /// person's eyes, and each time lay the whole Library out again (seconds
-/// with 50,000 photos). A stopped or failed one stays in the status rows,
-/// with its Resume or Try Again.
+/// with 50,000 photos). It only says what happens: clicks go through to the
+/// photos under it (a button over the Library does not reliably get them,
+/// see `CorrectionUndoBar`). The import sheet's Cancel stops it; a stopped
+/// or failed one stays in the status rows, with its Resume or Try Again.
 struct AutomaticPhotosImportBar: View {
     @Environment(PhotosImportController.self) private var photos
+    @Environment(SelectionModel.self) private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func showsResult(_ photos: PhotosImportController) -> Bool {
         photos.isAutomaticImport && photos.showsResult && photos.state == .finished
     }
 
-    var body: some View {
-        if photos.isAutomaticImport, photos.state == .importing {
-            bar {
-                ProgressView(value: photos.progress.fraction ?? 0)
-                    .frame(width: 80)
-                Text(String(localized: "Adding \(photos.automaticImportCount) new photos from Apple Photos"))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                Button("Cancel") { photos.cancel() }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("photosImport.cancel")
-            }
-            .accessibilityIdentifier("photosImport.progress")
-        } else if Self.showsResult(photos), let summary = photos.summary {
-            bar {
-                Text(String(localized: "Added \(summary.importedCount) new photos"))
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-            .accessibilityIdentifier("photosImport.result")
-        }
+    private enum Line: Equatable {
+        case adding(Int)
+        case added(Int)
     }
 
-    private func bar<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    private var line: Line? {
+        if photos.isAutomaticImport, photos.state == .importing { return .adding(photos.automaticImportCount) }
+        if Self.showsResult(photos), let summary = photos.summary { return .added(summary.importedCount) }
+        return nil
+    }
+
+    /// The undo bars sit where this one does: it moves up over them.
+    private var undoBarShows: Bool {
+        selection.lastCorrection != nil || selection.lastDeletion != nil
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if let line {
+                capsule(line)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .padding(.bottom, undoBarShows ? 62 : 18)
+        .allowsHitTesting(false)
+        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: line == nil)
+        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: undoBarShows)
+    }
+
+    private func capsule(_ line: Line) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "photo.on.rectangle")
                 .foregroundStyle(Paper.muted)
                 .accessibilityHidden(true)
-            content()
+            switch line {
+            case .adding(let count):
+                if let fraction = photos.progress.fraction {
+                    ProgressView(value: fraction)
+                        .frame(width: 80)
+                }
+                Text(String(localized: "Adding \(count) new photos from Apple Photos"))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            case .added(let count):
+                Text(String(localized: "Added \(count) new photos"))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
         }
-        .font(.caption)
+        .font(.callout)
         .foregroundStyle(Paper.ink)
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .paperFloatingPanel(cornerRadius: 10)
-        .accessibilityElement(children: .contain)
+        .padding(.vertical, 7)
+        .background(Paper.raised, in: Capsule())
+        .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.08)))
+        .shadow(color: Paper.shadow.opacity(0.12), radius: 8, y: 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("photosImport.automaticLine")
     }
 }

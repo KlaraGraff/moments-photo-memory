@@ -23,8 +23,9 @@ final class MomentsVisualTourUITests: XCTestCase {
     private var groupTitle = ""
     private var shots: [[String: String]] = []
     private var stopped: [String] = []
-    /// Set by `finish()`: its own assertion lists the missing stops and is
-    /// not the group stopping early.
+    /// Set by `finish()`. A group that never got there stopped early, and
+    /// its last issue says why. Other issues (the app's runtime warnings,
+    /// finish()'s own list of missing stops) do not mean that.
     private var finishing = false
 
     override func setUpWithError() throws {
@@ -40,9 +41,8 @@ final class MomentsVisualTourUITests: XCTestCase {
     }
 
     override func record(_ issue: XCTIssue) {
-        if !finishing {
-            stopped.append(issue.compactDescription)
-        }
+        print("TOUR-ISSUE \(language) \(group): \(issue.compactDescription)")
+        stopped.append(issue.compactDescription)
         super.record(issue)
     }
 
@@ -50,7 +50,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         // Written even when the group stopped early, so the overview shows
         // where it stopped.
         if !group.isEmpty {
-            if let reason = stopped.first {
+            if !finishing, let reason = stopped.last {
                 shots.append(["id": "\(group)-99", "group": groupTitle, "title": "本组在此中断", "status": "missing", "note": reason])
             }
             let manifest: [String: Any] = ["language": language, "group": group, "groupTitle": groupTitle, "shots": shots]
@@ -344,18 +344,31 @@ final class MomentsVisualTourUITests: XCTestCase {
             // whichever frame it reports is on the date.
             print("TOUR-FRAME viewer.date \(date.frame)")
             date.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 40, dy: 30)).click()
-            if find("viewer.date.done") != nil || app.popovers.firstMatch.waitForExistence(timeout: 2) {
+            if let done = find("viewer.date.done") {
                 settle(0.4)
                 shot("02", "大图：改日期")
+                // Done, not Escape: Escape also closes the viewer.
+                done.click()
+            } else if app.popovers.firstMatch.waitForExistence(timeout: 2) {
+                settle(0.4)
+                shot("02", "大图：改日期")
+                escape()
             } else {
                 missing("02", "大图：改日期", "点日期没有打开")
             }
-            escape()
         } else {
             missing("02", "大图：改日期", "大图没有日期")
         }
 
-        if let place = control("viewer.location.menu", timeout: 4) ?? control("viewer.location.set", timeout: 2) {
+        // Each stop below starts in the viewer, opened again if the last one closed it.
+        let inViewer: () -> Bool = { [unowned self] in
+            if self.find("viewer", timeout: 2) != nil { return true }
+            self.find("library.photo.\(photoID)", timeout: 4)?.doubleClick()
+            let back: Bool = self.find("viewer") != nil
+            if back { self.settle(1.0) }
+            return back
+        }
+        if inViewer(), let place = control("viewer.location.menu", timeout: 4) ?? control("viewer.location.set", timeout: 2) {
             press(place)
             if app.menus.firstMatch.waitForExistence(timeout: timeout) || app.sheets.firstMatch.waitForExistence(timeout: 2) {
                 settle(0.4)
@@ -372,7 +385,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         let faceMenu = NSPredicate(format: "identifier BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@) AND NOT (identifier BEGINSWITH %@) AND elementType != %@",
                                    "viewer.face.", "viewer.face.photos.", "viewer.face.ignored.", NSNumber(value: XCUIElement.ElementType.scrollView.rawValue))
         let face: XCUIElement = app.descendants(matching: .any).matching(faceMenu).firstMatch
-        if face.waitForExistence(timeout: timeout) {
+        if inViewer(), face.waitForExistence(timeout: timeout) {
             press(face)
             if app.menus.firstMatch.waitForExistence(timeout: timeout) {
                 settle(0.3)
@@ -385,7 +398,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("04", "大图：人脸菜单", "这张照片上没有人脸")
         }
 
-        if let postcard = find("viewer.postcard") {
+        if inViewer(), let postcard = find("viewer.postcard") {
             postcard.click()
             if find("postcard.sheet") != nil {
                 settle(1.5)
@@ -409,7 +422,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("06", "做明信片：写字的一面", "大图没有信封按钮")
         }
 
-        if let trash = find("viewer.delete") {
+        if inViewer(), let trash = find("viewer.delete") {
             trash.click()
             if app.sheets.firstMatch.waitForExistence(timeout: timeout) || app.dialogs.firstMatch.waitForExistence(timeout: 2) {
                 settle(0.4)
@@ -896,8 +909,24 @@ final class MomentsVisualTourUITests: XCTestCase {
         } else {
             missing("01", "从「照片」导入", "⇧⌘P 没有打开")
         }
+        declinePhotosAccess()
         escape()
         finish()
+    }
+
+    /// The system asks for Photos access over the sheet. Left open, the
+    /// question stays on screen over the next language's first shots, so
+    /// the tour says no (the workflow also closes it between languages).
+    private func declinePhotosAccess() {
+        let center = XCUIApplication(bundleIdentifier: "com.apple.UserNotificationCenter")
+        let labels: [String] = ["Don’t Allow", "Don't Allow", "不允许"]
+        let deny: XCUIElement = center.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+        if deny.waitForExistence(timeout: 4) {
+            deny.click()
+            settle(0.5)
+        } else {
+            print("TOUR-NOTE no Photos access question to answer")
+        }
     }
 
     // MARK: Recording
@@ -952,7 +981,17 @@ final class MomentsVisualTourUITests: XCTestCase {
                 if frame.width > 4 && frame.height > 4 { area = area.union(frame) }
             }
         }
-        let data: Data? = crop(XCUIScreen.main.screenshot(), to: area.insetBy(dx: -6, dy: -6))
+        area = area.insetBy(dx: -6, dy: -6)
+        // A tall window (Settings) runs under the Dock: keep to the part of
+        // the screen apps use. NSScreen counts from the bottom, XCUITest
+        // from the top.
+        if let screen = NSScreen.main {
+            let visible: CGRect = screen.visibleFrame
+            let top: CGRect = CGRect(x: visible.minX, y: screen.frame.maxY - visible.maxY, width: visible.width, height: visible.height)
+            let inside: CGRect = area.intersection(top)
+            if !inside.isNull, inside.width > 10, inside.height > 10 { area = inside }
+        }
+        let data: Data? = crop(XCUIScreen.main.screenshot(), to: area)
         let attachment: XCTAttachment
         if let data {
             attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")

@@ -1,0 +1,53 @@
+name: Guard
+
+# Seconds-long checks that keep the documents true to the code and new code
+# within the shared design and architecture. Separate from linux.yml so that
+# editing a pull request's description, for example to add
+# "Docs-not-needed: <reason>", runs only these checks again and not the
+# package tests.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    name: Docs and design guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The whole history, so the checks can compare the pull request with
+      # the branch it merges into. Nothing is downloaded besides the
+      # checkout; the runner's own Python runs the checks.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Documents are current
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python3 scripts/check_docs.py --base "origin/$BASE_REF"
+          else
+            python3 scripts/check_docs.py
+          fi
+      # Runs even when the documents step failed, so one push shows both.
+      - name: Design rules hold
+        if: success() || failure()
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python3 scripts/check_design.py --base "origin/$BASE_REF"
+          else
+            python3 scripts/check_design.py
+          fi

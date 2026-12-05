@@ -214,6 +214,26 @@ save_log() {
   echo "ok"
 }
 
+# Moments' crash, hang and spin reports of the last minutes in this user,
+# into the role's log folder: the user that runs the lab cannot read this
+# user's Library. Written with cat, so that user can read the copies.
+save_crashes() {
+  local role="$1" minutes="${2:-60}" report count=0
+  case "$minutes" in
+    ''|*[!0-9]*) minutes=60 ;;
+  esac
+  mkdir -p "$SHARED/$role/logs"
+  rm -f "$SHARED/$role/logs/"crash-*
+  while IFS= read -r report; do
+    [ -f "$report" ] || continue
+    if cat "$report" > "$SHARED/$role/logs/crash-$(basename "$report")"; then
+      count=$((count + 1))
+    fi
+  done < <(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -type f -name 'Moments*' -mmin "-$minutes" 2>/dev/null)
+  echo "$count report(s)"
+  echo "ok"
+}
+
 beat() {
   local role="$1" problem="$2"
   printf '{"user": "%s", "role": "%s", "time": %s, "pid": "%s", "problem": "%s"}\n' \
@@ -248,6 +268,7 @@ serve() {
           launch) result="$(launch_app "$role" 2>&1)" ;;
           quit) result="$(quit_app 2>&1)" ;;
           logs) result="$(save_log "$role" "$argument" 2>&1)" ;;
+          crashes) result="$(save_crashes "$role" "$argument" 2>&1)" ;;
           *) result="error: unknown request $name" ;;
         esac
         kill "$beating" >/dev/null 2>&1 || true

@@ -434,6 +434,18 @@ class FakeLab:
         account = self.config['partner']['account']
         (folder / f'{role}-app.log').write_text(f'Moments: sharing with {account.upper()}\n')
 
+    def collect_crashes(self, role, folder, minutes):
+        self._step('collect_crashes', role)
+        if 'crash' not in self.faults.get(role, ()):
+            return []
+        account = self.config['partner']['account']
+        name = f'{role}-crash-Moments-2026-12-05-020553.ips'
+        (folder / name).write_text(f'"exception": "EXC_BREAKPOINT", "user": "{account}"\n')
+        return [name]
+
+    def app_gone(self, role):
+        return 'crash' in self.faults.get(role, ())
+
     def stop(self, role):
         self._step('stop', role)
 
@@ -476,6 +488,18 @@ class RunTests(unittest.TestCase):
                          {'report.json', 'summary.md', 'transcript.json', 'owner-app.log', 'partner-app.log'})
         self.assertIn(('stop', 'owner'), self.lab.calls)
         self.assertIn(('stop', 'partner'), self.lab.calls)
+
+    def test_a_crash_report_from_a_test_user_is_named_in_the_summary(self):
+        self.lab = FakeLab(self.root, faults={'partner': {'crash'}})
+        code, printed = self.run_lab()
+        folder, report = self.report()
+        self.assertIn('partner: Moments crashed or hung during the run: '
+                      'partner-crash-Moments-2026-12-05-020553.ips', report['notes'])
+        self.assertIn('partner-crash-Moments-2026-12-05-020553.ips', (folder / 'summary.md').read_text())
+        # Redacted like every other file of the run.
+        self.assertNotIn('partner@example.invalid',
+                         (folder / 'partner-crash-Moments-2026-12-05-020553.ips').read_text())
+        self.assertIn(('collect_crashes', 'owner'), self.lab.calls)
 
     def test_scenario_mode_uses_the_apps_already_listening(self):
         self.lab = FakeLab(self.root)
@@ -579,6 +603,40 @@ class DeviceTests(unittest.TestCase):
                 device.send('ping')
             self.assertIn('owner ping: no answer', str(caught.exception))
             self.assertTrue((Path(temp) / 'inbox' / '0001.json').exists())
+
+    def test_an_app_that_is_no_longer_running_fails_at_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            now = [0.0]
+
+            def sleep(seconds):
+                now[0] += 1
+
+            device = lab.Device('partner', Path(temp), answer_timeout=180, poll=1, clock=lambda: now[0], sleep=sleep)
+            device.reset()
+            looks = []
+            device.gone = lambda: looks.append(now[0]) or True
+            with self.assertRaises(lab.LabError) as caught:
+                device.send('sync')
+            self.assertIn('partner sync: Moments is no longer running', str(caught.exception))
+            # Two looks 10 s apart, not the whole 180 s.
+            self.assertLess(now[0], 30)
+            self.assertEqual(len(looks), 2)
+            self.assertEqual(device.transcript[-1]['error'], 'app not running')
+
+    def test_an_app_seen_running_again_keeps_waiting(self):
+        with tempfile.TemporaryDirectory() as temp:
+            now = [0.0]
+
+            def sleep(seconds):
+                now[0] += 1
+
+            device = lab.Device('owner', Path(temp), answer_timeout=60, poll=1, clock=lambda: now[0], sleep=sleep)
+            device.reset()
+            answers = iter([True, False, True, False, True, False, True])
+            device.gone = lambda: next(answers)
+            with self.assertRaises(lab.LabError) as caught:
+                device.send('sync')
+            self.assertIn('no answer within 60 s', str(caught.exception))
 
     def test_clearing_empties_the_mailbox_but_keeps_its_folders(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -790,6 +848,34 @@ class HelperTests(unittest.TestCase):
         self.assertEqual([(role, name, arg) for role, name, arg in self.asked],
                          [('owner', 'logs', '7'), ('partner', 'logs', '7')])
         self.assertFalse((self.lab.mailbox('partner') / 'logs' / 'app.log').exists())
+
+    def test_crash_reports_come_from_the_helper_and_leave_the_shared_folder(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        logs = self.lab.mailbox('partner') / 'logs'
+        real_tick = self.tick
+
+        def tick(seconds):
+            if any(self.lab.control('partner').glob('crashes.*.request')):
+                (logs / 'crash-Moments-2026-12-05-020553.ips').write_text('{"bug_type":"309"}')
+            real_tick(seconds)
+        self.lab.sleep = tick
+        names = self.lab.collect_crashes('partner', folder, 30)
+        self.assertEqual(names, ['partner-crash-Moments-2026-12-05-020553.ips'])
+        self.assertEqual((folder / names[0]).read_text(), '{"bug_type":"309"}')
+        self.assertEqual(list(logs.glob('crash-*')), [])
+        self.assertEqual(self.asked, [('partner', 'crashes', '30')])
+
+    def test_a_fresh_beat_without_a_process_means_the_app_is_gone(self):
+        path = self.lab.mailbox('owner') / 'helper.json'
+        path.write_text(json.dumps({'user': 'labowner', 'time': self.now[0] - 5, 'pid': '', 'problem': ''}))
+        self.assertTrue(self.lab.app_gone('owner'))
+        path.write_text(json.dumps({'user': 'labowner', 'time': self.now[0] - 5, 'pid': '4242', 'problem': ''}))
+        self.assertFalse(self.lab.app_gone('owner'))
+        # A stale beat says nothing about the app.
+        path.write_text(json.dumps({'user': 'labowner', 'time': self.now[0] - 300, 'pid': '', 'problem': ''}))
+        self.assertFalse(self.lab.app_gone('owner'))
+        self.assertFalse(self.lab.app_gone('partner'))
 
     def test_a_request_waits_for_the_helpers_answer(self):
         self.assertEqual(self.lab.ask('owner', 'launch'), 'ok')
@@ -1057,6 +1143,26 @@ class HelperScriptTests(unittest.TestCase):
         self.assertFalse((self.stub / 'running').exists())
         self.assertIn('pkill -TERM', (self.stub / 'calls').read_text())
         self.assertTrue(self.ask('fly').startswith('error: unknown request'))
+
+    def test_serve_copies_only_recent_moments_crash_reports(self):
+        self.mark.parent.mkdir(parents=True)
+        self.mark.write_text('owner\n')
+        reports = self.home / 'Library/Logs/DiagnosticReports'
+        (reports / 'Retired').mkdir(parents=True)
+        (reports / 'Moments-2026-12-05-020553.ips').write_text('{"bug_type":"309"}')
+        (reports / 'Photos-2026-12-05-020000.ips').write_text('not ours')
+        old = reports / 'Retired' / 'Moments-2026-11-01-000000.ips'
+        old.write_text('long ago')
+        os.utime(old, (time.time() - 3 * 3600, time.time() - 3 * 3600))
+        (self.shared / 'owner/logs/crash-left-over.ips').write_text('from an earlier ask')
+        self.serve()
+        self.beat()
+        answer = self.ask('crashes', '60')
+        self.assertEqual(answer.splitlines(), ['1 report(s)', 'ok'])
+        copied = sorted(p.name for p in (self.shared / 'owner/logs').glob('crash-*'))
+        self.assertEqual(copied, ['crash-Moments-2026-12-05-020553.ips'])
+        self.assertEqual((self.shared / 'owner/logs/crash-Moments-2026-12-05-020553.ips').read_text(),
+                         '{"bug_type":"309"}')
 
     def test_serve_touches_nothing_in_a_user_not_set_aside(self):
         library = self.home / 'Library/Application Support/Moments'

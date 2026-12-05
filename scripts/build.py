@@ -83,7 +83,7 @@ def build(private_path=None):
     (target/'map-workspace.html').write_text(workspace)
     (target/'globe-workspace.html').write_text((source/'globe-workspace.html').read_text())
     (target/'docs').mkdir(exist_ok=True)
-    (target/'docs/design-notes.html').write_bytes((ROOT/'docs/design-notes.html').read_bytes())
+    (target/'docs/design-notes.html').write_bytes((ROOT/'docs/archive/design-notes.html').read_bytes())
     return len(assets)
 
 if __name__ == '__main__':

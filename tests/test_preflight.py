@@ -75,14 +75,14 @@ class ContactSheetTests(unittest.TestCase):
     def test_reads_shots_and_marks_the_ones_not_reached(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            export_folder(folder, [('02', '大图', [(1, 'ok'), (2, 'missing')]), ('01', '图库', [(1, 'ok'), (2, 'ok')])])
+            export_folder(folder, [('02', '大图', [(1, 'ok'), (2, 'missing')]), ('01', '时刻', [(1, 'ok'), (2, 'ok')])])
             # A shot whose file the export lost counts as missing.
             (folder / '012.png').unlink()
             tours = sheet.read_exports([folder])
         tour = tours['zh-Hans']
         self.assertEqual([s.id for s in tour.shots if s.ok], ['01-01', '02-01'])
         self.assertEqual(sorted(s.id for s in tour.missing), ['01-02', '02-02'])
-        self.assertEqual([g for g, _ in tour.groups()], ['图库', '大图'])
+        self.assertEqual([g for g, _ in tour.groups()], ['时刻', '大图'])
         summary = sheet.summary(tours)['zh-Hans']
         self.assertEqual((summary['shots'], summary['captured']), (4, 2))
         self.assertIn('截图文件没有导出', [m['note'] for m in summary['missing']])
@@ -122,7 +122,7 @@ class ContactSheetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder, out = Path(tmp) / 'export', Path(tmp) / 'out'
             folder.mkdir()
-            export_folder(folder, [('01', '图库', [(1, 'ok'), (2, 'missing'), (3, 'ok')])])
+            export_folder(folder, [('01', '时刻', [(1, 'ok'), (2, 'missing'), (3, 'ok')])])
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(sheet.main(['--out', str(out), '--label', 'abc1234', str(folder)]), 0)
             from PIL import Image
@@ -248,11 +248,11 @@ class PreflightTests(unittest.TestCase):
         report = preflight.Report('d' * 40, 'main', echo=False)
         report.results.append(preflight.Result('本机检查', '隐私（check_privacy）', preflight.PASS, seconds=0.4))
         report.results.append(preflight.Result('全部页面和弹窗巡检', '巡检', preflight.FAIL, '有 1 个页面或弹窗没截到', 'https://example.invalid/9'))
-        report.tour = {'zh-Hans': {'shots': 2, 'captured': 1, 'missing': [{'id': '01-02', 'group': '图库', 'title': '筛选', 'note': '没有按钮'}]}}
+        report.tour = {'zh-Hans': {'shots': 2, 'captured': 1, 'missing': [{'id': '01-02', 'group': '时刻', 'title': '筛选', 'note': '没有按钮'}]}}
         text = report.markdown()
         self.assertTrue(text.startswith('# 发版前巡检：有没通过的项'))
         self.assertIn('✓ 隐私（check_privacy）（不到 1 秒）', text)
-        self.assertIn('没截到 01-02 图库 · 筛选：没有按钮', text)
+        self.assertIn('没截到 01-02 时刻 · 筛选：没有按钮', text)
         self.assertIn('[看运行](https://example.invalid/9)', text)
 
 
@@ -273,6 +273,9 @@ class TourWorkflowTests(unittest.TestCase):
         self.assertNotIn('MomentsVisualTourUITests', (ROOT / 'scripts/ui_core_tests.txt').read_text())
         self.assertEqual(UI.count("inputs.suite == 'smoke' || inputs.suite == 'both'"), 2)
         self.assertIn("inputs.suite == 'probe' || inputs.suite == 'both'", UI, 'the page probe must not start with the tour')
+        # A new tour stop (which check_tour asks of every new sheet) must not
+        # send the pull request to the whole suite: the suite skips the tour.
+        self.assertIn("MomentsVisualTourUITests)\\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/", UI)
 
     def test_tour_job_caches_pillow_and_prints_the_overview_last(self):
         body = self.tour_job()

@@ -148,7 +148,7 @@ jobs:
             mode=core
             reason="pull request leaves the UI tests, core list, and workflow unchanged"
             if changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA"); then
-              if printf '%s\n' "$changed" | grep -v '^macos/Tests/MomentsUITests/MomentsPageProbeUITests\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
+              if printf '%s\n' "$changed" | grep -Ev '^macos/Tests/MomentsUITests/(MomentsPageProbeUITests|MomentsVisualTourUITests)\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
                 mode=full
                 reason="pull request changes the UI tests, core list, or workflow"
               fi

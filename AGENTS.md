@@ -6,14 +6,14 @@ This file is the **only** place repository rules live. Change a rule by redesign
 
 | Before you change | Read | Checked by |
 |---|---|---|
-| anything: where it lives, which shared path it must use | `docs/architecture.md` | `scripts/check_docs.py` |
-| a screen, sheet or control, or how anything looks | UI below, `docs/ui-quality-principles.md`, `macos/Sources/Moments/Design/Paper.swift` | the UI tests |
-| how anything moves | UI below, `Motion` in `macos/Sources/Moments/Design/Paper.swift`, `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift` | the UI tests |
-| user-visible text | UI below, `scripts/add_translations.py` | `scripts/check_localization.py` |
+| anything: where it lives, which shared path it must use | `docs/architecture.md` | `scripts/check_docs.py`, `scripts/check_design.py` |
+| a screen, sheet or control, or how anything looks | UI below, `docs/ui-quality-principles.md`, `macos/Sources/Moments/Design/Paper.swift` | `scripts/check_design.py`, the UI tests |
+| how anything moves | UI below, `Motion` in `macos/Sources/Moments/Design/Paper.swift`, `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift` | `scripts/check_design.py`, the UI tests |
+| user-visible text | UI below, `scripts/add_translations.py` | `scripts/check_design.py`, `scripts/check_localization.py` |
 | stored data or a migration | Data compatibility below, `macos/Sources/Moments/Models.swift` | the whole UI suite (see CI) |
 | sharing or sync | `docs/sharing-lab.md`, the sharing rows of `docs/architecture.md` | the sharing lab (see Verification) |
 | speed | Performance work below | the page probe |
-| a file the iPhone app will share | `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh` |
+| a file the iPhone app will share | `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh`, `scripts/check_design.py` |
 | CI or a workflow | CI below | `scripts/check_docs.py` |
 | what may leave the device | Privacy below | `scripts/check_privacy.py` |
 | a document | Docs and design checks below | `scripts/check_docs.py` |
@@ -73,7 +73,7 @@ Default quality comes from the author's self-test plus CI. An extra independent 
 | Workflow | Runs on | When | What |
 |---|---|---|---|
 | `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; prototype build, Node checks, privacy check, whitespace check |
-| `guard.yml` | ubuntu | every PR (drafts included) when it is opened, pushed, marked ready or its description is edited, and every push to `main` | in seconds: `scripts/check_docs.py` (see Docs and design checks) |
+| `guard.yml` | ubuntu | every PR (drafts included) when it is opened, pushed, marked ready or its description is edited, and every push to `main` | in seconds: `scripts/check_docs.py` and `scripts/check_design.py` (see Docs and design checks) |
 | `macos.yml` | the owner's Mac, parallel lane (see below) | ready (non-draft) PRs that touch `macos/`, the bundled demo seed, or a script or check it runs (its `paths` list), and `main` in batches | app build + `MomentsTests`, UI test compile, `MomentsCore` tests (also on an iPhone simulator when the package or the workflow changed, and on manual runs), Apple Photos bridge checks, translation check |
 | `ui-tests.yml` | the owner's Mac, window lane (see below) | ready PRs that touch what the app is built from, the UI tests, their fixtures or core list (its `paths` list; not the package's own tests), and `main` in batches | PRs: the core list in `scripts/ui_core_tests.txt`; `main`: the whole UI suite with synthetic data, as two window jobs of about 25 minutes (the `MomentsUITests` class, then every other class), after an ubuntu job picks the tests |
 | `mac-heartbeat.yml` | the owner's Mac, parallel lane | every 15 minutes, or by hand | downloads 256 KB from GitHub's action host; Mac jobs read it to decide between the owner's Mac and GitHub's Macs (`scripts/mac_pick.py`) |
@@ -162,6 +162,8 @@ Cloud threads build on the owner's Mac only through its sessions (see Threads an
 
 - `guard.yml` runs `scripts/check_docs.py` on every PR and on `main`, in about a second. It fails when a current document (this file and `docs/`) names a path, file or test that does not exist; when the CI table above or a checked table in `docs/architecture.md` (directories, checks) no longer matches the repository; or when a PR changes code that a document describes without changing that document (workflows: this file's CI section; the sharing lab: `docs/sharing-lab.md`). If the document truly needs no change, add a line `Docs-not-needed: <reason>` to the PR description or to a commit message; editing the description runs the check again.
 - Update `docs/architecture.md` in the same PR that adds or removes a directory of Swift sources, a top-level folder or a `scripts/check_*` check, or moves one of the shared paths it lists.
+- `guard.yml` also runs `scripts/check_design.py`, in about a second, on the Swift sources and String Catalogs. In app code outside `Design/` it stops a hard-coded colour or system colour, a hard-coded font size, an animation with its own duration or curve (use `Motion`), a bare `ProgressView` spinner (use `WaitingIndicator`), a rounded-border text field (use `.paper`), a `*Sheet` view in a file that never uses `PaperSheet`, an `NSAlert`, and a shadow not in `Paper.shadow`. In app code it also stops `try? context.save()` (use `saveOrReport()`), image decoding outside the shared decoders, and an `@Query` of photos or faces (use `LibraryStore` or `PhotoReplica`); in app and package code, logging around `MomentsLog`; an import of UI or Apple-only frameworks that the Linux build of `MomentsCore` would reach, and an `import AppKit` that the iPhone build of a file listed in `macos/ios-shared-sources.txt` would reach (both read the `#if` branches). In the catalogs it stops an entry without German or Chinese, and 章节 for Chapters (篇章 in Chinese).
+- Code that broke a rule before the check existed is listed per rule and file in `scripts/design_baseline.json`. The list only shrinks: a file with more cases than listed fails, and so does a file the PR changed that now has fewer, until `python3 scripts/check_design.py --update` lowers the list in the same PR (it refuses to raise a rule's total, so moving code between files is fine). A line that truly needs an exception says why at its end, or on a line of its own just above it: `// design-allow: <rule> <reason>`. On a PR the list is also held to `main`'s, so raising a number by hand fails; a renamed file keeps its count after `--update`, but old code moved into another file counts as new. `--list <rule>` prints a rule's listed cases for anyone clearing them.
 - Each message says what to change. Fix the document or the code; never loosen a check or widen its exceptions to get green.
 - Finished or superseded plans, audits and acceptance records move to `docs/archive/` (in the project folder: `archive/`, keeping the original path), with a first line saying they are history and not a reason to change code, and a row in `docs/archive/README.md`. Move, never delete, and never change the original text.
 - A docs-only edit pushed straight to `main` (see Merging) runs `python3 scripts/check_docs.py` first as well, so `main` never turns red on a stale path.
@@ -174,6 +176,7 @@ python3 -m unittest discover -s tests          # builds dist/ first
 for f in tests/check-*.mjs; do node "$f" || exit 1; done
 python3 scripts/check_privacy.py
 python3 scripts/check_docs.py --base origin/main
+python3 scripts/check_design.py --base origin/main
 git diff --check
 ```
 On a Mac, also `python3 tests/check-apple-host.py` and `python3 tests/check-apple-bridge.py`. Swift app code is verified by `macos.yml` and `ui-tests.yml`; a Linux sandbox cannot build it. The app build command used by CI is `xcodegen generate --spec macos/project.yml` followed by `xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test`.

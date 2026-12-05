@@ -94,7 +94,8 @@ class GateDecision(unittest.TestCase):
         self.assertEqual(state, 'failure'); self.assertIn('macOS UI tests failure', desc)
 
     def test_a_failed_daily_check_says_so(self):
-        daily = dict(status='completed', conclusion='failure', name='macOS UI tests',
+        # With run-name set, a run's `name` is its title too (seen on GitHub).
+        daily = dict(status='completed', conclusion='failure', name='Daily check on macos-15: macOS UI tests',
                      display_title='Daily check on macos-15: macOS UI tests')
         regular = dict(status='completed', conclusion='success', name='macOS UI tests', display_title='macOS UI tests')
         state, desc = gate.batch_result([regular, daily], ['ui-tests.yml'])
@@ -252,7 +253,8 @@ class GateRun(unittest.TestCase):
     def test_a_batch_waits_for_its_daily_runs_and_a_red_one_turns_it_red(self):
         started = 'Mac batch started for 3 merge(s): macos.yml; daily check on macos-15: macos.yml'
         regular = dict(status='completed', conclusion='success', name='macOS', html_url='u', display_title='macOS')
-        daily = dict(regular, display_title='Daily check on macos-15: macOS', status='in_progress', conclusion=None)
+        daily = dict(regular, name='Daily check on macos-15: macOS', display_title='Daily check on macos-15: macOS',
+                     status='in_progress', conclusion=None)
         hub = FakeHub([dict(sha='b', files=[APP], status='pending', started=started)], runs=[regular, daily])
         self.assertEqual(self.run_gate(hub), 0)
         self.assertEqual(hub.calls, [])

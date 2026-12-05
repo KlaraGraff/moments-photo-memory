@@ -69,6 +69,15 @@ def is_daily(run):
     return (run.get('display_title') or '').startswith(DAILY_TITLE)
 
 
+def run_label(run):
+    """A run's workflow, and the image of a daily check's run. A run's
+    `name` is its title when the workflow sets run-name, so a daily run's
+    reads "Daily check on macos-15: macOS UI tests"."""
+    if is_daily(run):
+        return f"{run['display_title'].split(': ', 1)[-1]} on {DAILY_IMAGE}"
+    return run['name']
+
+
 def started_by_bot(run):
     return (run.get('triggering_actor') or run.get('actor') or {}).get('login') == BOT
 
@@ -141,7 +150,7 @@ def batch_result(runs, workflows=()):
     bad = [r for r in runs if r['conclusion'] not in ('success', 'skipped')]
     if not bad:
         return 'success', f'{head} passed'
-    names = ', '.join(f"{r['name']}{f' on {DAILY_IMAGE}' if is_daily(r) else ''} {r['conclusion']}" for r in bad)
+    names = ', '.join(f"{run_label(r)} {r['conclusion']}" for r in bad)
     return 'failure', f'{head}: {names}'[:140]
 
 

@@ -184,7 +184,8 @@ struct AutomaticPhotosImportBar: View {
         }
         .padding(.bottom, undoBarShows ? 62 : 18)
         .allowsHitTesting(false)
-        .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: line == nil)
+        // With reduced motion it fades in and out in place.
+        .animation(reduceMotion ? Motion.fadeIn : Motion.quick, value: line == nil)
         .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: undoBarShows)
     }
 

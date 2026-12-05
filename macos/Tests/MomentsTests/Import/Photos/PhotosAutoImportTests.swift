@@ -30,7 +30,7 @@ final class PhotosAutoImportTests: XCTestCase {
         XCTAssertEqual(controller.summary?.importedCount, 1)
         XCTAssertEqual(controller.automaticImportCount, 1)
         XCTAssertTrue(controller.pendingNewAssetIdentifiers.isEmpty)
-        XCTAssertTrue(controller.showsResult, "\"Added 1 new photo\" shows in the status bar")
+        XCTAssertTrue(controller.showsResult, "\"Added 1 new photo\" floats over the photos")
         let items = try container.mainContext.fetch(FetchDescriptor<MediaItem>())
         let identifiers = Set(items.compactMap { (item: MediaItem) -> String? in item.photosLocalIdentifier })
         XCTAssertEqual(identifiers, ["synthetic-auto-old", "synthetic-auto-new"])
@@ -260,6 +260,12 @@ final class PhotosAutoImportTests: XCTestCase {
         try await wait(controller) { $0.state == .cancelled }
         XCTAssertFalse(controller.addsNewPhotosByItself)
         XCTAssertTrue(controller.addsNewPhotosAutomatically, "the setting itself stays on")
+        // Stopped, it says so in the status rows with Resume, not floating.
+        guard case .cancelled = controller.statusResult else {
+            return XCTFail("the stopped automatic import shows with Resume, not \(String(describing: controller.statusResult))")
+        }
+        XCTAssertTrue(PhotosImportStatusRows.hasContent(controller))
+        XCTAssertFalse(AutomaticPhotosImportBar.showsResult(controller))
 
         // More photos arrive: they wait with the first for a click.
         source.identifierFetchDelayNanoseconds = 0

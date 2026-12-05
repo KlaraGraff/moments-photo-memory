@@ -358,7 +358,8 @@ public final class PhotosImportController {
                 summary = value
                 state = .finished
                 if automatic {
-                    // Said once in the status bar, then gone by itself.
+                    // Said once in the line floating over the photos, then
+                    // gone by itself.
                     showsResult = value.importedCount > 0
                     if showsResult { hideAutomaticResultLater() }
                 } else {

@@ -786,7 +786,7 @@ enum PageProbe {
         await measure(name, timeout: 180, quiet: 3, waitsForContent: false, sampleInterval: 4_000, keepingOnlyStretchesOf: 0.1) {
             source.addNewPhotos(20)
         } until: {
-            controller.isAutomaticImport && controller.state != .importing && !controller.showsResult && people?.isScanning != true
+            controller.isAutomaticImport && controller.state != .importing && !AutomaticPhotosImportBar.showsResult(controller) && people?.isScanning != true
         } describe: {
             "automatic import \(controller.isAutomaticImport ? "started" : "waiting"), \(controller.state), line \(controller.showsResult ? "showing" : "gone"), faces scanning \(people?.isScanning == true ? "yes" : "no")"
         }

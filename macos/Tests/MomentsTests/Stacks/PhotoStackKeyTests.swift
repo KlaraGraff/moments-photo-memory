@@ -246,6 +246,9 @@ final class PhotoStackKeyTests: XCTestCase {
                 return list()
             }
         )
+        // While the list is being put together, a page hands in fewer photos.
+        let building: Bool = await waitUntil(timeout: 5) { () -> Bool in calls.threads.count == 1 }
+        XCTAssertTrue(building, "the store's list is being put together")
         _ = stacks.update(items: few, decisions: [])
         let folded: Bool = await waitUntil(timeout: 5) { () -> Bool in Self.members(stacks.index) == Self.members(expected) }
         XCTAssertTrue(folded, "the photos handed in last are folded")

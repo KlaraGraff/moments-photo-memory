@@ -80,19 +80,26 @@ private struct LibraryRegroupModels: @unchecked Sendable {
     }
 }
 
-/// Lends a `LibraryLiveItems` snapshot to a background task: the task only
-/// reads it, and the page lets go of it on the main thread once the task is
-/// done, so a model the snapshot held last is never freed off the main
-/// thread (the task's closure may be destroyed on the task's thread).
+/// Lends a `LibraryLiveItems` snapshot to a background task and carries back
+/// the models it looked up: the task only reads the snapshot and leaves its
+/// result here, and the page takes both back on the main thread once the
+/// task is done. So a model is never freed off the main thread, whether
+/// the task's closure or its stored result is destroyed there.
 private final class LibraryLiveItemsLoan: @unchecked Sendable {
     private(set) var items: LibraryLiveItems?
+    /// Set by the background task, read on the main thread after it.
+    var models: LibraryRegroupModels?
 
     init(_ items: LibraryLiveItems) {
         self.items = items
     }
 
-    func end() {
+    /// The models looked up, if any; empties the loan.
+    func end() -> LibraryRegroupModels? {
+        let found: LibraryRegroupModels? = models
+        models = nil
         items = nil
+        return found
     }
 }
 
@@ -968,16 +975,15 @@ struct LibraryView: View {
         // it is now, off the main thread with the pass; used only if the map
         // is the same when the pass is back (`makeResult`).
         let lookup: LibraryLiveItemsLoan = LibraryLiveItemsLoan(store.liveItems())
-        let pass: (output: LibraryRegroupEngine.Output, models: LibraryRegroupModels?)? = await Task.detached(priority: .userInitiated) {
-            () -> (output: LibraryRegroupEngine.Output, models: LibraryRegroupModels?)? in
+        let finished: LibraryRegroupEngine.Output? = await Task.detached(priority: .userInitiated) {
+            () -> LibraryRegroupEngine.Output? in
             guard let output: LibraryRegroupEngine.Output = LibraryRegroupEngine.run(input, cancellation: cancellation) else { return nil }
-            let models: LibraryRegroupModels? = lookup.items.map { (items: LibraryLiveItems) -> LibraryRegroupModels in
-                LibraryRegroupModels(output, lookup: items)
+            if let items: LibraryLiveItems = lookup.items {
+                lookup.models = LibraryRegroupModels(output, lookup: items)
             }
-            return (output: output, models: models)
+            return output
         }.value
-        lookup.end()
-        let finished: LibraryRegroupEngine.Output? = pass?.output
+        let lookedUp: LibraryRegroupModels? = lookup.end()
         if Self.runningPass?.cancellation === cancellation { Self.runningPass = nil }
         #if DEBUG
         // Wall time of the background pass; the main thread was free meanwhile.
@@ -1010,7 +1016,7 @@ struct LibraryView: View {
             personIndex: personIndex,
             baseKey: baseKey,
             photoFaceRevision: photoFaceRevision,
-            models: pass?.models
+            models: lookedUp
         )
         show(result)
         Self.lastRegroup = (key: key, result: result)

@@ -104,7 +104,8 @@ final class LibraryLiveItemsTests: XCTestCase {
         let generation: Int = store.liveItemsGeneration
 
         context.delete(setup.photos[3])
-        for index in 0...(LibraryStore.maximumBatchSize + 1) {
+        // Several slices, so the window between them is wide enough to see.
+        for index in 0..<(LibraryStore.maximumBatchSize * 3) {
             context.insert(MediaItem(id: "extra-\(index)", captureDate: base.addingTimeInterval(TimeInterval(10_000 + index))))
         }
         try context.save()
@@ -120,7 +121,7 @@ final class LibraryLiveItemsTests: XCTestCase {
         XCTAssertTrue(settled, "the batch must finish")
         XCTAssertNotEqual(store.liveItemsGeneration, midBatch, "the rebuild moves it again")
         XCTAssertNil(store.liveItems().item(id: removedID))
-        assertSnapshotAnswersAsTheStore(store, ids: ids + ["extra-0", "extra-\(LibraryStore.maximumBatchSize + 1)"], "after the batch")
+        assertSnapshotAnswersAsTheStore(store, ids: ids + ["extra-0", "extra-\(LibraryStore.maximumBatchSize * 3 - 1)"], "after the batch")
         withExtendedLifetime(container) {}
     }
 }

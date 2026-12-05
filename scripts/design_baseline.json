@@ -4,7 +4,7 @@
   "animation-literal": {
    "macos/Sources/Moments/Map/MapZoom.swift": 1,
    "macos/Sources/Moments/Notes/PhotoNoteViews.swift": 1,
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 2,
+   "macos/Sources/Moments/Timeline/TripsScreen.swift": 1,
    "macos/Sources/Moments/Views.swift": 1
   },
   "color-literal": {

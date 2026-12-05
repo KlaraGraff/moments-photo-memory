@@ -480,10 +480,13 @@ jobs:
             "${optimise[@]}" \
             build-for-testing
       # The photo files only change with their script and count, so they are
-      # made once and kept in the cache.
+      # made once and kept: in the Actions cache on a GitHub Mac, and in the
+      # work folder on maple's Mac, whose home upload is too slow for a
+      # 1.2 GB cache (12-05 a save at 0.1 MB/s ran the job into its timeout
+      # before the probe started).
       - name: Restore the folder import's photos
         id: photo_folder
-        if: inputs.folder_import_count != '0'
+        if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
@@ -493,18 +496,35 @@ jobs:
           restore-keys: |
             probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-
       - name: Make the folder import's photos
-        if: inputs.folder_import_count != '0' && steps.photo_folder.outputs.cache-hit != 'true'
+        if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted' && steps.photo_folder.outputs.cache-hit != 'true'
         env:
           PHOTO_COUNT: ${{ inputs.folder_import_count || '2000' }}
         run: |
           rm -rf "$RUNNER_TEMP/synthetic-photo-folder"
           swift scripts/make_synthetic_photo_folder.swift "$RUNNER_TEMP/synthetic-photo-folder" "$PHOTO_COUNT"
       - name: Save the folder import's photos
-        if: inputs.folder_import_count != '0' && steps.photo_folder.outputs.cache-hit != 'true'
+        if: inputs.folder_import_count != '0' && runner.environment == 'github-hosted' && steps.photo_folder.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/synthetic-photo-folder
           key: probe-photos-${{ runner.os }}-${{ runner.arch }}-${{ inputs.folder_import_count || '2000' }}-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+      - name: Make or reuse the folder import's photos on maple's Mac
+        if: inputs.folder_import_count != '0' && runner.environment == 'self-hosted'
+        env:
+          PHOTO_COUNT: ${{ inputs.folder_import_count || '2000' }}
+          SCRIPT_HASH: ${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+        run: |
+          keep="$HOME/ci/moments-photo-memory/probe-photos-$PHOTO_COUNT-$SCRIPT_HASH"
+          if [ ! -f "$keep.done" ]; then
+            rm -rf "$keep" "$keep.done"
+            mkdir -p "$(dirname "$keep")"
+            swift scripts/make_synthetic_photo_folder.swift "$keep" "$PHOTO_COUNT"
+            touch "$keep.done"
+          fi
+          # A copy-on-write clone: instant on APFS, and the kept folder stays
+          # untouched whatever the run does to its copy.
+          rm -rf "$RUNNER_TEMP/synthetic-photo-folder"
+          cp -Rc "$keep" "$RUNNER_TEMP/synthetic-photo-folder"
       - name: Run the page probe under the watchdog
         env:
           OPTIMISE: ${{ inputs.optimise }}

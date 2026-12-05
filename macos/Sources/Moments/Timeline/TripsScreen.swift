@@ -2612,33 +2612,31 @@ struct TripPrints: View {
 }
 
 /// Opening a chapter: the shelf steps back (fades and shrinks a little)
-/// while the chapter's page rises into place just after it; closing, the
-/// page sinks away and the shelf comes forward again a moment later.
+/// while the chapter's page rises into place; closing, the page sinks away
+/// and the shelf comes forward again.
+///
+/// The transitions carry no animation of their own: they play only inside
+/// the animated change of a chapter click (`withAnimation(Motion.open)` /
+/// `Motion.close`). Arriving from the sidebar, or the shelf replacing the
+/// blank page once chapters are built, swaps at once, as the design asks
+/// for page switches. With their own animation they ran on every such swap
+/// and cost about 0.3 s of main-thread work per visit (batch probe 12-05).
 enum ChapterMotion {
     /// How far the page travels as it comes and goes.
     static let rise: CGFloat = 36
 
-    /// With Reduce Motion: a plain 0.2 s cross-fade, nothing moves.
+    /// With Reduce Motion: a plain 0.2 s cross-fade, nothing moves. It keeps
+    /// its own animation because the chapter clicks then change without one.
     static var fade: AnyTransition {
         AnyTransition.opacity.animation(.easeOut(duration: 0.2))
     }
 
     static var shelf: AnyTransition {
-        .asymmetric(
-            insertion: AnyTransition.opacity.combined(with: .scale(scale: 0.97))
-                .animation(Motion.move.delay(0.06)),
-            removal: AnyTransition.opacity.combined(with: .scale(scale: 0.97))
-                .animation(.easeOut(duration: 0.2))
-        )
+        AnyTransition.opacity.combined(with: .scale(scale: 0.97))
     }
 
     static var page: AnyTransition {
-        .asymmetric(
-            insertion: AnyTransition.opacity.combined(with: .offset(y: rise))
-                .animation(Motion.move.delay(0.10)),
-            removal: AnyTransition.opacity.combined(with: .offset(y: rise))
-                .animation(Motion.close)
-        )
+        AnyTransition.opacity.combined(with: .offset(y: rise))
     }
 }
 

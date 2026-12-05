@@ -15,7 +15,7 @@ list exactly the directories that hold Swift sources.
 | The Mac app: SwiftUI screens, the SwiftData store, Vision, MapKit, PhotoKit, CloudKit | `macos/Sources/Moments` | the Mac only (`macos.yml`, `ui-tests.yml`) |
 | App files the planned iPhone app will share | listed in `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh` type-checks them for iOS |
 | Unit tests of the package | `macos/MomentsCore/Tests/MomentsCoreTests`, one folder per package folder | Linux and the Mac |
-| Unit tests of the app | `macos/Tests/MomentsTests`, one folder per app folder | the Mac |
+| Unit tests of the app | `macos/Tests/MomentsTests`, mostly in a folder named after the app folder they test | the Mac |
 | UI tests | `macos/Tests/MomentsUITests`; the tests a PR runs are listed in `scripts/ui_core_tests.txt` | the Mac |
 | Repository checks and tools | `scripts/`, their tests in `tests/` | Linux |
 | The web prototype: an interaction reference only, never extended | `src/`, `vendor/`, `demo/` | Linux (`tests/check-*.mjs`) |

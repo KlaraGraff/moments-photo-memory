@@ -1,6 +1,9 @@
 import importlib.util
+import io
+import os
 from pathlib import Path
 import subprocess
+from unittest import mock
 import tempfile
 import unittest
 
@@ -77,7 +80,10 @@ class Fixture:
         self.commit("start")
 
     def git(self, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=self.root, capture_output=True, text=True, check=True).stdout
+        return subprocess.run(
+            ["git", "-c", "commit.gpgsign=false", *args],
+            cwd=self.root, capture_output=True, text=True, check=True,
+        ).stdout
 
     def write(self, name: str, text: str) -> None:
         path = self.root / name
@@ -214,6 +220,83 @@ class CheckDocsTests(unittest.TestCase):
         self.repo.write(".github/workflows/linux.yml", "name: Linux\non: push\n")
         self.repo.commit("Rename")
         self.assertEqual(len(self.messages(base="main", body="Docs-not-needed:\n")), 1)
+
+
+    def test_a_github_path_is_checked(self):
+        self.repo.write("docs/notes.md", "# Notes\n\n`.github/workflows/linux.yml`, `.github/workflows/gone.yml`.\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn(".github/workflows/gone.yml", messages[0])
+
+    def test_ordinary_words_with_a_slash_are_not_paths(self):
+        self.repo.write("docs/notes.md", (
+            "# Notes\n\n`actions/checkout@v4`, `actions/cache`, `Import/Export`, `Settings/General`,\n"
+            "`A.swift:120:5`, `Info.plist`, `timings.txt`, `refs/pull/N/merge`, `MomentsTests/A`.\n"
+        ))
+        self.repo.write("macos/Tests/MomentsTests/A/ATests.swift", "final class ATests {}\n")
+        self.assertEqual(self.messages(), [])
+
+    def test_links_between_documents_are_checked(self):
+        self.repo.write("docs/notes.md", (
+            "# Notes\n\n[map](architecture.md), [rules](../AGENTS.md), [top](#notes),\n"
+            "[web](https://example.com/x), [gone](old-plan.md).\n"
+        ))
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("old-plan.md", messages[0])
+
+    def test_the_top_level_table_and_a_removed_check(self):
+        self.repo.write("tools/x.py", "print('x')\n")
+        (self.repo.root / "scripts/check_x.py").unlink()
+        self.repo.write("scripts/run.py", "print('run')\n")
+        self.repo.commit("A tools folder, no check")
+        messages = self.messages()
+        self.assertTrue(any("`tools`" in m for m in messages))
+        self.assertTrue(any("scripts/check_x.py" in m for m in messages))
+
+    def test_an_untracked_tool_folder_needs_no_row(self):
+        self.repo.write(".claude/settings.json", "{}\n")
+        self.assertEqual(self.messages(), [])
+
+    def test_a_missing_table_marker_is_reported(self):
+        self.repo.write("docs/architecture.md", ARCHITECTURE.replace("<!-- checks: scripts/check_* -->", ""))
+        messages = self.messages()
+        self.assertTrue(any("checks: scripts/check_*" in m for m in messages))
+
+    def test_changing_the_sharing_lab_needs_its_document(self):
+        self.repo.write("docs/sharing-lab.md", "# Lab\n")
+        self.repo.write("scripts/sharing_lab.py", "print('lab')\n")
+        self.repo.commit("Lab")
+        self.repo.git("checkout", "-q", "-b", "topic")
+        self.repo.write("scripts/sharing_lab.py", "print('lab 2')\n")
+        self.repo.commit("Change the lab")
+        messages = self.messages(base="main")
+        self.assertEqual(len(messages), 1)
+        self.assertIn("docs/sharing-lab.md", messages[0])
+
+    def test_every_coupled_path_exists_in_this_repository(self):
+        repo = MODULE.Repo(ROOT)
+        for rule in MODULE.COUPLINGS:
+            self.assertTrue(repo.exists(rule["doc"]), rule["doc"])
+            for code in rule["code"]:
+                self.assertTrue(repo.exists(code), code)
+
+    def test_the_reason_must_be_on_its_own_line_and_not_the_placeholder(self):
+        self.repo.git("checkout", "-q", "-b", "topic")
+        self.repo.write(".github/workflows/linux.yml", "name: Linux\non: push\n")
+        self.repo.commit("Rename")
+        self.assertEqual(len(self.messages(base="main", body="Docs-not-needed:\n## Verification\n")), 1)
+        self.assertEqual(len(self.messages(base="main", body="Docs-not-needed: <原因>\n")), 1)
+        self.assertEqual(self.messages(base="main", body="Why.\r\nDocs-not-needed: a step name only\r\nMore.\r\n"), [])
+
+    def test_main_exit_codes_and_the_actions_format(self):
+        with mock.patch("sys.stdout", new=io.StringIO()):
+            self.assertEqual(MODULE.main([]), 0)
+        problem = MODULE.Problem("AGENTS.md", 3, "缺了\n两行")
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assertEqual(problem.show(), "::error file=AGENTS.md,line=3::缺了%0A两行")
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+            self.assertEqual(problem.show(), "AGENTS.md:3: 缺了\n两行")
 
 
 if __name__ == "__main__":

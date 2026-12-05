@@ -57,10 +57,19 @@ COUPLINGS = (
 # things a tool writes at run time, not files in the repository; a path with
 # a folder is always checked.
 SOURCE_SUFFIXES = {
-    '.swift', '.py', '.sh', '.yml', '.yaml', '.txt', '.xcstrings',
-    '.xcconfig', '.plist', '.ckdb', '.mjs', '.entitlements',
+    '.swift', '.py', '.sh', '.yml', '.yaml', '.xcstrings', '.xcconfig',
+    '.ckdb', '.mjs', '.entitlements',
 }
-OVERRIDE = re.compile(r'^\s*(?:Docs-not-needed|文档无需更新)\s*[:：]\s*(\S.{2,})$', re.I | re.M)
+# Folder names that only this repository uses. A short path that starts
+# with one of them (`MomentsCore/Sync`) is checked against the tree; one
+# that starts with a common word (`Library/Caches`, `actions/cache`) is
+# checked only when it names a source file.
+REPO_ROOTS = {
+    'macos', 'MomentsCore', 'Moments', 'Sources', 'Tests', 'MomentsTests',
+    'MomentsUITests', 'MomentsCoreTests', 'workflows',
+}
+# The reason must be on the same line, and not the placeholder itself.
+OVERRIDE = re.compile(r'^[ \t]*(?:Docs-not-needed|文档无需更新)[ \t]*[:：][ \t]*([^\s<].{2,}?)\s*$', re.I | re.M)
 TEST_ID = re.compile(r'^(MomentsUITests|MomentsTests|MomentsCoreTests)/(\w+)(?:/(\w+))?$')
 TABLE_ROW = re.compile(r'^\|\s*`([^`]+)`\s*\|(.*)\|\s*$')
 
@@ -81,16 +90,22 @@ class Repo:
 
     def __init__(self, root: Path):
         self.root = root
-        # Tracked files and new ones not ignored yet, as long as they are on disk.
-        out = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-                             cwd=root, capture_output=True, check=True).stdout
-        self.files = {name for name in out.decode().split('\0') if name and (root / name).exists()}
+        # Tracked files and new ones not ignored yet, as long as they are on
+        # disk, so a check before `git add` sees new files too.
+        def listed(*extra: str) -> set[str]:
+            out = subprocess.run(['git', 'ls-files', '-z', '--cached', *extra],
+                                 cwd=root, capture_output=True, check=True).stdout
+            return {name for name in out.decode().split('\0') if name and (root / name).exists()}
+        tracked = listed()
+        self.files = tracked | listed('--others', '--exclude-standard')
         self.dirs = set()
         for name in self.files:
             parts = name.split('/')
             for i in range(1, len(parts)):
                 self.dirs.add('/'.join(parts[:i]))
-        self.top = {name.split('/')[0] for name in self.files if '/' in name}
+        # Top-level folders from tracked files only: a local tool's folder
+        # (.claude, .vscode) is not part of the repository.
+        self.top = {name.split('/')[0] for name in tracked if '/' in name}
         self.dir_names = {d.rsplit('/', 1)[-1] for d in self.dirs}
         self.basenames = {name.rsplit('/', 1)[-1] for name in self.files}
         self.ignored_names = set()
@@ -148,26 +163,35 @@ def mentions(text: str):
             for word in span.split():
                 yield number, word, False
         for target in re.findall(r'\]\(([^)\s]+)\)', line):
-            yield number, target, False
+            yield number, 'link:' + target, False
 
 
 def classify(token: str, repo: Repo) -> tuple[str, str] | None:
-    """What a token claims to be: ('path', p), ('suffix', p), ('name', n),
-    ('test', id), or None when it is not a claim about the repository."""
-    token = token.strip('.,;()"\'')
-    token = re.sub(r':\d+(?:-\d+)?$', '', token)  # file.swift:120
-    token = token.split('#', 1)[0]
-    if not token or any(c in token for c in '<>*{}$~%=') or '://' in token:
+    """What a token claims to be: ('link', p), ('path', p), ('suffix', p),
+    ('name', n), ('test', id), or None when it is not a claim about the
+    repository."""
+    if token.startswith('link:'):
+        target = token[5:].split('#', 1)[0]
+        if not target or ':' in target or target.startswith('/'):
+            return None  # an anchor, a URL, mailto: or an absolute path
+        return ('link', target)
+    token = token.lstrip('("\'').rstrip('.,;:)"\'')
+    token = re.sub(r'(?::\d+(?:-\d+)?)+$', '', token)  # file.swift:120 or :120:5
+    if token.startswith('./'):
+        token = token[2:]
+    if not token or any(c in token for c in '<>*{}$~%=@#') or '://' in token:
         return None
-    if token.startswith(('/', '-', '@')) or token in {'.', '..'}:
+    if token.startswith(('/', '-')) or token in {'.', '..'}:
         return None
-    if TEST_ID.match(token):
-        return ('test', token)
     if '/' in token:
         first = token.split('/', 1)[0]
         if first in repo.top:
             return ('path', token)
-        if first in repo.dir_names:
+        if first in REPO_ROOTS or Path(token).suffix in SOURCE_SUFFIXES:
+            if repo.ends_with(token):
+                return None  # a folder or file the tree has, e.g. MomentsTests/Sharing
+            if TEST_ID.match(token):
+                return ('test', token)
             return ('suffix', token)
         return None
     if Path(token).suffix in SOURCE_SUFFIXES and re.fullmatch(r'[\w.+-]+', token):
@@ -198,7 +222,12 @@ def check_paths(repo: Repo, doc: str, text: str, docs_dir: str, skip=frozenset()
         if claim is None:
             continue
         kind, value = claim
-        if kind == 'test':
+        if kind == 'link':
+            target = os.path.normpath(f'{docs_dir}/{value}')
+            if not repo.exists(target):
+                problems.append(Problem(doc, line, (
+                    f'链接 `{value}` 指向的文件不存在。目标改名或搬家时把链接一起改。')))
+        elif kind == 'test':
             if not test_exists(value, repo):
                 problems.append(Problem(doc, line, (
                     f'文档里点名的测试 `{value}` 找不到了。测试改了名就把这里一起改掉；'
@@ -383,7 +412,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.pr_body_file:
         body = Path(args.pr_body_file).read_text(encoding='utf-8')
     repo = Repo(ROOT)
-    problems = run(repo, args.base, body)
+    try:
+        problems = run(repo, args.base, body)
+    except subprocess.CalledProcessError as error:
+        print(f'文档检查没能读到 git 历史（{" ".join(error.cmd)}）：{error.stderr or ""}'.strip())
+        print('--base 要写成一个存在的分支，例如先 `git fetch origin main` 再用 `--base origin/main`。')
+        return 2
     for problem in problems:
         print(problem.show())
     if problems:

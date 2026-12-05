@@ -332,11 +332,13 @@ def table_blocks(text: str, names=('directories', 'checks')):
             i += 1
             continue
         name, arg, begin = start.group(1), start.group(2), i + 1
-        rows, duplicates, i = {}, [], i + 1
+        rows, duplicates, i, started = {}, [], i + 1, False
         while i < len(lines) and not re.match(rf'^<!--\s*end {name}\s*-->$', lines[i].strip()):
-            if re.match(rf'^<!--\s*{name}:', lines[i].strip()):
-                i -= 1  # the end marker is missing: the next table starts here
+            if re.match(rf'^<!--\s*{name}:', lines[i].strip()) or (
+                    started and not lines[i].lstrip().startswith('|')):
+                i -= 1  # the end marker is missing: the table ended on the line above
                 break
+            started = started or lines[i].lstrip().startswith('|')
             match = TABLE_ROW.match(lines[i])
             if match:
                 cells = [c.strip() for c in match.group(2).split('|')]
@@ -411,7 +413,7 @@ MOTION_PLATFORMS = (('phone', 'iPhone'), ('mac', 'Mac'))
 NUMBER = re.compile(r'(?<![A-Za-z0-9_.])-?\d[\d_]*(?:\.\d[\d_]*)?(?![A-Za-z0-9_.])')
 # A declaration at the top of a file, attributes and modifiers allowed.
 SWIFT_DECL = (r'^(?:[ \t]+(?=(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+\s+)*?extension\b))?'
-              r'(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+(?:\([^)]*\))?\s+)*?(?:enum|struct|class|actor|extension)\s+{}\b')
+              r'(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+(?:\([^)]*\))?\s+)*?(?:enum|struct|class|actor|extension)\s+(?:\w+\.)?{}\b(?![.\w])')
 # Attributes and modifiers before a declaration: `@available(macOS 14, *)`,
 # `public`, `nonisolated(unsafe)`, `private(set)`.
 SWIFT_PREFIX = r'(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+(?:\([^)]*\))?\s+)*?'
@@ -493,15 +495,35 @@ def swift_types(text: str, name: str) -> list[list[tuple[int, str]]]:
     return bodies
 
 
+DECLARES = re.compile(r'\b(?:let|var|func|case|init|subscript|typealias|enum|struct|class|actor)\b')
+
+
+def continues(line: str) -> bool:
+    """Whether a member-level line carries on the declaration above it
+    (`.speed(0.5)` or `* 2` on a line of its own) rather than starting one."""
+    stripped = line.strip()
+    return bool(stripped) and not (
+        DECLARES.search(stripped) or stripped in ('{', '}') or stripped.startswith('#')
+        or re.fullmatch(r'(?:@[\w.]+(?:\([^)]*\))?\s*)+', stripped))
+
+
 def swift_constants(bodies) -> dict[str, float | None]:
     """Each type constant of the type itself: its number, or None when it
     is not one plain number on its declaration's line (an expression, a
     value on the next line, a computed property)."""
     found = {}
     for body in bodies:
+        last = None
         for depth, line in body:
+            if depth != 1:
+                continue
+            if continues(line):
+                if last:
+                    found[last] = None  # its value goes on over more lines
+                continue
             named = STATIC_ANY.search(line)
-            if depth != 1 or not named:
+            last = named.group(1) if named else None
+            if not named:
                 continue
             match = STATIC_STORED.match(line)
             value = match.group(2) if match and match.group(1) == named.group(1) else ''
@@ -537,7 +559,7 @@ def type_bodies(repo: Repo, type_name: str, home: str) -> list[list[tuple[int, s
     if not hasattr(repo, 'swift_texts'):
         repo.swift_texts = {name: repo.text(name) for name in sorted(repo.files)
                             if name.startswith('macos/') and name.endswith('.swift')}
-    pattern = re.compile(r'\b(?:enum|struct|class|actor|extension)[ \t]+' + re.escape(type_name) + r'\b(?![.\w])')
+    pattern = re.compile(r'\b(?:enum|struct|class|actor|extension)[ \t]+(?:\w+\.)?' + re.escape(type_name) + r'\b(?![.\w])')
     bodies = []
     for path in [home] + [other for other in repo.swift_texts if other != home]:
         if path not in repo.files:
@@ -570,7 +592,11 @@ def loose_rows(text: str) -> list[int]:
         if re.match(r'^<!--\s*end motion\s*-->$', stripped):
             inside = False
             continue
-        if not inside or not stripped.startswith('|'):
+        if not inside:
+            continue
+        if not stripped.startswith('|'):
+            if not header:
+                inside = False  # the table is over even if its end marker is missing
             continue
         if header:
             header = False
@@ -678,6 +704,7 @@ def read_motion_names(repo: Repo) -> tuple[dict[str, str], set[str], list[Proble
         raise Unreadable('`Motion`')
     names, members, problems = {}, set(), []
     for body in bodies:
+        last_stored = None
         for index, (depth, line) in enumerate(body):
             if re.match(r'^\s*#\s*if\b', line):
                 raise Unreadable(f'`Motion` 里按平台分开写的部分（这一行「{line.strip()}」）')
@@ -689,10 +716,20 @@ def read_motion_names(repo: Repo) -> tuple[dict[str, str], set[str], list[Proble
                 continue
             if depth != 1:
                 continue
-            declared = re.search(r'\b(?:let|var|func|case)\s+(\w+)', line)
+            if continues(line):
+                if last_stored:
+                    problems.append(Problem(MOTION_DOC, 1, (
+                        f'`{last_stored}` 在下一行接着写了「{line.strip()}」，动效规范的检查对不上它真正播的节奏。'
+                        '把它写回一行、只用认得的写法（见下一条要求）；确实要加修饰，先给 maple 看动图，'
+                        '再同时改规范和 `scripts/check_docs.py`。')))
+                continue
+            declared = re.search(r'\b(?:let|var|func|case)\s+(\w+)|\b(init|subscript)\b', line)
+            last_stored = None
             if not declared:
                 continue
-            name = declared.group(1)
+            name = declared.group(1) or declared.group(2)
+            if re.search(r'\b(?:let|var)\s', line):
+                last_stored = f'Motion.{name}'
             if f'Motion.{name}' in members:
                 raise Unreadable(f'`Motion.{name}`（写了不止一次）')
             members.add(f'Motion.{name}')
@@ -801,7 +838,18 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
     problems, bodies, unread = [], {}, set()
     for type_name, (path, complete) in MOTION_NUMBERS.items():
         bodies[type_name] = type_bodies(repo, type_name, path)
+        if complete:
+            for body in bodies[type_name]:
+                for _, line in body:
+                    nested = re.search(r'\b(?:enum|struct|class|actor)\s+(\w+)', line)
+                    if nested:
+                        problems.append(unreadable(
+                            f'`{type_name}` 里的类型 `{nested.group(1)}`（它里面的数没有一行能对上；'
+                            f'动画的数留在 `{type_name}` 本身）', path))
+                        unread.add(type_name)
         listed = any(key.split('.')[0] == type_name for key in rows)
+        if type_name in unread:
+            continue
         if not bodies[type_name] and (complete or listed):
             problems.append(unreadable(f'`{type_name}` 的声明', path))
             unread.add(type_name)

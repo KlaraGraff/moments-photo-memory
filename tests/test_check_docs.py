@@ -764,10 +764,13 @@ class MotionGuideTests(unittest.TestCase):
         self.assertTrue(any("motion: figures" in m for m in messages))
         self.assertTrue(any("少了受检查的表" in m for m in messages))
 
-    def test_a_constant_in_a_nested_type_needs_no_row(self):
+    def test_a_nested_type_in_a_type_whose_numbers_all_need_rows_is_loud(self):
         self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
-                    "    public static let maxStaggered = 6\n    enum Inner {\n        static let deep: Double = 9\n    }\n")
-        self.assertEqual(self.messages(), [])
+                    "    public static let maxStaggered = 6\n    enum Wait {\n        static let indicatorDelay: Double = 0.4\n    }\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("读不懂", messages[0])
+        self.assertIn("Wait", messages[0])
 
     def test_a_constant_that_is_not_a_plain_number_is_reported(self):
         self.change(CORE + "Design/MotionTempo.swift", "staggerStep: Double = 0.04", "staggerStep: Double = 0.02 * 2")
@@ -866,6 +869,39 @@ class MotionGuideTests(unittest.TestCase):
         self.assertEqual([p.message for p in self.problems() if p.file == "docs/design/motion.md"], [])
         self.change("macos/Sources/Moments/Design/Look.swift", "static let pop = Animation.tempo(.pop)", "")
         self.assertTrue(any("Motion.pop" in m for m in self.messages()))
+
+    def test_a_value_carried_on_to_the_next_line_is_loud(self):
+        paper = "macos/Sources/Moments/Design/Paper.swift"
+        for name, old, new in (
+            (paper, "    static let press = Animation.tempo(.press)\n",
+             "    static let press = Animation.tempo(.press)\n        .speed(0.5)\n"),
+            (paper, "    static let settle = Animation.easeOut(duration: MotionTiming.settle)\n",
+             "    static let settle = Animation.easeOut(duration: MotionTiming.settle)\n        .delay(0.3)\n"),
+            (CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04\n",
+             "    public static let staggerStep: Double = 0.04\n        * 2\n"),
+        ):
+            with self.subTest(new=new):
+                self.change(name, old, new)
+                try:
+                    messages = self.messages()
+                    self.assertEqual(len(messages), 1, messages)
+                    self.assertNotIn("删掉这一行", messages[0])
+                finally:
+                    self.change(name, new, old)
+
+    def test_a_module_qualified_extension_is_read(self):
+        self.repo.write(CORE + "Design/More.swift", "extension MomentsCore.MotionTiming {\n    static let linger: Double = 0.7\n}\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.linger", messages[0])
+
+    def test_a_missing_end_marker_on_the_last_table_is_reported_once(self):
+        self.change("docs/design/motion.md", "| `View.entrance()` | 0.08 秒 | 跟随者 |\n<!-- end motion -->\n",
+                    "| `View.entrance()` | 0.08 秒 | 跟随者 |\n\n## 6. 场景\n\n| 什么 | 怎么动 |\n|---|---|\n| 照片 | `open` |\n"
+                    "| `Grid.cell` | 飞 |\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("end motion", messages[0])
 
     def test_a_missing_end_marker_is_reported_once(self):
         self.change("docs/design/motion.md", "<!-- end motion -->\n\n<!-- motion: numbers -->", "\n<!-- motion: numbers -->")

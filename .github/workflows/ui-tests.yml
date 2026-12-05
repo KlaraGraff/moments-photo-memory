@@ -37,6 +37,7 @@ on:
       - 'scripts/release_mac.sh'
       - 'scripts/ui_core_tests.txt'
       - 'scripts/check_ui_core_tests.py'
+      - 'scripts/mac_pick.py'
       - '.github/workflows/ui-tests.yml'
       - '.github/actions/**'
   # main runs the whole suite in batches of a few merges, started by
@@ -44,7 +45,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite goes to the owner''s Mac unless maple set the MAC_UI_RUNNER repository variable to "hosted"; the page probe stays on a GitHub Mac, where its earlier results were measured)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite goes to the owner''s Mac while it is reachable, else to a GitHub Mac, and always to a GitHub Mac when maple set the MAC_UI_RUNNER repository variable to "hosted"; the page probe stays on a GitHub Mac, where its earlier results were measured)'
         required: false
         default: ''
       suite:
@@ -101,13 +102,29 @@ jobs:
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
     outputs:
       mode: ${{ steps.pick.outputs.mode }}
       parts: ${{ steps.pick.outputs.parts }}
+      runs-on: ${{ steps.mac.outputs.runs-on }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # maple's Mac (window lane) while it is reachable (its heartbeat,
+      # mac-heartbeat.yml), GitHub's Macs while it is not (maple, 12-05).
+      # Also a GitHub Mac for a fork's pull request, a manual run asking for
+      # "hosted", or MAC_UI_RUNNER set to "hosted" by maple.
+      - name: Pick the Mac
+        id: mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          MANUAL: ${{ inputs.runner }}
+          SWITCH: ${{ vars.MAC_UI_RUNNER }}
+        run: python3 scripts/mac_pick.py pick --lane window
       - name: Choose the UI tests
         id: pick
         env:
@@ -171,10 +188,9 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
-    # maple's Mac, window lane (one window job on the whole Mac at a time). A
-    # fork's pull request, a manual run asking for "hosted", or MAC_UI_RUNNER
-    # set to "hosted" by maple: a GitHub Mac. Nothing switches by itself.
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"macos-latest"' || inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]' || (inputs.runner || '') != '' && '"macos-latest"' || vars.MAC_UI_RUNNER == 'hosted' && '"macos-latest"' || '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]') }}
+    # maple's Mac, window lane (one window job on the whole Mac at a time),
+    # or a GitHub Mac: see "Pick the Mac" in plan.
+    runs-on: ${{ fromJSON(needs.plan.outputs.runs-on) }}
     # On maple's Mac the wait in its queue counts toward this limit. A GitHub
     # Mac takes about 45 minutes for the whole suite (81 tests on 12-04).
     timeout-minutes: 90

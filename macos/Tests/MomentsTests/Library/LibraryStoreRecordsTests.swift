@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 import XCTest
 @testable import Moments
@@ -363,11 +364,9 @@ final class LibraryStoreRecordsTests: XCTestCase {
         fresh.start(context: context)
         XCTAssertEqual(store.measures, fresh.measures, "signature", file: file, line: line)
         XCTAssertEqual(store.faces.map(\.persistentModelID), fresh.faces.map(\.persistentModelID), "face list", file: file, line: line)
-        let all: (FaceFacts) -> Bool = { (_: FaceFacts) -> Bool in true }
-        XCTAssertEqual(
-            store.faces(where: all).map(\.persistentModelID), fresh.faces(where: all).map(\.persistentModelID),
-            "faces by facts", file: file, line: line
-        )
+        let storeAll: [PersistentIdentifier] = store.faces(where: { (_: FaceFacts) -> Bool in true }).map(\.persistentModelID)
+        let freshAll: [PersistentIdentifier] = fresh.faces(where: { (_: FaceFacts) -> Bool in true }).map(\.persistentModelID)
+        XCTAssertEqual(storeAll, freshAll, "faces by facts", file: file, line: line)
         for person in ["person-0", "person-1", "person-2"] {
             XCTAssertEqual(
                 Set(store.faces(mergingFrom: person).map(\.id)), Set(fresh.faces(mergingFrom: person).map(\.id)),

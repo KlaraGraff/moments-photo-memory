@@ -1,6 +1,6 @@
 import Foundation
 
-/// "Export All Memories": everything the two people wrote, as one Markdown
+/// "Save Memories as Text": everything the two people wrote, as one Markdown
 /// file without photos. The app gathers the pieces; this decides where each
 /// one goes and writes the text.
 public enum MemoryArchive {

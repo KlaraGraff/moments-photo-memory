@@ -8,7 +8,7 @@ import SwiftData
 ///
 /// Changing the dates re-sorts photos on its own:
 /// - photos in the new dates that belong to no trip join;
-/// - the trip's photos outside the new dates leave ("Not in a trip");
+/// - the trip's photos outside the new dates leave ("Not in a chapter");
 /// - photos in the new dates that another trip holds stay there and are
 ///   offered afterwards;
 /// - photos someone placed by hand (`TripAssignmentLocks`) and photos
@@ -934,7 +934,7 @@ extension TripEdits {
         session.noteCorrection(.delete, before: before, after: [])
     }
 
-    /// The trip goes away; its photos become "Not in a trip" and its trip
+    /// The trip goes away; its photos become "Not in a chapter" and its trip
     /// memories stay stored under its id, back if undone.
     static func delete(_ trip: Trip, session: Session) {
         let log = TripCorrectionSnapshotBuilder(context: session.context, calendar: session.calendar)

@@ -54,7 +54,7 @@
       "localizations" : {
         "de" : { "stringUnit" : { "state" : "translated", "value" : "Alben" } },
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Albums" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "相册" } }
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "相簿" } }
       }
     },
     "Date range" : {

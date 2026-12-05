@@ -480,8 +480,8 @@ struct LibraryView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
         }
-        .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, trips, years, memories and comments")))
-        .navigationTitle(String(localized: "Library"))
+        .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, chapters, years, memories and replies")))
+        .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .modifier(LibrarySelectionSubtitle(idle: String(localized: "\(cachedVisibleCount) photos")))
     }
 
@@ -1431,7 +1431,7 @@ private struct FirstLaunchImportView: View {
             Text(String(localized: "Bring your photos into Moments"))
                 .font(.system(size: 30, weight: .medium, design: .serif))
                 .foregroundStyle(LibraryPalette.ink)
-            Text(String(localized: "Import your photos, write a line under any of them, and look back on them trip by trip."))
+            Text(String(localized: "Import your photos, write a line under any of them, and look back on them chapter by chapter."))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(LibraryPalette.muted)
                 .frame(maxWidth: 400)
@@ -1468,7 +1468,7 @@ private struct JoiningShareRow: View {
     var body: some View {
         if case .failed(let reason) = sharing.joining {
             VStack(spacing: 6) {
-                Label(String(localized: "Couldn't join the shared trips"), systemImage: "exclamationmark.triangle")
+                Label(String(localized: "Couldn't join the shared chapters"), systemImage: "exclamationmark.triangle")
                     .foregroundStyle(LibraryPalette.ink)
                 if let reason {
                     Text(reason)
@@ -1490,7 +1490,7 @@ private struct JoiningShareRow: View {
         } else if isWaiting {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(String(localized: "Joining the shared trips. The photos appear here in a moment."))
+                Text(String(localized: "Joining the shared chapters. The photos appear here in a moment."))
                     .foregroundStyle(LibraryPalette.ink)
             }
             .accessibilityElement(children: .combine)
@@ -1561,7 +1561,7 @@ private struct LibrarySectionView: View {
                 .contextMenu {
                     Button(String(localized: "Select these photos")) { selectSection() }
                     if let tripID = sectionTripID, section.id != "trip:unassigned" {
-                        Button(String(localized: "Show Trip")) { selection.showTrip(tripID) }
+                        Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
                     }
                 }
                 Text(dateSpan)
@@ -1578,8 +1578,8 @@ private struct LibrarySectionView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(String(localized: "Show Trip"))
-                    .accessibilityLabel(String(localized: "Show Trip"))
+                    .help(String(localized: "Open Chapter"))
+                    .accessibilityLabel(String(localized: "Open Chapter"))
                     .accessibilityIdentifier("library.chapter-link.\(tripID)")
                 }
                 // Who is in these photos.
@@ -1858,7 +1858,7 @@ private struct LibraryPhotoMenu: ViewModifier {
                     selection.setLocation(for: item.id)
                 }
                 if let tripID = item.tripID {
-                    Button(String(localized: "Show Trip")) { selection.showTrip(tripID) }
+                    Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
                 }
                 Divider()
                 Button(String(localized: "Delete from Moments"), role: .destructive) {
@@ -2176,7 +2176,7 @@ struct MemoryEditor: View {
     }
 
     private var field: some View {
-        TextField("", text: textBinding, prompt: Text(String(localized: "Add a memory…")), axis: .vertical)
+        TextField("", text: textBinding, prompt: Text(String(localized: "Write a memory…")), axis: .vertical)
             .textFieldStyle(.plain)
             .font(.system(.body, design: .serif))
             // In the grid the text under the field shows the words until

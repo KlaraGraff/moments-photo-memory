@@ -31,24 +31,36 @@
 
 ## 4. 现在的叫法
 
-产品里现在的名字。新字串里出现这些概念，就用这里的写法。
+产品里现在的名字，maple 12-05 按 Moments 的定位重新定过。新字串里出现这些概念，就用这里的写法；要起新名字，先照下面三条想，拿不准就问 maple。
 
-maple 12-05 要求所有名字和标题按 Moments 的定位重新起名，新名字还在想。定下来以后整张表换成新名字，第 5 节一起并进去；在那之前这张表只是现状，不要自己改名。
+Moments 是两个人一起写的一本相册：每张照片是一个**时刻**，在下面写下的是**回忆**，对方在下面**留言**，一段段日子订成**篇章**，写满了**做成回忆册**、**做成明信片**。
+
+1. 用写字、纸和书、两个人的说法：写、篇、册、留言、结伴。
+2. 不用电脑和数据库的词（图库、条目、项、媒体、导出、智能），也不用社交软件的词（评论）。
+3. 苹果系统自己的东西照系统叫：设置、最近删除、导入、撤销、同步、备份、iCloud、「照片」App、实况照片、相簿、访达。
 
 | 英文 | 中文 | 德文 | 说明 |
 |---|---|---|---|
 | Moments | Moments | Moments | App 名，不翻译 |
-| Library | 图库 | Mediathek | 放全部照片的那一页 |
-| Chapters, chapter | 篇章 | Kapitel | 不叫「章节」（maple 11-02 定） |
-| Trip | 旅行 | Reise | 一种篇章 |
+| Moments（页面） | 时刻 | Momente | 放全部照片的那一页（maple 12-05 定）。键是 `page.moments`，因为键 `Moments` 已经是 App 名；句子里提到这一页时中文加「」、德文加 „ “ |
+| Chapters, chapter | 篇章 | Kapitel | 不叫「章节」（maple 11-02 定）；泛指一段日子的地方都叫篇章（信息栏、筛选、搜索、共享里） |
+| Trip | 旅行 | Reise | 只指旅行这一类篇章（「这不是旅行…」「旅行前后」） |
 | Long stay | 长住 | Langer Aufenthalt | 在一个城市待三周以上 |
 | Frequent place | 常去 | Oft besucht | |
-| Memory | 回忆 | Erinnerung | 每张照片下面写的那段话 |
+| Memory | 回忆 | Erinnerung | 每张照片下面写的那段话；不叫「记忆」 |
+| Write back, reply | 留言 | Zurückschreiben, Antwort | 回忆下面对方写的话（maple 12-05 定），不叫「评论」。回复某一条留言仍叫「回复」（Reply / Antworten） |
+| Earlier versions | 以前的版本 | Frühere Fassungen | 回忆改过之后能看的旧版，不叫「修改历史」 |
+| Written / Not written yet | 写过的 / 还没写的 | Geschrieben / Noch nicht geschrieben | 按有没有写过回忆筛选 |
 | People, person | 人物 | Personen, Person | |
+| Face | 脸 | Gesicht | 说扫描的地方用「人脸」（「正在查找人脸…」）；不叫「面孔」 |
 | Me | 我 | Ich | 人物关系标签（maple 12-01 定） |
 | Sweetheart | 恋人 | Partner/in | 人物关系标签（maple 12-01 定） |
-| Partner, your partner | 对方 | Partner, dein Partner | 共享里的另一个人 |
+| Partner, your partner | 对方 | Partner, dein Partner | 共享里的另一个人；不叫「伴侣」 |
+| Share, sharing | 共享 | Teilen | 设置标题、篇章上的按钮（maple 12-05 定保留） |
+| Recording together with | 结伴的人 | Gemeinsam mit | 共享设置里列出对方的那一节（maple 12-05 定） |
+| Shared chapters | 结伴的篇章 | Gemeinsame Kapitel | 两个人一起记录的篇章（maple 12-05 定） |
 | Place | 地点 | Ort | |
+| Visited countries / cities | 去过的国家 / 城市 | Besuchte Länder / Städte | 不说「到访」 |
 | Map | 地图 | Karte | |
 | Footprints | 足迹 | Spuren | |
 | Timeline | 时间线 | Zeitachse | |
@@ -56,33 +68,32 @@ maple 12-05 要求所有名字和标题按 Moments 的定位重新起名，新�
 | Recently Deleted | 最近删除 | Zuletzt gelöscht | 保留 30 天 |
 | Import | 导入 | Importieren | |
 | Apple Photos | 「照片」App | Apple Fotos | |
+| Albums | 相簿 | Alben | 「照片」App 里的，和它的叫法一致；不叫「相册」 |
 | Live Photos | 实况照片 | Live Photos | |
-| Share, sharing | 共享 | Teilen | |
+| Screenshots | 截图 | Bildschirmfotos | 不叫「截屏」 |
+| Library（数据） | 资料库 | Mediathek | Moments 自己存回忆、人物、地点的那份数据，只在备份、换电脑、出错提示里出现；不叫「照片库」 |
 | Sync | 同步 | Synchronisierung | |
 | Backup | 备份 | Sicherung | |
 | Settings | 设置 | Einstellungen | |
 | AI | AI | KI | |
 | Cover | 封面 | Titelbild | |
-| Postcard | 明信片 | Postkarte | |
-| Memory Book | 回忆册 | Erinnerungsbuch | |
+| Postcard | 明信片 | Postkarte | 入口是 Make Postcard / 做成明信片 / Postkarte gestalten |
+| Memory Book | 回忆册 | Erinnerungsbuch | 入口是 Make a Memory Book… / 做成回忆册… / Erinnerungsbuch gestalten … |
+| Save Memories as Text… | 把回忆存成文字… | Erinnerungen als Text sichern … | 把全部回忆存成一个文本文件 |
+| Save…, Save as PDF… | 保存…、存成 PDF… | Sichern …, Als PDF sichern … | 按钮上不说「导出」 |
 | Undo | 撤销 | Widerrufen | |
 | OK | 好 | OK | |
 | Done | 完成 | Fertig | |
+| 中文引号 | 「」 | | 不用 “” |
 
 ## 5. 还没统一（等 maple 定）
 
-现有字串里同一个意思有两种写法。maple 定了以后：改字串，把不用的写法加进第 6 节的术语表，删掉这里那一行。在那之前，新写的先用「推荐」一列。条数是 12-05 三个字串表里含这个词的字串条数，只是让人知道哪边多，会过时。
+现有字串里同一个意思有两种写法时记在这里，问 maple 定。定了以后：改字串，把不用的写法加进第 6 节的术语表，删掉这里那一行。在那之前，新写的先用「推荐」一列。
+
+现在没有：12-05 记的 8 条（记忆、面孔、伴侣、照片库、旅程和行程、相册、截屏、“”）已经随重新起名一起改完，旧写法都进了术语表。
 
 | 意思 | 现在 | 推荐 |
 |---|---|---|
-| Memory | 回忆 60 条，记忆 1 条（「添加记忆」） | 回忆 |
-| Face | 脸 7 条，人脸 5 条，面孔 2 条 | 脸；说扫描的地方用人脸（「正在查找人脸…」） |
-| Partner | 对方 20 条，伴侣 1 条 | 对方 |
-| Moments 自己存回忆、人物、地点的那份数据 | 资料库 11 条，照片库 3 条 | 资料库 |
-| Trip | 旅行 78 条，旅程 6 条，行程 1 条 | 旅行 |
-| Album（「照片」App 里的） | 相册 2 条（两个字串表里的 Albums），相簿 1 条 | 相簿（和「照片」App 一致） |
-| Screenshot | 截图 8 条，截屏 1 条 | 截图 |
-| 中文引号 | 「」60 条，“”7 条 | 「」 |
 
 ## 6. 检查
 
@@ -109,6 +120,23 @@ maple 12-05 要求所有名字和标题按 Moments 的定位重新起名，新�
 | 德文 | `...` | `…` | 省略号是一个字符「…」。 |
 | 德文 | `"` | `„ “` | 德文引号用 „ “。 |
 | 德文 | `Bibliothek` | `Mediathek` | Library 的德文是 Mediathek，和苹果一致。 |
+| 中文 | `图库` | `时刻` | 放全部照片的那一页叫「时刻」（maple 12-05 定）；Moments 自己的那份数据叫「资料库」。 |
+| 中文 | `评论` | `留言` | 回忆下面对方写的话叫「留言」（maple 12-05 定）。 |
+| 中文 | `记忆` | `回忆` | 照片下面写的那段话叫「回忆」。 |
+| 中文 | `面孔` | `脸` | 说人的脸用「脸」，说扫描用「人脸」。 |
+| 中文 | `伴侣` | `对方` | 共享里的另一个人叫「对方」。 |
+| 中文 | `照片库` | `资料库` | Moments 自己存回忆、人物、地点的那份数据叫「资料库」。 |
+| 中文 | `旅程` | `旅行` | 旅行这一类叫「旅行」，泛指一段日子叫「篇章」。 |
+| 中文 | `行程` | `旅行` | 旅行这一类叫「旅行」，泛指一段日子叫「篇章」。 |
+| 中文 | `相册` | `相簿` | 「照片」App 里叫「相簿」。 |
+| 中文 | `截屏` | `截图` | 全 App 都叫「截图」。 |
+| 中文 | `到访` | `去过的` | 「到访」像公文（maple 12-05 定）。 |
+| 中文 | `“` | `「」` | 中文引号用直角引号「」。 |
+| 中文 | `”` | `「」` | 中文引号用直角引号「」。 |
+| 英文 | `Comment` | `Reply` | 回忆下面对方写的话是留言，不是评论（maple 12-05 定）；按钮是 Write back。 |
+| 英文 | `comment` | `reply` | 回忆下面对方写的话是留言，不是评论（maple 12-05 定）。 |
+| 德文 | `Kommentar` | `Antwort` | 回忆下面对方写的话是留言，不是评论（maple 12-05 定）。 |
+| 德文 | `kommentiert` | `geantwortet` | 回忆下面对方写的话是留言，不是评论（maple 12-05 定）。 |
 <!-- end glossary -->
 
 **中文标点和空格**（写在 `scripts/check_design.py` 里，现有字串全都符合）：

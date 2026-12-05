@@ -107,22 +107,22 @@ private struct SharingLibrarySections: View {
             .onAppear { chosen.formUnion(sharing.preselectedTripIDs) }
             .sheet(isPresented: $showingAddTrips) { addTripsSheet }
             .confirmationDialog(unshareTitle, isPresented: Binding(get: { tripToUnshare != nil }, set: { if !$0 { tripToUnshare = nil } })) {
-                Button(String(localized: "Stop sharing this trip"), role: .destructive) {
+                Button(String(localized: "Stop sharing this chapter"), role: .destructive) {
                     if let trip = tripToUnshare { sharing.setTrip(trip.id, shared: false) }
                     tripToUnshare = nil
                 }
             } message: {
-                Text(String(localized: "Your partner will no longer see this trip's photos and memories. What your partner wrote stays on this Mac, and nothing of yours is deleted. You can share it again later."))
+                Text(String(localized: "Your partner will no longer see this chapter's photos and memories. What your partner wrote stays on this Mac, and nothing of yours is deleted. You can share it again later."))
             }
             .confirmationDialog(String(localized: "Stop sharing with your partner?"), isPresented: $confirmStop) {
                 Button(String(localized: "Stop sharing"), role: .destructive) { Task { await sharing.stopSharing() } }
             } message: {
-                Text(String(localized: "Your partner is removed and every shared trip disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation."))
+                Text(String(localized: "Your partner is removed and every shared chapter disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation."))
             }
             .confirmationDialog(String(localized: "Leave the share?"), isPresented: $confirmLeave) {
                 Button(String(localized: "Leave"), role: .destructive) { Task { await sharing.leave() } }
             } message: {
-                Text(String(localized: "The shared trips disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."))
+                Text(String(localized: "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."))
             }
     }
 
@@ -131,7 +131,7 @@ private struct SharingLibrarySections: View {
     private var invitePage: some View {
         Group {
             Section {
-                withDialogs(Text(String(localized: "Choose the trips to share, then invite your partner. Once they join, they can see these trips' photos and memories and keep writing. Trips you don't choose stay on this Mac. Originals are never uploaded, only a smaller preview."))
+                withDialogs(Text(String(localized: "Choose the chapters to share, then invite your partner. Once they join, they can see these chapters' photos and memories and keep writing. Chapters you don't choose stay on this Mac. Originals are never uploaded, only a smaller preview."))
                     .font(.callout)
                     .foregroundStyle(Paper.muted)
                     .fixedSize(horizontal: false, vertical: true))
@@ -141,10 +141,10 @@ private struct SharingLibrarySections: View {
             Section {
                 tripChecklist
             } header: {
-                Text(String(localized: "Trips to share")) + Text(verbatim: " · ") + Text(String(localized: "\(chosen.count) chosen"))
+                Text(String(localized: "Chapters to share")) + Text(verbatim: " · ") + Text(String(localized: "\(chosen.count) chosen"))
             } footer: {
                 HStack {
-                    Text(String(localized: "You can add more from a trip later."))
+                    Text(String(localized: "You can add more from a chapter later."))
                         .font(.caption)
                         .foregroundStyle(Paper.muted)
                     Spacer()
@@ -194,10 +194,10 @@ private struct SharingLibrarySections: View {
                     }
                 }
             } header: {
-                Text(String(localized: "Shared trips")) + Text(verbatim: " · \(sharedTrips.count)")
+                Text(String(localized: "Shared chapters")) + Text(verbatim: " · \(sharedTrips.count)")
             } footer: {
                 HStack {
-                    Button(String(localized: "Add trips…")) {
+                    Button(String(localized: "Add chapters…")) {
                         chosen = sharing.sharedTripIDs
                         showingAddTrips = true
                     }
@@ -216,7 +216,7 @@ private struct SharingLibrarySections: View {
                 withDialogs(HStack(spacing: 10) {
                     avatar(String(partnerName.prefix(1)), color: Paper.accent)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "\(partnerName) shares \(receivedTrips.count) trips with you"))
+                        Text(String(localized: "\(partnerName) shares \(receivedTrips.count) chapters with you"))
                         Text(String(localized: "You can look at the photos, write your own memories, keep favorites and rename places. Memories someone else wrote are read-only."))
                             .font(.caption)
                             .foregroundStyle(Paper.muted)
@@ -235,7 +235,7 @@ private struct SharingLibrarySections: View {
                     }
                 }
             } header: {
-                Text(String(localized: "Trips you received"))
+                Text(String(localized: "Chapters you received"))
             } footer: {
                 HStack {
                     Text(String(localized: "The originals are on your partner's Mac; here you see smaller previews."))
@@ -251,7 +251,7 @@ private struct SharingLibrarySections: View {
     }
 
     private var addTripsSheet: some View {
-        PaperSheet(String(localized: "Trips to share")) {
+        PaperSheet(String(localized: "Chapters to share")) {
             ScrollView { tripChecklist.padding(.vertical, 4) }
                 .frame(minHeight: 240, maxHeight: 360)
         } footer: {

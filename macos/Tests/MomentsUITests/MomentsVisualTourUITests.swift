@@ -443,11 +443,11 @@ final class MomentsVisualTourUITests: XCTestCase {
     func test03Stack() {
         begin("03", "连拍", arguments: ["-MomentsUITestBurst"])
         guard let stack = findPrefix("library.stack.", timeout: 20) else {
-            missing("01", "时刻里的连拍", "没有连拍")
+            missing("01", "「时刻」里的连拍", "没有连拍")
             return finish()
         }
         settle(0.6)
-        shot("01", "时刻里的连拍")
+        shot("01", "「时刻」里的连拍")
         stack.doubleClick()
         if find("viewer.stack") != nil {
             settle(1.0)
@@ -545,7 +545,7 @@ final class MomentsVisualTourUITests: XCTestCase {
                 missing("08", "篇章：更多菜单", "「更多」没有出菜单")
             }
             escape()
-            if openMenuItem(more, identifier: "trips.exportBook", title: "Export Memory Book…") {
+            if openMenuItem(more, identifier: "trips.exportBook", title: "Make a Memory Book…") {
                 if find("memoryBook.sheet") != nil {
                     settle(1.5)
                     shot("09", "做成回忆册")

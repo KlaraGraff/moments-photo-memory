@@ -4,6 +4,7 @@ from pathlib import Path
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import types
@@ -273,9 +274,23 @@ class TourWorkflowTests(unittest.TestCase):
         self.assertNotIn('MomentsVisualTourUITests', (ROOT / 'scripts/ui_core_tests.txt').read_text())
         self.assertEqual(UI.count("inputs.suite == 'smoke' || inputs.suite == 'both'"), 2)
         self.assertIn("inputs.suite == 'probe' || inputs.suite == 'both'", UI, 'the page probe must not start with the tour')
-        # A new tour stop (which check_tour asks of every new sheet) must not
-        # send the pull request to the whole suite: the suite skips the tour.
-        self.assertIn("MomentsVisualTourUITests)\\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/", UI)
+
+    def test_a_new_tour_stop_keeps_the_core_list(self):
+        # check_tour asks every PR with a new sheet for a tour stop; the suite
+        # skips the tour, so that alone must not pick the whole suite. The
+        # plan's own test line runs here on a few change lists.
+        line = next(l.strip() for l in UI.splitlines() if 'grep -Ev' in l and 'MomentsUITests/' in l)
+        test = line[len('if '):line.rindex('; then')]
+        def mode(*changed):
+            done = subprocess.run(['bash', '-c', f'set -f; {test}'], env={'changed': '\n'.join(changed), 'PATH': os.environ['PATH']})
+            return 'full' if done.returncode == 0 else 'core'
+        tour = 'macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift'
+        probe = 'macos/Tests/MomentsUITests/MomentsPageProbeUITests.swift'
+        self.assertEqual(mode(tour), 'core')
+        self.assertEqual(mode(probe, tour), 'core')
+        self.assertEqual(mode('macos/Sources/Moments/Views.swift', tour), 'core')
+        self.assertEqual(mode(tour, 'macos/Tests/MomentsUITests/MomentsUITests.swift'), 'full')
+        self.assertEqual(mode(tour, '.github/workflows/ui-tests.yml'), 'full')
 
     def test_tour_job_caches_pillow_and_prints_the_overview_last(self):
         body = self.tour_job()

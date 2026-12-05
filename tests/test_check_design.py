@@ -305,11 +305,128 @@ class CatalogTests(unittest.TestCase):
         text = self.catalog({"%lld chapters": {"localizations": {"de": plural, "zh-Hans": plural}}})
         self.assertEqual(MODULE.scan_catalog("x.xcstrings", text), [])
 
+    TABLE = "| 语言 | 不要写 | 要写 | 为什么 |\n|---|---|---|---|\n"
+    NO_EXCEPTIONS = "<!-- copy-exceptions -->\n| 英文键 | 规则 | 原因 |\n|---|---|---|\n<!-- end copy-exceptions -->\n"
+    GUIDE = (
+        "# 文案\n\n<!-- glossary -->\n" + TABLE +
+        "| 中文 | `章节` | `篇章` | maple 定的。 |\n"
+        "| 德文 | `Bibliothek` | `Mediathek` | wie Apple. |\n"
+        "| 英文 | `...` | `…` | one character. |\n"
+        "<!-- end glossary -->\n\n" + NO_EXCEPTIONS
+    )
+
+    @classmethod
+    def guide(cls, *rows, exceptions=()):
+        text = "<!-- glossary -->\n" + cls.TABLE + "".join(r + "\n" for r in rows) + "<!-- end glossary -->\n"
+        text += "<!-- copy-exceptions -->\n| 英文键 | 规则 | 原因 |\n|---|---|---|\n"
+        return MODULE.read_copy_guide(text + "".join(r + "\n" for r in exceptions) + "<!-- end copy-exceptions -->\n")
+
     def test_glossary(self):
+        guide = MODULE.read_copy_guide(self.GUIDE)
+        self.assertEqual([(t.language, t.wrong, t.right) for t in guide.terms],
+                         [("zh-Hans", "章节", "篇章"), ("de", "Bibliothek", "Mediathek"), ("en", "...", "…")])
+        self.assertEqual(guide.exceptions, {})
         text = self.catalog({"Chapters": {"localizations": {"de": self.unit("Kapitel"), "zh-Hans": self.unit("章节")}}})
-        findings = MODULE.scan_catalog("x.xcstrings", text)
+        findings = MODULE.scan_catalog("x.xcstrings", text, guide)
         self.assertEqual([f.rule for f in findings], ["glossary"])
         self.assertIn("篇章", findings[0].message)
+        self.assertIn(MODULE.COPY_SPEC, findings[0].message)
+
+    def test_glossary_reads_each_language_where_it_lives(self):
+        guide = MODULE.read_copy_guide(self.GUIDE)
+        text = self.catalog({
+            "Library": {"localizations": {"de": self.unit("Bibliothek"), "zh-Hans": self.unit("图库")}},
+            "Choose...": {"localizations": {"de": self.unit("Auswählen…"), "zh-Hans": self.unit("选择…")}},
+            # The German word in a Chinese text, or the reverse, is not checked.
+            "Bibliothek": {"localizations": {"de": self.unit("Mediathek"), "zh-Hans": self.unit("Bibliothek 章")}},
+            # An English translation that differs from its key is read too.
+            "Pick": {"localizations": {"en": self.unit("Pick..."), "de": self.unit("Wählen"), "zh-Hans": self.unit("选")}},
+        })
+        found = sorted((f.rule, f.text) for f in MODULE.scan_catalog("x.xcstrings", text, guide))
+        self.assertEqual(found, [("glossary", "Bibliothek"), ("glossary", "Choose..."), ("glossary", "Pick...")])
+
+    def test_the_guide_in_the_repository_reads(self):
+        guide = MODULE.read_copy_guide((ROOT / MODULE.COPY_SPEC).read_text(encoding="utf-8"))
+        self.assertIn(("zh-Hans", "章节", "篇章"), [(t.language, t.wrong, t.right) for t in guide.terms])
+
+    def test_a_broken_guide_says_so(self):
+        head = "<!-- glossary -->\n" + self.TABLE
+        row = "| 中文 | `章节` | `篇章` | x |\n"
+        end = "<!-- end glossary -->\n"
+        broken = {
+            "no table": ("# 文案\n没有表\n", 1),
+            "no end": (head + row, 5),  # the next table's marker is a stray line in this one
+            "empty": (head + end, 1),
+            "no header": ("<!-- glossary -->\n|---|---|---|---|\n" + row + end, 2),
+            "no header or line": ("<!-- glossary -->\n" + row + "| 中文 | `相片` | `照片` | y |\n" + end, 2),
+            "no line under the header": ("<!-- glossary -->\n| 语言 | 不要写 | 要写 | 为什么 |\n" + row + end, 3),
+            "unknown language": (head + "| 法文 | `x` | `y` | z |\n" + end, 4),
+            "no backticks": (head + "| 中文 | 相片 | 照片 | x |\n" + end, 4),
+            "three cells": (head + "| 中文 | `章节` | `篇章` |\n" + end, 4),
+            "escaped pipe": (head + "| 中文 | `a\\|b` | `c` | x |\n" + end, 4),
+            "no reason": (head + "| 中文 | `章节` | `篇章` | . |\n" + end, 4),
+            "stray line": (head + row + "章节不要用\n" + end, 5),
+            "end first": (end + head, 1),
+            "two tables": (head + row + end + head, 6),
+            "no exceptions table": (head + row + end, 1),
+            "exception without a reason": (head + row + end + "<!-- copy-exceptions -->\n| 英文键 | 规则 | 原因 |\n"
+                                           "|---|---|---|\n| `Key` | glossary | . |\n<!-- end copy-exceptions -->\n", 9),
+            "exception of an unknown rule": (head + row + end + "<!-- copy-exceptions -->\n| 英文键 | 规则 | 原因 |\n"
+                                             "|---|---|---|\n| `Key` | font-size | 定过 |\n<!-- end copy-exceptions -->\n", 9),
+        }
+        for name, (text, line) in broken.items():
+            if name != "no exceptions table" and "exception" not in name:
+                text += self.NO_EXCEPTIONS
+            with self.subTest(name), self.assertRaises(MODULE.BadCopyGuide) as caught:
+                MODULE.read_copy_guide(text)
+            self.assertEqual(caught.exception.line, line, name)
+
+    def test_entries_maple_approved_can_be_exempt(self):
+        rows = ("| 中文 | `章节` | `篇章` | x |",)
+        text = self.catalog({"Chapters": {"localizations": {"de": self.unit("Kapitel"), "zh-Hans": self.unit("章节,")}}})
+        self.assertEqual(sorted(f.rule for f in MODULE.scan_catalog("x.xcstrings", text, self.guide(*rows))),
+                         ["copy-punctuation", "glossary"])
+        exempt = self.guide(*rows, exceptions=("| `Chapters` | glossary | 书名里的原话，maple 12-05 定 |",))
+        self.assertEqual([f.rule for f in MODULE.scan_catalog("x.xcstrings", text, exempt)], ["copy-punctuation"])
+        exempt = self.guide(*rows, exceptions=("| `Chapters` | glossary | 原话 |", "| `Chapters` | copy-punctuation | 原话 |"))
+        self.assertEqual(MODULE.scan_catalog("x.xcstrings", text, exempt), [])
+        other = self.guide(*rows, exceptions=("| `Chapter` | glossary | 原话 |",))
+        self.assertEqual(len(MODULE.scan_catalog("x.xcstrings", text, other)), 2)
+
+    def test_three_dots_are_reported_once(self):
+        guide = self.guide("| 中文 | `...` | `…` | x |")
+        text = self.catalog({"Wait": {"localizations": {"de": self.unit("Warte…"), "zh-Hans": self.unit("等等...")}}})
+        self.assertEqual([f.rule for f in MODULE.scan_catalog("x.xcstrings", text, guide)], ["glossary"])
+
+    def test_english_keys_with_straight_quotes(self):
+        guide = self.guide('| 英文 | `"` | `“ ”` | x |')
+        text = self.catalog({'Say "hi"': {"localizations": {"de": self.unit("„Hallo“"), "zh-Hans": self.unit("说「你好」")}}})
+        self.assertEqual([f.rule for f in MODULE.scan_catalog("x.xcstrings", text, guide)], ["glossary"])
+
+    def test_chinese_marks(self):
+        def marks(value):
+            text = self.catalog({"Key": {"localizations": {"de": self.unit("Wert"), "zh-Hans": self.unit(value)}}})
+            return [f.rule for f in MODULE.scan_catalog("x.xcstrings", text)]
+
+        good = ("在这台 Mac 上。", "%lld 张照片", "从%1$@到%2$@，%3$@", "关于%@", "第 %1$lld 张，共 %2$lld 张",
+                "从「照片」App 导入", "起始日期（YYYY-MM-DD）", "AI · 原为%@", "好的？是！", "%1$@和%2$@",
+                "共 %lld 张（%.1f MB）", "打开 https://example.com 查看", "等等…", "上午 10:30", "保存失败：%@",
+                "Moments 诊断信息", "已完成 50%% 了", "版本 %@.%@", "%@.zip", "按 ⌘, 打开设置", "%@：%@")
+        for value in good:
+            with self.subTest(value=value):
+                self.assertEqual(marks(value), [])
+        bad = ("好的,走吧", "完成.", "注意:这里", "是吗?", "日期(可选)", "(可选)日期", "在这台Mac上", "共%lld张",
+               "%lld张", "第1张", "AI整理", "%.1f秒", "共%1$lld张", "%ld张", "「照片」App里", "访问example.com",
+               "iCloud同步", "上午10:30", "保存失败:%@", "A.好的", "你好 ,世界", "完成 .", "已完成 50%%的")
+        for value in bad:
+            with self.subTest(value=value):
+                self.assertEqual(marks(value), ["copy-punctuation"])
+
+    def test_chinese_marks_in_plural_variations(self):
+        plural = {"variations": {"plural": {"one": self.unit("1张"), "other": self.unit("%lld 张")}}}
+        text = self.catalog({"%lld photos": {"localizations": {"de": self.unit("%lld Fotos"), "zh-Hans": plural}}})
+        found = MODULE.scan_catalog("x.xcstrings", text)
+        self.assertEqual([(f.rule, f.text) for f in found], [("copy-punctuation", "1张")])
 
 
 def finding(rule, path, line=1):
@@ -375,6 +492,9 @@ class Fixture:
         self.git("add", "-A")
         self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
 
+    def commit_empty(self, message):
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", message)
+
     def run(self, *argv):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -433,6 +553,76 @@ class RepositoryTests(unittest.TestCase):
         self.fixture.write(APP + "Library/Screen.swift", 'func a() {\n    print("a")\n    print("c")\n}\n')
         self.fixture.write(APP + "Library/Other.swift", "func b() {}\n")
         self.assertEqual(self.fixture.run("--update")[0], 0)
+
+    def test_catalog_terms_come_from_the_copy_guide(self):
+        catalog = json.dumps({"sourceLanguage": "en", "version": "1.0", "strings": {"Chapters": {"localizations": {
+            "de": {"stringUnit": {"state": "translated", "value": "Kapitel"}},
+            "zh-Hans": {"stringUnit": {"state": "translated", "value": "章节"}}}}}}, ensure_ascii=False)
+        self.fixture.write("macos/Sources/Moments/Resources/Localizable.xcstrings", catalog)
+        self.fixture.commit("catalog")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn(MODULE.COPY_SPEC + ":1:", out)
+        self.assertIn("不见了", out)
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE)
+        self.fixture.commit("guide")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("应为「篇章」", out)
+        code, out = self.fixture.run("--list", "glossary")
+        self.assertIn("Localizable.xcstrings", out)
+        code, out = self.fixture.run("--update")
+        self.assertEqual(code, 1)
+        self.assertIn("名单只能变短", out)
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE.replace("| 中文 | `章节` | `篇章` | maple 定的。 |\n", ""))
+        self.fixture.commit("drop the term")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    def test_a_broken_guide_turns_the_check_red(self):
+        catalog = json.dumps({"sourceLanguage": "en", "version": "1.0", "strings": {}})
+        self.fixture.write("macos/Sources/Moments/Resources/Localizable.xcstrings", catalog)
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE.replace("| 中文 | `章节` | `篇章` | maple 定的。 |",
+                                                                        "| 中文 | 章节 | 篇章 | maple 定的。 |"))
+        self.fixture.commit("broken")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn(MODULE.COPY_SPEC + ":6:", out)
+
+    def test_removing_a_term_needs_a_reason(self):
+        catalog = json.dumps({"sourceLanguage": "en", "version": "1.0", "strings": {}})
+        self.fixture.write("macos/Sources/Moments/Resources/Localizable.xcstrings", catalog)
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE)
+        self.fixture.commit("guide")
+        self.fixture.git("checkout", "-q", "main")
+        self.fixture.git("merge", "-q", "work")
+        self.fixture.git("checkout", "-q", "-b", "loosen")
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE.replace("| 德文 | `Bibliothek` | `Mediathek` | wie Apple. |\n", ""))
+        self.fixture.commit("drop a term")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("德文「Bibliothek」", out)
+        self.assertIn("Glossary-removed", out)
+        self.fixture.commit_empty("Note\n\nGlossary-removed: <reason>")
+        self.assertEqual(self.fixture.run("--base", "main")[0], 1)
+        self.fixture.commit_empty("Note\n\nGlossary-removed: maple 12-06 said Bibliothek is fine")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    def test_new_chinese_mark_is_not_listed_by_update(self):
+        catalog = json.dumps({"sourceLanguage": "en", "version": "1.0", "strings": {"Done": {"localizations": {
+            "de": {"stringUnit": {"state": "translated", "value": "Fertig"}},
+            "zh-Hans": {"stringUnit": {"state": "translated", "value": "完成."}}}}}}, ensure_ascii=False)
+        self.fixture.write("macos/Sources/Moments/Resources/Localizable.xcstrings", catalog)
+        self.fixture.write(MODULE.COPY_SPEC, CatalogTests.GUIDE)
+        self.fixture.commit("catalog")
+        code, out = self.fixture.run("--list", "copy-punctuation")
+        self.assertEqual(code, 0)
+        self.assertIn("完成.", out)
+        self.assertEqual(self.fixture.run("--update")[0], 1)
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("全角", out)
 
     def test_list_prints_a_rule(self):
         code, out = self.fixture.run("--list", "log")

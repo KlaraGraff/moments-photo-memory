@@ -205,40 +205,52 @@ class BadGlossary(Exception):
 
 
 def read_glossary(text: str) -> list[Term]:
-    """The rows of the copy guide's glossary: language | `wrong` | `right` | why."""
-    terms, start = [], None
+    """The rows of the copy guide's glossary: language | `wrong` | `right` | why.
+    Anything in the table that is not the header, the line under it or such
+    a row is an error, so a mistyped row never quietly stops checking."""
+    terms, start, end, rows = [], None, None, 0
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
         if re.fullmatch(r'<!--\s*glossary\s*-->', stripped):
+            if start is not None:
+                raise BadGlossary(number, f'{COPY_SPEC} 里有两张术语表。只留一张（`<!-- glossary -->` 只写一次）。')
             start = number
             continue
-        if start is None:
-            continue
         if re.fullmatch(r'<!--\s*end glossary\s*-->', stripped):
-            return terms
-        if not stripped.startswith('|'):
+            if start is None or end is not None:
+                raise BadGlossary(number, f'{COPY_SPEC} 里 `<!-- end glossary -->` 前面没有对应的 `<!-- glossary -->`。')
+            end = number
             continue
-        cells = [c.strip() for c in stripped.strip('|').split('|')]
-        if len(cells) < 4 or not cells[1].startswith('`'):
+        if start is None or end is not None or not stripped:
+            continue
+        rows += 1
+        if rows == 1 or (rows == 2 and re.fullmatch(r'\|[\s:|-]+\|', stripped)):
             continue  # the header and the line under it
-        wrong, right = cells[1].strip('`'), cells[2].strip('`')
-        if cells[0] not in LANGUAGES or not wrong:
+        cells = [c.strip() for c in stripped.strip('|').split('|')] if stripped.startswith('|') else []
+        code = r'`([^`]+)`'
+        if (len(cells) != 4 or '\\' in stripped or cells[0] not in LANGUAGES
+                or not re.fullmatch(code, cells[1]) or not re.fullmatch(code, cells[2]) or not cells[3]):
             raise BadGlossary(number, (
-                f'术语表第 {number} 行读不懂：第一列写 中文、德文 或 英文，第二列是用反引号括起来的错误写法。'))
-        terms.append(Term(LANGUAGES[cells[0]], wrong, right, cells[3]))
-    raise BadGlossary(start or 1, (
-        f'{COPY_SPEC} 里找不到完整的术语表（`<!-- glossary -->` 到 `<!-- end glossary -->`）。'
-        '它是这条检查的规则来源，请恢复。'))
+                f'术语表第 {number} 行读不懂。每行四格：语言（中文、德文或英文）| `不要写` | `要写` | 为什么，'
+                '两个写法都用反引号括起来，写法里不能有竖线。'))
+        terms.append(Term(LANGUAGES[cells[0]], cells[1][1:-1], cells[2][1:-1], cells[3]))
+    if start is None or end is None:
+        raise BadGlossary(start or 1, (
+            f'{COPY_SPEC} 里找不到完整的术语表（`<!-- glossary -->` 到 `<!-- end glossary -->`）。'
+            '它是这条检查的规则来源，请恢复。'))
+    if not terms:
+        raise BadGlossary(start, f'{COPY_SPEC} 的术语表是空的。它是这条检查的规则来源，请恢复。')
+    return terms
 
 
 # Chinese typography the catalogs already follow everywhere.
 HAN = '\u3400-\u4dbf\u4e00-\u9fff'
 CHINESE_MARKS = (
-    (re.compile(rf'[{HAN}][,.:;?!]'),
+    (re.compile(rf'[{HAN}] ?[,.:;?!]|[,.:;?!] ?[{HAN}]'),
      '中文里的逗号、句号、冒号、分号、问号、叹号用全角（，。：；？！）。'),
     (re.compile(rf'[{HAN}]\(|\)[{HAN}]'),
      '中文里的括号用全角（）。'),
-    (re.compile(rf'[{HAN}](?:[A-Za-z0-9]|%(?:\d+\$)?(?:lld|ld|d|f|\.\df))|[A-Za-z0-9][{HAN}]'),
+    (re.compile(rf'[{HAN}](?:[A-Za-z0-9]|%(?:\d+\$)?(?:lld|ld|d|f|\.\df))|[A-Za-z0-9%][{HAN}]'),
      '汉字和英文、数字、数字占位（%lld）之间空一格，比如「在这台 Mac 上」「%lld 张照片」；'
      '名字、地名这类 %@ 占位紧挨汉字，不空格（「关于%@」）。'),
 )
@@ -611,20 +623,29 @@ def scan_catalog(path: str, text: str, glossary: list[Term] = ()) -> list[Findin
             'de': values(localizations.get('de')),
             'zh-Hans': values(localizations.get('zh-Hans')),
         }
-        for term in glossary:
+        allowed = allowed_rules(entry.get('comment') or '')
+        for term in glossary if 'glossary' not in allowed else ():
             for value in texts[term.language]:
                 if term.wrong in value:
                     findings.append(Finding('glossary', path, line_of(value), value, (
                         f'{LANGUAGE_NAMES[term.language]}「{value}」里写了「{term.wrong}」，应为「{term.right}」。'
                         f'{term.why}（术语表见 {COPY_SPEC}）')))
-        for value in texts['zh-Hans']:
-            # A name or place (%@) sits right against the characters.
-            plain = re.sub(r'%(\d+\$)?@', '名', value)
+        for value in texts['zh-Hans'] if 'copy-punctuation' not in allowed else ():
+            # A name or place (%@) sits right against the characters; three
+            # dots are the glossary's to report.
+            plain = re.sub(r'%(\d+\$)?@', '名', value).replace('...', '…').replace('%%', '%')
             for pattern, why in CHINESE_MARKS:
                 if pattern.search(plain):
                     findings.append(Finding('copy-punctuation', path, line_of(value), value, (
                         f'中文「{value}」：{why}（文案规范见 {COPY_SPEC}）')))
     return findings
+
+
+def allowed_rules(comment: str) -> set[str]:
+    """Rules a catalog entry is exempt from: its comment (in code, the
+    `comment:` of `String(localized:)`) says `design-allow: <rule> <reason>`,
+    for wording maple approved that a rule would stop."""
+    return {m.group(1) for m in re.finditer(r'design-allow:\s*([\w-]+)\s+\S', comment)}
 
 
 def values(localization) -> list[str]:

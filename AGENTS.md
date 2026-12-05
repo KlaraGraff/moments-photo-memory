@@ -8,7 +8,7 @@ This file is the **only** place repository rules live. Change a rule by redesign
 |---|---|---|
 | anything: where it lives, which shared path it must use | `docs/architecture.md` | `scripts/check_docs.py`, `scripts/check_design.py` |
 | a screen, sheet or control, or how anything looks | UI below, `docs/ui-quality-principles.md`, `macos/Sources/Moments/Design/Paper.swift` | `scripts/check_design.py`, the UI tests |
-| how anything moves | `docs/design/motion.md` (tempos, numbers, each scene, Reduce Motion), `Motion` in `macos/Sources/Moments/Design/Paper.swift`, `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift` | `scripts/check_docs.py`, `scripts/check_design.py`, the UI tests |
+| how anything moves | `docs/design/motion.md` (tempos, numbers, each scene, Reduce Motion), UI below, `Motion` in `macos/Sources/Moments/Design/Paper.swift`, `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift` | `scripts/check_docs.py`, `scripts/check_design.py`, the UI tests |
 | user-visible text | `docs/design/copy.md` (names, glossary, punctuation), UI below, `scripts/add_translations.py` | `scripts/check_design.py`, `scripts/check_localization.py` |
 | stored data or a migration | Data compatibility below, `macos/Sources/Moments/Models.swift` | the whole UI suite (see CI) |
 | sharing or sync | `docs/sharing-lab.md`, the sharing rows of `docs/architecture.md` | the sharing lab (see Verification) |

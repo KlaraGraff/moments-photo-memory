@@ -322,7 +322,8 @@ def check_ci_table(repo: Repo) -> list[Problem]:
 
 
 def table_blocks(text: str, names=('directories', 'checks')):
-    """Each `<!-- NAME: ARG -->` … `<!-- end NAME -->` block: name, arg, rows."""
+    """Each `<!-- NAME: ARG -->` … `<!-- end NAME -->` block: name, arg, the
+    line it starts on, rows by key, and (line, key) of each repeated key."""
     lines = text.splitlines()
     i = 0
     while i < len(lines):
@@ -331,14 +332,17 @@ def table_blocks(text: str, names=('directories', 'checks')):
             i += 1
             continue
         name, arg, begin = start.group(1), start.group(2), i + 1
-        rows, i = {}, i + 1
+        rows, duplicates, i = {}, [], i + 1
         while i < len(lines) and not re.match(rf'^<!--\s*end {name}\s*-->$', lines[i].strip()):
             match = TABLE_ROW.match(lines[i])
             if match:
                 cells = [c.strip() for c in match.group(2).split('|')]
-                rows[match.group(1)] = (i + 1, cells)
+                if match.group(1) in rows:
+                    duplicates.append((i + 1, match.group(1)))
+                else:
+                    rows[match.group(1)] = (i + 1, cells)
             i += 1
-        yield name, arg, begin, rows
+        yield name, arg, begin, rows, duplicates
         i += 1
 
 
@@ -355,8 +359,10 @@ def check_tables(repo: Repo) -> list[Problem]:
         return [Problem(ARCHITECTURE, 1, '架构地图不见了。它是后来的人找文件的入口，请恢复。')]
     text = repo.text(ARCHITECTURE)
     problems, seen = [], set()
-    for name, arg, begin, rows in table_blocks(text):
+    for name, arg, begin, rows, duplicates in table_blocks(text):
         seen.add((name, arg))
+        for line, key in duplicates:
+            problems.append(Problem(ARCHITECTURE, line, f'`{key}` 在这张表里写了两次，只留一行。'))
         if name == 'directories':
             expected = repo.top if arg == '.' else swift_dirs(repo, arg)
             what = '顶层目录' if arg == '.' else '放 Swift 源码的目录'
@@ -388,7 +394,7 @@ MOTION_DOC = 'docs/design/motion.md'
 MOTION_TEMPO = 'macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift'
 MOTION_APP = 'macos/Sources/Moments/Design/Paper.swift'
 # The types whose numbers the motion guide's numbers table holds, and the
-# file each lives in. For a type marked True every numeric constant needs a
+# file each lives in. For a type marked True every stored constant needs a
 # row (they are all motion numbers); for the others only listed rows are
 # checked (the paper plane also has the icon's geometry).
 MOTION_NUMBERS = {
@@ -399,18 +405,40 @@ MOTION_NUMBERS = {
     'View': (MOTION_APP, False),
 }
 MOTION_PLATFORMS = (('phone', 'iPhone'), ('mac', 'Mac'))
-NUMBER = re.compile(r'(?<![A-Za-z0-9_.])-?\d+(?:\.\d+)?(?![A-Za-z0-9_.])')
-SWIFT_DECL = r'^(?:(?:public|private|fileprivate|internal)\s+)*(?:enum|struct|class|extension)\s+{}\b'
-STATIC_NUMBER = re.compile(
-    r'^\s*(?:(?:public|private|fileprivate|internal)\s+)*static\s+let\s+(\w+)'
-    r'(?:\s*:\s*\w+)?\s*=\s*(-?\d+(?:\.\d+)?)\s*(?://.*)?$')
+NUMBER = re.compile(r'(?<![A-Za-z0-9_.])-?\d[\d_]*(?:\.\d[\d_]*)?(?![A-Za-z0-9_.])')
+# A declaration at the top of a file, attributes and modifiers allowed.
+SWIFT_DECL = r'^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+\s+)*?(?:enum|struct|class|actor|extension)\s+{}\b'
+# A stored type constant: `static let name: Type = value`, any modifiers.
+STATIC_STORED = re.compile(
+    r'^\s*(?:@[\w.]+\s+)*(?:\w+\s+)*?static\s+(?:let|var)\s+(\w+)\s*(?::\s*[^=]+?)?\s*=\s*(.+?)\s*$')
+PLAIN_NUMBER = re.compile(r'-?\d[\d_]*(?:\.\d[\d_]*)?')
 TEMPO_CASE = re.compile(
-    r'case\s*\(\s*\.(\w+)\s*,\s*(\.phone|\.mac|_)\s*\)\s*:\s*return\s+'
-    r'(nil|MotionTempo\(\s*duration:\s*(-?[\d.]+)\s*,\s*bounce:\s*(-?[\d.]+)\s*\))')
+    r'^\s*case\s*\(\s*\.(\w+)\s*,\s*(\.phone|\.mac|_)\s*\)\s*:\s*return\s+'
+    r'(nil|MotionTempo\(\s*duration:\s*(\d[\d_]*(?:\.\d+)?)\s*,\s*bounce:\s*(\d[\d_]*(?:\.\d+)?)\s*\))\s*$')
+
+
+class Unreadable(Exception):
+    """The check can no longer read the code it compares the guide with."""
+
+
+def unreadable(what: str, path: str) -> Problem:
+    return Problem(MOTION_DOC, 1, (
+        f'动效规范的检查读不懂 `{path}` 里的 {what}：代码的写法变了，或文件搬了家。不要为此删规范里的行；'
+        '把 `scripts/check_docs.py` 里读它的部分（`MOTION_TEMPO`、`MOTION_NUMBERS` 和下面几个函数）跟着改，'
+        '让检查重新读得到。'))
+
+
+def number(text: str) -> float:
+    return float(text.replace('_', ''))
 
 
 def numbers(text: str) -> list[float]:
-    return [float(n) for n in NUMBER.findall(text)]
+    return [number(n) for n in NUMBER.findall(text)]
+
+
+def tuning(values: list[float]) -> list[float]:
+    """The numbers that tune something: no signs, and no 0 or 1 (bounds and steps)."""
+    return [abs(v) for v in values if abs(v) not in (0, 1)]
 
 
 def same(a: list[float], b: list[float]) -> bool:
@@ -423,8 +451,8 @@ def shown(values) -> str:
 
 def swift_types(text: str, name: str) -> list[list[tuple[int, str]]]:
     """The bodies of every top-level declaration of `name` (enum, struct,
-    class or extension): each a list of (depth, line), depth 1 being the
-    type's own members."""
+    class, actor or extension): each a list of (depth, line), depth 1 being
+    the type's own members."""
     lines = re.sub(r'//[^\n]*', '', text).splitlines()
     bodies, i = [], 0
     while i < len(lines):
@@ -446,31 +474,88 @@ def swift_types(text: str, name: str) -> list[list[tuple[int, str]]]:
     return bodies
 
 
-def swift_constants(bodies) -> dict[str, float]:
+def swift_constants(bodies) -> dict[str, float | None]:
+    """Each stored type constant: its number, or None when it is not
+    written as a plain number."""
     found = {}
     for body in bodies:
         for depth, line in body:
-            match = STATIC_NUMBER.match(line)
-            if depth == 1 and match:
-                found[match.group(1)] = float(match.group(2))
+            match = STATIC_STORED.match(line)
+            if depth == 1 and match and not match.group(2).startswith('{'):
+                value = match.group(2)
+                found[match.group(1)] = number(value) if PLAIN_NUMBER.fullmatch(value) else None
     return found
 
 
-def swift_function(bodies, name: str) -> list[float] | None:
-    """The numbers written in function `name`, signature included, leaving
-    out 0 and 1 (bounds and steps, not tuning)."""
+def swift_function(bodies, name: str) -> list[str] | None:
+    """The lines of function `name`, its signature included."""
     for body in bodies:
         for index, (depth, line) in enumerate(body):
-            if depth == 1 and re.search(rf'\bfunc\s+{re.escape(name)}\s*\(', line):
+            if depth == 1 and re.search(rf'\bfunc\s+{re.escape(name)}\s*[(<]', line):
                 text, level = [], 0
                 for _, part in body[index:]:
                     text.append(part)
                     level += part.count('{') - part.count('}')
                     if '{' in ''.join(text) and level <= 0:
                         break
-                found = numbers(' '.join(text).replace('-', ' '))
-                return sorted({v for v in found if v not in (0, 1)})
+                return text
     return None
+
+
+def read_steps(text: str) -> list[str]:
+    bodies = swift_types(text, 'MotionStep')
+    steps = []
+    for body in bodies:
+        for depth, line in body:
+            match = re.match(r'^\s*case\s+(.+?)\s*$', line)
+            if depth == 1 and match:
+                for part in match.group(1).split(','):
+                    step = re.match(r'^\s*(\w+)\s*(?:=\s*\S.*)?$', part)
+                    if not step:
+                        raise Unreadable('`MotionStep` 的 `case`')
+                    steps.append(step.group(1))
+    if not steps:
+        raise Unreadable('`MotionStep` 的各档')
+    return steps
+
+
+def read_tempos(text: str) -> dict[tuple[str, str], tuple[float, float] | None]:
+    lines = next((found for body in swift_types(text, 'MotionStep')
+                  if (found := swift_function([body], 'tempo'))), None)
+    if not lines:
+        raise Unreadable('`MotionStep.tempo(on:)`')
+    tempos = {}
+    for line in lines:
+        if not re.match(r'^\s*(?:case\b|default\s*:)', line):
+            continue
+        match = TEMPO_CASE.match(line)
+        if not match:
+            raise Unreadable(f'`tempo(on:)` 的这一行「{line.strip()}」')
+        step, platform, result, duration, bounce = match.groups()
+        value = None if result == 'nil' else (number(duration), number(bounce))
+        for key in (('phone', 'mac') if platform == '_' else (platform[1:],)):
+            tempos.setdefault((step, key), value)  # Swift takes the first case that matches
+    return tempos
+
+
+def read_motion_names(repo: Repo) -> tuple[dict[str, str], set[str]]:
+    """Which `Motion.name` in Paper.swift plays each tempo, and every
+    constant `Motion` has."""
+    if MOTION_APP not in repo.files:
+        raise Unreadable('`Motion`（文件不见了）')
+    names, members = {}, set()
+    for body in swift_types(repo.text(MOTION_APP), 'Motion'):
+        for depth, line in body:
+            member = STATIC_STORED.match(line)
+            if depth != 1 or not member:
+                continue
+            members.add(f'Motion.{member.group(1)}')
+            match = re.fullmatch(r'(?:Animation)?\.tempo\(\s*\.(\w+)\s*\)', member.group(2))
+            if match:
+                names.setdefault(match.group(1), f'Motion.{member.group(1)}')
+    if not names:
+        raise Unreadable('`Motion` 里用 `Animation.tempo(...)` 的档位')
+    return names, members
 
 
 def code_cell(cell: str) -> set[str]:
@@ -478,23 +563,19 @@ def code_cell(cell: str) -> set[str]:
 
 
 def check_motion_tempos(repo: Repo, begin: int, rows) -> list[Problem]:
-    problems = []
     text = repo.text(MOTION_TEMPO)
-    steps = [step for depth, line in next(iter(swift_types(text, 'MotionStep')), [])
-             if depth == 1 for step in re.findall(r'^\s*case\s+(\w+(?:\s*,\s*\w+)*)\s*$', line)]
-    steps = [s.strip() for group in steps for s in group.split(',')]
-    tempos = {}
-    for step, platform, result, duration, bounce in TEMPO_CASE.findall(text):
-        value = None if result == 'nil' else (float(duration), float(bounce))
-        for key in (('phone', 'mac') if platform == '_' else (platform[1:],)):
-            tempos.setdefault((step, key), value)
-    names = {}
-    if MOTION_APP in repo.files:
-        for body in swift_types(repo.text(MOTION_APP), 'Motion'):
-            for depth, line in body:
-                match = re.match(r'^\s*static\s+let\s+(\w+)\s*=\s*Animation\.tempo\(\s*\.(\w+)\s*\)', line)
-                if depth == 1 and match:
-                    names[match.group(2)] = f'Motion.{match.group(1)}'
+    try:
+        steps = read_steps(text)
+        tempos = read_tempos(text)
+    except Unreadable as error:
+        return [unreadable(str(error), MOTION_TEMPO)]
+    try:
+        names, members = read_motion_names(repo)
+    except Unreadable as error:
+        return [unreadable(str(error), MOTION_APP)]
+    problems = []
+    for step in sorted({step for step, _ in tempos} - set(steps)):
+        problems.append(unreadable(f'`tempo(on:)` 里的 `.{step}`（`MotionStep` 里没读到这一档）', MOTION_TEMPO))
     for step in steps:
         if step not in rows:
             problems.append(Problem(MOTION_DOC, begin, (
@@ -512,15 +593,13 @@ def check_motion_tempos(repo: Repo, begin: int, rows) -> list[Problem]:
         bounces = []
         for (key, label), cell in zip(MOTION_PLATFORMS, (phone, mac)):
             if (step, key) not in tempos:
-                problems.append(Problem(MOTION_DOC, line, (
-                    f'在 `{MOTION_TEMPO}` 里读不到 `{step}` 在 {label} 上的节奏。'
-                    '如果 `tempo(on:)` 换了写法，把 `scripts/check_docs.py` 里读它的部分一起改。')))
+                problems.append(unreadable(f'`{step}` 在 {label} 上的节奏', MOTION_TEMPO))
                 continue
             value = tempos[(step, key)]
             if value is None:
-                if numbers(cell):
+                if numbers(cell) or not cell:
                     problems.append(Problem(MOTION_DOC, line, (
-                        f'表里写 `{step}` 在 {label} 上是 {cell}，代码里这一档在 {label} 上用系统自己的动画。'
+                        f'表里写 `{step}` 在 {label} 上是「{cell}」，代码里这一档在 {label} 上用系统自己的动画。'
                         '把这一格改成「系统」，或改代码。')))
                 continue
             bounces.append(value[1])
@@ -534,11 +613,18 @@ def check_motion_tempos(repo: Repo, begin: int, rows) -> list[Problem]:
                 f'表里写 `{step}` 的回弹是 {shown(numbers(bounce))}，代码里是 {shown(expected)}。'
                 '两边要一样（iPhone 和 Mac 不同时写成「iPhone / Mac」）。')))
         want = {names[step]} if step in names else set()
-        if code_cell(code) != want:
-            problems.append(Problem(MOTION_DOC, line, (
-                f'「Mac 里写」一格应为 `{names[step]}`（`{MOTION_APP}` 的 `Motion`）。' if want else
-                f'`{MOTION_APP}` 的 `Motion` 里没有 `{step}` 这一档，「Mac 里写」一格不要写 `Motion.…`，'
-                '写清 Mac 上用什么（比如系统自己的动画）。')))
+        written = code_cell(code)
+        if written != want:
+            drifted = sorted((written & members) - want)
+            if drifted and not want:
+                message = (f'`{drifted[0]}` 在 `{MOTION_APP}` 里没有用 `Animation.tempo(.{step})`，'
+                           'Mac 上就不是规范里的这一档了。把它改回用档位；确实要换掉这一档，先给 maple 看动图，再改这一格。')
+            elif want:
+                message = f'「Mac 里写」一格应为 `{names[step]}`（`{MOTION_APP}` 的 `Motion`）。'
+            else:
+                message = (f'`{MOTION_APP}` 的 `Motion` 里没有 `{step}` 这一档，「Mac 里写」一格不要写 `Motion.…`，'
+                           '写清 Mac 上用什么（比如系统自己的动画）。')
+            problems.append(Problem(MOTION_DOC, line, message))
     for stale in sorted(set(rows) - set(steps)):
         problems.append(Problem(MOTION_DOC, rows[stale][0], (
             f'节奏表里的 `{stale}` 在 `MotionStep` 里已经没有了。删掉这一行，或改成它的新名字。')))
@@ -546,9 +632,16 @@ def check_motion_tempos(repo: Repo, begin: int, rows) -> list[Problem]:
 
 
 def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
-    problems, bodies = [], {}
-    for type_name, (path, _) in MOTION_NUMBERS.items():
+    problems, bodies, unread = [], {}, set()
+    for type_name, (path, complete) in MOTION_NUMBERS.items():
         bodies[type_name] = swift_types(repo.text(path), type_name) if path in repo.files else []
+        listed = any(key.split('.')[0] == type_name for key in rows)
+        if not bodies[type_name] and (complete or listed):
+            problems.append(unreadable(f'`{type_name}` 的声明', path))
+            unread.add(type_name)
+        elif complete and not swift_constants(bodies[type_name]):
+            problems.append(unreadable(f'`{type_name}` 里的 `static let`', path))
+            unread.add(type_name)
     for key, (line, cells) in rows.items():
         match = re.fullmatch(r'(\w+)\.(\w+)(\(\))?', key)
         if not match or match.group(1) not in MOTION_NUMBERS:
@@ -558,30 +651,42 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
                 '`scripts/check_docs.py` 的 `MOTION_NUMBERS`。')))
             continue
         type_name, name, call = match.groups()
+        if type_name in unread:
+            continue
         path = MOTION_NUMBERS[type_name][0]
         value_cell = cells[0] if cells else ''
         if len(cells) < 2 or not cells[1]:
             problems.append(Problem(MOTION_DOC, line, f'`{key}` 这一行还没写用在哪。'))
         if call:
-            found = swift_function(bodies[type_name], name)
-            if found is None:
+            lines = swift_function(bodies[type_name], name)
+            if lines is None:
                 problems.append(Problem(MOTION_DOC, line, (
                     f'`{path}` 的 `{type_name}` 里找不到函数 `{name}`。删掉这一行，或改成它的新名字。')))
-            elif not same(sorted(set(numbers(value_cell))), found):
+                continue
+            found = tuning(numbers(' '.join(lines)))
+            written = tuning(numbers(value_cell))
+            if not found:
                 problems.append(Problem(MOTION_DOC, line, (
-                    f'表里 `{key}` 写的数是 {shown(sorted(set(numbers(value_cell))))}，代码里这个函数用的是 '
-                    f'{shown(found)}（不算 0 和 1）。把表改成和代码一样。')))
+                    f'函数 `{key}` 里已经没有写死的数了（大概搬进了常量）。把这一行换成那个常量的一行。')))
+            elif not same(written, found):
+                problems.append(Problem(MOTION_DOC, line, (
+                    f'表里 `{key}` 写的数是 {shown(written)}，代码里这个函数按顺序用的是 {shown(found)}'
+                    '（不算 0 和 1）。把表改成和代码一样。')))
             continue
         constants = swift_constants(bodies[type_name])
         if name not in constants:
             problems.append(Problem(MOTION_DOC, line, (
-                f'`{path}` 的 `{type_name}` 里找不到写着数的 `static let {name}`。删掉这一行，或改成它的新名字。')))
+                f'`{path}` 的 `{type_name}` 里没有 `static let {name}` 了。删掉这一行，或改成它的新名字。')))
+        elif constants[name] is None:
+            problems.append(Problem(MOTION_DOC, line, (
+                f'`{type_name}.{name}` 在代码里不是直接写的一个数，检查对不上表。在代码里直接写成一个数，'
+                '或把这一行换成它引用的那个常量。')))
         elif not same(numbers(value_cell), [constants[name]]):
             problems.append(Problem(MOTION_DOC, line, (
                 f'表里写 `{key}` 是 {shown(numbers(value_cell))}，代码（`{path}`）里是 {constants[name]:g}。'
                 '两边要一样：改了数就把表一起改。')))
     for type_name, (path, complete) in MOTION_NUMBERS.items():
-        if not complete:
+        if not complete or type_name in unread:
             continue
         for name in sorted(swift_constants(bodies[type_name])):
             if f'{type_name}.{name}' not in rows:
@@ -596,16 +701,16 @@ def check_motion(repo: Repo) -> list[Problem]:
             return [Problem(MOTION_DOC, 1, '动效规范不见了。它是改动画前要读的规范，请恢复。')]
         return []
     if MOTION_TEMPO not in repo.files:
-        return [Problem(MOTION_DOC, 1, (
-            f'动效规范的节奏表对照的 `{MOTION_TEMPO}` 不见了。它搬了家，就把 '
-            '`scripts/check_docs.py` 里的 `MOTION_TEMPO` 和这份规范一起改。'))]
+        return [unreadable('八档节奏（文件不见了）', MOTION_TEMPO)]
     problems, seen = [], set()
-    for _, arg, begin, rows in table_blocks(repo.text(MOTION_DOC), ('motion',)):
+    for _, arg, begin, rows, duplicates in table_blocks(repo.text(MOTION_DOC), ('motion',)):
         if arg in seen or arg not in ('tempos', 'numbers'):
             problems.append(Problem(MOTION_DOC, begin, (
                 f'`<!-- motion: {arg} -->` 不是受检查的表（只有 tempos 和 numbers 两张，各一次）。')))
             continue
         seen.add(arg)
+        for line, key in duplicates:
+            problems.append(Problem(MOTION_DOC, line, f'`{key}` 在这张表里写了两次，只留一行。'))
         check = check_motion_tempos if arg == 'tempos' else check_motion_numbers
         problems += check(repo, begin, rows)
     for needed in ('tempos', 'numbers'):

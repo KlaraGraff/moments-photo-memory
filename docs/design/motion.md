@@ -25,7 +25,7 @@ Mac 版和 iPhone 版共用的现行动效规范。maple 12-04 定稿了全 App 
 
 ## 3. 八档节奏
 
-所有会动的东西从这八档里选，不另写时长。每档是一个弹簧，按 SwiftUI 的 `spring(duration:bounce:)` 写：时长单位是秒，回弹 0 表示不过头。Mac 比 iPhone 短两成左右（鼠标操作更密、窗口里的东西离得近），这一列是设计时的判断，真机上觉得快可以调，但两边一起改。
+所有会动的东西从这八档里选，不另写时长。每档是一个弹簧，按 SwiftUI 的 `spring(duration:bounce:)` 写：时长单位是秒，回弹 0 表示不过头。Mac 比 iPhone 短一些，最多短两成，`pop` 一样长（鼠标操作更密、窗口里的东西离得近）。Mac 这一列是设计时的判断，真机上觉得快可以调，但两边一起改。
 
 <!-- motion: tempos -->
 | 档位 | 用在哪 | iPhone | Mac | 回弹 | Mac 里写 |
@@ -80,7 +80,7 @@ Mac 代码里：
 - 「减弱动态效果」用 `Motion.animation(_:reduceMotion:)` 或 `reduceMotion ? nil : …`，见第 9 节。
 - 跟随者依次入场用 `.entrance(index)`；等待用 `WaitingIndicator`；确认用 `TransientCheckmark`；AI 刚写上的字用 `InkRevealText`。这些都在 `Paper.swift`，不另写一套。
 - 转场（`.transition`）不自带 `.animation`，只靠点击时的 `withAnimation` 触发。自带的话，别的路径（比如侧栏切页）把这个视图换上来时也会播，切页就慢了。
-- 例外：地图镜头的飞行（`MapFlight`，0.6 到 1.6 秒）是单独调过的，不并入八档。看图时左右翻页、双指滑动是跟手的，不套档位。
+- 例外：地图镜头的飞行（`MapFlight`，0.6 到 1.6 秒）是单独调过的，不并入八档。看图时双指滑动翻页，手指在动的时候一比一跟手，不套档位；方向键翻页用 `move`，滑一半松手弹回用 `toss`。
 
 iPhone 代码还没开始写。数字直接用 `MotionStep.tempo(on:)` 和 `MotionTiming`，不在 iPhone 那边另抄一份。
 
@@ -93,7 +93,7 @@ iPhone 代码还没开始写。数字直接用 `MotionStep.tempo(on:)` 和 `Moti
 **Mac**
 
 - 照片从格子飞到大图卡片里它该在的位置，`open`；飞的是格子里已经解码好的小图。背景变暗。
-- 卡片底淡入；右栏几行（时间、地点、人物、回忆）用 `.entrance` 依次淡入上移。
+- 卡片底淡入；右栏的几行信息用 `.entrance` 依次淡入上移。
 - 清晰图到了再用 `fadeIn` 盖上去，时刻由 `ViewerZoomPath.sharpRevealDelay()` 算。
 - 关闭（Esc、空格、点卡片外面、点关闭键）：照片 `close` 飞回格子。格子已经滚出窗口（露出不到 `minimumVisibleShare`）就改成原地淡出。
 - 等太久（原图在 iCloud）：照片上出现 `WaitingIndicator`，见 6.7。
@@ -136,7 +136,7 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 ### 6.3 删除、移走照片
 
 - 一次删掉或移走不超过 `RemovalMotion.maximumCells` 张：那几格淡出并缩到 `leavingScale`，后面的用 `move` 补位。底部「撤销」提示条用 `quick` 升起。
-- 更多（筛选、排序、导入一批）：不做逐格移动，整块内容一起淡入。几百张照片同时飞既卡又乱。
+- 更多（筛选、排序、导入一批）：不做逐格移动，整块一起换。几百张照片同时飞既卡又乱。
 
 ### 6.4 切页和列表
 
@@ -221,7 +221,10 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 和上面的规矩比，现在 Mac 代码里还差这些。做到了就把这一条删掉。
 
 - Mac 篇章页还没有封面，打开时是列表淡出、阅读页上移淡入，没有「照片放大成封面」（6.2，在重做）。
-- 篇章过渡自带 `.animation`，侧栏切进篇章页时也会播（#316 在改）。
+- 篇章过渡自带 `.animation`，侧栏切进篇章页时也会播（#316 在改）。小地图长成大地图的转场（`MapZoom.swift`）也自带 `.animation`。
+- 侧栏切页后晚到的缩略图直接出现，没有各自淡入（6.4）。
+- 「减弱动态效果」下：点开大图是直接出现，不是 0.2 秒淡入；跟随者入场、撤销提示条也是直接出现，不是原地淡入（第 9 节）。
+- 图库选择圆圈用了系统的 `.symbolEffect(.bounce)`，和「只有小勾有明显回弹」不一致，界面统一时一起看。
 - 数字（照片张数等）变了自己滚到新值、等宽不跳：还没做。
 - 同步很多条时的进度条（真实进度，完成后停 1 秒淡出）：还没做。
 - 出错时输入框的边变成强调色：还没做。
@@ -235,3 +238,4 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 
 - `scripts/check_docs.py`（每个 PR，约 1 秒）：第 3 节的表要和 `MotionTempo.swift` 的每一档、每个平台的时长和回弹一致，「Mac 里写」一列要和 `Paper.swift` 的 `Motion` 一致；第 4 节的表要和代码里的数一致，`MotionTiming`、`RemovalMotion`、`ViewerZoomPath` 新加的数要补一行。改了 `MotionTempo.swift` 而没改这份文档也报红；确实不用改，就在 PR 描述里写一行 `Docs-not-needed: <原因>`。
 - `scripts/check_design.py`：App 代码在 `Design/` 外不许写自己的时长和曲线，不许另写转圈。
+- 其余的规矩（转场不自带 `.animation`、不做大面积模糊、错开不超过 6 样……）现在没有自动检查，靠写代码的人读这份规范、靠审查和界面测试。能写成检查的，以后补进上面两个脚本。

@@ -394,6 +394,13 @@ enum Motion {
     static let settle = Animation.easeOut(duration: MotionTiming.settle)
 }
 
+extension Animation {
+    static func tempo(_ step: MotionStep) -> Animation {
+        guard let tempo = step.tempo(on: MotionPlatform.current) else { return .default }
+        return .spring(duration: tempo.duration, bounce: tempo.bounce)
+    }
+}
+
 extension View {
     func entrance(_ index: Int, after base: Double = 0.08) -> some View {
         modifier(Entrance(delay: base))
@@ -573,7 +580,8 @@ class MotionGuideTests(unittest.TestCase):
 
     def test_a_nested_type_and_a_comment_are_not_read_as_numbers(self):
         self.change(CORE + "Design/MotionTempo.swift", "    /// Between followers.\n",
-                    "    // public static let old: Double = 9\n    /// Between followers.\n")
+                    "    // public static let old: Double = 9\n    /* public static let staggerStep: Double = 0.9\n"
+                    "       static let older = 3 */\n    /// Between followers.\n")
         self.assertEqual(self.messages(), [])
 
     def test_both_tables_must_be_there_once(self):
@@ -615,6 +623,20 @@ class MotionGuideTests(unittest.TestCase):
             (CORE + "Design/MotionTempo.swift", "    case glass\n", "    case glass // fine\n    case glass2(Double)\n"),
             (CORE + "Design/MotionTempo.swift", "public static func inkRevealDuration",
              "public static func\n    inkRevealDuration"),
+            ("macos/Sources/Moments/Design/Paper.swift", "static let press = Animation.tempo(.press)",
+             "static var press: Animation { .tempo(.press) }"),
+            ("macos/Sources/Moments/Design/Paper.swift", "static let press = Animation.tempo(.press)",
+             "static let press =\n        Animation.tempo(.press)"),
+            (CORE + "Design/MotionTempo.swift", "        switch (self, platform) {\n",
+             "        if self == .press, platform == .mac { return MotionTempo(duration: 0.5, bounce: 0) }\n"
+             "        switch (self, platform) {\n"),
+            (CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04\n",
+             "    #if os(macOS)\n    public static let staggerStep: Double = 0.3\n    #else\n"
+             "    public static let staggerStep: Double = 0.04\n    #endif\n"),
+            (CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
+             "    public static let staggerStep2 = 1, maxStaggered = 6\n"),
+            ("macos/Sources/Moments/Design/Paper.swift", "return .spring(duration: tempo.duration, bounce: tempo.bounce)",
+             "return .spring(duration: tempo.duration * 1.5, bounce: tempo.bounce)"),
         ):
             with self.subTest(new=new):
                 self.change(name, old, new)
@@ -714,7 +736,7 @@ class MotionGuideTests(unittest.TestCase):
         self.change(CORE + "Design/MotionTempo.swift", "staggerStep: Double = 0.04", "staggerStep: Double = 0.02 * 2")
         messages = self.messages()
         self.assertEqual(len(messages), 1)
-        self.assertIn("不是直接写的一个数", messages[0])
+        self.assertIn("直接写在声明那一行的一个数", messages[0])
         self.change(CORE + "Design/MotionTempo.swift", "staggerStep: Double = 0.02 * 2", "staggerStep: Double = 0_0.04")
         self.assertEqual(self.messages(), [])
 
@@ -733,6 +755,12 @@ class MotionGuideTests(unittest.TestCase):
         messages = self.messages()
         self.assertEqual(len(messages), 1)
         self.assertIn("没有写死的数", messages[0])
+
+    def test_a_constant_added_in_an_extension_elsewhere_needs_a_row(self):
+        self.repo.write(CORE + "Design/More.swift", "extension MotionTiming {\n    static let linger: Double = 0.7\n}\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.linger", messages[0])
 
     def test_a_row_written_twice_in_the_architecture_map_is_reported(self):
         text = (self.repo.root / "docs/architecture.md").read_text()

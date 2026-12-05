@@ -220,7 +220,8 @@ struct TripsScreen: View {
     /// library those fetches held the main thread for over half a second
     /// after every import or edit that moved the build's key. The caller
     /// checks the store's revisions again once it is back, as a save may
-    /// have landed during the read.
+    /// have landed during the read. Its own context sees saved rows only, an
+    /// edit not saved yet not at all; the build's key moves only on a save.
     nonisolated static func chaptersRowValues(
         container: ModelContainer,
         priority: TaskPriority

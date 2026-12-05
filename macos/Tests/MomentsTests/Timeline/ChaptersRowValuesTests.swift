@@ -26,12 +26,17 @@ final class ChaptersRowValuesTests: XCTestCase {
         self.container = container
         let context: ModelContext = container.mainContext
         for index in 0..<6 {
+            let start: Date? = index % 2 == 0 ? base.addingTimeInterval(Double(index) * 86_400) : nil
+            let end: Date? = index % 3 == 0 ? base.addingTimeInterval(Double(index + 2) * 86_400) : nil
+            var ownName: String?
+            if index == 1 { ownName = "  Own name  " }
+            if index == 4 { ownName = "   " }
             let trip = Trip(
                 id: "trip-\(index)",
                 name: "Synthetic trip \(index)",
-                startDate: index % 2 == 0 ? base.addingTimeInterval(Double(index) * 86_400) : nil,
-                endDate: index % 3 == 0 ? base.addingTimeInterval(Double(index + 2) * 86_400) : nil,
-                overrideName: index == 1 ? "  Own name  " : (index == 4 ? "   " : nil)
+                startDate: start,
+                endDate: end,
+                overrideName: ownName
             )
             context.insert(trip)
         }
@@ -63,31 +68,45 @@ final class ChaptersRowValuesTests: XCTestCase {
             XCTAssertEqual(value.startDate, trip.startDate, trip.id)
             XCTAssertEqual(value.endDate, trip.endDate, trip.id)
         }
-        let names: [String: String] = Dictionary(uniqueKeysWithValues: read.values.trips.map { (trip: TripsScreen.ChaptersRowValues.TripValues) -> (String, String) in (trip.id, trip.name) })
+        var names: [String: String] = [:]
+        for trip in read.values.trips { names[trip.id] = trip.name }
         XCTAssertEqual(names["trip-1"], "Own name", "a person's own name, trimmed")
         XCTAssertEqual(names["trip-4"], "Synthetic trip 4", "a blank own name leaves the trip's name")
 
         // The chapters only, never the burst; their members without the one
         // taken out.
         XCTAssertEqual(Set(read.values.chapterSources.map(\.id)), ["chapter.group-event", "chapter.group-empty"])
-        let sources: [String: TripsScreen.ChapterSource] = Dictionary(uniqueKeysWithValues: read.values.chapterSources.map { (source: TripsScreen.ChapterSource) -> (String, TripsScreen.ChapterSource) in (source.id, source) })
-        XCTAssertEqual(Set(sources["chapter.group-event"]?.mediaIDs ?? []), Set(["photo-0", "photo-1", "photo-2", "photo-4", "photo-5", "photo-6", "photo-7"]))
+        var sources: [String: TripsScreen.ChapterSource] = [:]
+        for source in read.values.chapterSources { sources[source.id] = source }
+        let eventMembers: Set<String> = Set(sources["chapter.group-event"]?.mediaIDs ?? [])
+        let kept: Set<String> = ["photo-0", "photo-1", "photo-2", "photo-4", "photo-5", "photo-6", "photo-7"]
+        XCTAssertEqual(eventMembers, kept)
         XCTAssertEqual(sources["chapter.group-empty"]?.mediaIDs ?? ["not empty"], [])
         XCTAssertEqual(sources["chapter.group-event"]?.name, "Synthetic event")
     }
 
-    /// A trip renamed and saved after the first read: the next read off the
-    /// main thread sees the saved name.
+    /// A trip renamed and saved after a first read: the next read off the
+    /// main thread sees the saved name, nothing kept from the first.
     func testASavedRenameIsReadNextTime() async throws {
         let context: ModelContext = try makeContext()
-        let trip: Trip = try XCTUnwrap(context.fetch(FetchDescriptor<Trip>(predicate: #Predicate<Trip> { $0.id == "trip-2" })).first)
-        trip.name = "Renamed synthetic trip"
-        try context.save()
-        let read: (values: TripsScreen.ChaptersRowValues, seconds: Double) = await TripsScreen.chaptersRowValues(
+        let first: (values: TripsScreen.ChaptersRowValues, seconds: Double) = await TripsScreen.chaptersRowValues(
             container: context.container,
             priority: .userInitiated
         )
-        let renamed: TripsScreen.ChaptersRowValues.TripValues? = read.values.trips.first { (value: TripsScreen.ChaptersRowValues.TripValues) -> Bool in value.id == "trip-2" }
-        XCTAssertEqual(renamed?.name, "Renamed synthetic trip")
+        XCTAssertEqual(Self.name(of: "trip-2", in: first.values), "Synthetic trip 2")
+        let descriptor = FetchDescriptor<Trip>(predicate: #Predicate<Trip> { $0.id == "trip-2" })
+        let trip: Trip = try XCTUnwrap(context.fetch(descriptor).first)
+        trip.name = "Renamed synthetic trip"
+        try context.save()
+        let next: (values: TripsScreen.ChaptersRowValues, seconds: Double) = await TripsScreen.chaptersRowValues(
+            container: context.container,
+            priority: .userInitiated
+        )
+        XCTAssertEqual(Self.name(of: "trip-2", in: next.values), "Renamed synthetic trip")
+    }
+
+    private static func name(of tripID: String, in values: TripsScreen.ChaptersRowValues) -> String? {
+        for trip in values.trips where trip.id == tripID { return trip.name }
+        return nil
     }
 }

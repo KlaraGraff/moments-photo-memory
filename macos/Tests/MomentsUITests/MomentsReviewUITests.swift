@@ -204,6 +204,60 @@ final class MomentsReviewUITests: XCTestCase {
         }
     }
 
+    /// A first import of a folder where no file can be read: what the
+    /// library shows for them.
+    func test26UnreadableOnly() {
+        begin("26", "只有读不了的文件")
+        guard importAndWait(folders.appendingPathComponent("junk")) else { return }
+        settle(2.0)
+        note("photo count: \(photoCount()) (the folder holds 5 unreadable files)")
+        noteSections("junk only")
+        shot("01", "时刻页")
+        if let cell = lastPhotoCell() {
+            cell.click()
+            settle(0.5)
+            app.typeKey(.space, modifierFlags: [])
+            settle(2.0)
+            shot("02", "打开其中一张")
+            app.typeKey(.escape, modifierFlags: [])
+            settle(1.0)
+        }
+    }
+
+    /// The date editor on a chapter when later, everyday photos exist:
+    /// what the preview says, and what Return does.
+    func test27DatesThenReturn() {
+        begin("27", "篇章日期：直接回车")
+        guard importAndWait(folders.appendingPathComponent("small")) else { return }
+        guard importAndWait(folders.appendingPathComponent("later")) else { return }
+        settle(3.0)
+        note("photo count: \(photoCount())")
+        guard let trips = find("sidebar.trips") else { return }
+        trips.click()
+        settle(2.5)
+        let buttons = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.card.dates."))
+        let all: [XCUIElement] = buttons.allElementsBoundByIndex
+        let labels: [String] = all.map { (button: XCUIElement) -> String in button.label }
+        note("chapter date lines: \(labels)")
+        shot("01", "篇章页")
+        guard let january = all.first(where: { (button: XCUIElement) -> Bool in button.label.contains("2024/1/1") }) ?? all.last else {
+            note("no chapter date button")
+            return
+        }
+        january.click()
+        settle(1.0)
+        let start = find("trips.dates.start", timeout: 5)
+        let end = find("trips.dates.end", timeout: 5)
+        note("editor opens with start=\(String(describing: start?.value)) end=\(String(describing: end?.value)) preview=\(find("trips.dates.preview", timeout: 2)?.label ?? "")")
+        shot("02", "打开 1 月那个篇章的日期")
+        app.typeKey(.return, modifierFlags: [])
+        settle(3.0)
+        let after: [String] = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.card.dates.")).allElementsBoundByIndex.map { (button: XCUIElement) -> String in button.label }
+        note("chapter date lines after Return: \(after)")
+        note("photo count: \(photoCount())")
+        shot("03", "什么都没改，直接按回车之后")
+    }
+
     // MARK: A custom AI model that fails
 
     /// Settings → AI with a fake OpenAI-compatible service on this Mac

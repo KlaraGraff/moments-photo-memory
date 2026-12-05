@@ -89,7 +89,9 @@ let formatter = DateFormatter()
 formatter.locale = Locale(identifier: "en_US_POSIX")
 formatter.timeZone = TimeZone(identifier: "UTC")
 formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-let yearStart = Date(timeIntervalSince1970: 1_704_067_200) // 2024-01-01 UTC
+// Review run only: SYNTHETIC_DAY_OFFSET moves the first day later.
+let dayOffset = Double(ProcessInfo.processInfo.environment["SYNTHETIC_DAY_OFFSET"].flatMap { Int($0) } ?? 0)
+let yearStart = Date(timeIntervalSince1970: 1_704_067_200 + dayOffset * 86_400) // 2024-01-01 UTC
 // About eight photos a day: the folder covers count / 8 days of one year,
 // and about one day in six is "away" (farther from 0,0), in runs of days.
 let days = max(1, min(366, count / 8))

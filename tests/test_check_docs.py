@@ -856,11 +856,18 @@ class MotionGuideTests(unittest.TestCase):
         self.assertIn("Motion.fadeOut", messages[0])
 
     def test_a_type_declared_in_a_way_the_check_cannot_read_is_loud(self):
-        self.repo.write(CORE + "Design/More.swift", "struct Box {\n    enum MotionTiming {\n        static let x = 1\n    }\n}\n")
+        self.repo.write(CORE + "Design/More.swift",
+                        "@available(*, deprecated, renamed: \"f()\") extension MotionTiming {\n    static let x = 1\n}\n")
         messages = self.messages()
         self.assertEqual(len(messages), 1)
         self.assertIn("读不懂", messages[0])
         self.assertIn("More.swift", messages[0])
+
+    def test_a_nested_type_of_the_same_name_elsewhere_is_another_type(self):
+        self.repo.write("macos/Sources/Moments/A/Board.swift",
+                        "struct Board {\n    private enum Motion {\n        static let wobble = 0.9\n    }\n"
+                        "    enum View: String { case grid, map }\n}\n")
+        self.assertEqual(self.messages(), [])
 
     def test_renaming_paper_swift_keeps_the_check_working(self):
         paper = self.repo.root / "macos/Sources/Moments/Design/Paper.swift"
@@ -869,6 +876,29 @@ class MotionGuideTests(unittest.TestCase):
         self.assertEqual([p.message for p in self.problems() if p.file == "docs/design/motion.md"], [])
         self.change("macos/Sources/Moments/Design/Look.swift", "static let pop = Animation.tempo(.pop)", "")
         self.assertTrue(any("Motion.pop" in m for m in self.messages()))
+
+    def test_a_constant_equal_to_another_or_computed_keeps_its_row(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
+                    "    public static let maxStaggered = 6\n    public static let hoverStep: Double = staggerStep\n"
+                    "    public static var lifetime: Duration { .seconds(2.5) }\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.hoverStep", messages[0])
+        self.change("docs/design/motion.md", "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |",
+                    "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |\n| `MotionTiming.hoverStep` | 0.04 秒 | 悬停 |\n"
+                    "| `MotionTiming.lifetime()` | 2.5 秒 | 停多久 |")
+        self.assertEqual(self.messages(), [])
+        self.change(CORE + "Design/MotionTempo.swift", "staggerStep: Double = 0.04", "staggerStep: Double = 0.05")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(all("0.05" in m for m in messages))
+        self.change(CORE + "Design/MotionTempo.swift", ".seconds(2.5)", ".seconds(3)")
+        self.assertEqual(len(self.messages()), 3)
+
+    def test_an_attribute_with_nested_parentheses_is_not_a_continuation(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
+                    "    public static let maxStaggered = 6\n    @available(*, deprecated, renamed: \"inkRevealDuration(characters:)\")\n")
+        self.assertEqual(self.messages(), [])
 
     def test_a_value_carried_on_to_the_next_line_is_loud(self):
         paper = "macos/Sources/Moments/Design/Paper.swift"

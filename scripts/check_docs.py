@@ -504,14 +504,16 @@ def continues(line: str) -> bool:
     stripped = line.strip()
     return bool(stripped) and not (
         DECLARES.search(stripped) or stripped in ('{', '}') or stripped.startswith('#')
-        or re.fullmatch(r'(?:@[\w.]+(?:\([^)]*\))?\s*)+', stripped))
+        or stripped.startswith('@'))
 
 
-def swift_constants(bodies) -> dict[str, float | None]:
-    """Each type constant of the type itself: its number, or None when it
-    is not one plain number on its declaration's line (an expression, a
-    value on the next line, a computed property)."""
-    found = {}
+def swift_constants(bodies, type_name: str = '') -> dict[str, float | None]:
+    """Each stored type constant of the type itself: its number (also when
+    it is another constant of the type, `= settle`), or None when it is not
+    one plain number on its declaration's line (an expression, a value on
+    the next line, written once per platform). Computed properties are
+    functions, not constants."""
+    found, aliases = {}, {}
     for body in bodies:
         last = None
         for depth, line in body:
@@ -526,15 +528,26 @@ def swift_constants(bodies) -> dict[str, float | None]:
             if not named:
                 continue
             match = STATIC_STORED.match(line)
+            if not match and re.search(r'\bvar\b[^=]*\{', line):
+                last = None  # a computed property: compared like a function
+                continue
             value = match.group(2) if match and match.group(1) == named.group(1) else ''
             twice = named.group(1) in found  # once per platform under `#if`: which one counts?
+            alias = re.fullmatch(rf'(?:Self\.|{re.escape(type_name)}\.)?([A-Za-z_]\w*)', value) if type_name else None
+            if alias and not twice:
+                aliases[named.group(1)] = alias.group(1)
+                found[named.group(1)] = None
+                continue
             found[named.group(1)] = number(value) if PLAIN_NUMBER.fullmatch(value) and not twice else None
+    for name, target in aliases.items():
+        if found.get(name, 0) is None and target != name:
+            found[name] = found.get(target)
     return found
 
 
 def swift_function(bodies, name: str) -> list[str] | None:
     """The lines of function `name`, its signature included."""
-    return member_lines(bodies, rf'\bfunc\s+{re.escape(name)}\s*[(<]')
+    return member_lines(bodies, rf'\bfunc\s+{re.escape(name)}\s*[(<]|\bvar\s+{re.escape(name)}\b[^=]*\{{')
 
 
 def member_lines(bodies, pattern: str) -> list[str] | None:
@@ -569,7 +582,9 @@ def type_bodies(repo: Repo, type_name: str, home: str) -> list[list[tuple[int, s
             continue
         code = re.sub(r'//[^\n]*', '', re.sub(r'/\*.*?\*/', '', text, flags=re.S))
         found = swift_types(text, type_name)
-        if len(found) != len(pattern.findall(code)):
+        declared = [m for m in re.finditer(r'(?m)^([ \t]*)[^\n]*', code)
+                    if pattern.search(m.group(0)) and (not m.group(1) or re.search(r'\bextension\b', m.group(0)))]
+        if len(found) != len(declared):
             raise Unreadable(f'`{type_name}` 的声明（这个文件里有，但没读出来）', path)
         bodies += found
     return bodies
@@ -853,7 +868,7 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
         if not bodies[type_name] and (complete or listed):
             problems.append(unreadable(f'`{type_name}` 的声明', path))
             unread.add(type_name)
-        elif complete and not swift_constants(bodies[type_name]):
+        elif complete and not swift_constants(bodies[type_name], type_name):
             problems.append(unreadable(f'`{type_name}` 里的 `static let`', path))
             unread.add(type_name)
     for key, (line, cells) in rows.items():
@@ -890,7 +905,7 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
                     f'表里 `{key}` 写的数是 {shown(written)}，代码里这个函数按顺序用的是 {shown(found)}'
                     '（不算 0 和 1）。把表改成和代码一样。')))
             continue
-        constants = swift_constants(bodies[type_name])
+        constants = swift_constants(bodies[type_name], type_name)
         if name not in constants and mentioned(bodies[type_name], rf'\b(?:let|var)\b[^\n]*\b{re.escape(name)}\s*[:=]'):
             problems.append(unreadable(f'`{type_name}.{name}`', path))
         elif name not in constants:
@@ -898,9 +913,10 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
                 f'代码里的 `{type_name}`（`{path}` 和别处的 extension）没有 `static let {name}` 了。删掉这一行，或改成它的新名字。')))
         elif constants[name] is None:
             problems.append(Problem(MOTION_DOC, line, (
-                f'`{type_name}.{name}` 在代码里不是只写一次、直接写在声明那一行的一个数（可能是算式、换了行、'
-                '计算属性，或按平台写了两次），检查对不上表。改成直接写一个数；按平台不同就拆成两个常量，各占表里一行；'
-                '引用了别的常量就把这一行换成那个常量。')))
+                f'`{type_name}.{name}` 在代码里不是只写一次、直接写在声明那一行的一个数（可能是算式、换了行，'
+                '或按平台写了两次），检查对不上表。这一行留着，改代码：写成一个数，或等于同一类型里的另一个常量'
+                '（`= settle`）；按平台不同就拆成两个常量，各占表里一行；本来就要算出来的，改成 `static func` '
+                '或计算属性，表里这一行写成 `类型.名字()`。')))
         elif not same(numbers(value_cell), [constants[name]]):
             problems.append(Problem(MOTION_DOC, line, (
                 f'表里写 `{key}` 是 {shown(numbers(value_cell))}，代码里是 {constants[name]:g}。'
@@ -908,7 +924,7 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
     for type_name, (path, complete) in MOTION_NUMBERS.items():
         if not complete or type_name in unread:
             continue
-        for name in sorted(swift_constants(bodies[type_name])):
+        for name in sorted(swift_constants(bodies[type_name], type_name)):
             if f'{type_name}.{name}' not in rows:
                 problems.append(Problem(MOTION_DOC, begin, (
                     f'代码里有动画的数 `{type_name}.{name}`，第 4 节的数值表里没有。加一行：数值和用在哪。')))

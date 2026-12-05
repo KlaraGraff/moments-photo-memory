@@ -227,8 +227,8 @@ final class PhotoStackModel {
         // While the saved analysis is still being read, wait for it, so
         // stacks don't fold once by hash and again by feature print.
         if waits, analysis.isLoaded {
-            // The first grid folds at once: the store's list is put
-            // together here.
+            // A detection that waits (the first grid, a stack edit) folds
+            // at once: the store's list is put together here.
             if let pending = pendingPhotos {
                 photos = pending()
                 pendingPhotos = nil

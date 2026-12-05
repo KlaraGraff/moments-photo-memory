@@ -136,6 +136,9 @@ struct LibrarySaveSource: Sendable {
 /// one moment, for a background task to look photos up in: only the map is
 /// read there, never a property of a model. `generation` is the store's
 /// `liveItemsGeneration` then; what was looked up holds while it is the same.
+/// It holds the models themselves, which must not be freed off the main
+/// thread: let go of it there (`LibraryView` lends it through a box it
+/// empties on the main thread).
 struct LibraryLiveItems: @unchecked Sendable {
     fileprivate let byID: [String: MediaItem]
     fileprivate let removed: Set<String>
@@ -2950,7 +2953,10 @@ final class LibraryStore {
     /// `liveStackPhotos()` for a background task to put together: the
     /// closure holds the store's two values as they are now (shared, not
     /// copied) and builds the list when called. On a 50,000-photo library
-    /// the list cost about 35 ms of the main thread after each import.
+    /// the list cost about 35 ms of the main thread after each import. While
+    /// a closure is held (by the stack model until the detection that puts
+    /// the list together ends), the store's next write to its stack-photo
+    /// map copies that map once, a few milliseconds at 50,000.
     func liveStackPhotoList() -> @Sendable () -> [StackPhoto] {
         let pids: [PersistentIdentifier] = itemPIDs
         let byPID: [PersistentIdentifier: StackPhoto] = stackPhotoByPID

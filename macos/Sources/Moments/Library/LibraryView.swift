@@ -44,7 +44,9 @@ private enum LibraryBodyProbe {
 /// with the pass off the main thread: the grid's models by id and by section
 /// (looked up in a `LibraryLiveItems` snapshot, no model property read) and
 /// the id lists the page hands on. `generation` is the snapshot's, which the
-/// page compares with the store's before using any of it.
+/// page compares with the store's before using any of it. Only references
+/// cross threads here, never a model's values, so the photo replica (the
+/// route for reading photo fields off the main thread) is not needed.
 private struct LibraryRegroupModels: @unchecked Sendable {
     let itemByID: [String: MediaItem]
     let sectionItems: [String: [MediaItem]]
@@ -75,6 +77,22 @@ private struct LibraryRegroupModels: @unchecked Sendable {
         self.gridSections = output.sections.map { (section: LibrarySection) -> [String] in section.itemIDs }
         self.viewerItemIDs = output.unfolded.flatMap { (section: LibrarySection) -> [String] in section.itemIDs }
         self.generation = lookup.generation
+    }
+}
+
+/// Lends a `LibraryLiveItems` snapshot to a background task: the task only
+/// reads it, and the page lets go of it on the main thread once the task is
+/// done, so a model the snapshot held last is never freed off the main
+/// thread (the task's closure may be destroyed on the task's thread).
+private final class LibraryLiveItemsLoan: @unchecked Sendable {
+    private(set) var items: LibraryLiveItems?
+
+    init(_ items: LibraryLiveItems) {
+        self.items = items
+    }
+
+    func end() {
+        items = nil
     }
 }
 
@@ -949,12 +967,16 @@ struct LibraryView: View {
         // The photos the grid shows are looked up in the store's id map as
         // it is now, off the main thread with the pass; used only if the map
         // is the same when the pass is back (`makeResult`).
-        let lookup: LibraryLiveItems = store.liveItems()
-        let pass: (output: LibraryRegroupEngine.Output, models: LibraryRegroupModels)? = await Task.detached(priority: .userInitiated) {
-            () -> (output: LibraryRegroupEngine.Output, models: LibraryRegroupModels)? in
+        let lookup: LibraryLiveItemsLoan = LibraryLiveItemsLoan(store.liveItems())
+        let pass: (output: LibraryRegroupEngine.Output, models: LibraryRegroupModels?)? = await Task.detached(priority: .userInitiated) {
+            () -> (output: LibraryRegroupEngine.Output, models: LibraryRegroupModels?)? in
             guard let output: LibraryRegroupEngine.Output = LibraryRegroupEngine.run(input, cancellation: cancellation) else { return nil }
-            return (output: output, models: LibraryRegroupModels(output, lookup: lookup))
+            let models: LibraryRegroupModels? = lookup.items.map { (items: LibraryLiveItems) -> LibraryRegroupModels in
+                LibraryRegroupModels(output, lookup: items)
+            }
+            return (output: output, models: models)
         }.value
+        lookup.end()
         let finished: LibraryRegroupEngine.Output? = pass?.output
         if Self.runningPass?.cancellation === cancellation { Self.runningPass = nil }
         #if DEBUG

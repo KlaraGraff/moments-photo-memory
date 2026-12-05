@@ -324,6 +324,73 @@ final class MomentsUITests: XCTestCase {
         waitForExpectations(timeout: launchTimeout)
     }
 
+    /// A chapter opens from its card: the print in front grows into the
+    /// cover at the top of the chapter's page (motion design 5.4), and Back
+    /// shrinks the cover onto the card again. With MOMENTS_MOTION_FRAMES=1 (a run of a
+    /// few named tests), the window's frames are kept and attached as frames.
+    func testChapterCoverGrowsOutOfItsCardAndBack() throws {
+        var arguments: [String] = ["-MomentsUITestForceMotion"]
+        var framesFolder: URL?
+        let environment: [String: String] = ProcessInfo.processInfo.environment
+        if environment["MOMENTS_MOTION_FRAMES"] == "1", let folder = environment["MOMENTS_FLASH_DIR"], folder.hasPrefix("/") {
+            let frames = URL(fileURLWithPath: folder).appending(path: "chapter-frames")
+            try? FileManager.default.removeItem(at: frames)
+            framesFolder = frames
+            arguments += ["-MomentsUITestFlashDir", frames.path, "-MomentsUITestFlashKeepFrames"]
+        }
+        let app = launch(language: "en", extraArguments: arguments)
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "No chapter card")
+        let trace = element(in: app, identifier: "debug.chapterFlight")
+        XCTAssertTrue(trace.waitForExistence(timeout: launchTimeout), "The chapter flight trace is missing")
+        Thread.sleep(forTimeInterval: 1.0)
+
+        card.click()
+        let cover = element(in: app, identifier: "trips.chapterCover")
+        XCTAssertTrue(cover.waitForExistence(timeout: launchTimeout), "The chapter's page has no cover")
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "open:landed"), evaluatedWith: trace)
+        waitForExpectations(timeout: launchTimeout)
+        XCTAssertFalse(trace.label.contains("open:faded"), "The print faded instead of growing: \(trace.label)")
+        let opened: [CGRect] = flightRects(trace.label, after: "open:flew ")
+        XCTAssertEqual(opened.count, 2, "No flight path in \(trace.label)")
+        if opened.count == 2 {
+            XCTAssertGreaterThan(opened[1].width, opened[0].width * 1.5, "The print did not grow")
+            XCTAssertEqual(opened[1].width, cover.frame.width, accuracy: 2, "The print did not land on the cover")
+            XCTAssertEqual(opened[1].height, cover.frame.height, accuracy: 2, "The print did not land on the cover")
+        }
+        Thread.sleep(forTimeInterval: 1.6)
+        capture(app, named: "chapter-cover-01-open-evidence")
+
+        app.typeKey("[", modifierFlags: .command)
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "Back did not return to the shelf")
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "close:landed"), evaluatedWith: trace)
+        waitForExpectations(timeout: launchTimeout)
+        let closed: [CGRect] = flightRects(trace.label, after: "close:flew ")
+        XCTAssertEqual(closed.count, 2, "The cover did not fly back: \(trace.label)")
+        if closed.count == 2 {
+            XCTAssertLessThan(closed[1].width, closed[0].width / 1.5, "The cover did not shrink onto the card")
+        }
+        Thread.sleep(forTimeInterval: 1.6)
+        capture(app, named: "chapter-cover-02-closed-evidence")
+
+        // Both motions, frame by frame, named *-evidence.
+        if let framesFolder {
+            app.typeKey(.escape, modifierFlags: [])
+            Thread.sleep(forTimeInterval: 1.6)
+            let frames: [URL] = ((try? FileManager.default.contentsOfDirectory(at: framesFolder, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.hasPrefix("frame-") }
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            for frame in frames {
+                guard let image = NSImage(contentsOf: frame) else { continue }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "chapter-frame-\(frame.deletingPathExtension().lastPathComponent)-evidence"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
     /// "open:flew 1,2,3,4>5,6,7,8" → the two rectangles of the latest flight.
     private func flightRects(_ trace: String, after marker: String) -> [CGRect] {
         guard let range = trace.range(of: marker, options: .backwards) else { return [] }

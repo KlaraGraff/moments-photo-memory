@@ -73,6 +73,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese |
 | A file the iPhone app will share | `macos/ios-shared-sources.txt` |
 | A UI test that every PR runs | `scripts/ui_core_tests.txt` |
+| A stop in the release tour (a new page, sheet, menu or empty state) | `macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift`; `scripts/preflight.py` runs it before a release and `scripts/contact_sheet.py` lays out its overview |
 | A CI job | `.github/workflows/`, and the CI table in `AGENTS.md` |
 | A page probe phase or measurement | `macos/Sources/Moments/PageProbe.swift`, `scripts/page_probe_summary.py` |
 
@@ -94,6 +95,7 @@ gets a row here (checked).
 | `scripts/check_ios_shared.sh` | a file listed in `macos/ios-shared-sources.txt` that does not type-check for iOS | `macos.yml` |
 | `scripts/check_localization.py` | a user-visible string without German or Chinese, a key listed twice in a catalog | `macos.yml` |
 | `scripts/check_ui_core_tests.py` | a test in `scripts/ui_core_tests.txt` that no longer exists | `ui-tests.yml` |
+| `scripts/check_tour.py` | a pull request that adds a sheet, alert, popover, context menu or empty state to the app without a stop for it in the release tour | `guard.yml`, every PR |
 <!-- end checks -->
 
 ## Test-only code inside the app

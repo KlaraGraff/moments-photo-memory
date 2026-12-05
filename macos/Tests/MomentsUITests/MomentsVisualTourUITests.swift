@@ -1,122 +1,1082 @@
 import AppKit
 import XCTest
 
-/// Visits every screen and sheet once and keeps a screenshot of each, so a
-/// visual change can be checked on the hosted Mac without a person's screen.
+/// The release tour: every page, sheet, menu, popover, alert, notice and
+/// empty state once, on synthetic data, so the owner can look over the whole
+/// app on one overview image before a release (`scripts/preflight.py`).
+///
+/// It runs only when the tour is asked for (ui-tests.yml, suite "tour", on a
+/// GitHub Mac), once per language: `MOMENTS_TOUR_LANGUAGE` (set by the
+/// workflow as `TEST_RUNNER_MOMENTS_TOUR_LANGUAGE`), English when unset.
+/// Each shot is the part of the screen the app covers (its window plus any
+/// open sheet, popover or menu), named `tour.<language>.<id>`; each group
+/// leaves a JSON list of its shots with their Chinese names, which
+/// `scripts/contact_sheet.py` lays out. A stop that cannot be reached is
+/// listed as missing and fails the test at the end, after every other shot
+/// was taken, so one broken path never hides the rest of the tour.
 final class MomentsVisualTourUITests: XCTestCase {
     private let timeout: TimeInterval = 12
+    private var app = XCUIApplication()
+    private var group = ""
+    private var groupTitle = ""
+    private var shots: [[String: String]] = []
+    private var stopped: [String] = []
 
     override func setUp() {
         super.setUp()
+        // Stop at a hard failure so a lost window never gets clicks. Stops
+        // that cannot be reached are recorded instead of asserted.
         continueAfterFailure = false
+        shots = []
+        stopped = []
     }
 
-    func testVisualTourEnglish() {
-        let app = XCUIApplication()
-        app.launchArguments = ["-MomentsUITesting", "-MomentsUITestPeople", "-AppleLanguages", "(en)", "-AppleLocale", "en"]
-        app.launch()
-        app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
+    override func record(_ issue: XCTIssue) {
+        stopped.append(issue.compactDescription)
+        super.record(issue)
+    }
 
-        let library = element(app, "sidebar.library")
-        XCTAssertTrue(library.waitForExistence(timeout: timeout))
-        _ = element(app, "library.people").waitForExistence(timeout: timeout)
-        capture(app, "tour-01-library-evidence")
-
-        // Focused text field: the ring should read as a deeper shadow, not a bright line.
-        let photo = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
-            .firstMatch
-        if photo.waitForExistence(timeout: timeout) {
-            let photoID = String(photo.identifier.dropFirst("library.photo.".count))
-            let note = element(app, "library.memory.\(photoID)")
-            if note.waitForExistence(timeout: timeout) {
-                note.click()
-                note.typeText("Focus")
-                capture(app, "tour-02-library-note-focused-evidence")
-                app.typeKey(.escape, modifierFlags: [])
+    override func tearDown() {
+        // Written even when the group stopped early, so the overview shows
+        // where it stopped.
+        if !group.isEmpty {
+            if let reason = stopped.first {
+                shots.append(["id": "\(group)-99", "group": groupTitle, "title": "本组在此中断", "status": "missing", "note": reason])
+            }
+            let manifest: [String: Any] = ["language": language, "group": group, "groupTitle": groupTitle, "shots": shots]
+            if let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys]) {
+                let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+                attachment.name = "tour.\(language).manifest.\(group)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
             }
         }
+        app.terminate()
+        super.tearDown()
+    }
 
-        // A face over the photos: that person's photos, in place.
-        let person = element(app, "library.person.Alex")
-        if person.waitForExistence(timeout: timeout) {
-            person.click()
-            if element(app, "library.scope").waitForExistence(timeout: timeout) {
-                Thread.sleep(forTimeInterval: 0.8)
-                capture(app, "tour-03-person-photos-evidence")
-                // The small map over them opens the large one.
-                let map = element(app, "library.scope.map")
-                if map.waitForExistence(timeout: 3) {
-                    map.click()
-                    if element(app, "map.view").waitForExistence(timeout: timeout) {
-                        Thread.sleep(forTimeInterval: 1.2)
-                        capture(app, "tour-04-large-map-evidence")
-                        element(app, "window.back").click()
-                    }
+    // MARK: The groups, in the order of the overview
+
+    /// The Library: photos, the row of faces, selection, menus, filters,
+    /// search, the sheets reached from a photo, and the bars after a change.
+    func test01Library() {
+        begin("01", "图库", arguments: ["-MomentsUITestPeople"])
+        guard let photo = firstPhoto() else { return finish() }
+        let photoID = String(photo.identifier.dropFirst("library.photo.".count))
+        shot("01", "图库首页（有人物行）")
+
+        let photos = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
+        let second = photos.element(boundBy: 1)
+        photo.click()
+        if second.waitForExistence(timeout: timeout) {
+            XCUIElement.perform(withKeyModifiers: .command) { second.click() }
+            settle(0.4)
+            shot("02", "选中两张照片")
+        } else {
+            missing("02", "选中两张照片", "图库里不到两张照片")
+        }
+        photo.click()
+        settle(0.3)
+
+        photo.rightClick()
+        if app.menus.firstMatch.waitForExistence(timeout: timeout) {
+            settle(0.3)
+            shot("03", "照片右键菜单")
+        } else {
+            missing("03", "照片右键菜单", "右键没有出菜单")
+        }
+        escape()
+
+        if let plus = find("toolbar.import") {
+            plus.click()
+            if app.menus.firstMatch.waitForExistence(timeout: timeout) {
+                settle(0.3)
+                shot("04", "＋ 导入菜单")
+            } else {
+                missing("04", "＋ 导入菜单", "点 ＋ 没有出菜单")
+            }
+            escape()
+        } else {
+            missing("04", "＋ 导入菜单", "工具栏没有 ＋")
+        }
+
+        if let filter = find("toolbar.filter") {
+            filter.click()
+            if app.popovers.firstMatch.waitForExistence(timeout: timeout) {
+                settle(0.4)
+                shot("05", "筛选")
+                if let date = find("filter.date", timeout: 4) {
+                    date.click()
+                    settle(0.6)
+                    shot("06", "筛选：按日期")
+                    escape()
+                } else {
+                    missing("06", "筛选：按日期", "筛选里没有日期")
                 }
-                let close = element(app, "window.back")
-                if close.waitForExistence(timeout: timeout) { close.click() }
+            } else {
+                missing("05", "筛选", "筛选没有打开")
+                missing("06", "筛选：按日期", "筛选没有打开")
             }
+            escape()
+            escapeAll()
+        } else {
+            missing("05", "筛选", "工具栏没有筛选按钮")
+            missing("06", "筛选：按日期", "工具栏没有筛选按钮")
         }
 
-        // The large viewer, with the photo's place, faces and small map.
-        if photo.waitForExistence(timeout: timeout) {
-            photo.doubleClick()
-            if element(app, "viewer").waitForExistence(timeout: timeout) {
-                Thread.sleep(forTimeInterval: 1.0)
-                capture(app, "tour-05-viewer-evidence")
-                app.typeKey(.escape, modifierFlags: [])
-            }
+        let search = app.searchFields.firstMatch
+        if search.waitForExistence(timeout: timeout) {
+            search.click()
+            search.typeText("Alex")
+            settle(1.0)
+            shot("07", "搜索人名")
+            search.typeKey("a", modifierFlags: .command)
+            search.typeText("zzqx")
+            settle(1.0)
+            shot("08", "搜索没有结果")
+            search.typeKey("a", modifierFlags: .command)
+            search.typeKey(.delete, modifierFlags: [])
+            escape()
+            settle(0.6)
+        } else {
+            missing("07", "搜索人名", "没有搜索框")
+            missing("08", "搜索没有结果", "没有搜索框")
         }
 
-        let trips = element(app, "sidebar.trips")
-        XCTAssertTrue(trips.waitForExistence(timeout: timeout), "Missing sidebar.trips")
+        if let memory = find("library.memory.\(photoID)") {
+            memory.click()
+            memory.typeText("Synthetic memory for the tour, long enough to wrap onto a second line under the photo")
+            settle(0.8)
+            shot("09", "在照片下写回忆")
+            memory.typeText("\r")
+            settle(0.6)
+        } else {
+            missing("09", "在照片下写回忆", "照片下没有回忆栏")
+        }
+
+        if openPhotoMenuItem(photo, "Adjust Date and Time…") {
+            if find("viewer.date.done") != nil {
+                settle(0.4)
+                shot("10", "调整日期和时间")
+            } else {
+                missing("10", "调整日期和时间", "菜单项没有打开调整日期")
+            }
+            escape()
+            waitForNoSheet()
+        } else {
+            missing("10", "调整日期和时间", "右键菜单里没有「调整日期和时间」")
+        }
+
+        if openPhotoMenuItem(photo, "Set Location…") {
+            if let field = find("location.search") {
+                settle(0.6)
+                shot("11", "设置地点")
+                field.click()
+                field.typeText("Demo")
+                settle(1.5)
+                shot("12", "设置地点：搜索结果")
+            } else {
+                missing("11", "设置地点", "菜单项没有打开设置地点")
+                missing("12", "设置地点：搜索结果", "菜单项没有打开设置地点")
+            }
+            if let cancel = find("location.cancel", timeout: 3) { cancel.click() } else { escape() }
+            waitForNoSheet()
+        } else {
+            missing("11", "设置地点", "右键菜单里没有「设置地点」")
+            missing("12", "设置地点：搜索结果", "右键菜单里没有「设置地点」")
+        }
+
+        photo.click()
+        app.typeKey(.delete, modifierFlags: [])
+        if app.sheets.firstMatch.waitForExistence(timeout: timeout) || app.dialogs.firstMatch.waitForExistence(timeout: 2) {
+            settle(0.4)
+            shot("13", "删除前确认")
+            if let confirm = find("delete.confirm", timeout: 3) { confirm.click() } else { app.typeKey(.return, modifierFlags: []) }
+            if find("delete.bar") != nil {
+                settle(0.4)
+                shot("14", "删除后可撤销")
+            } else {
+                missing("14", "删除后可撤销", "删除后没有撤销条")
+            }
+            app.typeKey("z", modifierFlags: .command)
+            settle(0.8)
+        } else {
+            missing("13", "删除前确认", "按删除键没有确认")
+            missing("14", "删除后可撤销", "按删除键没有确认")
+        }
+
+        if let place = findPrefix("library.place.") {
+            place.click()
+            if let field = find("library.scope.place") {
+                settle(0.8)
+                shot("15", "某个地点的照片")
+                field.click()
+                field.typeKey("a", modifierFlags: .command)
+                field.typeText("Harbour\r")
+                if find("correction.bar") != nil {
+                    settle(0.4)
+                    shot("16", "改正后可撤销")
+                    find("correction.undo", timeout: 3)?.click()
+                    settle(0.6)
+                } else {
+                    missing("16", "改正后可撤销", "改地名后没有撤销条")
+                }
+            } else {
+                missing("15", "某个地点的照片", "点地名没有打开这个地点")
+                missing("16", "改正后可撤销", "点地名没有打开这个地点")
+            }
+            back()
+        } else {
+            missing("15", "某个地点的照片", "照片下没有地名")
+            missing("16", "改正后可撤销", "照片下没有地名")
+        }
+
+        if let person = find("library.person.Alex") {
+            person.click()
+            if find("library.scope") != nil {
+                settle(0.8)
+                shot("17", "某个人的照片")
+                if let relation = find("library.scope.relation", timeout: 4) {
+                    relation.click()
+                    if app.menus.firstMatch.waitForExistence(timeout: timeout) {
+                        settle(0.3)
+                        shot("18", "人物关系菜单")
+                        let own = app.menuItems[localized("Write your own…")].firstMatch
+                        if own.waitForExistence(timeout: 3) {
+                            own.click()
+                            if app.sheets.firstMatch.waitForExistence(timeout: timeout) || app.dialogs.firstMatch.waitForExistence(timeout: 2) {
+                                settle(0.4)
+                                shot("19", "自己写关系")
+                            } else {
+                                missing("19", "自己写关系", "「自己写」没有弹出输入框")
+                            }
+                        } else {
+                            missing("19", "自己写关系", "关系菜单里没有「自己写」")
+                        }
+                    } else {
+                        missing("18", "人物关系菜单", "点关系没有出菜单")
+                        missing("19", "自己写关系", "点关系没有出菜单")
+                    }
+                    escapeAll()
+                } else {
+                    missing("18", "人物关系菜单", "人物标题没有关系")
+                    missing("19", "自己写关系", "人物标题没有关系")
+                }
+                if let face = find("library.scope.face", timeout: 4) {
+                    face.click()
+                    if app.popovers.firstMatch.waitForExistence(timeout: timeout) {
+                        settle(0.4)
+                        shot("20", "换代表脸")
+                    } else {
+                        missing("20", "换代表脸", "点头像没有出选择")
+                    }
+                    escapeAll()
+                } else {
+                    missing("20", "换代表脸", "人物标题没有头像")
+                }
+            } else {
+                missing("17", "某个人的照片", "点人脸没有打开这个人")
+            }
+            back()
+        } else {
+            missing("17", "某个人的照片", "人物行里没有 Alex")
+        }
+
+        if let unnamed = find("library.person.unnamed") {
+            unnamed.click()
+            if find("library.scope") != nil {
+                settle(0.8)
+                shot("21", "没起名的人：这是谁？")
+            } else {
+                missing("21", "没起名的人：这是谁？", "点没起名的脸没有打开")
+            }
+            back()
+        } else {
+            missing("21", "没起名的人：这是谁？", "人物行里没有没起名的人")
+        }
+        finish()
+    }
+
+    /// The large viewer and what opens from it.
+    func test02Viewer() {
+        begin("02", "大图", arguments: ["-MomentsUITestPeople"])
+        guard firstPhoto() != nil else { return finish() }
+        // One of Alex's photos, so the viewer shows a face to name.
+        if let person = find("library.person.Alex") {
+            person.click()
+            _ = find("library.scope")
+            settle(0.8)
+        }
+        guard let photo = findPrefix("library.photo.") else {
+            missing("01", "大图", "没有照片可开")
+            return finish()
+        }
+        let photoID = String(photo.identifier.dropFirst("library.photo.".count))
+        // A memory under the photo, so the viewer shows it with its comments.
+        if let memory = find("library.memory.\(photoID)") {
+            memory.click()
+            memory.typeText("Synthetic memory: rain all afternoon, cards in the café\r")
+            settle(0.6)
+        }
+        photo.doubleClick()
+        guard find("viewer") != nil else {
+            missing("01", "大图", "双击没有打开大图")
+            return finish()
+        }
+        settle(1.2)
+        shot("01", "大图")
+
+        if let date = find("viewer.date") {
+            date.click()
+            if app.popovers.firstMatch.waitForExistence(timeout: timeout) {
+                settle(0.4)
+                shot("02", "大图：改日期")
+            } else {
+                missing("02", "大图：改日期", "点日期没有打开")
+            }
+            escape()
+        } else {
+            missing("02", "大图：改日期", "大图没有日期")
+        }
+
+        if let place = find("viewer.location.menu", timeout: 4) ?? find("viewer.location.set", timeout: 2) {
+            place.click()
+            if app.menus.firstMatch.waitForExistence(timeout: timeout) || app.sheets.firstMatch.waitForExistence(timeout: 2) {
+                settle(0.4)
+                shot("03", "大图：地点菜单")
+            } else {
+                missing("03", "大图：地点菜单", "点地点没有出菜单")
+            }
+            escape()
+            waitForNoSheet()
+        } else {
+            missing("03", "大图：地点菜单", "大图没有地点按钮")
+        }
+
+        let faceMenu = NSPredicate(format: "identifier BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@) AND NOT (identifier BEGINSWITH %@)",
+                                   "viewer.face.", "viewer.face.photos.", "viewer.face.ignored.")
+        let face: XCUIElement = app.descendants(matching: .any).matching(faceMenu).firstMatch
+        if face.waitForExistence(timeout: timeout) {
+            face.click()
+            if app.menus.firstMatch.waitForExistence(timeout: timeout) {
+                settle(0.3)
+                shot("04", "大图：人脸菜单")
+            } else {
+                missing("04", "大图：人脸菜单", "点人脸没有出菜单")
+            }
+            escape()
+        } else {
+            missing("04", "大图：人脸菜单", "这张照片上没有人脸")
+        }
+
+        if let postcard = find("viewer.postcard") {
+            postcard.click()
+            if find("postcard.sheet") != nil {
+                settle(1.5)
+                shot("05", "做明信片：正面")
+                let messageSide = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", localized("Message Side"))).firstMatch
+                if messageSide.waitForExistence(timeout: 4) {
+                    messageSide.click()
+                    settle(1.0)
+                    shot("06", "做明信片：写字的一面")
+                } else {
+                    missing("06", "做明信片：写字的一面", "没有「写字的一面」")
+                }
+                if let cancel = find("postcard.cancel", timeout: 3) { cancel.click() } else { escape() }
+                waitForNoSheet()
+            } else {
+                missing("05", "做明信片：正面", "信封没有打开明信片")
+                missing("06", "做明信片：写字的一面", "信封没有打开明信片")
+            }
+        } else {
+            missing("05", "做明信片：正面", "大图没有信封按钮")
+            missing("06", "做明信片：写字的一面", "大图没有信封按钮")
+        }
+
+        if let trash = find("viewer.delete") {
+            trash.click()
+            if app.sheets.firstMatch.waitForExistence(timeout: timeout) || app.dialogs.firstMatch.waitForExistence(timeout: 2) {
+                settle(0.4)
+                shot("07", "大图：删除前确认")
+            } else {
+                missing("07", "大图：删除前确认", "垃圾桶没有确认")
+            }
+            escape()
+            waitForNoSheet()
+        } else {
+            missing("07", "大图：删除前确认", "大图没有垃圾桶")
+        }
+        escape()
+        finish()
+    }
+
+    /// A burst shown as one stack, in the grid and in the viewer.
+    func test03Stack() {
+        begin("03", "连拍", arguments: ["-MomentsUITestBurst"])
+        guard let stack = findPrefix("library.stack.", timeout: 20) else {
+            missing("01", "图库里的连拍", "没有连拍")
+            return finish()
+        }
+        settle(0.6)
+        shot("01", "图库里的连拍")
+        stack.doubleClick()
+        if find("viewer.stack") != nil {
+            settle(1.0)
+            shot("02", "大图里的连拍")
+        } else {
+            missing("02", "大图里的连拍", "大图没有连拍条")
+        }
+        escape()
+        finish()
+    }
+
+    /// Chapters: the shelf, a chapter, and everything that opens from them.
+    func test04Chapters() {
+        begin("04", "篇章", arguments: ["-MomentsUITestPeople", "-moments.people.myName", "Synthetic Robin", "-moments.people.partnerName", "Synthetic Kai"])
+        guard let trips = find("sidebar.trips") else { return finish() }
         trips.click()
-        Thread.sleep(forTimeInterval: 1.2)
-        capture(app, "tour-06-chapters-evidence")
-        let card = element(app, "trips.card.journeyA")
-        if card.waitForExistence(timeout: timeout) {
-            card.click()
-            if element(app, "window.back").waitForExistence(timeout: timeout) {
-                Thread.sleep(forTimeInterval: 1.2)
-                capture(app, "tour-07-chapter-evidence")
-                element(app, "window.back").click()
+        guard let card = find("trips.card.journeyA", timeout: 20) else {
+            missing("01", "篇章", "篇章页没有卡片")
+            return finish()
+        }
+        settle(1.2)
+        shot("01", "篇章")
+
+        if let front = find("trips.cover.front.journeyA", timeout: 4) {
+            front.click()
+            if findPrefix("trips.cover.pick.") != nil {
+                settle(0.6)
+                shot("02", "换封面")
+            } else {
+                missing("02", "换封面", "点封面没有出照片")
+            }
+            escapeAll()
+        } else {
+            missing("02", "换封面", "卡片没有封面")
+        }
+
+        if let dates = find("trips.card.dates.journeyA", timeout: 4) {
+            dates.click()
+            if find("trips.dates.preview") != nil {
+                settle(0.5)
+                shot("03", "改篇章日期")
+            } else {
+                missing("03", "改篇章日期", "点日期没有打开")
+            }
+            escapeAll()
+        } else {
+            missing("03", "改篇章日期", "卡片没有日期")
+        }
+
+        if let plus = find("trips.new", timeout: 4) {
+            plus.click()
+            if find("trips.new.name") != nil {
+                settle(0.6)
+                shot("04", "新建篇章")
+            } else {
+                missing("04", "新建篇章", "＋ 没有打开新建篇章")
+            }
+            escape()
+            waitForNoSheet()
+        } else {
+            missing("04", "新建篇章", "篇章页没有 ＋")
+        }
+
+        card.click()
+        guard find("trips.memory.trip") != nil else {
+            missing("05", "打开一个篇章", "点卡片没有打开篇章")
+            return finish()
+        }
+        settle(1.5)
+        shot("05", "打开一个篇章")
+        // Down to the days, scrolling where the chapter is.
+        app.windows.firstMatch.scroll(byDeltaX: 0, deltaY: -500)
+        settle(0.8)
+        shot("06", "篇章：往下翻（按天）")
+
+        if let day = findPrefix("trips.day.menu.") {
+            day.click()
+            if app.menus.firstMatch.waitForExistence(timeout: timeout) {
+                settle(0.3)
+                shot("07", "某一天的菜单")
+            } else {
+                missing("07", "某一天的菜单", "点「…」没有出菜单")
+            }
+            escape()
+        } else {
+            missing("07", "某一天的菜单", "篇章里没有某一天的「…」")
+        }
+
+        if let more = find("trips.more") {
+            more.click()
+            if app.menus.firstMatch.waitForExistence(timeout: timeout) {
+                settle(0.3)
+                shot("08", "篇章：更多菜单")
+            } else {
+                missing("08", "篇章：更多菜单", "「更多」没有出菜单")
+            }
+            escape()
+            if openMenuItem(more, identifier: "trips.exportBook", title: "Export Memory Book…") {
+                if find("memoryBook.sheet") != nil {
+                    settle(1.5)
+                    shot("09", "导出回忆册")
+                } else {
+                    missing("09", "导出回忆册", "没有打开回忆册")
+                }
+                if let cancel = find("memoryBook.cancel", timeout: 3) { cancel.click() } else { escape() }
+                waitForNoSheet()
+            } else {
+                missing("09", "导出回忆册", "「更多」里没有导出回忆册")
+            }
+            if openMenuItem(more, identifier: "trips.nottrip", title: "This is not a trip…") {
+                if app.sheets.firstMatch.waitForExistence(timeout: timeout) {
+                    settle(0.6)
+                    shot("10", "这不是旅行")
+                } else {
+                    missing("10", "这不是旅行", "没有打开「这不是旅行」")
+                }
+                escape()
+                waitForNoSheet()
+            } else {
+                missing("10", "这不是旅行", "「更多」里没有「这不是旅行」")
+            }
+        } else {
+            missing("08", "篇章：更多菜单", "篇章没有「更多」")
+            missing("09", "导出回忆册", "篇章没有「更多」")
+            missing("10", "这不是旅行", "篇章没有「更多」")
+        }
+        back()
+        finish()
+    }
+
+    /// The question about what some days were, from its banner.
+    func test05ChapterQuestion() {
+        begin("05", "篇章：问一问", arguments: ["-MomentsUITestChapterQuestion"])
+        find("sidebar.trips")?.click()
+        guard let look = find("chapters.judge.banner.look", timeout: 30) else {
+            missing("01", "篇章上方的提问", "篇章页没有提问")
+            return finish()
+        }
+        settle(0.8)
+        shot("01", "篇章上方的提问")
+        look.click()
+        if find("chapters.ask") != nil {
+            settle(1.0)
+            shot("02", "这些天是什么？")
+            if let other = find("chapters.ask.choice.other", timeout: 4) {
+                other.click()
+                settle(0.6)
+                shot("03", "这些天是什么？自己写")
+            } else {
+                missing("03", "这些天是什么？自己写", "没有「其他」")
+            }
+        } else {
+            missing("02", "这些天是什么？", "提问没有打开")
+            missing("03", "这些天是什么？自己写", "提问没有打开")
+        }
+        escapeAll()
+        finish()
+    }
+
+    /// A long stay and a place you often go, on the shelf and opened.
+    func test06LongStay() {
+        begin("06", "篇章：长住和常去", arguments: ["-MomentsUITestLongStay"])
+        find("sidebar.trips")?.click()
+        guard findPrefix("trips.card.often.", timeout: 45) != nil else {
+            missing("01", "常去的地方", "没有常去地方的卡片")
+            return finish()
+        }
+        settle(1.0)
+        shot("01", "常去的地方")
+        // Only when the synthetic year has places to confirm.
+        if find("places.banner", timeout: 2) != nil {
+            shot("02", "认一认常去的地方")
+        }
+        let stay = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.card.stay.")).firstMatch
+        let shelf = find("trips.shelf", timeout: 4)
+        var scrolls = 0
+        while !stay.exists && scrolls < 8 {
+            shelf?.scroll(byDeltaX: 0, deltaY: -300)
+            settle(0.5)
+            scrolls += 1
+        }
+        if stay.exists {
+            shelf?.scroll(byDeltaX: 0, deltaY: -250)
+            settle(0.8)
+            shot("03", "长住")
+            if let name = findPrefix("trips.card.name.stay.") {
+                name.click()
+                if find("window.back") != nil {
+                    settle(1.2)
+                    shot("04", "打开长住")
+                } else {
+                    missing("04", "打开长住", "点名字没有打开")
+                }
+                back()
+            } else {
+                missing("04", "打开长住", "长住卡片没有名字")
+            }
+        } else {
+            missing("03", "长住", "没有长住的卡片")
+            missing("04", "打开长住", "没有长住的卡片")
+        }
+        finish()
+    }
+
+    /// The large map: the globe, the photos' places, one place's photos and
+    /// the counts of countries and cities.
+    func test07Map() {
+        begin("07", "地图", arguments: [])
+        find("sidebar.trips")?.click()
+        guard let footprints = find("trips.footprints", timeout: 20) else {
+            missing("01", "大地图：地球", "篇章页没有小地图")
+            return finish()
+        }
+        settle(0.8)
+        // The small map's margin, clear of the stamps.
+        footprints.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.92)).click()
+        guard find("map.view", timeout: 30) != nil else {
+            missing("01", "大地图：地球", "小地图没有打开大地图")
+            return finish()
+        }
+        settle(2.0)
+        shot("01", "大地图：地球")
+        if let fit = find("map.fit") {
+            settle(1.0)
+            fit.click()
+            settle(2.5)
+            shot("02", "大地图：照片所在的地方")
+        } else {
+            missing("02", "大地图：照片所在的地方", "没有「看全部」")
+        }
+        if let marker = find("map.marker.D0001", timeout: 6) ?? findPrefix("map.marker.") {
+            marker.click()
+            if find("map.panel") != nil {
+                settle(1.2)
+                shot("03", "地图：一个地方的照片")
+            } else {
+                missing("03", "地图：一个地方的照片", "点地点没有出照片")
+            }
+            escape()
+        } else {
+            missing("03", "地图：一个地方的照片", "地图上没有地点")
+        }
+        for (id, identifier, title) in [("04", "map.stats.countries", "地图：去过的国家"), ("05", "map.stats.cities", "地图：去过的城市")] {
+            if let button = find(identifier, timeout: 4) {
+                button.click()
+                if app.popovers.firstMatch.waitForExistence(timeout: timeout) {
+                    settle(0.5)
+                    shot(id, title)
+                } else {
+                    missing(id, title, "点了没有打开")
+                }
+                escapeAll()
+            } else {
+                missing(id, title, "地图上没有这个数字")
             }
         }
+        back()
+        finish()
+    }
 
-        // Settings: one page.
-        app.typeKey(",", modifierFlags: .command)
-        Thread.sleep(forTimeInterval: 1.0)
-        if app.windows.count > 1 {
-            let attachment = XCTAttachment(screenshot: app.windows.element(boundBy: 0).screenshot())
-            attachment.name = "tour-08-settings-evidence"
-            attachment.lifetime = .keepAlways
-            add(attachment)
-            app.typeKey("w", modifierFlags: .command)
+    /// Recently Deleted, with a deleted photo and one Moments hid on its own
+    /// as a screenshot.
+    func test08RecentlyDeleted() {
+        begin("08", "最近删除", arguments: ["-MomentsUITestHiddenScreenImage"])
+        guard let photo = firstPhoto() else { return finish() }
+        let photoID = String(photo.identifier.dropFirst("library.photo.".count))
+        photo.click()
+        // ⌘⌫ deletes without asking.
+        app.typeKey(.delete, modifierFlags: .command)
+        guard let trash = find("sidebar.recently-deleted") else {
+            missing("01", "最近删除", "侧栏没有最近删除")
+            return finish()
+        }
+        trash.click()
+        guard let deleted = find("recently-deleted.photo.\(photoID)") else {
+            missing("01", "最近删除", "删掉的照片不在最近删除里")
+            return finish()
+        }
+        settle(1.0)
+        shot("01", "最近删除")
+        deleted.rightClick()
+        if app.menus.firstMatch.waitForExistence(timeout: timeout) {
+            settle(0.3)
+            shot("02", "最近删除：右键菜单")
+        } else {
+            missing("02", "最近删除：右键菜单", "右键没有出菜单")
+        }
+        escape()
+        if let all = find("recently-deleted.delete", timeout: 4) {
+            all.click()
+            if app.sheets.firstMatch.waitForExistence(timeout: timeout) || app.dialogs.firstMatch.waitForExistence(timeout: 2) {
+                settle(0.4)
+                shot("03", "永久删除前确认")
+            } else {
+                missing("03", "永久删除前确认", "「全部删除」没有确认")
+            }
+            escape()
+            waitForNoSheet()
+        } else {
+            missing("03", "永久删除前确认", "没有「全部删除」")
+        }
+        finish()
+    }
+
+    /// Settings, from top to bottom, and the sheets it opens.
+    func test09Settings() {
+        begin("09", "设置", arguments: [])
+        guard let settings = openSettings() else { return finish() }
+        settle(1.0)
+        shot("01", "设置（上）", base: settings)
+        let page = find("settings.page", timeout: 2)
+        page?.scroll(byDeltaX: 0, deltaY: -420)
+        settle(0.8)
+        shot("02", "设置（中）", base: settings)
+        for _ in 0..<4 { page?.scroll(byDeltaX: 0, deltaY: -420) }
+        settle(0.8)
+        shot("03", "设置（下）", base: settings)
+
+        if let restore = find("settings.backup-restore", timeout: 4) {
+            restore.click()
+            if find("backup.restore-sheet") != nil {
+                settle(0.6)
+                shot("04", "从备份恢复", base: settings)
+            } else {
+                missing("04", "从备份恢复", "没有打开恢复")
+            }
+            if let done = find("backup.done", timeout: 3) { done.click() } else { escape() }
+            waitForNoSheet()
+        } else {
+            missing("04", "从备份恢复", "设置里没有「从备份恢复」")
         }
 
-        // Apple Photos import sheet last: it asks for Photos access, and the
-        // system prompt covers everything after it.
-        library.click()
+        if let export = find("settings.export-memories", timeout: 4) {
+            export.click()
+            if find("memoryArchive.sheet") != nil {
+                settle(0.8)
+                shot("05", "导出全部回忆", base: settings)
+            } else {
+                missing("05", "导出全部回忆", "没有打开导出")
+            }
+            if let cancel = find("memoryArchive.cancel", timeout: 3) { cancel.click() } else { escape() }
+            waitForNoSheet()
+        } else {
+            missing("05", "导出全部回忆", "设置里没有「导出全部回忆」")
+        }
+
+        for _ in 0..<6 { page?.scroll(byDeltaX: 0, deltaY: 420) }
+        settle(0.6)
+        if let add = find("settings.places.add", timeout: 4) {
+            add.click()
+            if find("settings.places.add.search") != nil || app.sheets.firstMatch.waitForExistence(timeout: 2) {
+                settle(0.8)
+                shot("06", "添加我的地方", base: settings)
+            } else {
+                missing("06", "添加我的地方", "没有打开添加地方")
+            }
+            escape()
+            waitForNoSheet()
+        } else {
+            missing("06", "添加我的地方", "设置里没有「添加地方」")
+        }
+        finish()
+    }
+
+    /// "Send Diagnostics…": the report first, before anything is sent. The
+    /// address never resolves, and nothing is sent.
+    func test10SendDiagnostics() {
+        begin("10", "发送诊断", arguments: ["-MomentsFeedbackHostForTesting", "diagnostics.invalid", "-MomentsUITestOpensSendDiagnostics", "YES"])
+        guard let settings = openSettings() else { return finish() }
+        let page = find("settings.page", timeout: 2)
+        let send = app.descendants(matching: .any).matching(identifier: "settings.about-send-diagnostics").firstMatch
+        for _ in 0..<8 where !send.exists { page?.scroll(byDeltaX: 0, deltaY: -400) }
+        if find("diagnostics.preview") != nil {
+            settle(1.0)
+            shot("01", "发送诊断：先看报告", base: settings)
+        } else {
+            missing("01", "发送诊断：先看报告", "没有打开发送诊断")
+        }
+        escape()
+        finish()
+    }
+
+    /// Notices: iCloud full on the Sharing rows, and a save that failed.
+    func test11Notices() {
+        begin("11", "提示", arguments: ["-MomentsUITestStorageFull"])
+        if let settings = openSettings() {
+            settle(1.5)
+            shot("01", "设置：iCloud 空间已满", base: settings)
+            app.typeKey("w", modifierFlags: .command)
+            settle(0.5)
+        }
+        app.terminate()
+
+        launch(["-MomentsUITestFailSaveIn", "EditableTripTitle.swift"])
+        if let title = findPrefix("trip.title.", timeout: 20) {
+            let tripID = String(title.identifier.dropFirst("trip.title.".count))
+            title.doubleClick()
+            if let field = find("trip.rename.\(tripID)") {
+                field.typeKey("a", modifierFlags: .command)
+                field.typeText("Synthetic unsaved title\r")
+                if find("save.problem", timeout: 20) != nil {
+                    settle(0.5)
+                    shot("02", "没保存上的提示")
+                } else {
+                    missing("02", "没保存上的提示", "保存失败没有提示")
+                }
+            } else {
+                missing("02", "没保存上的提示", "双击篇章名不能改名")
+            }
+        } else {
+            missing("02", "没保存上的提示", "图库里没有篇章名")
+        }
+        finish()
+    }
+
+    /// The first launch: an empty Library, Chapters and map.
+    func test12Empty() {
+        let store = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-tour-empty-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: store) }
+        begin("12", "空的时候", arguments: ["-MomentsUITestStoreDirectory", store.path])
+        if find("library.firstLaunch", timeout: 20) != nil || find("library.importFolder", timeout: 2) != nil {
+            settle(0.8)
+            shot("01", "图库：还没有照片")
+        } else {
+            missing("01", "图库：还没有照片", "空图库没有引导")
+        }
+        if let trips = find("sidebar.trips") {
+            trips.click()
+            settle(2.0)
+            shot("02", "篇章：还没有篇章")
+        }
+        finish()
+    }
+
+    /// Importing from Apple Photos, last: it asks for Photos access, and the
+    /// system's prompt covers everything after it.
+    func test13PhotosImport() {
+        begin("13", "从「照片」导入", arguments: [])
+        guard find("sidebar.library") != nil else { return finish() }
         app.typeKey("p", modifierFlags: [.command, .shift])
         if app.sheets.firstMatch.waitForExistence(timeout: timeout) {
-            Thread.sleep(forTimeInterval: 0.6)
-            capture(app, "tour-10-photos-import-sheet-evidence")
-            app.typeKey(.escape, modifierFlags: [])
+            settle(1.5)
+            shot("01", "从「照片」导入")
+        } else {
+            missing("01", "从「照片」导入", "⇧⌘P 没有打开")
         }
+        escape()
+        finish()
     }
 
-    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+    // MARK: Recording
+
+    private var language: String {
+        let asked = ProcessInfo.processInfo.environment["MOMENTS_TOUR_LANGUAGE"] ?? ""
+        return asked.isEmpty ? "en" : asked
+    }
+
+    private func begin(_ group: String, _ title: String, arguments: [String]) {
+        self.group = group
+        groupTitle = title
+        launch(arguments)
+    }
+
+    private func launch(_ arguments: [String]) {
+        let locale: String = language == "zh-Hans" ? "zh_CN" : language
+        app = XCUIApplication()
+        app.launchArguments = ["-MomentsUITesting", "-AppleLanguages", "(\(language))", "-AppleLocale", locale] + arguments
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout), "Moments is not the frontmost app")
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout), "Moments opened no window")
+        // A wide window, as most people use it, so side columns show.
+        zoomWindow()
+    }
+
+    /// Ends a group: every stop that could not be reached fails it, now that
+    /// all the others were taken.
+    private func finish() {
+        let gone: [String] = shots.filter { $0["status"] == "missing" }.map { "\($0["id"] ?? "") \($0["title"] ?? ""): \($0["note"] ?? "")" }
+        XCTAssertTrue(gone.isEmpty, "The tour could not reach: \(gone.joined(separator: "; "))")
+    }
+
+    private func missing(_ id: String, _ title: String, _ reason: String) {
+        print("TOUR-MISSING \(language) \(group)-\(id) \(title): \(reason)")
+        shots.append(["id": "\(group)-\(id)", "group": groupTitle, "title": title, "status": "missing", "note": reason])
+    }
+
+    /// The part of the screen Moments covers: `base` (the main window unless
+    /// given) and any sheet, popover, menu or alert open over it.
+    private func shot(_ id: String, _ title: String, base: XCUIElement? = nil) {
         app.assertForeground()
-        return app.descendants(matching: .any).matching(identifier: identifier).firstMatch
-    }
-
-    private func capture(_ app: XCUIApplication, _ name: String) {
-        let attachment = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        let name = "tour.\(language).\(group)-\(id)"
+        let window: XCUIElement = base ?? app.windows.firstMatch
+        var area: CGRect = window.frame
+        let queries: [XCUIElementQuery] = [app.sheets, app.popovers, app.menus, app.dialogs]
+        for query in queries {
+            for element in query.allElementsBoundByIndex where element.exists {
+                let frame: CGRect = element.frame
+                if frame.width > 4 && frame.height > 4 { area = area.union(frame) }
+            }
+        }
+        let data: Data? = crop(XCUIScreen.main.screenshot(), to: area.insetBy(dx: -6, dy: -6))
+        let attachment: XCTAttachment
+        if let data {
+            attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+        } else {
+            attachment = XCTAttachment(screenshot: window.screenshot())
+        }
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+        shots.append(["id": "\(group)-\(id)", "group": groupTitle, "title": title, "status": "ok", "name": name])
+    }
+
+    private func crop(_ screenshot: XCUIScreenshot, to area: CGRect) -> Data? {
+        let image: NSImage = screenshot.image
+        guard image.size.width > 0, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let scale: CGFloat = CGFloat(cgImage.width) / image.size.width
+        let wanted = CGRect(x: area.minX * scale, y: area.minY * scale, width: area.width * scale, height: area.height * scale)
+        let bounds = CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height)
+        let pixels: CGRect = wanted.integral.intersection(bounds)
+        guard !pixels.isNull, pixels.width > 10, pixels.height > 10, let part = cgImage.cropping(to: pixels) else { return nil }
+        return NSBitmapImageRep(cgImage: part).representation(using: .png, properties: [:])
+    }
+
+    // MARK: Moving around
+
+    private func find(_ identifier: String, timeout wait: TimeInterval? = nil) -> XCUIElement? {
+        app.assertForeground()
+        let element: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        return element.waitForExistence(timeout: wait ?? timeout) ? element : nil
+    }
+
+    private func findPrefix(_ prefix: String, timeout wait: TimeInterval? = nil) -> XCUIElement? {
+        app.assertForeground()
+        let element: XCUIElement = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+            .firstMatch
+        return element.waitForExistence(timeout: wait ?? timeout) ? element : nil
+    }
+
+    private func firstPhoto() -> XCUIElement? {
+        guard let photo = findPrefix("library.photo.", timeout: 30) else {
+            missing("00", "图库", "图库里没有照片")
+            return nil
+        }
+        settle(1.0)
+        return photo
+    }
+
+    /// The photo's context menu, then one of its items by its title in the
+    /// tour's language.
+    private func openPhotoMenuItem(_ photo: XCUIElement, _ key: String) -> Bool {
+        photo.rightClick()
+        let item: XCUIElement = app.menuItems[localized(key)].firstMatch
+        guard item.waitForExistence(timeout: timeout) else {
+            escape()
+            return false
+        }
+        item.click()
+        return true
+    }
+
+    /// A menu button's item, by its identifier or its title.
+    private func openMenuItem(_ button: XCUIElement, identifier: String, title: String) -> Bool {
+        button.click()
+        let match = NSPredicate(format: "identifier == %@ OR title == %@", identifier, localized(title))
+        let item: XCUIElement = app.menuItems.matching(match).firstMatch
+        guard item.waitForExistence(timeout: timeout) else {
+            escape()
+            return false
+        }
+        item.click()
+        return true
+    }
+
+    private func openSettings() -> XCUIElement? {
+        guard find("sidebar.library", timeout: 20) != nil else { return nil }
+        app.typeKey(",", modifierFlags: .command)
+        guard find("settings.page", timeout: 20) != nil else {
+            missing("01", "设置", "⌘, 没有打开设置")
+            return nil
+        }
+        return app.windows.containing(.any, identifier: "settings.page").firstMatch
+    }
+
+    private func back() {
+        if let back = find("window.back", timeout: 3) { back.click() }
+        settle(0.6)
+    }
+
+    private func escape() {
+        app.typeKey(.escape, modifierFlags: [])
+        settle(0.3)
+    }
+
+    /// Esc until no popover, menu or sheet is left (at most three times).
+    private func escapeAll() {
+        for _ in 0..<3 {
+            let open: Bool = app.popovers.firstMatch.exists || app.menus.firstMatch.exists
+                || app.sheets.firstMatch.exists || app.dialogs.firstMatch.exists
+            if !open { return }
+            escape()
+        }
+    }
+
+    private func waitForNoSheet() {
+        _ = app.sheets.firstMatch.waitForNonExistence(timeout: timeout)
+        settle(0.3)
+    }
+
+    private func settle(_ seconds: TimeInterval) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    /// Window > Zoom, so the window fills the CI Mac's small screen.
+    private func zoomWindow() {
+        let bar: XCUIElementQuery = app.menuBars.menuBarItems
+        let titles: [String] = [localized("Window"), "Window", "窗口"]
+        guard let menu = titles.map({ (title: String) -> XCUIElement in bar[title] }).first(where: { (item: XCUIElement) -> Bool in item.exists }) else { return }
+        menu.click()
+        let zooms: [String] = [localized("Zoom"), "Zoom", "缩放"]
+        guard let zoom = zooms.map({ (title: String) -> XCUIElement in menu.menuItems[title] }).first(where: { (item: XCUIElement) -> Bool in item.exists }) else {
+            escape()
+            return
+        }
+        zoom.click()
+        settle(1.2)
+    }
+
+    // MARK: The app's own words
+
+    /// A string as the app shows it in the tour's language: read from the
+    /// built app's string tables (beside this test bundle), else the English
+    /// key itself.
+    private func localized(_ key: String) -> String {
+        Self.table(for: language)[key] ?? key
+    }
+
+    private static var tables: [String: [String: String]] = [:]
+
+    private static func table(for language: String) -> [String: String] {
+        if let table = tables[language] { return table }
+        // …/Debug/MomentsUITests-Runner.app/Contents/PlugIns/MomentsUITests.xctest
+        var products: URL = Bundle(for: MomentsVisualTourUITests.self).bundleURL
+        for _ in 0..<4 { products = products.deletingLastPathComponent() }
+        let folder: URL = products.appendingPathComponent("Moments.app/Contents/Resources/\(language).lproj", isDirectory: true)
+        var table: [String: String] = [:]
+        for name in ["Localizable.strings"] {
+            let url: URL = folder.appendingPathComponent(name)
+            if let entries = NSDictionary(contentsOf: url) as? [String: String] {
+                table.merge(entries) { (_: String, new: String) -> String in new }
+            }
+        }
+        print("TOUR strings for \(language): \(table.count) from \(folder.path)")
+        tables[language] = table
+        return table
     }
 }

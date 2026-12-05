@@ -325,6 +325,17 @@ class CheckDocsTests(unittest.TestCase):
             "`[not a link](gone.md)` in code.\n"
         ))
         self.assertEqual(self.messages(), [])
+        self.repo.write("docs/notes.md", "# Notes\n\n[a](<old name.md>)\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("old name.md", messages[0])
+
+    def test_paths_outside_the_repository_are_not_claims(self):
+        self.repo.write("docs/notes.md", (
+            "# Notes\n\n```sh\ncd macos/MomentsCore\ncd ../..\ngit worktree add ../moments-wt\n```\n"
+            "`../../elsewhere/x.py`, then `macos/Config/Local.xcconfig`.\n"
+        ))
+        self.assertEqual(self.messages(), [])
 
     def test_a_quoted_placeholder_is_not_a_reason(self):
         self.repo.git("checkout", "-q", "-b", "topic")

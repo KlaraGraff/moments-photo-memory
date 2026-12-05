@@ -165,8 +165,8 @@ def mentions(text: str):
         for span in re.findall(r'`([^`]+)`', line):
             for word in span.split():
                 yield number, word, False
-        for target in re.findall(r'\]\(<?([^)>\s]+)>?\)', re.sub(r'`[^`]*`', '', line)):
-            yield number, 'link:' + urllib.parse.unquote(target), False
+        for angled, plain in re.findall(r'\]\((?:<([^>]+)>|([^)\s]+))\)', re.sub(r'`[^`]*`', '', line)):
+            yield number, 'link:' + urllib.parse.unquote(angled or plain), False
 
 
 def classify(token: str, repo: Repo) -> tuple[str, str] | None:
@@ -232,6 +232,10 @@ def check_paths(repo: Repo, doc: str, text: str, docs_dir: str, skip=frozenset()
         if kind in ('link', 'relative'):
             # Relative to the document, like a link.
             target = os.path.normpath(f'{docs_dir}/{value}')
+            if target == '.' or target == '..' or target.startswith('../'):
+                continue  # the repository itself, or outside it (`cd ../..`)
+            if kind == 'relative' and target.split('/', 1)[0] not in repo.top:
+                continue  # `../moments-wt`: relative to a shell, not to the document
             if not repo.exists(target):
                 unresolved.append((line, target, in_code))
         elif kind == 'test':

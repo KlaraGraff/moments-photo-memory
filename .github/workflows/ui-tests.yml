@@ -428,7 +428,7 @@ jobs:
 
   page-probe:
     name: Page probe (synthetic library)
-    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'smoke'
+    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'probe' || inputs.suite == 'both')
     # A GitHub Mac unless the run asks for "self": earlier probe results were
     # measured there, and a probe holds the owner's Mac for up to 100 minutes.
     runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]' || '"macos-latest"') }}

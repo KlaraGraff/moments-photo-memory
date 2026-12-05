@@ -229,6 +229,7 @@ class TourWorkflowTests(unittest.TestCase):
         self.assertIn('-skip-testing:MomentsUITests/MomentsVisualTourUITests', UI)
         self.assertNotIn('MomentsVisualTourUITests', (ROOT / 'scripts/ui_core_tests.txt').read_text())
         self.assertEqual(UI.count("inputs.suite == 'smoke' || inputs.suite == 'both'"), 2)
+        self.assertIn("inputs.suite == 'probe' || inputs.suite == 'both'", UI, 'the page probe must not start with the tour')
 
     def test_tour_job_caches_pillow_and_prints_the_overview_last(self):
         body = self.tour_job()

@@ -822,7 +822,7 @@ struct MapScreen: View {
                             .truncationMode(.tail)
                     }
                     .buttonStyle(.plain)
-                    .help("Show in Library")
+                    .help("Show in Moments")
                     .accessibilityIdentifier("map.panel.title")
                     HStack(spacing: 4) {
                         Text(selectedItems.count, format: .number)
@@ -836,7 +836,7 @@ struct MapScreen: View {
                     Button {
                         selection.showInLibrary(selectedClusterItems.map(\.id), title: clusterDisplayName(selectedCluster))
                     } label: {
-                        Label("Show in Library", systemImage: "photo.on.rectangle")
+                        Label("Show in Moments", systemImage: "photo.on.rectangle")
                             .font(.callout)
                     }
                     .buttonStyle(.borderless)
@@ -871,9 +871,9 @@ struct MapScreen: View {
                             .help("Open photo")
                             .contextMenu {
                                 Button("Open photo") { open(itemID: item.id) }
-                                Button("Show in Library") { selection.revealInLibrary(item.id) }
+                                Button("Show in Moments") { selection.revealInLibrary(item.id) }
                                 if let tripID = item.tripID {
-                                    Button("Show Trip") { selection.showTrip(tripID) }
+                                    Button("Open Chapter") { selection.showTrip(tripID) }
                                 }
                             }
                         }

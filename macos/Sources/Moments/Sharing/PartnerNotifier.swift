@@ -26,7 +26,7 @@ enum PartnerNotifier {
         switch notice {
         case .summary(let count):
             return Content(
-                title: String(localized: "\(partner) wrote \(count) memories and comments"),
+                title: String(localized: "\(partner) wrote \(count) memories and replies"),
                 body: String(localized: "Open Moments to see them."),
                 memoryID: nil
             )
@@ -34,7 +34,7 @@ enum PartnerNotifier {
             let title: String
             switch arrival.kind {
             case .memory: title = String(localized: "\(partner) wrote a memory")
-            case .comment: title = String(localized: "\(partner) commented on your memory")
+            case .comment: title = String(localized: "\(partner) replied to your memory")
             case .reply: title = String(localized: "\(partner) replied to you")
             }
             return Content(title: title, body: shortened(arrival.text), memoryID: arrival.memoryID)

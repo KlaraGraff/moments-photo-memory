@@ -160,7 +160,7 @@ struct ChapterNewSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(String(localized: "Will add \(preview.joining) · will take out \(0)"))
                 if preview.elsewhere > 0 {
-                    Text(String(localized: "\(preview.elsewhere) in other trips stay there"))
+                    Text(String(localized: "\(preview.elsewhere) in other chapters stay there"))
                         .foregroundStyle(Paper.muted)
                 }
             }

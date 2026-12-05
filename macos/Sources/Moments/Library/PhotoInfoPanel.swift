@@ -69,7 +69,7 @@ struct PhotoInfoPanel: View {
                     }
                 }
                 .entrance(1, active: entrance)
-                row(String(localized: "Trip")) { tripField }
+                row(String(localized: "Chapter")) { tripField }
                     .entrance(2, active: entrance)
                 if !visibleFaces.isEmpty || !ignoredFaces.isEmpty {
                     row(String(localized: "People")) { peopleList }
@@ -271,7 +271,7 @@ struct PhotoInfoPanel: View {
     @ViewBuilder
     private var tripField: some View {
         if isCreatingTrip || (isRenamingTrip && item.trip != nil) {
-            TextField("", text: $tripNameText, prompt: Text(isCreatingTrip ? String(localized: "Trip name") : item.trip?.name ?? ""))
+            TextField("", text: $tripNameText, prompt: Text(isCreatingTrip ? String(localized: "Chapter name") : item.trip?.name ?? ""))
                 .textFieldStyle(.plain)
                 .foregroundStyle(LibraryPalette.ink)
                 .focused($field, equals: .tripName)
@@ -302,26 +302,26 @@ struct PhotoInfoPanel: View {
                     }
                 }
                 Divider()
-                Button(String(localized: "Not in a trip")) {
+                Button(String(localized: "Not in a chapter")) {
                     PhotoInfoEditing.setTrip(nil, on: item)
                     save()
                 }
                 .disabled(item.trip == nil)
                 Divider()
-                Button(String(localized: "New trip…")) {
+                Button(String(localized: "New chapter…")) {
                     tripNameText = suggestedTripName
                     isCreatingTrip = true
                 }
                 if let trip = item.trip {
                     Divider()
-                    Button(String(localized: "Show Trip")) { selection.showTrip(trip.id) }
+                    Button(String(localized: "Open Chapter")) { selection.showTrip(trip.id) }
                     Button(String(localized: "Rename “\(trip.effectiveName)”…")) {
                         tripNameText = trip.effectiveName
                         isRenamingTrip = true
                     }
                 }
             } label: {
-                InlineMenuLabel(text: item.trip?.effectiveName ?? String(localized: "Not in a trip"), isPlaceholder: item.trip == nil)
+                InlineMenuLabel(text: item.trip?.effectiveName ?? String(localized: "Not in a chapter"), isPlaceholder: item.trip == nil)
             }
             .inlineMenuStyle()
             .accessibilityIdentifier("viewer.trip")

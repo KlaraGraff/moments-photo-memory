@@ -54,7 +54,7 @@ struct LibraryFilterChips: View {
                         filterChip("\(String(localized: "Place:")) \(selectedPlaceName)") { placeFilterID = "" }
                     }
                     if let selectedTripName {
-                        filterChip("\(String(localized: "Trip:")) \(selectedTripName)") { tripFilterKey = "" }
+                        filterChip("\(String(localized: "Chapter:")) \(selectedTripName)") { tripFilterKey = "" }
                     }
                     if let dateLabel = dateFilterLabel {
                         filterChip(dateLabel) {
@@ -152,8 +152,8 @@ struct LibraryFilterChips: View {
     private func memoryFilterLabel(_ filter: LibraryMemoryFilter) -> String {
         switch filter {
         case .all: return String(localized: "All memories")
-        case .hasMemory: return String(localized: "Has memory")
-        case .noMemory: return String(localized: "No memory")
+        case .hasMemory: return String(localized: "Written")
+        case .noMemory: return String(localized: "Not written yet")
         }
     }
 
@@ -228,8 +228,8 @@ struct LibraryFilterChips: View {
                 }
             }
 
-            filterMenu(label: String(localized: "Trip"), systemImage: "airplane.departure", identifier: "filter.trip", selected: selectedTripName) {
-                Button(String(localized: "All trips")) { tripFilterKey = "" }
+            filterMenu(label: String(localized: "Chapter"), systemImage: "airplane.departure", identifier: "filter.trip", selected: selectedTripName) {
+                Button(String(localized: "All chapters")) { tripFilterKey = "" }
                 if !trips.isEmpty { Divider() }
                 ForEach(trips, id: \.self) { trip in
                     Button {
@@ -306,12 +306,12 @@ struct LibraryFilterChips: View {
                 Button {
                     memoryFilterRaw = LibraryMemoryFilter.hasMemory.rawValue
                 } label: {
-                    filterMenuLabel(String(localized: "Has memory"), selected: selectedMemoryFilter == .hasMemory)
+                    filterMenuLabel(String(localized: "Written"), selected: selectedMemoryFilter == .hasMemory)
                 }
                 Button {
                     memoryFilterRaw = LibraryMemoryFilter.noMemory.rawValue
                 } label: {
-                    filterMenuLabel(String(localized: "No memory"), selected: selectedMemoryFilter == .noMemory)
+                    filterMenuLabel(String(localized: "Not written yet"), selected: selectedMemoryFilter == .noMemory)
                 }
             } label: {
                 filterMenuTitle(String(localized: "Memory"), systemImage: "quote.bubble", selected: selectedMemoryFilter != .all, showsChevron: false)
@@ -635,7 +635,7 @@ struct LibraryFilterToolbarButton: View {
             .labelStyle(.titleAndIcon)
             .foregroundStyle(activeCount == 0 ? Paper.ink : Paper.accent)
         }
-        .help(String(localized: "Filter by place, trip, date, memory or person"))
+        .help(String(localized: "Filter by place, chapter, date, memory or person"))
         .accessibilityValue(String(activeCount))
         .accessibilityIdentifier("toolbar.filter")
         .popover(isPresented: $showingFilters, arrowEdge: .bottom) {
@@ -654,7 +654,7 @@ struct CompactLibraryFilters: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background { LibraryFilterPublisher() }
-            .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, trips, years, memories and comments")))
+            .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, chapters, years, memories and replies")))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { LibraryFilterToolbarButton() }
             }

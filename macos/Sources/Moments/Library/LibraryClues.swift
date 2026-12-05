@@ -1178,7 +1178,7 @@ struct ChapterGroupNameField: View {
                 PersonFace(face: entry.cover, size: 26).contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help(String(localized: "Show these photos in the Library"))
+            .help(String(localized: "Show these photos in Moments"))
             .accessibilityLabel(String(localized: "Who is this?"))
             .accessibilityIdentifier("trips.person." + entry.id)
             TextField("", text: $nameText, prompt: Text(String(localized: "Who is this?")))

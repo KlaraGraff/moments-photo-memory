@@ -535,7 +535,7 @@ struct NotTripSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(spacing: 8) {
-                option(isOn: !isCustom, title: String(localized: "Daily life"), detail: String(localized: "The photos stay in the Library, with no chapter of their own")) {
+                option(isOn: !isCustom, title: String(localized: "Daily life"), detail: String(localized: "The photos stay in Moments, with no chapter of their own")) {
                     isCustom = false
                 }
                 .accessibilityIdentifier("trips.nottrip.daily")

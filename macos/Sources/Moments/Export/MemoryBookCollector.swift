@@ -2,7 +2,7 @@ import Foundation
 import MomentsCore
 import SwiftData
 
-/// Gathers what goes into a memory book, or into "Export All Memories",
+/// Gathers what goes into a memory book, or into "Save Memories as Text",
 /// from the library on a context of its own, so a big chapter or library
 /// never holds up the window. Only words, dates and place names are read
 /// into the export; where a photo can be read from stays with the images.
@@ -82,7 +82,7 @@ enum MemoryBookCollector {
         return Book(document: document, sources: sources, previewOnlyIDs: previewOnly)
     }
 
-    /// Everything both people wrote, for "Export All Memories". Each photo
+    /// Everything both people wrote, for "Save Memories as Text". Each photo
     /// goes with its trip, else the earliest chapter it was added to.
     static func archive(container: ModelContainer) throws -> MemoryArchive.Input {
         let context = ModelContext(container)

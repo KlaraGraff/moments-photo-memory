@@ -3461,6 +3461,11 @@ private struct TripDatesControl<Content: View>: View {
             .foregroundStyle(Paper.ink)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("trips.dates.preview")
+            #if DEBUG
+            Text(verbatim: "start=\(start.formatted(.iso8601)) end=\(end.formatted(.iso8601)) stored=\(startDate?.formatted(.iso8601) ?? "nil")…\(endDate?.formatted(.iso8601) ?? "nil") preview=\(preview != nil) unchanged=\(isUnchanged)")
+                .font(.caption2)
+                .accessibilityIdentifier("trips.dates.debug")
+            #endif
             HStack {
                 Button(String(localized: "Use photo dates")) {
                     if let first = photoDates.min(), let last = photoDates.max() {

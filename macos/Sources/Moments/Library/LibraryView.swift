@@ -448,6 +448,9 @@ struct LibraryView: View {
                 results
             }
         }
+        // New photos Moments adds by itself float over the photos rather
+        // than push them down (AutomaticPhotosImportBar).
+        .overlay(alignment: .bottom) { AutomaticPhotosImportBar() }
         // Tests read the count here; people see it in the title bar.
         .background(alignment: .topLeading) {
             Text(String(cachedVisibleCount))

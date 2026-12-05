@@ -256,8 +256,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         status.isSyncing = true
         publish()
         do {
-            try await engine.fetchChanges()
-            try await engine.sendChanges()
+            try await Self.outsideDelegateCallbacks {
+                try await engine.fetchChanges()
+                try await engine.sendChanges()
+            }
             status.lastSync = .now
             status.lastError = nil
             status.lastErrorCode = nil
@@ -267,6 +269,27 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         status.isSyncing = false
         publish()
+    }
+
+    /// Runs calls into `CKSyncEngine` in a detached task. Since macOS 27
+    /// the engine traps ("cannot guarantee serial delegate callbacks if you
+    /// recurse … Try a detached Task instead") when a task that descends
+    /// from one of its delegate callbacks awaits it. The app's sync passes
+    /// start in tasks made by handlers those callbacks call (a fetch that
+    /// settled, a full iCloud's retry), and a plain `Task` carries the
+    /// callback's task-local context along; a detached task carries none.
+    /// Nothing awaits these calls inside a callback itself, so the engine is
+    /// free to deliver its events meanwhile. Cancelling the caller cancels
+    /// the detached task too, as it cancelled the calls before.
+    static func outsideDelegateCallbacks<T: Sendable>(
+        _ work: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let task = Task.detached(priority: Task.currentPriority) { try await work() }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     /// Stops syncing and forgets this database's sync state. Local photos

@@ -12,7 +12,7 @@ IGNORED={'.git','dist','private-data','local-data','exports','backups','research
          '__pycache__','node_modules','.venv','.derivedData','DerivedData','build','.build'}
 EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archive/design-notes.html','docs/ui-quality-principles.md',
        'scripts/apple_photos_bridge.swift','scripts/apple_photos_host.swift',
-       'scripts/run-ui-smoke.sh','scripts/run-ui-import-check.sh','scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/photos_thumbnail_timing.swift','scripts/ui_core_tests.txt',
+       'scripts/run-ui-smoke.sh','scripts/run-ui-import-check.sh','scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/photos_thumbnail_timing.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
        'vendor/leaflet/leaflet.js','vendor/leaflet/leaflet.css','vendor/leaflet/LICENSE',
        'vendor/leaflet/manifest.json','docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md',
        # Cases that broke a design rule before scripts/check_design.py existed.

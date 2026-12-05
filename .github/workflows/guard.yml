@@ -51,3 +51,16 @@ jobs:
           else
             python3 scripts/check_design.py
           fi
+      # A new sheet, alert, popover, menu or empty state also gets a stop in
+      # the release tour, so the overview before a release shows it.
+      - name: The release tour keeps up
+        if: success() || failure()
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python3 scripts/check_tour.py --base "origin/$BASE_REF"
+          else
+            python3 scripts/check_tour.py
+          fi

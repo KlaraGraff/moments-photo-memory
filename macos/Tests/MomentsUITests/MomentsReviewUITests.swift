@@ -235,6 +235,13 @@ final class MomentsReviewUITests: XCTestCase {
         guard let trips = find("sidebar.trips") else { return }
         trips.click()
         settle(2.5)
+        // The usual-places question comes up after the second folder.
+        let later: XCUIElement = app.buttons[localized("Later")]
+        if later.waitForExistence(timeout: 5) {
+            later.click()
+            settle(1.5)
+            note("answered the usual-places question with Later")
+        }
         let buttons = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "trips.card.dates."))
         let all: [XCUIElement] = buttons.allElementsBoundByIndex
         let labels: [String] = all.map { (button: XCUIElement) -> String in button.label }

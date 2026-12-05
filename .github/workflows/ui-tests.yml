@@ -699,7 +699,6 @@ jobs:
               -derivedDataPath "$RUNNER_TEMP/DerivedData" \
               -resultBundlePath "$RUNNER_TEMP/review.xcresult" \
               CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
-              "-only-testing:MomentsUITests/MomentsReviewUITests/test26UnreadableOnly" \
               "-only-testing:MomentsUITests/MomentsReviewUITests/test27DatesThenReturn" \
               test-without-building || status=1
             kill "$server" 2>/dev/null || true

@@ -410,9 +410,13 @@ final class LibraryStoreRecordsTests: XCTestCase {
         let id: String = "face-5"
         let found: [FaceObservation] = try other.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { $0.id == id }))
         try XCTUnwrap(found.first).personID = "person-9"
+        // The walks read a face saved but not applied yet from its model, so
+        // they see the name at once: wait for the batch itself.
+        let refreshesBefore: Int = store.refreshCount
         try other.save()
-        let named: Bool = await waitUntil { store.faces(mergingFrom: "person-9").map(\.id) == [id] }
-        XCTAssertTrue(named, "the name never reached the store")
+        let applied: Bool = await waitUntil { store.refreshCount > refreshesBefore }
+        XCTAssertTrue(applied, "the rename was never applied")
+        XCTAssertEqual(store.faces(mergingFrom: "person-9").map(\.id), [id])
         XCTAssertEqual(store.facesFromRecords, 700)
         assertFacesMatchAFreshFetch(store, context)
     }

@@ -217,6 +217,8 @@ jobs:
         # gives them today's, so a restored folder does too.
         if: steps.fixtures.outputs.cache-hit == 'true'
         run: find "$RUNNER_TEMP/synthetic-trip-folder" -type f -exec touch {} +
+      - name: Clear old hang stacks
+        run: rm -f /tmp/moments-stuck-auto-*.log 2>/dev/null || true
       - name: Run UI smoke suite and import check
         env:
           TEST_RUNNER_MOMENTS_UI_IMPORT_FOLDER: ${{ runner.temp }}/synthetic-trip-folder
@@ -257,6 +259,14 @@ jobs:
             ${only[@]+"${only[@]}"} \
             -skip-testing:MomentsUITests/MomentsPageProbeUITests \
             test
+      - name: Print hang stacks
+        if: always()
+        run: |
+          shopt -s nullglob
+          files=(/tmp/moments-stuck-auto-*.log)
+          [ ${#files[@]} -gt 0 ] || { echo "the app's main thread never stalled for 3 s"; exit 0; }
+          for f in "${files[@]}"; do echo "== $f"; cat "$f"; done
+          rm -f "${files[@]}" 2>/dev/null || true
       - name: Print scroll reports
         if: always()
         run: |

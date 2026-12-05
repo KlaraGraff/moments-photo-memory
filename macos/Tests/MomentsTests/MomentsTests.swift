@@ -205,6 +205,21 @@ final class MomentsTests: XCTestCase {
         XCTAssertFalse(LibraryMemoryPersistence.keepsPreviousText(previous: "  ", new: "First words", alreadyKept: false))
     }
 
+    /// A memory written for the first time keeps no edit history when the
+    /// writer pauses mid-sentence: the first pause creates it, the next one
+    /// updates it, and there were no earlier words to keep.
+    func testANewMemoryKeepsNoHalfWrittenWordsAsAnEdit() {
+        let created = LibraryMemoryPersistence.previousTextKept(after: .insert, alreadyKept: false)
+        XCTAssertTrue(created)
+        let keepsHalfSentence = LibraryMemoryPersistence.keepsPreviousText(previous: "Lunch by the", new: "Lunch by the harbour", alreadyKept: created)
+        XCTAssertFalse(keepsHalfSentence)
+        // Editing an existing memory still keeps its old words once.
+        let updated = LibraryMemoryPersistence.previousTextKept(after: .update, alreadyKept: false)
+        XCTAssertFalse(updated)
+        XCTAssertTrue(LibraryMemoryPersistence.keepsPreviousText(previous: "Old words", new: "New words", alreadyKept: updated))
+        XCTAssertTrue(LibraryMemoryPersistence.previousTextKept(after: .update, alreadyKept: true))
+    }
+
     func testLibraryMemoryPersistenceSkipsUntouchedAndNoOpDrafts() {
         let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
         let memory = Memory(id: "memory-no-op", text: "same", updatedAt: timestamp, revision: 4)

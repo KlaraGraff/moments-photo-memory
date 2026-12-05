@@ -615,6 +615,16 @@ final class PhotoReplica {
         return record
     }
 
+    /// The record of this photo row, a photo in Recently Deleted included,
+    /// or nil when it is not known to be current: the same rule as
+    /// `record(at:)`. For `LibraryStore`, which lists the trash too and
+    /// registers a row it has not seen from its record instead of fetching
+    /// the row's values on the main thread.
+    func currentRecord(at row: PersistentIdentifier) -> PhotoRecord? {
+        guard answersRecords, let record = tables.recordByRow[row], !dirtyIDs.contains(record.id) else { return nil }
+        return record
+    }
+
     /// Whether `record(for:)` answers for the photos not waiting to be read
     /// themselves: false while it answers none (before the first read, or
     /// while a memory, favorite, tag link or override waits that any photo

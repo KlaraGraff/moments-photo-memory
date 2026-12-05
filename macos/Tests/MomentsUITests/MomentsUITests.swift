@@ -75,8 +75,17 @@ final class MomentsUITests: XCTestCase {
 
         let memory = element(in: app, identifier: "library.memory.\(photoID)")
         XCTAssertTrue(memory.waitForExistence(timeout: launchTimeout))
+        let histories = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.memory.history."))
+        let historiesBefore = histories.count
         memory.click()
-        memory.typeText("Synthetic memory about this spot\r")
+        // A pause mid-sentence saves the half-written words; a new memory
+        // must still show no edit history for them.
+        memory.typeText("Synthetic memory")
+        Thread.sleep(forTimeInterval: 1.5)
+        memory.typeText(" about this spot\r")
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(histories.count, historiesBefore, "A new memory shows an edit history for its half-written words")
 
         // Return ends typing; the words stay right there as the memory, with
         // no AI step in between (UI tests hand nothing to a model).

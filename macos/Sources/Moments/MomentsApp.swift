@@ -91,6 +91,9 @@ struct MomentsApp: App {
         #endif
         LibraryThumbnailSize.migrateLegacyLevel()
         #if DEBUG
+        // First of the probes, so a launch that hangs before the window
+        // shows still leaves the main thread's stack.
+        StuckWatchdog.startIfAsked()
         FlashProbe.startIfRequested()
         ScrollProbe.startIfRequested()
         ResizeProbe.startIfRequested()
@@ -272,6 +275,11 @@ struct MomentsApp: App {
                         importController.configure(container: modelContainer)
                         peopleController.configure(container: modelContainer)
                         photosImportController.configure(container: modelContainer)
+                        // An import holds the main thread: decorations skip
+                        // straight to their result meanwhile.
+                        InkReveal.isBusy = { [importController, photosImportController] in
+                            importController.isRunning || photosImportController.isRunning
+                        }
                         // New and deleted photos in Apple Photos while Moments was closed.
                         if Self.checksApplePhotosAtLaunch {
                             Task { await photosImportController.catchUpAtLaunch() }

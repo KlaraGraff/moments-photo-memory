@@ -145,6 +145,24 @@ enum LibraryRegroupEngine {
         let tripNames: [String: String]
         let stackIndex: PhotoStackIndex
         let calendar: Calendar
+
+        /// This input with these photos: the page fills in the rest on the
+        /// main thread and the photos' facts are put together off it.
+        func with(items: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]) -> Input {
+            Input(
+                items: items,
+                screenshots: screenshots,
+                scopeIDs: scopeIDs,
+                criteria: criteria,
+                editingItemID: editingItemID,
+                personIDsByMediaID: personIDsByMediaID,
+                searchMatches: searchMatches,
+                places: places,
+                tripNames: tripNames,
+                stackIndex: stackIndex,
+                calendar: calendar
+            )
+        }
     }
 
     struct Output: Sendable {

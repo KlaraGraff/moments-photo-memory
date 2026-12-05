@@ -326,9 +326,15 @@ final class MomentsVisualTourUITests: XCTestCase {
         settle(1.2)
         shot("01", "大图")
 
-        if let date = find("viewer.date") {
-            date.click()
-            if app.popovers.firstMatch.waitForExistence(timeout: timeout) {
+        let date: XCUIElement = app.buttons["viewer.date"]
+        if date.waitForExistence(timeout: timeout) {
+            // As in the core viewer test: SwiftUI may report the date with the
+            // info column's frame, and XCUITest's own click then tries to
+            // scroll the column and ends the group. 30 pt under the top of
+            // whichever frame it reports is on the date.
+            print("TOUR-FRAME viewer.date \(date.frame)")
+            date.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 40, dy: 30)).click()
+            if find("viewer.date.done") != nil || app.popovers.firstMatch.waitForExistence(timeout: 2) {
                 settle(0.4)
                 shot("02", "大图：改日期")
             } else {
@@ -339,8 +345,8 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("02", "大图：改日期", "大图没有日期")
         }
 
-        if let place = find("viewer.location.menu", timeout: 4) ?? find("viewer.location.set", timeout: 2) {
-            place.click()
+        if let place = control("viewer.location.menu", timeout: 4) ?? control("viewer.location.set", timeout: 2) {
+            press(place)
             if app.menus.firstMatch.waitForExistence(timeout: timeout) || app.sheets.firstMatch.waitForExistence(timeout: 2) {
                 settle(0.4)
                 shot("03", "大图：地点菜单")
@@ -353,11 +359,11 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("03", "大图：地点菜单", "大图没有地点按钮")
         }
 
-        let faceMenu = NSPredicate(format: "identifier BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@) AND NOT (identifier BEGINSWITH %@)",
-                                   "viewer.face.", "viewer.face.photos.", "viewer.face.ignored.")
+        let faceMenu = NSPredicate(format: "identifier BEGINSWITH %@ AND NOT (identifier BEGINSWITH %@) AND NOT (identifier BEGINSWITH %@) AND elementType != %@",
+                                   "viewer.face.", "viewer.face.photos.", "viewer.face.ignored.", NSNumber(value: XCUIElement.ElementType.scrollView.rawValue))
         let face: XCUIElement = app.descendants(matching: .any).matching(faceMenu).firstMatch
         if face.waitForExistence(timeout: timeout) {
-            face.click()
+            press(face)
             if app.menus.firstMatch.waitForExistence(timeout: timeout) {
                 settle(0.3)
                 shot("04", "大图：人脸菜单")
@@ -641,29 +647,14 @@ final class MomentsVisualTourUITests: XCTestCase {
         }
         settle(2.0)
         shot("01", "大地图：地球")
-        if let fit = find("map.fit") {
-            settle(1.0)
-            fit.click()
-            settle(2.5)
-            shot("02", "大地图：照片所在的地方")
-        } else {
-            missing("02", "大地图：照片所在的地方", "没有「看全部」")
+        // The countries and cities show only over the whole globe, once the
+        // places are looked up: before "Fit All" zooms in.
+        if find("map.stats", timeout: 30) == nil {
+            print("TOUR-NOTE the globe shows no countries card")
         }
-        if let marker = find("map.marker.D0001", timeout: 6) ?? findPrefix("map.marker.") {
-            marker.click()
-            if find("map.panel") != nil {
-                settle(1.2)
-                shot("03", "地图：一个地方的照片")
-            } else {
-                missing("03", "地图：一个地方的照片", "点地点没有出照片")
-            }
-            escape()
-        } else {
-            missing("03", "地图：一个地方的照片", "地图上没有地点")
-        }
-        for (id, identifier, title) in [("04", "map.stats.countries", "地图：去过的国家"), ("05", "map.stats.cities", "地图：去过的城市")] {
+        for (id, identifier, title) in [("02", "map.stats.countries", "地图：去过的国家"), ("03", "map.stats.cities", "地图：去过的城市")] {
             if let button = find(identifier, timeout: 4) {
-                button.click()
+                press(button)
                 if app.popovers.firstMatch.waitForExistence(timeout: timeout) {
                     settle(0.5)
                     shot(id, title)
@@ -672,8 +663,28 @@ final class MomentsVisualTourUITests: XCTestCase {
                 }
                 escapeAll()
             } else {
-                missing(id, title, "地图上没有这个数字")
+                missing(id, title, "地球上没有这个数字")
             }
+        }
+        if let fit = find("map.fit") {
+            settle(1.0)
+            fit.click()
+            settle(2.5)
+            shot("04", "大地图：照片所在的地方")
+        } else {
+            missing("04", "大地图：照片所在的地方", "没有「看全部」")
+        }
+        if let marker = find("map.marker.D0001", timeout: 6) ?? findPrefix("map.marker.") {
+            marker.click()
+            if find("map.panel") != nil {
+                settle(1.2)
+                shot("05", "地图：一个地方的照片")
+            } else {
+                missing("05", "地图：一个地方的照片", "点地点没有出照片")
+            }
+            escape()
+        } else {
+            missing("05", "地图：一个地方的照片", "地图上没有地点")
         }
         back()
         finish()
@@ -737,32 +748,21 @@ final class MomentsVisualTourUITests: XCTestCase {
         settle(0.8)
         shot("03", "设置（下）", base: settings)
 
-        if let restore = find("settings.backup-restore", timeout: 4) {
-            restore.click()
-            if find("backup.restore-sheet") != nil {
-                settle(0.6)
-                shot("04", "从备份恢复", base: settings)
-            } else {
-                missing("04", "从备份恢复", "没有打开恢复")
-            }
-            if let done = find("backup.done", timeout: 3) { done.click() } else { escape() }
-            waitForNoSheet()
-        } else {
-            missing("04", "从备份恢复", "设置里没有「从备份恢复」")
-        }
+        // "Restore from Backup…" is in group 12: the in-memory library here
+        // has no backup folder, so the button is off.
 
         if let export = find("settings.export-memories", timeout: 4) {
             export.click()
             if find("memoryArchive.sheet") != nil {
                 settle(0.8)
-                shot("05", "导出全部回忆", base: settings)
+                shot("04", "导出全部回忆", base: settings)
             } else {
-                missing("05", "导出全部回忆", "没有打开导出")
+                missing("04", "导出全部回忆", "没有打开导出")
             }
             if let cancel = find("memoryArchive.cancel", timeout: 3) { cancel.click() } else { escape() }
             waitForNoSheet()
         } else {
-            missing("05", "导出全部回忆", "设置里没有「导出全部回忆」")
+            missing("04", "导出全部回忆", "设置里没有「导出全部回忆」")
         }
 
         for _ in 0..<6 { page?.scroll(byDeltaX: 0, deltaY: 420) }
@@ -771,14 +771,14 @@ final class MomentsVisualTourUITests: XCTestCase {
             add.click()
             if find("settings.places.add.search") != nil || app.sheets.firstMatch.waitForExistence(timeout: 2) {
                 settle(0.8)
-                shot("06", "添加我的地方", base: settings)
+                shot("05", "添加我的地方", base: settings)
             } else {
-                missing("06", "添加我的地方", "没有打开添加地方")
+                missing("05", "添加我的地方", "没有打开添加地方")
             }
             escape()
             waitForNoSheet()
         } else {
-            missing("06", "添加我的地方", "设置里没有「添加地方」")
+            missing("05", "添加我的地方", "设置里没有「添加地方」")
         }
         finish()
     }
@@ -851,6 +851,25 @@ final class MomentsVisualTourUITests: XCTestCase {
             trips.click()
             settle(2.0)
             shot("02", "篇章：还没有篇章")
+        } else {
+            missing("02", "篇章：还没有篇章", "没有「篇章」")
+        }
+        // A library kept in a folder has a backup folder too, so "Restore
+        // from Backup…" opens here; there is no backup yet.
+        app.typeKey(",", modifierFlags: .command)
+        if find("settings.page", timeout: 20) != nil, let restore = find("settings.backup-restore", timeout: 6), restore.isEnabled {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            restore.click()
+            if find("backup.restore-sheet") != nil {
+                settle(0.6)
+                shot("03", "从备份恢复（还没有备份）", base: settings)
+            } else {
+                missing("03", "从备份恢复（还没有备份）", "没有打开恢复")
+            }
+            if let done = find("backup.done", timeout: 3) { done.click() } else { escape() }
+            waitForNoSheet()
+        } else {
+            missing("03", "从备份恢复（还没有备份）", "设置里的「从备份恢复」按不了")
         }
         finish()
     }
@@ -952,6 +971,29 @@ final class MomentsVisualTourUITests: XCTestCase {
         app.assertForeground()
         let element: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         return element.waitForExistence(timeout: wait ?? timeout) ? element : nil
+    }
+
+    /// A control by its identifier, never the scroll view around it: SwiftUI
+    /// lets a scrolling column answer to its children's identifiers too.
+    private func control(_ identifier: String, timeout wait: TimeInterval? = nil) -> XCUIElement? {
+        app.assertForeground()
+        let notColumn = NSPredicate(format: "identifier == %@ AND elementType != %@", identifier, NSNumber(value: XCUIElement.ElementType.scrollView.rawValue))
+        let element: XCUIElement = app.descendants(matching: .any).matching(notColumn).firstMatch
+        return element.waitForExistence(timeout: wait ?? timeout) ? element : nil
+    }
+
+    /// Clicks a control where it shows. In a scrolling column SwiftUI can
+    /// report a control XCUITest thinks is out of view; its own click then
+    /// tries to scroll the column, finds no point to scroll at and ends the
+    /// whole group. A click at the control's own point does neither.
+    private func press(_ element: XCUIElement) {
+        let hittable: Bool = element.isHittable
+        print("TOUR-FRAME \(element.identifier) \(element.frame) hittable \(hittable)")
+        if hittable {
+            element.click()
+        } else {
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        }
     }
 
     private func findPrefix(_ prefix: String, timeout wait: TimeInterval? = nil) -> XCUIElement? {

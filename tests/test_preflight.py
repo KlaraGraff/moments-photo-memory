@@ -48,13 +48,16 @@ def export_folder(folder, groups, write_images=True):
                         Image.new('RGB', (1024, 700 if number % 2 else 400), (200, 210, 220)).save(folder / exported)
                     else:
                         (folder / exported).write_bytes(b'png')
-                attachments.append({'exportedFileName': exported, 'suggestedHumanReadableName': f'{name}_0_{UUID}.png'})
+                # What xcresulttool on the GitHub Mac really suggests: the
+                # index and UUID go in front of the last dot of the name.
+                stem, last = name.rsplit('.', 1)
+                attachments.append({'exportedFileName': exported, 'suggestedHumanReadableName': f'{stem}_0_{UUID}.{last}'})
             else:
                 entry['note'] = '没有找到按钮'
             entries.append(entry)
         manifest = f'{group}.json'
         (folder / manifest).write_text(json.dumps({'language': 'zh-Hans', 'group': group, 'groupTitle': title, 'shots': entries}, ensure_ascii=False))
-        attachments.append({'exportedFileName': manifest, 'suggestedHumanReadableName': f'tour.zh-Hans.manifest.{group}_3_{UUID}.json'})
+        attachments.append({'exportedFileName': manifest, 'suggestedHumanReadableName': f'tour.zh-Hans.manifest_3_{UUID}.{group}'})
         tests.append({'testIdentifier': f'MomentsVisualTourUITests/test{group}()', 'attachments': attachments})
     (folder / 'manifest.json').write_text(json.dumps(tests))
 
@@ -64,6 +67,10 @@ class ContactSheetTests(unittest.TestCase):
         self.assertEqual(sheet.attachment_base(f'tour.zh-Hans.01-03_0_{UUID}.png'), 'tour.zh-Hans.01-03')
         self.assertEqual(sheet.attachment_base(f'tour.en.manifest.12_4_{UUID}.json'), 'tour.en.manifest.12')
         self.assertEqual(sheet.attachment_base('tour.en.01-01.png'), 'tour.en.01-01')
+        # As the GitHub Mac exported them on 12-05: the index and UUID go in
+        # front of the last dot, so the shot id looks like the extension.
+        self.assertEqual(sheet.attachment_base(f'tour.en_0_{UUID}.10-01'), 'tour.en.10-01')
+        self.assertEqual(sheet.attachment_base(f'tour.zh-Hans.manifest_0_{UUID}.07'), 'tour.zh-Hans.manifest.07')
 
     def test_reads_shots_and_marks_the_ones_not_reached(self):
         with tempfile.TemporaryDirectory() as tmp:

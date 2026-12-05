@@ -95,9 +95,18 @@ class Tour:
 
 def attachment_base(name: str) -> str:
     """The name the test gave an attachment, without what xcresulttool adds
-    to it when exporting (`_<index>_<UUID>` and the file extension)."""
-    stem = re.sub(r"\.(png|jpe?g|json|txt|heic)$", "", name, flags=re.IGNORECASE)
-    return re.sub(r"_\d+_[0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27}$", "", stem)
+    to it when exporting. It inserts `_<index>_<UUID>` before the last dot,
+    so `tour.en.10-01` comes out as `tour.en_0_<UUID>.10-01`, and a name
+    with a file extension as `tour.en.10-01_0_<UUID>.png`."""
+    match = re.match(
+        r"^(?P<stem>.*)_\d+_[0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27}(?P<rest>\.[^.]*)?$", name
+    )
+    if not match:
+        return re.sub(r"\.(png|jpe?g|json|txt|heic)$", "", name, flags=re.IGNORECASE)
+    rest = match.group("rest") or ""
+    if re.fullmatch(r"\.(png|jpe?g|json|txt|heic)", rest, flags=re.IGNORECASE):
+        rest = ""
+    return match.group("stem") + rest
 
 
 def read_exports(folders: list[Path]) -> dict[str, Tour]:

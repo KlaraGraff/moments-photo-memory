@@ -299,5 +299,48 @@ class CheckDocsTests(unittest.TestCase):
             self.assertEqual(problem.show(), "AGENTS.md:3: 缺了\n两行")
 
 
+    def test_dot_slash_short_source_paths_and_anchors_are_checked(self):
+        self.repo.write("docs/notes.md", (
+            "# Notes\n\n`./scripts/check_x.py`, `./scripts/gone.py`, `Sharing/Gone.swift`,\n"
+            "`scripts/check_x.py#L3`, `docs/gone.md#heading`, `../scripts/check_x.py`, `../gone.py`.\n"
+        ))
+        messages = self.messages()
+        self.assertEqual(len(messages), 4, messages)
+        for gone in ("scripts/gone.py", "Sharing/Gone.swift", "docs/gone.md", "gone.py"):
+            self.assertTrue(any(gone in m for m in messages), gone)
+
+    def test_a_renamed_plist_is_caught_but_apples_generic_name_is_not(self):
+        self.repo.write("macos/Config/Moments-Info.plist", "<plist/>\n")
+        self.repo.write("docs/notes.md", "# Notes\n\n`Moments-Info.plist` and Apple's `Info.plist`.\n")
+        self.assertEqual(self.messages(), [])
+        (self.repo.root / "macos/Config/Moments-Info.plist").rename(self.repo.root / "macos/Config/App-Info.plist")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Moments-Info.plist", messages[0])
+
+    def test_link_forms(self):
+        self.repo.write("docs/my notes.md", "# Mine\n")
+        self.repo.write("docs/notes.md", (
+            "# Notes\n\n[a](<my notes.md>), [b](my%20notes.md), [c](../dist/report.html),\n"
+            "`[not a link](gone.md)` in code.\n"
+        ))
+        self.assertEqual(self.messages(), [])
+
+    def test_a_quoted_placeholder_is_not_a_reason(self):
+        self.repo.git("checkout", "-q", "-b", "topic")
+        self.repo.write(".github/workflows/linux.yml", "name: Linux\non: push\n")
+        self.repo.commit("Rename")
+        self.assertEqual(len(self.messages(base="main", body='Docs-not-needed: "<原因>"\n')), 1)
+
+    def test_main_fails_with_problems_and_explains_a_bad_base(self):
+        self.repo.write("docs/notes.md", "# Notes\n\n`scripts/gone.py`\n")
+        with mock.patch.object(MODULE, "ROOT", self.repo.root), mock.patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(MODULE.main([]), 1)
+            self.assertIn("scripts/gone.py", out.getvalue())
+        with mock.patch.object(MODULE, "ROOT", self.repo.root), mock.patch("sys.stdout", new=io.StringIO()) as out:
+            self.assertEqual(MODULE.main(["--base", "origin/nope"]), 2)
+            self.assertIn("--base", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

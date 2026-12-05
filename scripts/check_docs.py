@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import urllib.parse
 import os
 import re
 import subprocess
@@ -58,8 +59,10 @@ COUPLINGS = (
 # a folder is always checked.
 SOURCE_SUFFIXES = {
     '.swift', '.py', '.sh', '.yml', '.yaml', '.xcstrings', '.xcconfig',
-    '.ckdb', '.mjs', '.entitlements',
+    '.plist', '.ckdb', '.mjs', '.entitlements',
 }
+# Bare names that mean Apple's generic file, not one in this repository.
+GENERIC_NAMES = {'Info.plist'}
 # Folder names that only this repository uses. A short path that starts
 # with one of them (`MomentsCore/Sync`) is checked against the tree; one
 # that starts with a common word (`Library/Caches`, `actions/cache`) is
@@ -162,8 +165,8 @@ def mentions(text: str):
         for span in re.findall(r'`([^`]+)`', line):
             for word in span.split():
                 yield number, word, False
-        for target in re.findall(r'\]\(([^)\s]+)\)', line):
-            yield number, 'link:' + target, False
+        for target in re.findall(r'\]\(<?([^)>\s]+)>?\)', re.sub(r'`[^`]*`', '', line)):
+            yield number, 'link:' + urllib.parse.unquote(target), False
 
 
 def classify(token: str, repo: Repo) -> tuple[str, str] | None:
@@ -176,11 +179,14 @@ def classify(token: str, repo: Repo) -> tuple[str, str] | None:
             return None  # an anchor, a URL, mailto: or an absolute path
         return ('link', target)
     token = token.lstrip('("\'').rstrip('.,;:)"\'')
+    token = token.split('#', 1)[0]  # docs/x.md#heading, a.py#L3
     token = re.sub(r'(?::\d+(?:-\d+)?)+$', '', token)  # file.swift:120 or :120:5
     if token.startswith('./'):
         token = token[2:]
-    if not token or any(c in token for c in '<>*{}$~%=@#') or '://' in token:
+    if not token or any(c in token for c in '<>*{}$~%=@') or '://' in token:
         return None
+    if token.startswith('../'):
+        return ('relative', token)
     if token.startswith(('/', '-')) or token in {'.', '..'}:
         return None
     if '/' in token:
@@ -194,7 +200,8 @@ def classify(token: str, repo: Repo) -> tuple[str, str] | None:
                 return ('test', token)
             return ('suffix', token)
         return None
-    if Path(token).suffix in SOURCE_SUFFIXES and re.fullmatch(r'[\w.+-]+', token):
+    if (Path(token).suffix in SOURCE_SUFFIXES and token not in GENERIC_NAMES
+            and re.fullmatch(r'[\w.+-]+', token)):
         return ('name', token)
     return None
 
@@ -222,11 +229,11 @@ def check_paths(repo: Repo, doc: str, text: str, docs_dir: str, skip=frozenset()
         if claim is None:
             continue
         kind, value = claim
-        if kind == 'link':
+        if kind in ('link', 'relative'):
+            # Relative to the document, like a link.
             target = os.path.normpath(f'{docs_dir}/{value}')
             if not repo.exists(target):
-                problems.append(Problem(doc, line, (
-                    f'链接 `{value}` 指向的文件不存在。目标改名或搬家时把链接一起改。')))
+                unresolved.append((line, target, in_code))
         elif kind == 'test':
             if not test_exists(value, repo):
                 problems.append(Problem(doc, line, (
@@ -366,9 +373,10 @@ def override_reason(root: Path, base: str, body: str) -> str | None:
     messages = subprocess.run(['git', 'log', '--format=%B', f'{base}..HEAD'],
                               cwd=root, capture_output=True, text=True, check=True).stdout
     for text in (body, messages):
-        match = OVERRIDE.search(text or '')
-        if match:
-            return match.group(1).strip()
+        for match in OVERRIDE.finditer(text or ''):
+            reason = match.group(1).strip()
+            if not reason.strip('"\'“”「」`').startswith('<'):
+                return reason
     return None
 
 

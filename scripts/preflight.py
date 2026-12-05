@@ -39,7 +39,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -236,7 +236,11 @@ class GitHub:
             fields += ["-f", f"inputs[{key}]={value}"]
         try:
             answer = self.api(f"actions/workflows/{workflow}/dispatches", *fields, "-F", "return_run_details=true", method="POST")
-        except RuntimeError:
+        except RuntimeError as error:
+            # Only a GitHub that does not know the field gets a second start;
+            # any other error may mean the first one went through.
+            if "return_run_details" not in str(error):
+                raise
             answer = self.api(f"actions/workflows/{workflow}/dispatches", *fields, method="POST")
         run_id = answer.get("workflow_run_id") if isinstance(answer, dict) else None
         return int(run_id) if run_id else None
@@ -322,7 +326,7 @@ def collect_remote(report: Report, github: GitHub, args, state: dict) -> list[Wa
         else:
             if status:
                 report.add(Result(part, "main 的批次", FAIL, status.get("description", ""), status.get("target_url") or ""))
-            mac = state.get("macos") or _reuse(runs, "macos.yml")
+            mac = state.get("macos") or _reuse_mac(github, runs)
             watched.append(Watched("macos", "Mac 构建和单元测试（macos.yml）", "macos.yml", mac))
             ui = state.get("ui")
             if ui is None:
@@ -330,7 +334,9 @@ def collect_remote(report: Report, github: GitHub, args, state: dict) -> list[Wa
                 ui = found[0]["id"] if found else None
             watched.append(Watched("ui", "全部界面测试（ui-tests.yml）", "ui-tests.yml", ui, UI_PARTS))
     if not args.no_tour:
-        tour = state.get("tour")
+        # --fresh-tour starts a new tour even when the state file or GitHub
+        # already holds one for this commit.
+        tour = None if args.fresh_tour else state.get("tour")
         if tour is None and not args.fresh_tour:
             found = find_run_with_jobs(github, runs, "ui-tests.yml", (TOUR_JOB,))
             tour = found[0]["id"] if found and found[1] != FAIL else None
@@ -338,10 +344,17 @@ def collect_remote(report: Report, github: GitHub, args, state: dict) -> list[Wa
     return watched
 
 
-def _reuse(runs: list[dict], workflow: str) -> int | None:
-    run = latest(runs, workflow)
-    if run and run_state(run) in (PASS, RUNNING):
-        return run["id"]
+def _reuse_mac(github: GitHub, runs: list[dict]) -> int | None:
+    """The newest macos.yml run on this commit whose jobs ran: a draft PR's
+    run skips every job and still reads as passed, so a run counts only when
+    none of its jobs was skipped and they passed or are still running."""
+    candidates = sorted((r for r in runs if r.get("path", "").endswith("/macos.yml")), key=lambda r: r["created_at"], reverse=True)
+    for run in candidates[:5]:
+        jobs = github.jobs(run["id"])
+        if not jobs or any(job.get("conclusion") == "skipped" for job in jobs):
+            continue
+        if run_state(run) in (PASS, RUNNING):
+            return run["id"]
     return None
 
 
@@ -357,7 +370,8 @@ def start_missing(github: GitHub, watched: list[Watched], ref: str, state: dict)
     for item in watched:
         if item.run_id:
             continue
-        since = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Two minutes early, so a clock here running ahead of GitHub's does not hide the run.
+        since = (datetime.now(timezone.utc) - timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         run_id = github.dispatch(item.workflow, ref, INPUTS[item.key])
         for _ in range(12):
             if run_id:
@@ -382,11 +396,24 @@ def item_state(github: GitHub, item: Watched) -> tuple[str, dict]:
     return run_state(run), run
 
 
-def wait_for(github: GitHub, watched: list[Watched], timeout_minutes: float, interval: float = 60) -> dict[str, tuple[str, dict]]:
+def wait_for(github: GitHub, watched: list[Watched], timeout_minutes: float, interval: float = 60, tries: int = 5) -> dict[str, tuple[str, dict]]:
+    """Polls every run until all ended or time is up. A call to GitHub that
+    fails keeps the last known state; only `tries` failures in a row end it."""
     deadline = time.monotonic() + timeout_minutes * 60
     last: dict[str, str] = {}
+    states: dict[str, tuple[str, dict]] = {item.key: (RUNNING, {}) for item in watched}
+    failures = 0
     while True:
-        states = {item.key: item_state(github, item) for item in watched}
+        try:
+            states = {item.key: item_state(github, item) for item in watched}
+            failures = 0
+        except RuntimeError as error:
+            failures += 1
+            print(f"… GitHub 没回答（第 {failures} 次）：{error}", flush=True)
+            if failures >= tries:
+                raise
+            time.sleep(interval)
+            continue
         for item in watched:
             state, run = states[item.key]
             if last.get(item.key) != state:
@@ -487,7 +514,11 @@ def remote(report: Report, args, out: Path, state: dict) -> None:
         if item.key == "tour" and state != RUNNING:
             job = tour_job(github, item.run_id)
             if job:
-                summary, images = save_tour(github, job, out)
+                try:
+                    summary, images = save_tour(github, job, out)
+                except (OSError, ValueError, RuntimeError) as error:
+                    summary, images = {}, []
+                    print(f"… 没能从日志取出巡检结果：{error}", flush=True)
                 report.tour, report.images = summary, images
                 gone = sum(len(info.get("missing", [])) for info in summary.values())
                 if not summary:

@@ -7,7 +7,7 @@ a manifest.json. This script reads one or more such folders and writes:
 
   overview-<language>.jpg  every shot of that language, grouped by page, each
                            with its number and Chinese name; a stop the tour
-                           could not reach shows as a grey card saying why
+                           could not reach shows as a red-edged card saying why
   shots/<language>/<id>.jpg  each shot on its own, at most 1100 px wide
   summary.json             per language: how many shots, which are missing
 
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import glob
 import json
 import os
@@ -187,6 +188,10 @@ def print_folder(folder: Path, out=sys.stdout) -> int:
 TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?")
 
 
+# The only names print_folder writes: an overview, or one shot of a language.
+PRINTED_NAME = re.compile(r"overview-[A-Za-z-]+\.jpg|shots/[A-Za-z-]+/[0-9]{2}-[0-9]{2}\.jpg")
+
+
 def read_printed(log: str) -> tuple[dict, dict[str, bytes]]:
     """What `print_folder` wrote, read back from a job log (GitHub puts a
     time in front of every line): (summary, {relative name: bytes})."""
@@ -205,9 +210,12 @@ def read_printed(log: str) -> tuple[dict, dict[str, bytes]]:
         elif line.startswith("TOUR-FILE-BEGIN "):
             name, chunks = line[len("TOUR-FILE-BEGIN "):].strip(), []
         elif line.startswith("TOUR-FILE-END ") and name:
-            safe = Path(name)
-            if not safe.is_absolute() and ".." not in safe.parts:
-                files[safe.as_posix()] = base64.b64decode("".join(chunks))
+            if PRINTED_NAME.fullmatch(name):
+                try:
+                    files[name] = base64.b64decode("".join(chunks), validate=True)
+                except (binascii.Error, ValueError):
+                    # A block cut off by a cancelled job or a short log.
+                    print(f"contact_sheet: {name} is not whole in the log, left out", file=sys.stderr)
             name = None
         elif name is not None:
             chunks.append(line.strip())

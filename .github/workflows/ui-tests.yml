@@ -624,6 +624,9 @@ jobs:
     name: Release tour (every page and sheet)
     if: github.event_name == 'workflow_dispatch' && inputs.suite == 'tour'
     runs-on: macos-latest
+    # It only reads the code and writes its own log and artifact.
+    permissions:
+      contents: read
     # Build about 6 minutes, each language about 10 to 15.
     timeout-minutes: 75
     steps:
@@ -673,7 +676,9 @@ jobs:
             result="$RUNNER_TEMP/tour-$language.xcresult"
             [ -d "$result" ] || { echo "no result bundle for $language"; continue; }
             mkdir -p "$RUNNER_TEMP/tour-shots/$language"
-            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/tour-shots/$language"
+            # One language that cannot be exported still leaves the other.
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/tour-shots/$language" \
+              || { echo "::warning::could not export the $language shots"; rm -rf "$RUNNER_TEMP/tour-shots/$language"; }
           done
       # Pillow draws the overview. The wheel is downloaded once per version
       # and kept in the Actions cache (keyed on the requirements file).

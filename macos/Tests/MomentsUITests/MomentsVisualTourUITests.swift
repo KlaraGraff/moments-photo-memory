@@ -7,7 +7,9 @@ import XCTest
 ///
 /// It runs only when the tour is asked for (ui-tests.yml, suite "tour", on a
 /// GitHub Mac), once per language: `MOMENTS_TOUR_LANGUAGE` (set by the
-/// workflow as `TEST_RUNNER_MOMENTS_TOUR_LANGUAGE`), English when unset.
+/// workflow as `TEST_RUNNER_MOMENTS_TOUR_LANGUAGE`). Without it every group
+/// is skipped, so a run of the whole scheme on a Mac never tours (the tour
+/// opens the Photos import, which asks for the real library).
 /// Each shot is the part of the screen the app covers (its window plus any
 /// open sheet, popover or menu), named `tour.<language>.<id>`; each group
 /// leaves a JSON list of its shots with their Chinese names, which
@@ -21,18 +23,26 @@ final class MomentsVisualTourUITests: XCTestCase {
     private var groupTitle = ""
     private var shots: [[String: String]] = []
     private var stopped: [String] = []
+    /// Set by `finish()`: its own assertion lists the missing stops and is
+    /// not the group stopping early.
+    private var finishing = false
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let asked: String = ProcessInfo.processInfo.environment["MOMENTS_TOUR_LANGUAGE"] ?? ""
+        try XCTSkipIf(asked.isEmpty, "The release tour runs only when asked for (ui-tests.yml, suite tour)")
         // Stop at a hard failure so a lost window never gets clicks. Stops
         // that cannot be reached are recorded instead of asserted.
         continueAfterFailure = false
         shots = []
         stopped = []
+        finishing = false
     }
 
     override func record(_ issue: XCTIssue) {
-        stopped.append(issue.compactDescription)
+        if !finishing {
+            stopped.append(issue.compactDescription)
+        }
         super.record(issue)
     }
 
@@ -50,8 +60,8 @@ final class MomentsVisualTourUITests: XCTestCase {
                 attachment.lifetime = .keepAlways
                 add(attachment)
             }
+            app.terminate()
         }
-        app.terminate()
         super.tearDown()
     }
 
@@ -919,6 +929,7 @@ final class MomentsVisualTourUITests: XCTestCase {
     /// all the others were taken.
     private func finish() {
         let gone: [String] = shots.filter { $0["status"] == "missing" }.map { "\($0["id"] ?? "") \($0["title"] ?? ""): \($0["note"] ?? "")" }
+        finishing = true
         XCTAssertTrue(gone.isEmpty, "The tour could not reach: \(gone.joined(separator: "; "))")
     }
 

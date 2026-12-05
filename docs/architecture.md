@@ -95,7 +95,7 @@ gets a row here (checked).
 | `scripts/check_ios_shared.sh` | a file listed in `macos/ios-shared-sources.txt` that does not type-check for iOS | `macos.yml` |
 | `scripts/check_localization.py` | a user-visible string without German or Chinese, a key listed twice in a catalog | `macos.yml` |
 | `scripts/check_ui_core_tests.py` | a test in `scripts/ui_core_tests.txt` that no longer exists | `ui-tests.yml` |
-| `scripts/check_tour.py` | a pull request that adds a sheet, alert, popover, context menu or empty state to the app without a stop for it in the release tour | `guard.yml`, every PR |
+| `scripts/check_tour.py` | a pull request that adds a page, sheet, alert, popover, menu, file panel, inspector or empty state to the app without a stop for it in the release tour | `guard.yml`, every PR |
 <!-- end checks -->
 
 ## Test-only code inside the app

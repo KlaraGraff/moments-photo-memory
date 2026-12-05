@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Keep the release tour complete: a pull request that adds a sheet, alert,
-confirmation, popover, context menu or empty state to the app also adds a
-stop for it to the tour, so the overview image before a release shows it.
+"""Keep the release tour complete: a pull request that adds a page, sheet,
+alert, confirmation, popover, menu, file panel, inspector or empty state to
+the app also adds a stop for it to the tour, so the overview image before a
+release shows it.
 
   python3 scripts/check_tour.py --base origin/main   # a pull request (guard.yml)
   python3 scripts/check_tour.py                      # the tour file alone
 
 The tour is macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift
 (scripts/preflight.py runs it). A new surface counts when a changed app
-file has more of the calls below than before, so moving one within a file
-passes. When a change truly needs no new stop (a sheet that replaced
+file has more of the calls below than before (comments do not count), so
+moving one within a file passes. A page is a new `struct …Screen` or
+`struct …Page` view. When a change truly needs no new stop (a sheet that replaced
 another the tour already opens, say), a line `Tour-not-needed: <reason>` in
 the pull request's description or a commit message lets it through;
 guard.yml runs again when the description is edited.
@@ -34,7 +36,12 @@ SURFACES = {
     'confirmationDialog': r'\.confirmationDialog\s*\(',
     'popover': r'\.popover\s*\(',
     'contextMenu': r'\.contextMenu\s*[{(]',
-    'ContentUnavailableView': r'\bContentUnavailableView\s*\(',
+    'Menu': r'\bMenu\s*[({]',
+    'fileImporter': r'\.fileImporter\s*\(',
+    'fileExporter': r'\.fileExporter\s*\(',
+    'inspector': r'\.inspector\s*\(',
+    'ContentUnavailableView': r'\bContentUnavailableView\s*[({]',
+    'page': r'\bstruct\s+\w+(?:Screen|Page)\s*:[^{]*\bView\b',
 }
 OVERRIDE = re.compile(r'^\s*Tour-not-needed:\s*(.+)$', re.MULTILINE)
 
@@ -43,8 +50,29 @@ def git(*args: str, root: Path = ROOT) -> str:
     return subprocess.run(['git', *args], cwd=root, capture_output=True, text=True, check=True).stdout
 
 
+def without_comments(text: str) -> str:
+    """Swift code with its comments taken out: `/* … */` blocks, and `//` to
+    the end of a line when it is not inside a string."""
+    text = re.sub(r'/\*.*?\*/', ' ', text, flags=re.DOTALL)
+    lines = []
+    for line in text.splitlines():
+        in_string, escaped, cut = False, False, len(line)
+        for index, char in enumerate(line):
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = in_string
+            elif char == '"':
+                in_string = not in_string
+            elif not in_string and line.startswith('//', index):
+                cut = index
+                break
+        lines.append(line[:cut])
+    return '\n'.join(lines)
+
+
 def count(text: str) -> dict[str, int]:
-    code = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//'))
+    code = without_comments(text)
     return {name: len(re.findall(pattern, code)) for name, pattern in SURFACES.items()}
 
 
@@ -111,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 for path, kind, more in found:
                     problems.append(report(path, (
-                        f'新加了 {more} 处 `{kind}`（弹窗、菜单或空状态），发版前的巡检还没有它。'
+                        f'新加了 {more} 处 `{kind}`（页面、弹窗、菜单或空状态），发版前的巡检还没有它。'
                         f'在 `{TOUR}` 里加一站：打开它，`shot("NN", "中文名")` 截一张，再关掉；'
                         '这样发版前的总览图里有它。确实不用加（比如只是换了写法），'
                         '在 PR 描述或提交说明里加一行 `Tour-not-needed: <原因>`。')))

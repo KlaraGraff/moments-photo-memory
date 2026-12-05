@@ -107,12 +107,15 @@ class ContactSheetTests(unittest.TestCase):
             self.assertEqual(sheet.print_folder(folder, printed), 0)
         # GitHub puts a time in front of each line, and a mark before the first.
         log = '﻿' + '\n'.join(f'2026-12-05T14:46:43.5829850Z {line}' for line in printed.getvalue().splitlines())
-        log += '\n2026-12-05T14:46:44.0Z TOUR-FILE-BEGIN ../escape.jpg\n2026-12-05T14:46:44.0Z AAAA\n2026-12-05T14:46:44.0Z TOUR-FILE-END ../escape.jpg'
-        summary, files = sheet.read_printed(log)
+        # Names print_folder never writes, and a block cut off half-way, are left out.
+        for name, data in (('../escape.jpg', 'AAAA'), ('.', 'AAAA'), ('shots/en/../../x.jpg', 'AAAA'), ('overview-zh-Hans.jpg', 'AAA')):
+            log += f'\n2026-12-05T14:46:44.0Z TOUR-FILE-BEGIN {name}\n2026-12-05T14:46:44.0Z {data}\n2026-12-05T14:46:44.0Z TOUR-FILE-END {name}'
+        with contextlib.redirect_stderr(io.StringIO()):
+            summary, files = sheet.read_printed(log)
         self.assertEqual(summary['en']['captured'], 1)
         self.assertEqual(files['overview-en.jpg'], bytes(range(256)) * 40)
         self.assertEqual(files['shots/en/01-01.jpg'], b'one shot')
-        self.assertNotIn('../escape.jpg', files)
+        self.assertEqual(sorted(files), ['overview-en.jpg', 'shots/en/01-01.jpg'])
 
     @unittest.skipUnless(HAVE_PIL, 'Pillow draws the overview on the tour job; not installed here')
     def test_draws_one_overview_per_language(self):
@@ -180,12 +183,15 @@ class PreflightTests(unittest.TestCase):
         self.assertIn(preflight.PASS, [r.state for r in report.results if 'Mac' in r.name])
 
     def test_without_a_batch_the_mac_checks_are_reused_or_started(self):
-        runs = [run(5, 'macos.yml'), run(6, 'ui-tests.yml', created='2026-12-05T11:00:00Z'), run(7, 'ui-tests.yml')]
-        jobs = {6: [job('UI smoke suite')], 7: [job('UI suite, part 1 of 2'), job('UI suite, part 2 of 2')]}
+        # Run 4 is a draft pull request's: every Mac job skipped, yet it reads as passed.
+        runs = [run(4, 'macos.yml', created='2026-12-05T12:00:00Z'), run(5, 'macos.yml'),
+                run(6, 'ui-tests.yml', created='2026-12-05T11:00:00Z'), run(7, 'ui-tests.yml')]
+        jobs = {4: [job('Build and test', conclusion='skipped')], 5: [job('Build and test')],
+                6: [job('UI smoke suite')], 7: [job('UI suite, part 1 of 2'), job('UI suite, part 2 of 2')]}
         github = FakeGitHub(runs=runs, jobs=jobs)
         report = preflight.Report('b' * 40, 'claude/x', echo=False)
         watched = {w.key: w for w in preflight.collect_remote(report, github, options(), {})}
-        self.assertEqual(watched['macos'].run_id, 5)
+        self.assertEqual(watched['macos'].run_id, 5, 'a run whose jobs were skipped is not a pass')
         self.assertEqual(watched['ui'].run_id, 7, 'a pull request run of the core list is not the whole suite')
         self.assertIsNone(watched['tour'].run_id, 'no tour ran on this commit yet')
 
@@ -196,6 +202,36 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual([(w.key, w.run_id) for w in watched], [('tour', 8)])
         fresh = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True, fresh_tour=True), {})
         self.assertIsNone(fresh[0].run_id)
+        # Also when the state file of an earlier preflight holds that tour.
+        again = preflight.collect_remote(preflight.Report('c' * 40, 'main', echo=False), github, options(no_mac_checks=True, fresh_tour=True), {'tour': 8})
+        self.assertIsNone(again[0].run_id)
+
+    def test_one_failed_call_while_waiting_keeps_waiting(self):
+        class Flaky(FakeGitHub):
+            calls = 0
+
+            def run(self, run_id):
+                Flaky.calls += 1
+                if Flaky.calls == 1:
+                    raise RuntimeError('gh api: 502')
+                return run(run_id, 'macos.yml')
+
+        item = preflight.Watched('macos', 'Mac', 'macos.yml', 5)
+        with contextlib.redirect_stdout(io.StringIO()):
+            states = preflight.wait_for(Flaky(), [item], timeout_minutes=1, interval=0)
+        self.assertEqual(states['macos'][0], preflight.PASS)
+
+    def test_a_dispatch_error_is_not_sent_twice(self):
+        calls = []
+
+        class Refusing(preflight.GitHub):
+            def api(self, path, *fields, method='GET'):
+                calls.append(fields)
+                raise RuntimeError('gh api: 500 server error')
+
+        with self.assertRaises(RuntimeError):
+            Refusing('owner/repo').dispatch('ui-tests.yml', 'main', {'suite': 'tour'})
+        self.assertEqual(len(calls), 1)
 
     def test_local_checks_say_what_is_left_to_github(self):
         checks = {name: (commands, why) for name, commands, why in preflight.local_checks(have=lambda tool: None)}
@@ -290,6 +326,22 @@ class CheckTourTests(unittest.TestCase):
     def test_counts_and_groups(self):
         self.assertEqual(check_tour.count('x.popover(isPresented: $p) {}\n  // .popover(\nContentUnavailableView("a")')['popover'], 1)
         self.assertEqual(check_tour.tour_groups(TOUR), sorted(set(check_tour.tour_groups(TOUR))), 'tour groups are used once and in order')
+
+    def test_menus_pages_and_panels_count_and_comments_do_not(self):
+        code = (
+            'struct TripsScreen: View {\n'
+            '  Menu { Button("a") {} } label: { Text("m") }  // .sheet(isPresented: $x)\n'
+            '  /* .alert("x", isPresented: $y)\n     .popover(isPresented: $z) */\n'
+            '  ContentUnavailableView { Text("none") }\n'
+            '  .fileImporter(isPresented: $i, allowedContentTypes: [.folder]) { _ in }\n'
+            '  .contextMenu { Button("b") {} }\n'
+            '  Link("x", destination: URL(string: "https://example.invalid/a//b")!)\n'
+            '}\n'
+            'struct PageNumber { }\n'
+        )
+        counts = check_tour.count(code)
+        self.assertEqual({kind: n for kind, n in counts.items() if n},
+                         {'page': 1, 'Menu': 1, 'ContentUnavailableView': 1, 'fileImporter': 1, 'contextMenu': 1})
 
 
 if __name__ == '__main__':

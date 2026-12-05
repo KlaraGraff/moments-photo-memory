@@ -81,7 +81,6 @@
 | Album（「照片」App 里的） | 相册 2 条（两个字串表里的 Albums），相簿 1 条 | 相簿（和「照片」App 一致） |
 | Screenshot | 截图 8 条，截屏 1 条 | 截图 |
 | 中文引号 | 「」60 条，“”7 条 | 「」 |
-| 德文同义词 | Sichern / Speichern，Bildschirmfoto / Screenshot，Sicherung / Backup，Synchronisierung / Abgleich，两种都有，前一个用得多 | 前一个（和苹果的德文一致） |
 
 ## 6. 检查
 

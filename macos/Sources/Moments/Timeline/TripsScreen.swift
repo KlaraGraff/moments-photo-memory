@@ -1206,7 +1206,7 @@ struct TripsScreen: View {
         let session = TripEdits.Session(context: modelContext)
         let created = TripEdits.create(named: name, start: start, end: end, session: session)
         var notice = TripNotice(
-            message: String(localized: "New trip · \(created.outcome.joined) photos added"),
+            message: String(localized: "New chapter · \(created.outcome.joined) photos added"),
             undo: created.outcome.undo
         )
         let others = created.outcome.elsewhere.flatMap(\.itemIDs)
@@ -2346,7 +2346,7 @@ private struct TripCoverCard: View {
         .onHover { hovering in
             withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) { isHovering = hovering }
         }
-        .help(String(localized: "Open this trip"))
+        .help(String(localized: "Open this chapter"))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(TripText.name(trip)))
         .accessibilityAddTraits(.isButton)
@@ -2826,7 +2826,7 @@ private struct TripDetailView: View {
                             scope: .trip,
                             key: trip.id,
                             memories: memories.filter { $0.scope == .trip && $0.scopeKey == trip.id },
-                            prompt: String(localized: "Write about this trip…"),
+                            prompt: String(localized: "Write about these days…"),
                             identifier: "trips.memory.trip"
                         )
                         .frame(maxWidth: 640, alignment: .leading)
@@ -2909,7 +2909,7 @@ private struct TripDetailView: View {
             if let target {
                 ToolbarItem {
                     Menu {
-                        Button(String(localized: "Export Memory Book…")) { exportingBook = true }
+                        Button(String(localized: "Make a Memory Book…")) { exportingBook = true }
                             .accessibilityIdentifier("trips.exportBook")
                         Divider()
                         if let model, !otherTrips.isEmpty {
@@ -2933,7 +2933,7 @@ private struct TripDetailView: View {
                         }
                         if isReceived {
                             // Only the person who shared the trip deletes it.
-                            Button(String(localized: "\(AuthorNames.label(isOwn: false)) shared this trip; only they can delete it")) {}
+                            Button(String(localized: "\(AuthorNames.label(isOwn: false)) shared this chapter; only they can delete it")) {}
                                 .disabled(true)
                                 .accessibilityIdentifier("trips.delete")
                         } else {
@@ -2947,7 +2947,7 @@ private struct TripDetailView: View {
                     } label: {
                         Label(String(localized: "More"), systemImage: "ellipsis.circle")
                     }
-                    .help(String(localized: "Merge, export or delete"))
+                    .help(String(localized: "Merge, make a book or delete"))
                     .accessibilityIdentifier("trips.more")
                 }
             }
@@ -3207,7 +3207,7 @@ struct TripPlaceBlock: View {
                         .foregroundStyle(Paper.ink)
                 }
                 .buttonStyle(.plain)
-                .help(String(localized: "Show these photos in the Library"))
+                .help(String(localized: "Show these photos in Moments"))
                 .accessibilityIdentifier("trips.place.\(place.id)")
                 if let city = place.cityName, city != place.name {
                     Text(city)
@@ -3392,7 +3392,7 @@ private struct TripDatesControl<Content: View>: View {
                     Text(String(localized: "Will add \(plan.joining.count) · will take out \(plan.leaving.count)"))
                 }
                 if elsewhere > 0 {
-                    Text(String(localized: "\(elsewhere) in other trips stay there"))
+                    Text(String(localized: "\(elsewhere) in other chapters stay there"))
                         .foregroundStyle(Paper.muted)
                 }
             }
@@ -3470,7 +3470,7 @@ struct TripLink: Identifiable, Hashable {
 
 enum TripText {
     static func name(_ trip: TimelineTrip) -> String {
-        if trip.isUnsorted || trip.name == "Unsorted memories" { return String(localized: "Not in a trip") }
+        if trip.isUnsorted || trip.name == "Unsorted memories" { return String(localized: "Not in a chapter") }
         return trip.name
     }
 

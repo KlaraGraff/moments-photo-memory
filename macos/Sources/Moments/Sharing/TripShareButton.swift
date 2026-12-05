@@ -27,16 +27,16 @@ struct TripShareButton: View {
                 } label: {
                     Label(String(localized: "Share"), systemImage: "person.2")
                 }
-                .help(String(localized: "Share this trip with your partner"))
+                .help(String(localized: "Share this chapter with your partner"))
             }
         }
         .accessibilityIdentifier("trips.share")
         .confirmationDialog(String(localized: "Stop sharing “\(tripName)” with your partner?"), isPresented: $confirmStop) {
-            Button(String(localized: "Stop sharing this trip"), role: .destructive) {
+            Button(String(localized: "Stop sharing this chapter"), role: .destructive) {
                 sharing.setTrip(tripID, shared: false)
             }
         } message: {
-            Text(String(localized: "Your partner will no longer see this trip's photos and memories. What your partner wrote stays on this Mac, and nothing of yours is deleted. You can share it again later."))
+            Text(String(localized: "Your partner will no longer see this chapter's photos and memories. What your partner wrote stays on this Mac, and nothing of yours is deleted. You can share it again later."))
         }
     }
 

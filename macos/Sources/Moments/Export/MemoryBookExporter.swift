@@ -56,7 +56,7 @@ enum MemoryBookExporter {
                 let parts = [date?.formatted(date: .omitted, time: .shortened), place].compactMap { $0 }.filter { !$0.isEmpty }
                 return parts.isEmpty ? String(localized: "Photo") : parts.joined(separator: " · ")
             },
-            comment: { String(localized: "Comment · \($0)") },
+            comment: { String(localized: "Reply · \($0)") },
             picturesFolder: String(localized: "Pictures")
         )
     }
@@ -156,7 +156,7 @@ enum MemoryBookExporter {
         return Result(url: destination, thumbnailsUsed: thumbnails)
     }
 
-    /// "Export All Memories": one Markdown file, no photos.
+    /// "Save Memories as Text": one Markdown file, no photos.
     static func exportArchive(_ text: String, to destination: URL) throws {
         try Data(text.utf8).write(to: destination, options: .atomic)
     }

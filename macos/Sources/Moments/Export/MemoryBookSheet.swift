@@ -107,7 +107,7 @@ final class MemoryBookExportModel {
     }
 }
 
-/// "Export Memory Book…" from a chapter's More menu: the chapter as a PDF
+/// "Make a Memory Book…" from a chapter's More menu: the chapter as a PDF
 /// ready to print, or a Markdown folder of text and smaller pictures.
 struct MemoryBookSheet: View {
     let trip: TimelineTrip
@@ -135,7 +135,7 @@ struct MemoryBookSheet: View {
     }
 
     var body: some View {
-        PaperSheet(String(localized: "Export Memory Book"), subtitle: subtitle) {
+        PaperSheet(String(localized: "Make a Memory Book"), subtitle: subtitle) {
             if model.book == nil, model.phase == .loading {
                 ProgressView()
                     .controlSize(.small)
@@ -192,11 +192,11 @@ struct MemoryBookSheet: View {
                 GridRow {
                     PaperFormLabel(String(localized: "Also include"))
                     VStack(alignment: .leading, spacing: 5) {
-                        Toggle(String(localized: "Trip and day memories"), isOn: $options.includesChapterAndDayMemories)
+                        Toggle(String(localized: "Chapter and day memories"), isOn: $options.includesChapterAndDayMemories)
                             .accessibilityIdentifier("memoryBook.includeCollection")
                         Toggle(String(localized: "Place descriptions"), isOn: $options.includesPlaceNotes)
                             .accessibilityIdentifier("memoryBook.includePlaceNotes")
-                        Toggle(String(localized: "Comments on memories"), isOn: $options.includesComments)
+                        Toggle(String(localized: "Replies to memories"), isOn: $options.includesComments)
                             .accessibilityIdentifier("memoryBook.includeComments")
                     }
                     .toggleStyle(.checkbox)
@@ -329,7 +329,7 @@ struct MemoryBookSheet: View {
                 .lineLimit(1)
                 .accessibilityIdentifier("memoryBook.progress")
             Spacer(minLength: 0)
-            Button(String(localized: "Stop Export")) { model.stop() }
+            Button(String(localized: "Stop")) { model.stop() }
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("memoryBook.stop")
         case let .saved(url, thumbnails):
@@ -354,7 +354,7 @@ struct MemoryBookSheet: View {
             Button(String(localized: "Cancel")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("memoryBook.cancel")
-            Button(isFailed ? String(localized: "Try Again") : String(localized: "Export…")) { chooseDestination() }
+            Button(isFailed ? String(localized: "Try Again") : String(localized: "Save…")) { chooseDestination() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.book == nil || !namesFilled)
                 .accessibilityIdentifier("memoryBook.export")

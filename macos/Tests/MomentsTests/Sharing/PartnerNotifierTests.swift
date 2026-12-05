@@ -16,7 +16,7 @@ final class PartnerNotifierTests: XCTestCase {
             for: .single(SyncArrival(kind: .comment, recordID: "c", memoryID: "mem", text: "Nice")),
             partner: "Sam"
         )
-        XCTAssertEqual(comment.title, "Sam commented on your memory")
+        XCTAssertEqual(comment.title, "Sam replied to your memory")
         let reply = PartnerNotifier.content(
             for: .single(SyncArrival(kind: .reply, recordID: "r", memoryID: "mem", text: "Yes")),
             partner: "Sam"
@@ -27,7 +27,7 @@ final class PartnerNotifierTests: XCTestCase {
 
     func testManyAtOnceIsOneSummary() {
         let summary = PartnerNotifier.content(for: .summary(count: 7), partner: "Sam")
-        XCTAssertEqual(summary.title, "Sam wrote 7 memories and comments")
+        XCTAssertEqual(summary.title, "Sam wrote 7 memories and replies")
         XCTAssertEqual(summary.body, "Open Moments to see them.")
         XCTAssertNil(summary.memoryID)
     }

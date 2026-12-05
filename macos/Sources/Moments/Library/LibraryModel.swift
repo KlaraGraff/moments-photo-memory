@@ -219,6 +219,13 @@ enum LibraryMemoryPersistence {
             && previous != new
             && !previous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    /// Whether, after a save, this sitting's earlier words count as kept.
+    /// A memory created in this sitting had no words before it, so the
+    /// half-written text of a pause while typing never becomes an "edit".
+    static func previousTextKept(after decision: LibraryMemoryPersistenceDecision, alreadyKept: Bool) -> Bool {
+        alreadyKept || decision == .insert
+    }
 }
 
 /// The app-layer mapping from SwiftData to the package's privacy-safe descriptor.

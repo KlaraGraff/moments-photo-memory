@@ -111,7 +111,7 @@ final class MomentsTitleBarUITests: XCTestCase {
     }
 
     private func element(in app: XCUIApplication, identifier: String) -> XCUIElement {
-        XCTAssertEqual(app.state, .runningForeground, "Moments lost focus; stopping before clicking another app")
+        app.assertForeground()
         return app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 }

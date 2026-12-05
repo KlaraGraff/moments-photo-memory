@@ -109,7 +109,7 @@ final class MomentsVisualTourUITests: XCTestCase {
     }
 
     private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
-        XCTAssertEqual(app.state, .runningForeground, "Moments lost focus; stopping before clicking another app")
+        app.assertForeground()
         return app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 

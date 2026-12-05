@@ -113,3 +113,31 @@ private struct MapZoomSheet: View {
             }
     }
 }
+
+/// A button on a small map: the large map it opens grows out of it.
+struct MapZoomButton<Label: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @Environment(MapZoom.self) private var zoom: MapZoom?
+    @Environment(SelectionModel.self) private var selection: SelectionModel?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Where it is in the window.
+    @State private var frame: CGRect = .zero
+
+    var body: some View {
+        Button {
+            if let zoom {
+                zoom.open(from: frame, reduceMotion: reduceMotion, covered: selection?.viewerRequest != nil, show: action)
+            } else {
+                action()
+            }
+        } label: {
+            label()
+        }
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { frame in
+            self.frame = frame
+        }
+    }
+}

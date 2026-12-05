@@ -1156,6 +1156,11 @@ enum PageProbe {
                     index + 1, stretch.length * 1000, stretch.withCommit * 1000, stretch.start - phase.start,
                     inside.isEmpty ? "no named job" : inside
                 )
+                // What was marked just before and during it (a save seen, a
+                // regroup starting): a stall with no named job is often the
+                // pages answering one of these.
+                let marked: String = eventsAround(start: stretch.start, end: stretch.start + stretch.withCommit)
+                if !marked.isEmpty { report += "      marked: " + marked + "\n" }
             }
         }
         if phase.name.hasPrefix("after import") { report += openingTimeline(phase) }
@@ -1217,6 +1222,20 @@ enum PageProbe {
         activeMetrics = Metrics()
         tallies = [:]
         jobSpans = []
+    }
+
+    /// The events marked from `lead` seconds before `start` to `end`, oldest
+    /// first, each with its time from `start` in ms; at most `limit`, the
+    /// latest kept.
+    private static func eventsAround(start: CFTimeInterval, end: CFTimeInterval, lead: Double = 0.5, limit: Int = 8) -> String {
+        var found: [String] = []
+        for entry in events where entry.time >= start - lead && entry.time <= end {
+            let name: String = entry.name.count > 100 ? String(entry.name.prefix(100)) + "…" : entry.name
+            found.append(String(format: "%+.0f ms %@", (entry.time - start) * 1000, name))
+        }
+        let kept: [String] = Array(found.suffix(limit))
+        let dropped: Int = found.count - kept.count
+        return (dropped > 0 ? "(\(dropped) earlier) " : "") + kept.joined(separator: "; ")
     }
 
     /// "store: apply 222 ms, search: prepare 166 ms": how long each named job

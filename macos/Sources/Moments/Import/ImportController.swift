@@ -264,6 +264,21 @@ final class ImportController {
     }
 }
 
+#if DEBUG
+/// Marks when the import status rows appear or go, for the page probe.
+@MainActor
+private enum ImportStatusProbe {
+    static var shown: Bool?
+
+    static func note(shown now: Bool) {
+        PageProbe.tally("body: import status")
+        guard shown != now else { return }
+        shown = now
+        PageProbe.event("import status rows " + (now ? "shown" : "gone"))
+    }
+}
+#endif
+
 struct ImportStatusView: View {
     @Environment(ImportController.self) private var controller
     @Environment(PhotosImportController.self) private var photos
@@ -273,6 +288,11 @@ struct ImportStatusView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        // Rows coming or going above the Library's photos move every
+        // section below them: marked, so the probe can match a stall to it.
+        let _ = ImportStatusProbe.note(shown: showsFolderImport || PhotosImportStatusRows.hasContent(photos))
+        #endif
         if showsFolderImport || PhotosImportStatusRows.hasContent(photos) {
             VStack(alignment: .leading, spacing: 4) {
                 if showsFolderImport { folderImportRow }

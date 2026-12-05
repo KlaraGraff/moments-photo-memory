@@ -25,11 +25,9 @@ enum MainThreadSampler {
     /// counts), so a report can single out the samples inside one stall.
     private static let times = UnsafeMutablePointer<UInt64>.allocate(capacity: maxSamples)
     /// The counters the sampler thread and the main thread both change live
-    /// in raw memory, not in stored statics: a debug build checks every
-    /// access to a stored static for exclusivity, and a sample taken while
-    /// the main thread changes one (`stretchEnded` rewinding `count`) would
-    /// be reported as a simultaneous access and stop the app. Raw memory is
-    /// not checked. Allocated and zeroed once, before the first sample.
+    /// in raw memory: the sampler changes them while the main thread is
+    /// paused, so neither side's read-modify-write is checked or torn.
+    /// Allocated and zeroed once, before the first sample.
     private static let shared: UnsafeMutablePointer<Int> = {
         let pointer = UnsafeMutablePointer<Int>.allocate(capacity: 6)
         pointer.initialize(repeating: 0, count: 6)
@@ -134,12 +132,17 @@ enum MainThreadSampler {
         let run = Run(interval: self.interval)
         current = run
         recording = true
-        Thread.detachNewThread {
+        // At the main thread's own priority: the sampler holds it paused
+        // between suspend and resume, and a sampler thread preempted there
+        // would stretch the very stalls the probes measure.
+        let sampler = Thread {
             while !run.isStopped {
                 MainThreadSampler.record()
                 usleep(run.interval)
             }
         }
+        sampler.qualityOfService = .userInteractive
+        sampler.start()
     }
 
     /// The main run loop woke up. Call on the main thread (the probe's
@@ -214,11 +217,6 @@ enum MainThreadSampler {
         count += 1
     }
 
-    /// The paused main thread's return addresses, innermost first, as
-    /// `backtrace` gives them: its program counter, then each frame's saved
-    /// return address up the frame-pointer chain. Only reads memory inside
-    /// the main thread's stack, and allocates nothing. Call only while the
-    /// main thread is paused.
     #if arch(arm64)
     /// Where `walkPausedMainThread` reads the registers; allocated once,
     /// before the main thread is ever paused.
@@ -545,7 +543,16 @@ enum MainThreadSampler {
             if stuckDepth == 0 {
                 text += "main thread stack \(index): could not be read\n"
             } else {
-                let addresses: [UInt] = (0..<Int(stuckDepth)).compactMap { stuckFrames[$0].map { UInt(bitPattern: $0) } }
+                var addresses: [UInt] = (0..<Int(stuckDepth)).compactMap { stuckFrames[$0].map { UInt(bitPattern: $0) } }
+                // The second entry is the link register, which is stale (in
+                // the same function) when the top function already made a
+                // call; list that function once.
+                if addresses.count > 1,
+                   let first = UnsafeMutableRawPointer(bitPattern: addresses[0]),
+                   let second = UnsafeMutableRawPointer(bitPattern: addresses[1]),
+                   symbolName(first) == symbolName(second) {
+                    addresses.remove(at: 1)
+                }
                 if addresses == previous {
                     text += "main thread stack \(index): same as the one before\n"
                 } else {

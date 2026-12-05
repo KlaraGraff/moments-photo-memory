@@ -895,6 +895,51 @@ class MotionGuideTests(unittest.TestCase):
         self.change(CORE + "Design/MotionTempo.swift", ".seconds(2.5)", ".seconds(3)")
         self.assertEqual(len(self.messages()), 3)
 
+    def test_an_equal_constant_that_is_changed_after_all_is_loud(self):
+        tempo = CORE + "Design/MotionTempo.swift"
+        self.change(tempo, "    public static let maxStaggered = 6\n",
+                    "    public static let maxStaggered = 6\n    public static let hoverStep: Double = staggerStep\n")
+        self.change("docs/design/motion.md", "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |",
+                    "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |\n| `MotionTiming.hoverStep` | 0.04 秒 | 悬停 |")
+        self.assertEqual(self.messages(), [])
+        for old, new in (
+            ("hoverStep: Double = staggerStep\n", "hoverStep: Double = staggerStep\n        * 0.75\n"),
+            ("    public static let hoverStep: Double = staggerStep\n",
+             "    #if os(iOS)\n    public static let hoverStep: Double = staggerStep\n    #else\n"
+             "    public static let hoverStep: Double = 0.03\n    #endif\n"),
+        ):
+            with self.subTest(new=new):
+                self.change(tempo, old, new)
+                try:
+                    messages = self.messages()
+                    self.assertEqual(len(messages), 1, messages)
+                    self.assertIn("hoverStep", messages[0])
+                    self.assertIn("这一行留着", messages[0])
+                finally:
+                    self.change(tempo, new, old)
+
+    def test_a_chain_of_equal_constants_does_not_depend_on_order(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
+                    "    public static let maxStaggered = 6\n    public static let first: Double = second\n"
+                    "    public static let second: Double = staggerStep\n")
+        self.change("docs/design/motion.md", "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |",
+                    "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |\n| `MotionTiming.first` | 0.04 秒 | 一 |\n"
+                    "| `MotionTiming.second` | 0.04 秒 | 二 |")
+        self.assertEqual(self.messages(), [])
+
+    def test_a_computed_or_stored_row_with_the_wrong_brackets_says_so(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04\n",
+                    "    public static var staggerStep: Double { 0.04 }\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`MotionTiming.staggerStep()`", messages[0])
+        self.change(CORE + "Design/MotionTempo.swift", "    public static var staggerStep: Double { 0.04 }\n",
+                    "    public static let staggerStep: Double = 0.04\n")
+        self.change("docs/design/motion.md", "| `MotionTiming.maxStaggered` |", "| `MotionTiming.maxStaggered()` |")
+        messages = self.messages()
+        self.assertTrue(any("去掉括号" in m for m in messages), messages)
+        self.assertFalse(any("删掉这一行" in m for m in messages), messages)
+
     def test_an_attribute_with_nested_parentheses_is_not_a_continuation(self):
         self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
                     "    public static let maxStaggered = 6\n    @available(*, deprecated, renamed: \"inkRevealDuration(characters:)\")\n")

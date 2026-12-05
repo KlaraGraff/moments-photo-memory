@@ -509,11 +509,11 @@ def continues(line: str) -> bool:
 
 def swift_constants(bodies, type_name: str = '') -> dict[str, float | None]:
     """Each stored type constant of the type itself: its number (also when
-    it is another constant of the type, `= settle`), or None when it is not
-    one plain number on its declaration's line (an expression, a value on
-    the next line, written once per platform). Computed properties are
-    functions, not constants."""
-    found, aliases = {}, {}
+    it equals another constant of the type, `= settle`, through any chain),
+    or None when it is not one plain number on its declaration's line (an
+    expression, a value carried on to the next line, written once per
+    platform). Computed properties are functions, not constants."""
+    plain, aliases, invalid, order = {}, {}, set(), []
     for body in bodies:
         last = None
         for depth, line in body:
@@ -521,7 +521,7 @@ def swift_constants(bodies, type_name: str = '') -> dict[str, float | None]:
                 continue
             if continues(line):
                 if last:
-                    found[last] = None  # its value goes on over more lines
+                    invalid.add(last)  # its value goes on over more lines
                 continue
             named = STATIC_ANY.search(line)
             last = named.group(1) if named else None
@@ -531,18 +531,28 @@ def swift_constants(bodies, type_name: str = '') -> dict[str, float | None]:
             if not match and re.search(r'\bvar\b[^=]*\{', line):
                 last = None  # a computed property: compared like a function
                 continue
-            value = match.group(2) if match and match.group(1) == named.group(1) else ''
-            twice = named.group(1) in found  # once per platform under `#if`: which one counts?
-            alias = re.fullmatch(rf'(?:Self\.|{re.escape(type_name)}\.)?([A-Za-z_]\w*)', value) if type_name else None
-            if alias and not twice:
-                aliases[named.group(1)] = alias.group(1)
-                found[named.group(1)] = None
+            name = named.group(1)
+            if name in order:
+                invalid.add(name)  # once per platform under `#if`: which one counts?
                 continue
-            found[named.group(1)] = number(value) if PLAIN_NUMBER.fullmatch(value) and not twice else None
-    for name, target in aliases.items():
-        if found.get(name, 0) is None and target != name:
-            found[name] = found.get(target)
-    return found
+            order.append(name)
+            value = match.group(2) if match and match.group(1) == name else ''
+            alias = re.fullmatch(rf'(?:Self\.|{re.escape(type_name)}\.)?([A-Za-z_]\w*)', value) if type_name else None
+            if alias:
+                aliases[name] = alias.group(1)
+            elif PLAIN_NUMBER.fullmatch(value):
+                plain[name] = number(value)
+
+    def resolve(name: str, seen: frozenset) -> float | None:
+        if name in invalid or name in seen:
+            return None
+        if name in plain:
+            return plain[name]
+        if name in aliases:
+            return resolve(aliases[name], seen | {name})
+        return None
+
+    return {name: resolve(name, frozenset()) for name in order}
 
 
 def swift_function(bodies, name: str) -> list[str] | None:
@@ -888,6 +898,10 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
             problems.append(Problem(MOTION_DOC, line, f'`{key}` 这一行还没写用在哪。'))
         if call:
             lines = swift_function(bodies[type_name], name)
+            if lines is None and name in swift_constants(bodies[type_name], type_name):
+                problems.append(Problem(MOTION_DOC, line, (
+                    f'`{type_name}.{name}` 是常量，不是函数：表里这一行写成 `{type_name}.{name}`（去掉括号）。')))
+                continue
             if lines is None and mentioned(bodies[type_name], rf'\bfunc\s+{re.escape(name)}\b'):
                 problems.append(unreadable(f'函数 `{type_name}.{name}`', path))
                 continue
@@ -906,7 +920,11 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
                     '（不算 0 和 1）。把表改成和代码一样。')))
             continue
         constants = swift_constants(bodies[type_name], type_name)
-        if name not in constants and mentioned(bodies[type_name], rf'\b(?:let|var)\b[^\n]*\b{re.escape(name)}\s*[:=]'):
+        if name not in constants and swift_function(bodies[type_name], name) is not None:
+            problems.append(Problem(MOTION_DOC, line, (
+                f'`{type_name}.{name}` 在代码里是算出来的（计算属性或函数），不是常量：'
+                f'表里这一行写成 `{type_name}.{name}()`，数值格写它用到的数。')))
+        elif name not in constants and mentioned(bodies[type_name], rf'\b(?:let|var)\b[^\n]*\b{re.escape(name)}\s*[:=]'):
             problems.append(unreadable(f'`{type_name}.{name}`', path))
         elif name not in constants:
             problems.append(Problem(MOTION_DOC, line, (

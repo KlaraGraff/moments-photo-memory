@@ -140,19 +140,68 @@ final class MomentsReviewUITests: XCTestCase {
         settle(2.0)
         note("photo count: \(start) -> \(photoCount()) (the folder holds 30 good and 10 unreadable files)")
         shot("04", "导入结束后")
-        let grid: XCUIElement = app.scrollViews.firstMatch
-        for _ in 0..<12 {
-            grid.scroll(byDeltaX: 0, deltaY: -800)
+        noteSections("after mixed")
+        let window: XCUIElement = app.windows.firstMatch
+        for _ in 0..<10 {
+            window.scroll(byDeltaX: 0, deltaY: -1500)
             settle(0.2)
         }
         settle(1.5)
+        noteSections("scrolled down")
         shot("05", "滚到最下面：读不了的文件在哪")
-        for _ in 0..<6 {
-            grid.scroll(byDeltaX: 0, deltaY: 500)
-            settle(0.2)
+        if let cell = lastPhotoCell() {
+            cell.click()
+            settle(0.5)
+            app.typeKey(.space, modifierFlags: [])
+            settle(2.0)
+            shot("06", "打开最后一张")
+            app.typeKey(.escape, modifierFlags: [])
+            settle(1.0)
         }
-        settle(1.5)
-        shot("06", "往上一点")
+    }
+
+    /// Every library section's label, for the notes.
+    private func noteSections(_ when: String) {
+        let sections = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.section."))
+        let labels: [String] = sections.allElementsBoundByIndex.map { (section: XCUIElement) -> String in "\(section.identifier)=\(section.label)" }
+        note("\(when): sections \(labels)")
+    }
+
+    /// The last photo cell the library shows, if any.
+    private func lastPhotoCell() -> XCUIElement? {
+        let cells = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "library.photo."))
+        let all: [XCUIElement] = cells.allElementsBoundByIndex
+        note("photo cells on screen: \(all.count)")
+        return all.last { (cell: XCUIElement) -> Bool in cell.isHittable }
+    }
+
+    /// The chapter date editor on an imported chapter: what it opens with,
+    /// and what Apply does when nothing was changed.
+    func test25ChapterDates() {
+        begin("25", "篇章日期")
+        guard importAndWait(folders.appendingPathComponent("small")) else { return }
+        guard let trips = find("sidebar.trips") else { return }
+        trips.click()
+        settle(2.0)
+        shot("01", "篇章页")
+        guard let dates = findPrefix("trips.card.dates.", timeout: 10) else {
+            note("no chapter date button")
+            return
+        }
+        note("card date line: \(dates.label)")
+        dates.click()
+        settle(1.0)
+        let start = find("trips.dates.start", timeout: 5)
+        let end = find("trips.dates.end", timeout: 5)
+        note("editor opens with start=\(String(describing: start?.value)) end=\(String(describing: end?.value)) preview=\(find("trips.dates.preview", timeout: 2)?.label ?? "")")
+        note("apply enabled=\(find("trips.dates.apply", timeout: 2)?.isEnabled ?? false)")
+        shot("02", "打开篇章日期")
+        if let apply = find("trips.dates.apply", timeout: 2), apply.isEnabled {
+            apply.click()
+            settle(2.5)
+            if let after = findPrefix("trips.card.dates.", timeout: 5) { note("card date line after Apply: \(after.label)") }
+            shot("03", "什么都没改，直接点「应用」之后")
+        }
     }
 
     // MARK: A custom AI model that fails

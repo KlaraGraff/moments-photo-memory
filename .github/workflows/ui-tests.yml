@@ -655,8 +655,6 @@ jobs:
         run: |
           root="$RUNNER_TEMP/review"
           mkdir -p "$root"
-          swift scripts/make_synthetic_photo_folder.swift "$root/big3" 6000 1200 900
-          swift scripts/make_synthetic_photo_folder.swift "$root/mid" 500 1600 1200
           swift scripts/make_synthetic_photo_folder.swift "$root/small" 40 800 600
           swift scripts/make_synthetic_photo_folder.swift "$root/mixed" 30 640 480
           for i in 1 2 3 4 5 6 7 8 9 10; do head -c 30000 /dev/urandom > "$root/mixed/IMG_9$(printf %03d $i).jpg"; done
@@ -700,9 +698,8 @@ jobs:
               -derivedDataPath "$RUNNER_TEMP/DerivedData" \
               -resultBundlePath "$RUNNER_TEMP/review.xcresult" \
               CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
-              "-only-testing:MomentsUITests/MomentsReviewUITests/test21SecondImport" \
               "-only-testing:MomentsUITests/MomentsReviewUITests/test22FailedImports" \
-              "-only-testing:MomentsUITests/MomentsReviewUITests/test24AIStatusDetails" \
+              "-only-testing:MomentsUITests/MomentsReviewUITests/test25ChapterDates" \
               test-without-building || status=1
             kill "$server" 2>/dev/null || true
           fi

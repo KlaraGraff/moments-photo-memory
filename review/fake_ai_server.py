@@ -15,12 +15,14 @@ app through every kind of failure by typing a model name in Settings:
   e502html  502, an HTML page from a gateway
   e503      503, overloaded
   badjson   200, prose instead of the JSON the app asked for
+  slow      takes the request and answers only after 130 seconds
 
 Statuses and error codes follow the providers' public error pages
 (platform docs "Error codes"); the message texts are typical examples.
 Every request is logged (time, path, model, which kind of request) to the
 file given as the second argument. Nothing real is sent or stored.
 """
+import hashlib
 import json
 import sys
 import time
@@ -77,8 +79,16 @@ class Handler(BaseHTTPRequestHandler):
         kind = "memory" if "placeName" in system or "memory" in system.lower() else "other"
         if "chapter" in system.lower() or "trip" in system.lower() and "kind" in system.lower():
             kind = "chapter-judge"
+        user = ""
+        if messages and isinstance(messages[-1], dict):
+            user = str(messages[-1].get("content", ""))
+        words = hashlib.sha1(user.encode("utf-8")).hexdigest()[:8]
+        if model == "slow":
+            log(f"POST {self.path} model=slow kind={kind} words={words}/{len(user)} -> waiting 130 s")
+            time.sleep(130)
+            model = "ok"
         status, payload, headers = CASES.get(model, CASES["e404"])
-        log(f"POST {self.path} model={model} kind={kind} auth={'yes' if self.headers.get('Authorization') else 'no'} -> {status} system[:70]={system[:70]!r}")
+        log(f"POST {self.path} model={model} kind={kind} words={words}/{len(user)} auth={'yes' if self.headers.get('Authorization') else 'no'} -> {status} system[:70]={system[:70]!r}")
         data = payload.encode() if isinstance(payload, str) else json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "text/html" if isinstance(payload, str) else "application/json")
@@ -86,7 +96,10 @@ class Handler(BaseHTTPRequestHandler):
         for name, value in headers.items():
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except OSError as problem:
+            log(f"  could not answer: {problem}")
 
     def log_message(self, *args):
         pass

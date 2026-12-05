@@ -81,27 +81,44 @@ final class MomentsReviewUITests: XCTestCase {
         shot("05", "两次都结束后的图库")
     }
 
-    /// A second folder picked while a big one is importing, over the photos.
+    /// A second folder picked while a big one is importing. The big one is
+    /// 6,000 photos, so it is still reading when the second pick lands.
     func test21SecondImport() {
         begin("21", "导入中又选了一个文件夹")
         guard importAndWait(folders.appendingPathComponent("small")) else { return }
         settle(1.0)
         let before: String = finishedLabel()
-        guard choose(folders.appendingPathComponent("big2")) else { return }
+        guard choose(folders.appendingPathComponent("big3")) else { return }
         settle(2.0)
-        note("big2 running: cancel=\(exists("import.cancel")) resume=\(exists("import.resume"))")
-        shot("01", "正在导入 2500 张：状态行")
+        noteStatus("big3 running")
+        shot("01", "正在导入 6000 张：状态行")
         guard choose(folders.appendingPathComponent("mid")) else { return }
         settle(0.8)
-        note("just after picking mid: cancel=\(exists("import.cancel")) resume=\(exists("import.resume"))")
+        noteStatus("just after picking mid")
         shot("02", "刚又选了一个 500 张的文件夹")
+        if let resume = find("import.resume", timeout: 1) {
+            resume.click()
+            settle(0.8)
+            noteStatus("after clicking Resume")
+            shot("03", "点了「继续」")
+        } else {
+            note("no Resume button")
+        }
         settle(2.5)
-        note("2.5 s later: cancel=\(exists("import.cancel")) resume=\(exists("import.resume")) finished=\(finishedLabel())")
-        shot("03", "又过了 2.5 秒")
+        noteStatus("2.5 s later")
+        shot("04", "又过了 2.5 秒")
         waitForFinish(after: before, seconds: 240)
-        settle(3.0)
-        note("photo count after all: \(photoCount()) (picked 40 + 2500 + 500)")
-        shot("04", "都结束后的图库")
+        settle(4.0)
+        noteStatus("at the end")
+        note("photo count after all: \(photoCount()) (picked 40 + 6000 + 500)")
+        shot("05", "都结束后的图库")
+    }
+
+    /// The import row's buttons and words, for the notes.
+    private func noteStatus(_ when: String) {
+        let row = app.descendants(matching: .any).matching(identifier: "import.progress").firstMatch
+        let texts: [String] = row.exists ? row.staticTexts.allElementsBoundByIndex.map { (text: XCUIElement) -> String in text.label } : []
+        note("\(when): cancel=\(exists("import.cancel")) resume=\(exists("import.resume")) row=\(texts) count=\(photoCount()) \(finishedLabel())")
     }
 
     /// Folders that can't be imported, and one where some files can't be read.
@@ -123,6 +140,19 @@ final class MomentsReviewUITests: XCTestCase {
         settle(2.0)
         note("photo count: \(start) -> \(photoCount()) (the folder holds 30 good and 10 unreadable files)")
         shot("04", "导入结束后")
+        let grid: XCUIElement = app.scrollViews.firstMatch
+        for _ in 0..<12 {
+            grid.scroll(byDeltaX: 0, deltaY: -800)
+            settle(0.2)
+        }
+        settle(1.5)
+        shot("05", "滚到最下面：读不了的文件在哪")
+        for _ in 0..<6 {
+            grid.scroll(byDeltaX: 0, deltaY: 500)
+            settle(0.2)
+        }
+        settle(1.5)
+        shot("06", "往上一点")
     }
 
     // MARK: A custom AI model that fails
@@ -236,6 +266,90 @@ final class MomentsReviewUITests: XCTestCase {
         for _ in 0..<3 { page?.scroll(byDeltaX: 0, deltaY: -300) }
         settle(1.0)
         shot(String(format: "%02d", index), "往下：篇章类型", base: again)
+    }
+
+    /// The long error texts in Settings → AI seen whole (the status row
+    /// scrolled up), a service that takes the request and never answers,
+    /// and one memory written while the key is refused (the fake service's
+    /// log shows how many requests it makes, with a hash of the words).
+    func test24AIStatusDetails() {
+        begin("24", "AI 报错补拍")
+        guard importAndWait(folders.appendingPathComponent("small")) else { return }
+        guard let settings = openSettings() else { return }
+        guard let address = scrollTo("settings.ai-address") else {
+            note("no AI address field")
+            return
+        }
+        replace(address, with: "http://127.0.0.1:8765/v1")
+        guard let model = find("settings.ai-model"), let key = find("settings.ai-key") else {
+            note("no model or key field")
+            return
+        }
+        replace(model, with: "ok")
+        key.click()
+        key.typeText("sk-review-fake-0000")
+        settle(5.0)
+        let page = find("settings.page", timeout: 3)
+        page?.scroll(byDeltaX: 0, deltaY: -260)
+        settle(1.0)
+        shot("01", "正常（往下滚一点，状态行整行可见）", base: settings)
+        let cases: [(String, String)] = [
+            ("e401", "密钥不对（401）整句"),
+            ("e429q", "额度用完（429）整句"),
+            ("e429r", "限流（429）整句")
+        ]
+        var index = 2
+        for (name, title) in cases {
+            replace(model, with: name)
+            settle(5.0)
+            noteSettingsTexts(name)
+            shot(String(format: "%02d", index), title, base: settings)
+            index += 1
+        }
+        replace(model, with: "slow")
+        settle(5.0)
+        noteSettingsTexts("slow 5 s")
+        shot(String(format: "%02d", index), "服务收了请求不回答：5 秒", base: settings)
+        index += 1
+        settle(124.0)
+        noteSettingsTexts("slow 129 s")
+        shot(String(format: "%02d", index), "服务收了请求不回答：129 秒", base: settings)
+        index += 1
+        replace(model, with: "e401")
+        settle(5.0)
+        app.typeKey("w", modifierFlags: .command)
+        settle(1.0)
+        guard let photo = findPrefix("library.photo.", timeout: 20) else {
+            note("no photo")
+            return
+        }
+        let photoID = String(photo.identifier.dropFirst("library.photo.".count))
+        guard let memory = find("library.memory.\(photoID)") else {
+            note("no memory field")
+            return
+        }
+        memory.click()
+        memory.typeText("Synthetic memory: a second look at the river cafe.")
+        memory.typeText("\r")
+        settle(4.0)
+        shot(String(format: "%02d", index), "密钥被拒时写一句回忆（4 秒）")
+        index += 1
+        note("memory written at \(Date())")
+        if let trips = find("sidebar.trips") {
+            trips.click()
+            settle(6.0)
+            note("chapters opened at \(Date())")
+            if let library = find("sidebar.library") { library.click() }
+            settle(4.0)
+        }
+        note("see the fake service's log for how many memory requests came")
+    }
+
+    /// Every text in the Settings window that looks like a status, for the notes.
+    private func noteSettingsTexts(_ when: String) {
+        let predicate = NSPredicate(format: "label MATCHES %@", "^(4|5)[0-9][0-9]:.*|.*(连不上|测试|读不懂|错误|成功|Testing).*")
+        let texts: [String] = app.staticTexts.matching(predicate).allElementsBoundByIndex.map { (text: XCUIElement) -> String in text.label }
+        note("\(when): \(texts)")
     }
 
     // MARK: Recording

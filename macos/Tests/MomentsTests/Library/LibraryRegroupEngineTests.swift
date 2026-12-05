@@ -666,6 +666,29 @@ final class LibraryRegroupEngineTests: XCTestCase {
         XCTAssertFalse(first.facts().regular.contains { (facts: LibraryPhotoFacts) -> Bool in facts.id == "photo-added" })
     }
 
+    /// Facts another caller drops while a read waits between two slices
+    /// (here all of them, as a new time zone would) are read again before
+    /// the read hands its lists over: no live photo is left out.
+    func testFactsDroppedWhileAReadWaitsAreReadAgain() async throws {
+        let wasSliceSize: Int = LibraryPhotoFactsCache.sliceSize
+        LibraryPhotoFactsCache.sliceSize = 10
+        defer { LibraryPhotoFactsCache.sliceSize = wasSliceSize }
+        let context: ModelContext = try makeContext()
+        let fixture: Fixture = try makeFixture(context: context)
+        let store: LibraryStore = startStore(context)
+        let cache: LibraryPhotoFactsCache = LibraryPhotoFactsCache()
+        var dropped = false
+        cache.afterEachYield = { [weak cache] () -> Void in
+            guard !dropped else { return }
+            dropped = true
+            cache?.reset()
+        }
+        let read: [String: LibraryPhotoFacts] = try await facts(cache, store, context)
+        XCTAssertTrue(dropped, "the read never yielded")
+        XCTAssertEqual(read.count, fixture.all.count, "every live photo has facts")
+        XCTAssertGreaterThan(cache.readCount, fixture.all.count, "the dropped facts were read again")
+    }
+
     func testCachedFactsGiveTheSameGridAsFreshOnes() async throws {
         let context = try makeContext()
         let fixture = try makeFixture(context: context)

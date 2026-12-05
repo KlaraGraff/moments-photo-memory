@@ -1048,7 +1048,8 @@ struct LibraryView: View {
 
     /// The input of the facts pass: the facts, the filters and what the
     /// main actor holds (scope, the photo being edited, chapter names,
-    /// places).
+    /// places). The background pass hands in no facts and fills them in
+    /// itself (`Input.with`).
     private func regroupInput(
         facts: (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]),
         criteria currentCriteria: LibraryFilterCriteria,

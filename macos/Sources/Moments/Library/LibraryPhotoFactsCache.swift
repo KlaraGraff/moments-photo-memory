@@ -54,6 +54,10 @@ final class LibraryPhotoFactsCache {
 
     private var storeID: ObjectIdentifier?
     private var byID: [String: LibraryPhotoFacts] = [:]
+    /// Moves whenever facts are dropped. A read checks it once it is done:
+    /// another caller may have dropped, while the read waited between two
+    /// slices, facts the read had already passed.
+    private var dropGeneration = 0
     private var editMark: LibraryStore.PhotoEditMark?
     private var memoryStamps: [String: Int] = [:]
     private var overrideStamps: [String: Int] = [:]
@@ -86,6 +90,7 @@ final class LibraryPhotoFactsCache {
     func reset() {
         storeID = nil
         byID = [:]
+        dropGeneration &+= 1
         editMark = nil
         memoryStamps = [:]
         overrideStamps = [:]
@@ -125,8 +130,16 @@ final class LibraryPhotoFactsCache {
         favoritesMatter: Bool
     ) async -> LibraryPhotoFactsSnapshot? {
         forgetStale(store: store, memories: memories, overrides: overrides, favoritesMatter: favoritesMatter)
+        var drops: Int = dropGeneration
         guard await readMissing(store.regularIDs, store: store),
               await readMissing(store.screenshotIDs, store: store) else { return nil }
+        // Facts another caller dropped while this read waited are read again
+        // (only those: the rest are kept).
+        while drops != dropGeneration {
+            drops = dropGeneration
+            guard await readMissing(store.regularIDs, store: store),
+                  await readMissing(store.screenshotIDs, store: store) else { return nil }
+        }
         let regularIDs: [String] = store.regularIDs
         let screenshotIDs: [String] = store.screenshotIDs
         // Photos that left the library (deleted for good) are dropped now and
@@ -141,6 +154,7 @@ final class LibraryPhotoFactsCache {
                 }
             }
             byID = kept
+            dropGeneration &+= 1
         }
         return LibraryPhotoFactsSnapshot(
             regularIDs: regularIDs,
@@ -150,12 +164,15 @@ final class LibraryPhotoFactsCache {
         )
     }
 
-    /// Drops the facts that may no longer be true, so `read` reads them again.
+    /// Drops the facts that may no longer be true, so `readMissing` reads
+    /// them again.
     private func forgetStale(store: LibraryStore, memories: [Memory], overrides: [PlaceOverride], favoritesMatter: Bool) {
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("photo facts: forget stale", since: probeStarted) }
         #endif
+        let keptBefore: Int = byID.count
+        defer { if byID.count < keptBefore { dropGeneration &+= 1 } }
         let id = ObjectIdentifier(store)
         let zone: String = TimeZone.current.identifier
         if storeID != id || timeZoneID != zone {

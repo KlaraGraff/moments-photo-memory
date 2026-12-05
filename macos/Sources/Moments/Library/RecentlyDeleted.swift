@@ -107,6 +107,14 @@ enum RecentlyDeleted {
         } catch {
             return 0
         }
+        // This Mac's Apple Photos assets, so a later comparison with Photos
+        // does not take them for new photos.
+        let photos = MediaSource.photos.rawValue
+        let removedAssets: [String] = items.compactMap { item in
+            guard item.sourceRaw == photos,
+                  (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID else { return nil }
+            return item.photosLocalIdentifier
+        }
         for record in notes { context.delete(record) }
         for record in memberships { context.delete(record) }
         for record in faces { context.delete(record) }
@@ -120,6 +128,7 @@ enum RecentlyDeleted {
             context.delete(item)
         }
         context.saveOrReport()
+        PhotosRemovedInMoments.add(removedAssets)
         // The thumbnail cache is the Mac app's; the iPhone app will clear
         // its own previews here once it keeps any.
         #if os(macOS)

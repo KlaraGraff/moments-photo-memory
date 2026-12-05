@@ -12,7 +12,7 @@ enum PhotosLibraryStore {
         let context = ModelContext(container)
         let photos = MediaSource.photos.rawValue
         var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos })
-        descriptor.propertiesToFetch = [\.id, \.photosLocalIdentifier, \.photosCloudIdentifier, \.photosAssetMissing, \.ownerAccountID]
+        descriptor.propertiesToFetch = [\.id, \.photosLocalIdentifier, \.photosCloudIdentifier, \.photosAssetMissing, \.ownerAccountID, \.captureDate]
         let items = (try? context.fetch(descriptor)) ?? []
         return items.compactMap { item in
             guard (item.ownerAccountID ?? MomentsAccount.localID) == accountID,
@@ -21,7 +21,8 @@ enum PhotosLibraryStore {
                 id: item.id,
                 localIdentifier: local,
                 cloudIdentifier: item.photosCloudIdentifier,
-                isMarkedMissing: item.photosAssetMissing == true
+                isMarkedMissing: item.photosAssetMissing == true,
+                captureDate: item.captureDate
             )
         }
     }
@@ -83,5 +84,36 @@ enum PhotosLibraryStore {
             $0.sourceRaw == photos && $0.photosAssetMissing == missing && $0.deletedAt == nil
         })
         return (try? context.fetchCount(descriptor)) ?? 0
+    }
+}
+
+/// The Apple Photos assets whose photos were removed from Moments for good
+/// (purged from Recently Deleted). When Photos' change history cannot be
+/// read and the library is compared instead, these are not new photos, so a
+/// photo someone removed never comes back on its own. Only this Mac's own
+/// photos: a partner's identifiers point into another library. A library
+/// decision: local, travels with backups, never synced.
+enum PhotosRemovedInMoments {
+    static let key = "moments.photos.removedAssets"
+
+    /// One change at a time: a purge may run while a launch check reads.
+    private static let lock = NSLock()
+
+    static func identifiers(store: any DecisionStore = LibraryDecisions.shared) -> Set<String> {
+        Set(store.stringArray(forKey: key) ?? [])
+    }
+
+    static func add(_ identifiers: [String], store: any DecisionStore = LibraryDecisions.shared) {
+        guard !identifiers.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var all = store.stringArray(forKey: key) ?? []
+        let before = all.count
+        var known = Set(all)
+        for identifier in identifiers where known.insert(identifier).inserted {
+            all.append(identifier)
+        }
+        guard all.count > before else { return }
+        store.set(all, forKey: key)
     }
 }

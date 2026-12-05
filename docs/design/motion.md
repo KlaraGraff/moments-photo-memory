@@ -76,7 +76,7 @@ Mac 版和 iPhone 版共用的现行动效规范。maple 12-04 定稿了全 App 
 
 Mac 代码里：
 
-- 弹簧用 `Motion.press` 到 `Motion.pop`，淡入淡出用 `Motion.fadeIn`、`Motion.fadeOut`，小变化用 `Motion.settle`。不写 `.easeInOut(duration:)`、`.spring(...)` 这类自己的时长和曲线：`scripts/check_design.py` 在 `Design/` 外面会拦（规则 `animation-literal`）。
+- 弹簧用 `Motion.press` 到 `Motion.pop`，淡入淡出用 `Motion.fadeIn`、`Motion.fadeOut`，小变化用 `Motion.settle`。`Motion` 里每个成员的名字就是它播的那一档或 `MotionTiming` 里那个数的名字，不另起别名。不写 `.easeInOut(duration:)`、`.spring(...)` 这类自己的时长和曲线：`scripts/check_design.py` 在 `Design/` 外面会拦（规则 `animation-literal`）。
 - 「减弱动态效果」用 `Motion.animation(_:reduceMotion:)` 或 `reduceMotion ? nil : …`，见第 9 节。
 - 跟随者依次入场用 `.entrance(index)`；等待用 `WaitingIndicator`；确认用 `TransientCheckmark`；AI 刚写上的字用 `InkRevealText`。这些都在 `Paper.swift`，不另写一套。
 - 转场（`.transition`）不自带 `.animation`，只靠点击时的 `withAnimation` 触发。自带的话，别的路径（比如侧栏切页）把这个视图换上来时也会播，切页就慢了。

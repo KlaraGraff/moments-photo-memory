@@ -2,6 +2,22 @@
 
 This file is the **only** place repository rules live. Change a rule by redesigning the section it belongs to and updating this file in the same change; do not add patches elsewhere (no second rules file, no progress board). Progress, plans and status belong to the project threads and their checklists, not to the repository.
 
+## Read first
+
+| Before you change | Read | Checked by |
+|---|---|---|
+| anything: where it lives, which shared path it must use | `docs/architecture.md` | `scripts/check_docs.py` |
+| a screen, sheet or control, or how anything looks | UI below, `docs/ui-quality-principles.md`, `macos/Sources/Moments/Design/Paper.swift` | the UI tests |
+| how anything moves | UI below, `Motion` in `macos/Sources/Moments/Design/Paper.swift`, `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift` | the UI tests |
+| user-visible text | UI below, `scripts/add_translations.py` | `scripts/check_localization.py` |
+| stored data or a migration | Data compatibility below, `macos/Sources/Moments/Models.swift` | the whole UI suite (see CI) |
+| sharing or sync | `docs/sharing-lab.md`, the sharing rows of `docs/architecture.md` | the sharing lab (see Verification) |
+| speed | Performance work below | the page probe |
+| a file the iPhone app will share | `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh` |
+| CI or a workflow | CI below | `scripts/check_docs.py` |
+| what may leave the device | Privacy below | `scripts/check_privacy.py` |
+| a document | Docs and design checks below | `scripts/check_docs.py` |
+
 ## Project
 
 Moments is a private macOS app for two people to organize photos, places and shared memories. macOS only; no Windows support.
@@ -57,6 +73,7 @@ Default quality comes from the author's self-test plus CI. An extra independent 
 | Workflow | Runs on | When | What |
 |---|---|---|---|
 | `linux.yml` | ubuntu | every push to a PR (drafts included) and to `main` | `swift test` for the `MomentsCore` package; prototype build, Node checks, privacy check, whitespace check |
+| `guard.yml` | ubuntu | every PR (drafts included) when it is opened, pushed, marked ready or its description is edited, and every push to `main` | in seconds: `scripts/check_docs.py` (see Docs and design checks) |
 | `macos.yml` | the owner's Mac, parallel lane (see below) | ready (non-draft) PRs that touch `macos/`, the bundled demo seed, or a script or check it runs (its `paths` list), and `main` in batches | app build + `MomentsTests`, UI test compile, `MomentsCore` tests (also on an iPhone simulator when the package or the workflow changed, and on manual runs), Apple Photos bridge checks, translation check |
 | `ui-tests.yml` | the owner's Mac, window lane (see below) | ready PRs that touch what the app is built from, the UI tests, their fixtures or core list (its `paths` list; not the package's own tests), and `main` in batches | PRs: the core list in `scripts/ui_core_tests.txt`; `main`: the whole UI suite with synthetic data, as two window jobs of about 25 minutes (the `MomentsUITests` class, then every other class), after an ubuntu job picks the tests |
 | `mac-heartbeat.yml` | the owner's Mac, parallel lane | every 15 minutes, or by hand | downloads 256 KB from GitHub's action host; Mac jobs read it to decide between the owner's Mac and GitHub's Macs (`scripts/mac_pick.py`) |
@@ -141,6 +158,13 @@ Cloud threads build on the owner's Mac only through its sessions (see Threads an
 - **Big UI changes need a mock-up before implementation.** Make a single-file static HTML sample (synthetic data only, no build step) that shows the states that matter: empty, loading, normal or expanded, and any dangerous confirmation. Show it to the owner and implement after they agree. Big means any of: a new screen, sheet or panel; a changed layout or navigation structure; a new interaction pattern (gesture, drag, multi-step flow); or a change to how a whole page looks. Small means no mock-up: bug fixes, spacing or alignment, wording of existing strings (still the owner's call, see Who decides), icon swaps, moving one control within the same container, and adding a state to an existing view in the existing style. When unsure, treat it as small if the owner can judge it from one screenshot after the fact, otherwise as big.
 - Respect reduced motion. Never lose user input, memories, tags or filter state on view switches.
 
+## Docs and design checks
+
+- `guard.yml` runs `scripts/check_docs.py` on every PR and on `main`, in about a second. It fails when a current document (this file and `docs/`) names a path, file or test that does not exist; when the CI table above or a checked table in `docs/architecture.md` (directories, checks) no longer matches the repository; or when a PR changes code that a document describes without changing that document (workflows: this file's CI section; the sharing lab: `docs/sharing-lab.md`). If the document truly needs no change, add a line `Docs-not-needed: <reason>` to the PR description or to a commit message; editing the description runs the check again.
+- Update `docs/architecture.md` in the same PR that adds or removes a directory of Swift sources, a top-level folder or a `scripts/check_*` check, or moves one of the shared paths it lists.
+- Each message says what to change. Fix the document or the code; never loosen a check or widen its exceptions to get green.
+- A docs-only edit pushed straight to `main` (see Merging) runs `python3 scripts/check_docs.py` first as well, so `main` never turns red on a stale path.
+
 ## Before marking a PR ready
 
 ```sh
@@ -148,6 +172,7 @@ swift test --package-path macos/MomentsCore   # if you have a Swift toolchain
 python3 -m unittest discover -s tests          # builds dist/ first
 for f in tests/check-*.mjs; do node "$f" || exit 1; done
 python3 scripts/check_privacy.py
+python3 scripts/check_docs.py --base origin/main
 git diff --check
 ```
 On a Mac, also `python3 tests/check-apple-host.py` and `python3 tests/check-apple-bridge.py`. Swift app code is verified by `macos.yml` and `ui-tests.yml`; a Linux sandbox cannot build it. The app build command used by CI is `xcodegen generate --spec macos/project.yml` followed by `xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test`.

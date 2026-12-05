@@ -74,6 +74,31 @@ class Rule:
         return path.startswith((APP, CORE))
 
 
+class SpinnerCall:
+    """Finds a ProgressView that spins: one with no value (`ProgressView()`,
+    `ProgressView("Loading")`, `ProgressView { … }`). A progress bar passes:
+    `value:` or `timerInterval:` among its arguments, or a single Progress
+    object (`ProgressView(progress)`)."""
+
+    START = re.compile(r'\bProgressView\s*([({])')
+    PROGRESS_OBJECT = re.compile(r'\s*[a-z_]\w*(?:\.\w+)*\s*$')
+    DETERMINATE = re.compile(r'\b(?:value|timerInterval)\s*:')
+
+    def search(self, text: str):
+        for match in self.START.finditer(text):
+            if match.group(1) == '{':
+                return match
+            depth, i = 1, match.end()
+            while i < len(text) and depth:
+                depth += {'(': 1, ')': -1}.get(text[i], 0)
+                i += 1
+            arguments = text[match.end():i - 1] if not depth else text[match.end():]
+            if self.DETERMINATE.search(arguments) or self.PROGRESS_OBJECT.match(arguments) and arguments.strip():
+                continue
+            return match
+        return None
+
+
 LINE_RULES = [
     Rule('color-literal', 'app-ui',
          # Numbers written in; a colour computed from values (a synthetic
@@ -96,7 +121,7 @@ LINE_RULES = [
          '.imageScale。需要一档新的字号，先在 Paper 里加一个有名字的档位。画进 PDF、明信片这类固定尺寸'
          '的图，或看不见的占位按钮，在这一行写 `// design-allow: font-size <原因>`。'),
     Rule('animation-literal', 'app-ui',
-         r'(?<![\w.])(?:Animation)?\.(?:easeInOut|easeIn|easeOut|linear|spring|interpolatingSpring|'
+         r'(?<![\w.])(?<!progressViewStyle\()(?:Animation)?\.(?:easeInOut|easeIn|easeOut|linear|spring|interpolatingSpring|'
          r'interactiveSpring|snappy|smooth|bouncy|timingCurve)\b(?!\s*:)|\bwithAnimation\s*\{|\.animation\(\s*\.default\b|'
          r'\bAnimation\.default\b',
          '动画写了自己的时长或曲线。从 Motion 的八档里选（Motion.press、quick、move、open、close、toss、'
@@ -104,9 +129,10 @@ LINE_RULES = [
          '让「减弱动态效果」打开时不播。不带参数的 withAnimation { } 用的是系统默认动画，也要换成 Motion '
          '的档位。档位不够用，先改 MotionTempo.swift 并让 maple 看过。'),
     Rule('raw-spinner', 'app-ui',
-         r'\bProgressView\s*\((?!\s*(?:value|timerInterval)\s*:)|\bProgressView\s*\{',
+         SpinnerCall(),
          '直接用了系统的转圈 ProgressView。等待状态用 WaitingIndicator：0.4 秒内不显示，之后是居中的小圆底'
-         '转圈，2 秒后再说明在等什么（maple 定的三档）。带进度的进度条 ProgressView(value:) 不受影响。'),
+         '转圈，2 秒后再说明在等什么（maple 定的三档）。带进度的进度条（ProgressView(value:)、'
+         'ProgressView(某个 Progress)）不受影响。'),
     Rule('rounded-field', 'app-ui',
          r'\.textFieldStyle\(\s*\.roundedBorder\b|\bRoundedBorderTextFieldStyle\b',
          '输入框用了系统圆角框。用 .textFieldStyle(.paper)：浅色底，聚焦时边缘加深、外面一圈淡光，'
@@ -271,7 +297,7 @@ def allowances(source: str, code_lines: list[str]) -> dict[int, set[str]]:
     """Lines (1-based) where a rule is allowed: the comment's own line, or,
     for a comment on a line of its own, the next line."""
     allowed = defaultdict(set)
-    for number, line in enumerate(source.splitlines(), 1):
+    for number, line in enumerate(source.split('\n'), 1):
         match = ALLOW.search(line)
         if match:
             alone = not code_lines[number - 1].strip() if number <= len(code_lines) else True
@@ -420,8 +446,8 @@ CORE_FORBIDDEN = APPLE_MODULES
 
 def scan_swift(path: str, source: str, shared: bool) -> list[Finding]:
     code = code_only(source)
-    lines = source.splitlines()
-    code_lines = code.splitlines()
+    lines = source.split('\n')
+    code_lines = code.split('\n')
     whole = logical_lines(code_lines)
     allowed = allowances(source, code_lines)
     findings = []
@@ -592,7 +618,19 @@ def load_baseline(root: Path) -> dict[str, dict[str, int]]:
     path = root / BASELINE
     if not path.exists():
         return {}
-    return json.loads(path.read_text())['rules']
+    return read_list(path.read_text(), str(BASELINE))
+
+
+class BadList(Exception):
+    pass
+
+
+def read_list(text: str, where: str) -> dict[str, dict[str, int]]:
+    try:
+        return json.loads(text)['rules']
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise BadList(f'{where} 读不出来（{error}），多半是合并冲突没解好。取 main 上的版本，再跑 '
+                      '`python3 scripts/check_design.py --update`。') from error
 
 
 def write_baseline(root: Path, table) -> None:
@@ -636,11 +674,15 @@ def branch_changes(root: Path, base: str) -> tuple[set[str], dict[str, str]]:
 
 
 def base_baseline(root: Path, base: str):
-    """The list as the base branch has it, or None before it had one."""
-    shown = subprocess.run(['git', 'show', f'{base}:{BASELINE}'], cwd=root, capture_output=True, text=True)
+    """The list where the branch left its base (the merge base, like every
+    other comparison here, so a branch behind its base is not blamed for
+    what the base fixed since), or None before the list existed."""
+    fork = subprocess.run(['git', 'merge-base', base, 'HEAD'], cwd=root, capture_output=True, text=True,
+                          check=True).stdout.strip()
+    shown = subprocess.run(['git', 'show', f'{fork}:{BASELINE}'], cwd=root, capture_output=True, text=True)
     if shown.returncode != 0:
         return None
-    return json.loads(shown.stdout)['rules']
+    return read_list(shown.stdout, f'{base} 上的 {BASELINE}')
 
 
 def allowance(listed, before, renamed):
@@ -727,8 +769,21 @@ def main(argv=None, root: Path = ROOT) -> int:
     parser.add_argument('--update', action='store_true', help='lower the list to what is left')
     parser.add_argument('--list', metavar='RULE', help='print every case of one rule')
     args = parser.parse_args(argv)
+    try:
+        return run(args, root)
+    except BadList as error:
+        print(error)
+        return 2
+
+
+def run(args, root: Path) -> int:
     findings = scan(root)
     if args.list:
+        known = sorted({r.id for r in LINE_RULES} | {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages',
+                                                     'glossary', 'catalog-json'})
+        if args.list not in known:
+            print(f'没有叫 {args.list} 的规则。有这些：{"、".join(known)}')
+            return 2
         for f in findings:
             if f.rule == args.list:
                 print(f'{f.path}:{f.line}: {f.text}')

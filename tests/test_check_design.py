@@ -120,6 +120,23 @@ class LineRuleTests(unittest.TestCase):
         found = MODULE.scan_swift(SCREEN, "a(\n    b,\n    Color(red: 0.1, green: 0, blue: 0)\n)\n", False)
         self.assertEqual([(f.rule, f.line) for f in found], [("color-literal", 3)])
 
+    def test_progress_bars_are_not_spinners(self):
+        bars = (
+            'ProgressView("Copying", value: done, total: count)',
+            'ProgressView("Copying \\(name)", value: Double(done), total: 3)',
+            "ProgressView(progress)",
+            "ProgressView(model.importProgress)",
+            "ProgressView(timerInterval: start...end)",
+            "ProgressView(\n    value: done,\n    total: count\n)",
+            ".progressViewStyle(.linear)",
+        )
+        for source in bars:
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source + "\n"), [])
+        for source in ('ProgressView("Loading")', "ProgressView { Text(\"x\") }", "ProgressView()\n    .controlSize(.small)"):
+            with self.subTest(source=source):
+                self.assertEqual(rules(SCREEN, source + "\n"), ["raw-spinner"])
+
     def test_bare_with_animation_uses_the_default_curve(self):
         self.assertIn("animation-literal", rules(SCREEN, "withAnimation { open = true }\n"))
 
@@ -466,6 +483,49 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("字串表读不出来", out)
         self.assertNotIn("Traceback", out)
+
+    def test_a_branch_behind_its_base_is_not_blamed_for_what_the_base_fixed(self):
+        self.fixture.write(APP + "Library/New.swift", "func n() {}\n")
+        self.fixture.commit("unrelated")
+        self.fixture.git("checkout", "-q", "main")
+        self.fixture.write(APP + "Library/Screen.swift", "func a() {}\n")
+        self.fixture.write(MODULE.BASELINE, json.dumps({"rules": {"log": {APP + "Library/Other.swift": 1}}}))
+        self.fixture.commit("fix on main")
+        self.fixture.git("checkout", "-q", "work")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    def test_a_base_without_a_list_takes_the_branch_list(self):
+        self.fixture.git("checkout", "-q", "main")
+        self.fixture.git("rm", "-q", MODULE.BASELINE)
+        self.fixture.commit("no list yet")
+        self.fixture.git("checkout", "-q", "-b", "start-list")
+        self.fixture.write(MODULE.BASELINE, json.dumps({"rules": {"log": {APP + "Library/Other.swift": 1, APP + "Library/Screen.swift": 1}}}))
+        self.fixture.commit("list")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 0, out)
+
+    def test_deleting_a_listed_file_lowers_the_list(self):
+        self.fixture.git("rm", "-q", APP + "Library/Screen.swift")
+        self.fixture.commit("delete")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("--update", out)
+        self.assertEqual(self.fixture.run("--update")[0], 0)
+        self.fixture.commit("lower")
+        self.assertEqual(self.fixture.run("--base", "main")[0], 0)
+
+    def test_a_broken_list_is_a_plain_message(self):
+        self.fixture.write(MODULE.BASELINE, '{"rules": {\n<<<<<<< HEAD\n')
+        self.fixture.commit("conflict")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 2)
+        self.assertIn("合并冲突", out)
+
+    def test_list_names_the_rules_when_one_is_unknown(self):
+        code, out = self.fixture.run("--list", "nope")
+        self.assertEqual(code, 2)
+        self.assertIn("raw-spinner", out)
 
     def test_unknown_base_is_an_error(self):
         code, out = self.fixture.run("--base", "origin/nowhere")

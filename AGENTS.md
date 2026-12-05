@@ -13,7 +13,7 @@ This file is the **only** place repository rules live. Change a rule by redesign
 | stored data or a migration | Data compatibility below, `macos/Sources/Moments/Models.swift` | the whole UI suite (see CI) |
 | sharing or sync | `docs/sharing-lab.md`, the sharing rows of `docs/architecture.md` | the sharing lab (see Verification) |
 | speed | Performance work below | the page probe |
-| a file the iPhone app will share | `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh` |
+| a file the iPhone app will share | `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh`, `scripts/check_design.py` |
 | CI or a workflow | CI below | `scripts/check_docs.py` |
 | what may leave the device | Privacy below | `scripts/check_privacy.py` |
 | a document | Docs and design checks below | `scripts/check_docs.py` |

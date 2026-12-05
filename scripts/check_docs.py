@@ -240,6 +240,8 @@ def check_paths(repo: Repo, doc: str, text: str, docs_dir: str, skip=frozenset()
                 if first not in repo.top and not root_file:
                     continue  # `../moments-wt`: relative to a shell, not to the document
             if not repo.exists(target):
+                if kind == 'relative' and '/' not in target and target in repo.basenames:
+                    continue  # `../project.yml` after a `cd` in a shell block
                 unresolved.append((line, target, in_code))
         elif kind == 'test':
             if not test_exists(value, repo):

@@ -65,15 +65,10 @@ struct MapScreen: View {
     /// The globe's routes, capped: a close view's snapshot keeps every segment,
     /// so the globe must never hand that whole list to MapKit.
     @State private var globeSegments: [RouteSegment] = []
-    /// The lines MapKit draws: segments that meet end to end joined into one
-    /// polyline each. Hundreds of separate polylines can freeze Apple's map
-    /// engine for minutes, so they are never drawn one by one.
-    @State private var globeTrails: [RouteTrail] = []
     /// Below the globe, only the pins and routes the camera can see.
     @State private var viewport: MapViewport?
     @State private var visibleClusters: [PlaceCluster] = []
     @State private var visibleSegments: [RouteSegment] = []
-    @State private var visibleTrails: [RouteTrail] = []
     /// Name and photo count of every merged pin, keyed "world|id" or
     /// "near|id" so the two lists never overwrite each other's entries.
     @State private var mergedNames: [String: String] = [:]
@@ -216,9 +211,8 @@ struct MapScreen: View {
             if worldInput?.signature != input.signature { worldInput = input }
             #if DEBUG
             let segmentCount: Int = isWorldView ? globeSegments.count : visibleSegments.count
-            let trailCount: Int = isWorldView ? globeTrails.count : visibleTrails.count
             let clusterCount: Int = isWorldView ? worldClusters.count : visibleClusters.count
-            PageProbe.note("routes \(segmentCount) in \(trailCount) lines, pins \(clusterCount), world view \(isWorldView)")
+            PageProbe.note("routes \(segmentCount), pins \(clusterCount), world view \(isWorldView)")
             PageProbe.contentReady(token: probeToken)
             #endif
             // A photo's small map: fly to that photo once the pins exist.
@@ -317,18 +311,14 @@ struct MapScreen: View {
         // Worked out once per render instead of inside every pin.
         let selectedID = selectedCluster?.id
         return Map(position: $cameraPosition, interactionModes: [.pan, .zoom, .rotate, .pitch]) {
-            // One polyline per run of joined segments; each pair of points in
-            // it is still its own great-circle arc, so the lines look the same.
-            ForEach(MapExperiment.noContent || MapExperiment.noLines ? [] : (isWorldView ? globeTrails : visibleTrails)) { trail in
-                let coordinates: [CLLocationCoordinate2D] = trail.points.map(\.coordinate)
-                MapPolyline(MKGeodesicPolyline(coordinates: coordinates, count: coordinates.count))
-                    .stroke(Paper.accent.opacity(0.8), lineWidth: isWorldView ? 2.5 : 3)
-                    .mapOverlayLevel(level: .aboveRoads)
-            }
-
-            ForEach(isWorldView ? [] : visibleSegments) { segment in
+            ForEach(isWorldView ? globeSegments : visibleSegments) { segment in
                 if let from = segment.from.center, let to = segment.to.center {
-                    if !snapshot.twoWayRouteIDs.contains(segment.id) {
+                    let coordinates = [from.coordinate, to.coordinate]
+                    MapPolyline(MKGeodesicPolyline(coordinates: coordinates, count: coordinates.count))
+                        .stroke(Paper.accent.opacity(0.8), lineWidth: isWorldView ? 2.5 : 3)
+                        .mapOverlayLevel(level: .aboveRoads)
+
+                    if !isWorldView, !snapshot.twoWayRouteIDs.contains(segment.id) {
                         Annotation(coordinate: midpoint(from, to), anchor: .center) {
                             Image(systemName: "arrowtriangle.right.fill")
                                 .font(.caption2)
@@ -342,7 +332,7 @@ struct MapScreen: View {
                 }
             }
 
-            ForEach(MapExperiment.noContent || MapExperiment.noPins ? [] : (isWorldView ? worldClusters : visibleClusters)) { cluster in
+            ForEach(isWorldView ? worldClusters : visibleClusters) { cluster in
                 if let center = cluster.center {
                     Annotation(coordinate: center.coordinate, anchor: .bottom) {
                         photoPin(cluster, selectedID: selectedID)
@@ -982,10 +972,7 @@ struct MapScreen: View {
         // keeps every segment (`limit: .max`), so the globe gets at most 400 of
         // them and never draws a close-up route list.
         let worldSegments = MapRoutes.longest(snapshot.routeSegments, limit: 400)
-        if worldSegments != globeSegments {
-            globeSegments = worldSegments
-            globeTrails = RouteTrails.trails(worldSegments)
-        }
+        if worldSegments != globeSegments { globeSegments = worldSegments }
         worldCellDegrees = 0
         updateWorldClusters()
         updateVisibleClusters()
@@ -1009,10 +996,7 @@ struct MapScreen: View {
         guard !isWorldView, let viewport else {
             clearMergedEntries(withPrefix: Self.nearKeyPrefix)
             if !visibleClusters.isEmpty { visibleClusters = [] }
-            if !visibleSegments.isEmpty {
-                visibleSegments = []
-                visibleTrails = []
-            }
+            if !visibleSegments.isEmpty { visibleSegments = [] }
             return
         }
 
@@ -1042,7 +1026,6 @@ struct MapScreen: View {
         let segments = MapRoutes.longest(viewport.segments(snapshot.routeSegments), limit: 400)
         if segments != visibleSegments {
             visibleSegments = segments
-            visibleTrails = RouteTrails.trails(segments)
         }
     }
 
@@ -1397,7 +1380,7 @@ private enum MapScreenStyle: String, CaseIterable, Identifiable {
     /// street and place names up close.
     var value: MapStyle {
         switch self {
-        case .satellite: return MapExperiment.flat ? .hybrid(elevation: .flat) : .hybrid(elevation: .realistic)
+        case .satellite: return .hybrid(elevation: .realistic)
         case .standard: return .standard(elevation: .realistic)
         }
     }
@@ -1434,19 +1417,4 @@ private struct AnyLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         make(configuration)
     }
-}
-
-/// TEMPORARY (freeze hunt): probe-only switches, never in a release.
-enum MapExperiment {
-    #if DEBUG
-    static let noContent = UserDefaults.standard.string(forKey: "MomentsMapExperiment") == "noContent"
-    static let flat = UserDefaults.standard.string(forKey: "MomentsMapExperiment") == "flat"
-    static let noLines = UserDefaults.standard.string(forKey: "MomentsMapExperiment") == "noLines"
-    static let noPins = UserDefaults.standard.string(forKey: "MomentsMapExperiment") == "noPins"
-    #else
-    static let noContent = false
-    static let flat = false
-    static let noLines = false
-    static let noPins = false
-    #endif
 }

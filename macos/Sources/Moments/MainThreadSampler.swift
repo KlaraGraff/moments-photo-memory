@@ -3,9 +3,18 @@ import Darwin
 import Foundation
 
 /// UI-test-only profiler for ScrollProbe: while running, a background thread
-/// interrupts the main thread every 2 ms with a signal whose handler records
-/// the main thread's return addresses. `sample` cannot read the app's stacks
-/// on the CI Mac, so the app samples itself. The report lists the functions
+/// pauses the main thread every 2 ms, reads its registers and walks its
+/// frame pointers, then lets it go. `sample` cannot read the app's stacks
+/// on the CI Mac, so the app samples itself.
+///
+/// No signal is sent. It used to interrupt the main thread with SIGUSR2 and
+/// record in the handler, but a signal every few milliseconds froze MapKit:
+/// its renderer waits on the main thread for its own queue
+/// (`geo::TaskQueue::barrierSync` → `_dispatch_async_and_wait_f`), and with
+/// the signals that wait now and then never ended. 50k page probes on the
+/// GitHub Macs froze on the Map page in 8 of 15 runs with the signals and in
+/// 0 of 6 without them (PR #318). A paused thread's system call is not
+/// interrupted, so pausing cannot do that. The report lists the functions
 /// seen most often anywhere on the stack (inclusive) and at its top (self).
 enum MainThreadSampler {
     private static let maxSamples = 12_000
@@ -15,12 +24,12 @@ enum MainThreadSampler {
     /// When each sample was taken (uptime in ns, the clock `CACurrentMediaTime`
     /// counts), so a report can single out the samples inside one stall.
     private static let times = UnsafeMutablePointer<UInt64>.allocate(capacity: maxSamples)
-    /// The counters the signal handler and the main thread both change live
+    /// The counters the sampler thread and the main thread both change live
     /// in raw memory, not in stored statics: a debug build checks every
-    /// access to a stored static for exclusivity, and a signal landing while
+    /// access to a stored static for exclusivity, and a sample taken while
     /// the main thread changes one (`stretchEnded` rewinding `count`) would
     /// be reported as a simultaneous access and stop the app. Raw memory is
-    /// not checked. Allocated and zeroed once, before any signal is sent.
+    /// not checked. Allocated and zeroed once, before the first sample.
     private static let shared: UnsafeMutablePointer<Int> = {
         let pointer = UnsafeMutablePointer<Int>.allocate(capacity: 6)
         pointer.initialize(repeating: 0, count: 6)
@@ -34,14 +43,16 @@ enum MainThreadSampler {
         get { shared[1] != 0 }
         set { shared[1] = newValue ? 1 : 0 }
     }
-    private nonisolated(unsafe) static var mainThread: pthread_t?
-    private nonisolated(unsafe) static var installed = false
+    /// The main thread's Mach port and stack bounds, for `walkPausedMainThread`.
+    private nonisolated(unsafe) static var mainPort: thread_act_t = 0
+    private nonisolated(unsafe) static var stackLow: UInt = 0
+    private nonisolated(unsafe) static var stackHigh: UInt = 0
     /// The running sampler thread's run; `start` and `stopAndReport` stop it.
     private nonisolated(unsafe) static var current: Run?
     private nonisolated(unsafe) static var interval: UInt32 = 2_000
     private nonisolated(unsafe) static var startedAt: UInt64 = 0
     /// When the buffer filled up (uptime in ns, 0 if it did not); the report
-    /// says so. A plain clock read is safe inside the signal handler.
+    /// says so.
     private static var fullAt: UInt64 {
         get { UInt64(bitPattern: Int64(shared[2])) }
         set { shared[2] = Int(Int64(bitPattern: newValue)) }
@@ -51,7 +62,6 @@ enum MainThreadSampler {
     private static let stuckMaxDepth = 128
     private static let stuckFrames = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: stuckMaxDepth)
     private nonisolated(unsafe) static var stuckDepth: Int32 = 0
-    private nonisolated(unsafe) static var stuckWanted = false
     /// With a threshold (seconds), only the samples of main-thread stretches
     /// at least that long are kept: a long phase (an import) can then be
     /// sampled densely and the buffer still holds every stall in it. The
@@ -77,20 +87,22 @@ enum MainThreadSampler {
 
     /// Call on the main thread before `stuckStacks` may be used.
     static func prepareForStuckStacks() {
-        mainThread = pthread_self()
-        // Allocate and initialise here: the signal handler must not malloc
-        // or run a lazy initialiser.
+        rememberMainThread()
+        // Allocate and initialise here: nothing may malloc or run a lazy
+        // initialiser while the main thread is paused (it may hold the
+        // malloc lock).
         _ = stuckFrames
         _ = shared
+        prepareWalk()
         stuckDepth = 0
-        stuckWanted = false
-        installHandlerIfNeeded()
     }
 
-    private static func installHandlerIfNeeded() {
-        guard !installed else { return }
-        installed = true
-        signal(SIGUSR2) { _ in MainThreadSampler.record() }
+    /// Call on the main thread.
+    private static func rememberMainThread() {
+        let thread = pthread_self()
+        mainPort = pthread_mach_thread_np(thread)
+        stackHigh = UInt(bitPattern: pthread_get_stackaddr_np(thread))
+        stackLow = stackHigh &- UInt(pthread_get_stacksize_np(thread))
     }
 
     /// Call on the main thread. Every `interval` microseconds, or less often
@@ -101,7 +113,7 @@ enum MainThreadSampler {
     /// stretches of at least `threshold` seconds keep their samples (see
     /// `keepThreshold`).
     static func start(interval: UInt32 = 2_000, covering seconds: Double = 0, keepingOnlyStretchesOf threshold: Double = 0) {
-        mainThread = pthread_self()
+        rememberMainThread()
         _ = shared
         count = 0
         keptCount = 0
@@ -112,20 +124,19 @@ enum MainThreadSampler {
         fullAt = 0
         let needed: Double = threshold > 0 ? 0 : seconds * 1_000_000 / Double(maxSamples)
         self.interval = max(interval, UInt32(min(needed.rounded(.up), 1_000_000)))
-        // Allocate the buffers here: the signal handler must not malloc.
+        // Allocate the buffers here: nothing may malloc while the main
+        // thread is paused.
         _ = frames
         _ = depths
         _ = times
+        prepareWalk()
         current?.stop()
-        let run = Run(interval: self.interval, target: pthread_self())
+        let run = Run(interval: self.interval)
         current = run
-        installHandlerIfNeeded()
         recording = true
-        // TEMPORARY (Map freeze hunt): -MomentsProbeNoSampler YES sends no signals.
-        let silent: Bool = UserDefaults.standard.bool(forKey: "MomentsProbeNoSampler")
         Thread.detachNewThread {
             while !run.isStopped {
-                if !silent { pthread_kill(run.target, SIGUSR2) }
+                MainThreadSampler.record()
                 usleep(run.interval)
             }
         }
@@ -162,14 +173,11 @@ enum MainThreadSampler {
     /// buffer early, so the 50k probe lost its worst stall.
     private final class Run: @unchecked Sendable {
         let interval: UInt32
-        /// The main thread, which the run signals.
-        let target: pthread_t
         private let lock = NSLock()
         private var stopped = false
 
-        init(interval: UInt32, target: pthread_t) {
+        init(interval: UInt32) {
             self.interval = interval
-            self.target = target
         }
 
         var isStopped: Bool {
@@ -185,21 +193,100 @@ enum MainThreadSampler {
         }
     }
 
+    /// One sample, from the sampler thread. The counters are changed while
+    /// the main thread is paused, so they never change under its feet (it
+    /// rewinds them in `stretchBegan` and `stretchEnded`); a rewind it was
+    /// half-way through when paused at worst drops this sample.
     private static func record() {
-        if stuckWanted {
-            stuckDepth = backtrace(stuckFrames, Int32(stuckMaxDepth))
-            stuckWanted = false
-        }
+        guard recording, mainPort != 0 else { return }
+        guard thread_suspend(mainPort) == KERN_SUCCESS else { return }
+        defer { thread_resume(mainPort) }
         guard recording else { return }
         guard count < maxSamples else {
             if fullAt == 0 { fullAt = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
             refusedInStretch += 1
             return
         }
-        let depth = backtrace(frames + count * maxDepth, Int32(maxDepth))
+        let depth = walkPausedMainThread(into: frames + count * maxDepth, maxDepth: maxDepth)
+        guard depth > 0 else { return }
         depths[count] = depth
         times[count] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         count += 1
+    }
+
+    /// The paused main thread's return addresses, innermost first, as
+    /// `backtrace` gives them: its program counter, then each frame's saved
+    /// return address up the frame-pointer chain. Only reads memory inside
+    /// the main thread's stack, and allocates nothing. Call only while the
+    /// main thread is paused.
+    #if arch(arm64)
+    /// Where `walkPausedMainThread` reads the registers; allocated once,
+    /// before the main thread is ever paused.
+    private static let threadState: UnsafeMutablePointer<arm_thread_state64_t> = {
+        let pointer = UnsafeMutablePointer<arm_thread_state64_t>.allocate(capacity: 1)
+        pointer.initialize(to: arm_thread_state64_t())
+        return pointer
+    }()
+    #endif
+
+    /// Allocates what `walkPausedMainThread` uses. Call before any pause.
+    private static func prepareWalk() {
+        #if arch(arm64)
+        _ = threadState
+        #endif
+    }
+
+    /// The paused main thread's return addresses, innermost first, as
+    /// `backtrace` gives them: its program counter, then each frame's saved
+    /// return address up the frame-pointer chain. Only reads memory inside
+    /// the main thread's stack. Allocates nothing and calls no closure: the
+    /// paused thread may hold the malloc lock. Call only while it is paused.
+    private static func walkPausedMainThread(into buffer: UnsafeMutablePointer<UnsafeMutableRawPointer?>, maxDepth: Int) -> Int32 {
+        #if arch(arm64)
+        var stateCount = mach_msg_type_number_t(MemoryLayout<arm_thread_state64_t>.size / MemoryLayout<natural_t>.size)
+        let words: UnsafeMutablePointer<natural_t> = UnsafeMutableRawPointer(threadState).assumingMemoryBound(to: natural_t.self)
+        guard thread_get_state(mainPort, thread_state_flavor_t(ARM_THREAD_STATE64), words, &stateCount) == KERN_SUCCESS else { return 0 }
+        let state: arm_thread_state64_t = threadState.pointee
+        // System libraries are arm64e: saved return addresses carry a
+        // pointer signature in their top bits.
+        let addressMask: UInt = 0x0000_7FFF_FFFF_FFFF
+        let low: UInt = stackLow
+        let high: UInt = stackHigh
+        var depth = 0
+        let programCounter: UInt = UInt(state.__pc) & addressMask
+        if programCounter != 0, depth < maxDepth {
+            buffer[depth] = UnsafeMutableRawPointer(bitPattern: programCounter)
+            depth += 1
+        }
+        var framePointer: UInt = UInt(state.__fp) & addressMask
+        let link: UInt = UInt(state.__lr) & addressMask
+        // A function that saved no frame of its own (a system call stub) is
+        // only in the link register; one that did has it in its frame too.
+        var linkInFrame = false
+        if framePointer >= low, framePointer + 16 <= high, framePointer % 8 == 0 {
+            let saved: UInt = UInt(UnsafePointer<UInt64>(bitPattern: framePointer + 8)!.pointee) & addressMask
+            linkInFrame = saved == link
+        }
+        if !linkInFrame, link != 0, depth < maxDepth {
+            buffer[depth] = UnsafeMutableRawPointer(bitPattern: link)
+            depth += 1
+        }
+        while depth < maxDepth, framePointer >= low, framePointer + 16 <= high, framePointer % 8 == 0 {
+            let frame: UnsafePointer<UInt64> = UnsafePointer<UInt64>(bitPattern: framePointer)!
+            let next: UInt = UInt(frame[0]) & addressMask
+            let returnAddress: UInt = UInt(frame[1]) & addressMask
+            if returnAddress == 0 { break }
+            buffer[depth] = UnsafeMutableRawPointer(bitPattern: returnAddress)
+            depth += 1
+            // The chain runs towards the stack's high end; anything else is
+            // not a frame.
+            guard next > framePointer else { break }
+            framePointer = next
+        }
+        return Int32(depth)
+        #else
+        return 0
+        #endif
     }
 
     /// What one stall's samples showed.
@@ -275,14 +362,7 @@ enum MainThreadSampler {
                 }
             }
             let depth = Int(depths[sample])
-            // The interrupted code starts below the signal handler's frames.
-            var skip = 0
-            for index in 0..<min(depth, 6) {
-                if let address = frames[sample * maxDepth + index], name(address).contains("sigtramp") {
-                    skip = index + 1
-                    break
-                }
-            }
+            let skip = 0
             guard depth > skip else { continue }
             let at: Double = Double(times[sample]) / 1e9
             let stallIndex: Int? = stalls.firstIndex { (window: (start: Double, end: Double)) -> Bool in at >= window.start && at <= window.end }
@@ -324,7 +404,7 @@ enum MainThreadSampler {
         }
         var text = "main thread samples: \(count) (every \(Double(interval) / 1_000) ms"
         // The spacing the samples actually had, which shows a second thread
-        // or a slow signal at once.
+        // or a slow sampler at once.
         if spacingCount > 0 {
             text += String(format: "; measured %.1f ms", spacingSum / Double(spacingCount))
         }
@@ -453,37 +533,19 @@ enum MainThreadSampler {
     /// main thread that stopped answering, where a profile report (which runs
     /// on the main thread) can never be written. Call off the main thread.
     static func stuckStacks(samples: Int = 4, gap: UInt32 = 500_000, top: Int = 70) -> String {
-        guard let mainThread else { return "main thread stack: unknown thread\n" }
+        guard mainPort != 0 else { return "main thread stack: unknown thread\n" }
         var text = ""
         var previous: [UInt] = []
         for index in 1...max(1, samples) {
             stuckDepth = 0
-            stuckWanted = true
-            pthread_kill(mainThread, SIGUSR2)
-            var waited: UInt32 = 0
-            while stuckWanted, waited < 2_000_000 {
-                usleep(1_000)
-                waited += 1_000
+            if thread_suspend(mainPort) == KERN_SUCCESS {
+                stuckDepth = walkPausedMainThread(into: stuckFrames, maxDepth: stuckMaxDepth)
+                thread_resume(mainPort)
             }
-            if stuckWanted {
-                stuckWanted = false
-                text += "main thread stack \(index): the main thread did not take the signal within 2 s\n"
+            if stuckDepth == 0 {
+                text += "main thread stack \(index): could not be read\n"
             } else {
-                var addresses: [UInt] = []
-                var skipping = true
-                for frame in 0..<Int(stuckDepth) {
-                    guard let address = stuckFrames[frame] else { continue }
-                    // The handler's own frames sit above the interrupted code.
-                    if skipping {
-                        if frame < 6, symbolName(address).contains("sigtramp") { skipping = false }
-                        continue
-                    }
-                    addresses.append(UInt(bitPattern: address))
-                }
-                if skipping {
-                    // No signal trampoline found: keep everything.
-                    addresses = (0..<Int(stuckDepth)).compactMap { stuckFrames[$0].map { UInt(bitPattern: $0) } }
-                }
+                let addresses: [UInt] = (0..<Int(stuckDepth)).compactMap { stuckFrames[$0].map { UInt(bitPattern: $0) } }
                 if addresses == previous {
                     text += "main thread stack \(index): same as the one before\n"
                 } else {

@@ -20,6 +20,7 @@ on:
       - 'scripts/check_date_operators.sh'
       - 'scripts/check_date_operators.py'
       - 'scripts/check_app_archs.sh'
+      - 'scripts/mac_pick.py'
       - 'scripts/check_localization.py'
       - 'scripts/check_ios_shared.sh'
       - 'scripts/apple_photos_bridge.swift'
@@ -33,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac, or a GitHub image such as macos-15 (default: the owner''s Mac, unless maple set the MAC_RUNNER repository variable to "hosted"; GitHub no longer offers macos-14)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac, or a GitHub image such as macos-15 (default: the owner''s Mac while it is reachable, else a GitHub Mac; always a GitHub Mac when maple set the MAC_RUNNER repository variable to "hosted"; GitHub no longer offers macos-14)'
         required: false
         default: ''
       backup_timing_count:
@@ -57,14 +58,40 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native:
+  # Where native runs: maple's Mac while it is reachable (its heartbeat,
+  # mac-heartbeat.yml), GitHub's Macs while it is not (maple, 12-05). Also a
+  # GitHub Mac for a fork's pull request, a manual run asking for "hosted"
+  # (or an image), or MAC_RUNNER set to "hosted" by maple.
+  pick:
+    name: Pick the Mac
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      runs-on: ${{ steps.pick.outputs.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/mac_pick.py
+          sparse-checkout-cone-mode: false
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          MANUAL: ${{ inputs.runner }}
+          SWITCH: ${{ vars.MAC_RUNNER }}
+          ALLOW_IMAGE: 'true'
+        run: python3 scripts/mac_pick.py pick --lane build
+
+  native:
+    needs: pick
     # maple's Mac, parallel lane (builds and tests that open no window: the
-    # unit-test host stays invisible, and the iPhone simulator runs headless).
-    # A fork's pull request, a manual run asking for "hosted" (or an image),
-    # or MAC_RUNNER set to "hosted" by maple: a GitHub Mac. Nothing switches
-    # to GitHub by itself; while the Mac is off, jobs wait for it.
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"macos-latest"' || inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-build"]' || (inputs.runner || '') != '' && format('"{0}"', inputs.runner == 'hosted' && 'macos-latest' || inputs.runner) || vars.MAC_RUNNER == 'hosted' && '"macos-latest"' || '["self-hosted","macOS","ARM64","moments-photo-memory-mac-build"]') }}
+    # unit-test host stays invisible, and the iPhone simulator runs headless),
+    # or a GitHub Mac (see pick).
+    runs-on: ${{ fromJSON(needs.pick.outputs.runs-on) }}
     # On maple's Mac the wait in its queue counts toward this limit.
     timeout-minutes: 120
     steps:

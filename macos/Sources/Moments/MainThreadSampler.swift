@@ -121,9 +121,11 @@ enum MainThreadSampler {
         current = run
         installHandlerIfNeeded()
         recording = true
+        // TEMPORARY (Map freeze hunt): -MomentsProbeNoSampler YES sends no signals.
+        let silent: Bool = UserDefaults.standard.bool(forKey: "MomentsProbeNoSampler")
         Thread.detachNewThread {
             while !run.isStopped {
-                pthread_kill(run.target, SIGUSR2)
+                if !silent { pthread_kill(run.target, SIGUSR2) }
                 usleep(run.interval)
             }
         }

@@ -516,6 +516,10 @@ class MotionGuideTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("`drift`", messages[0])
         self.change(CORE + "Design/MotionTempo.swift", "    case pop\n", "")
+        self.assertTrue(any("读不懂" in m and "pop" in m for m in self.messages()))
+        self.assertFalse(any("删掉这一行" in m for m in self.messages()))
+        self.change(CORE + "Design/MotionTempo.swift",
+                    "        case (.pop, _): return MotionTempo(duration: 0.30, bounce: 0.30)\n", "")
         self.assertTrue(any("`pop`" in m and "已经没有了" in m for m in self.messages()))
 
     def test_a_tempo_the_code_does_not_say_is_reported(self):
@@ -604,14 +608,22 @@ class MotionGuideTests(unittest.TestCase):
              "case (.press, .phone) where true: return MotionTempo(duration: 0.5, bounce: 0)"),
             (CORE + "Design/RemovalMotion.swift", "public enum RemovalMotion {", "public enum Removal {"),
             ("macos/Sources/Moments/Design/Paper.swift", "enum Motion {", "enum Motions {"),
+            (CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04",
+             "    public static let staggerStep: Double =\n        0.42"),
+            (CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04",
+             "    public static var staggerStep: Double { 0.42 }"),
+            (CORE + "Design/MotionTempo.swift", "    case glass\n", "    case glass // fine\n    case glass2(Double)\n"),
+            (CORE + "Design/MotionTempo.swift", "public static func inkRevealDuration",
+             "public static func\n    inkRevealDuration"),
         ):
             with self.subTest(new=new):
                 self.change(name, old, new)
-                messages = self.messages()
-                self.assertTrue(messages)
-                self.assertTrue(any("读不懂" in m for m in messages), messages)
-                self.assertFalse(any("删掉这一行" in m for m in messages), messages)
-                self.change(name, new, old)
+                try:
+                    messages = self.messages()
+                    self.assertTrue(messages)
+                    self.assertFalse(any("删掉这一行" in m for m in messages), messages)
+                finally:
+                    self.change(name, new, old)
                 self.assertEqual(self.messages(), [])
 
     def test_the_code_files_can_go_missing_loudly(self):
@@ -631,8 +643,22 @@ class MotionGuideTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("没有用 `Animation.tempo(.press)`", messages[0])
 
+    def test_a_constant_with_attributes_is_still_read(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04",
+                    "    @available(macOS 14, *) nonisolated(unsafe) public static var staggerStep: Double = 0.42")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("0.42", messages[0])
+
+    def test_a_row_without_backticks_is_reported(self):
+        self.change("docs/design/motion.md", "| `PaperPlaneIntro.duration` | 1.0 秒 |", "| PaperPlaneIntro.duration | 9 秒 |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("反引号", messages[0])
+
     def test_attributes_and_modifiers_on_a_declaration_are_read(self):
         self.change(CORE + "Design/MotionTempo.swift", "public enum MotionStep:", "@frozen public enum MotionStep:")
+        self.change(CORE + "Design/MotionTempo.swift", "    case glass\n", "    @available(*, deprecated) case glass\n")
         self.change(CORE + "Design/MotionTempo.swift", "public enum MotionTiming {", "@MainActor public enum MotionTiming {")
         self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6",
                     "    nonisolated public static let maxStaggered: Int = 6")

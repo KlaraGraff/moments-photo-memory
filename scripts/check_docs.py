@@ -407,10 +407,14 @@ MOTION_NUMBERS = {
 MOTION_PLATFORMS = (('phone', 'iPhone'), ('mac', 'Mac'))
 NUMBER = re.compile(r'(?<![A-Za-z0-9_.])-?\d[\d_]*(?:\.\d[\d_]*)?(?![A-Za-z0-9_.])')
 # A declaration at the top of a file, attributes and modifiers allowed.
-SWIFT_DECL = r'^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+\s+)*?(?:enum|struct|class|actor|extension)\s+{}\b'
-# A stored type constant: `static let name: Type = value`, any modifiers.
+SWIFT_DECL = r'^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+(?:\([^)]*\))?\s+)*?(?:enum|struct|class|actor|extension)\s+{}\b'
+# Attributes and modifiers before a declaration: `@available(macOS 14, *)`,
+# `public`, `nonisolated(unsafe)`, `private(set)`.
+SWIFT_PREFIX = r'(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+(?:\([^)]*\))?\s+)*?'
+# A stored type constant written on one line: `static let name: Type = value`.
 STATIC_STORED = re.compile(
-    r'^\s*(?:@[\w.]+\s+)*(?:\w+\s+)*?static\s+(?:let|var)\s+(\w+)\s*(?::\s*[^=]+?)?\s*=\s*(.+?)\s*$')
+    r'^\s*' + SWIFT_PREFIX + r'static\s+(?:let|var)\s+(\w+)\s*(?::\s*[^={]+?)?\s*=\s*(\S.*?)\s*$')
+STATIC_ANY = re.compile(r'\bstatic\s+(?:let|var)\s+(\w+)')
 PLAIN_NUMBER = re.compile(r'-?\d[\d_]*(?:\.\d[\d_]*)?')
 TEMPO_CASE = re.compile(
     r'^\s*case\s*\(\s*\.(\w+)\s*,\s*(\.phone|\.mac|_)\s*\)\s*:\s*return\s+'
@@ -475,15 +479,18 @@ def swift_types(text: str, name: str) -> list[list[tuple[int, str]]]:
 
 
 def swift_constants(bodies) -> dict[str, float | None]:
-    """Each stored type constant: its number, or None when it is not
-    written as a plain number."""
+    """Each type constant of the type itself: its number, or None when it
+    is not one plain number on its declaration's line (an expression, a
+    value on the next line, a computed property)."""
     found = {}
     for body in bodies:
         for depth, line in body:
+            named = STATIC_ANY.search(line)
+            if depth != 1 or not named:
+                continue
             match = STATIC_STORED.match(line)
-            if depth == 1 and match and not match.group(2).startswith('{'):
-                value = match.group(2)
-                found[match.group(1)] = number(value) if PLAIN_NUMBER.fullmatch(value) else None
+            value = match.group(2) if match and match.group(1) == named.group(1) else ''
+            found[named.group(1)] = number(value) if PLAIN_NUMBER.fullmatch(value) else None
     return found
 
 
@@ -502,18 +509,49 @@ def swift_function(bodies, name: str) -> list[str] | None:
     return None
 
 
+def mentioned(bodies, pattern: str) -> bool:
+    """Whether any line of the type, at any depth, matches `pattern`."""
+    return any(re.search(pattern, '\n'.join(line for _, line in body)) for body in bodies)
+
+
+def loose_rows(text: str) -> list[int]:
+    """Lines inside a `motion` block that look like table rows but have no
+    backticked key, so the check would skip them."""
+    found, inside, header = [], False, False
+    for number_, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if re.match(r'^<!--\s*motion:', stripped):
+            inside, header = True, True
+            continue
+        if re.match(r'^<!--\s*end motion\s*-->$', stripped):
+            inside = False
+            continue
+        if not inside or not stripped.startswith('|'):
+            continue
+        if header:
+            header = False
+            continue
+        if re.fullmatch(r'\|[\s:|-]+\|', stripped) or TABLE_ROW.match(line):
+            continue
+        found.append(number_)
+    return found
+
+
 def read_steps(text: str) -> list[str]:
     bodies = swift_types(text, 'MotionStep')
     steps = []
     for body in bodies:
         for depth, line in body:
-            match = re.match(r'^\s*case\s+(.+?)\s*$', line)
-            if depth == 1 and match:
-                for part in match.group(1).split(','):
-                    step = re.match(r'^\s*(\w+)\s*(?:=\s*\S.*)?$', part)
-                    if not step:
-                        raise Unreadable('`MotionStep` 的 `case`')
-                    steps.append(step.group(1))
+            if depth != 1 or not re.search(r'\bcase\b', line):
+                continue
+            match = re.match(r'^\s*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:indirect\s+)?case\s+(.+?)\s*$', line)
+            if not match:
+                raise Unreadable(f'`MotionStep` 的这一行「{line.strip()}」')
+            for part in match.group(1).split(','):
+                step = re.match(r'^\s*(\w+)\s*(?:=\s*\S.*)?$', part)
+                if not step:
+                    raise Unreadable('`MotionStep` 的 `case`')
+                steps.append(step.group(1))
     if not steps:
         raise Unreadable('`MotionStep` 的各档')
     return steps
@@ -625,7 +663,7 @@ def check_motion_tempos(repo: Repo, begin: int, rows) -> list[Problem]:
                 message = (f'`{MOTION_APP}` 的 `Motion` 里没有 `{step}` 这一档，「Mac 里写」一格不要写 `Motion.…`，'
                            '写清 Mac 上用什么（比如系统自己的动画）。')
             problems.append(Problem(MOTION_DOC, line, message))
-    for stale in sorted(set(rows) - set(steps)):
+    for stale in sorted(set(rows) - set(steps) - {step for step, _ in tempos}):
         problems.append(Problem(MOTION_DOC, rows[stale][0], (
             f'节奏表里的 `{stale}` 在 `MotionStep` 里已经没有了。删掉这一行，或改成它的新名字。')))
     return problems
@@ -659,6 +697,9 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
             problems.append(Problem(MOTION_DOC, line, f'`{key}` 这一行还没写用在哪。'))
         if call:
             lines = swift_function(bodies[type_name], name)
+            if lines is None and mentioned(bodies[type_name], rf'\bfunc\s+{re.escape(name)}\b'):
+                problems.append(unreadable(f'函数 `{type_name}.{name}`', path))
+                continue
             if lines is None:
                 problems.append(Problem(MOTION_DOC, line, (
                     f'`{path}` 的 `{type_name}` 里找不到函数 `{name}`。删掉这一行，或改成它的新名字。')))
@@ -674,7 +715,9 @@ def check_motion_numbers(repo: Repo, begin: int, rows) -> list[Problem]:
                     '（不算 0 和 1）。把表改成和代码一样。')))
             continue
         constants = swift_constants(bodies[type_name])
-        if name not in constants:
+        if name not in constants and mentioned(bodies[type_name], rf'\b(?:let|var)\s+{re.escape(name)}\b'):
+            problems.append(unreadable(f'`{type_name}.{name}`', path))
+        elif name not in constants:
             problems.append(Problem(MOTION_DOC, line, (
                 f'`{path}` 的 `{type_name}` 里没有 `static let {name}` 了。删掉这一行，或改成它的新名字。')))
         elif constants[name] is None:
@@ -703,6 +746,9 @@ def check_motion(repo: Repo) -> list[Problem]:
     if MOTION_TEMPO not in repo.files:
         return [unreadable('八档节奏（文件不见了）', MOTION_TEMPO)]
     problems, seen = [], set()
+    for line in loose_rows(repo.text(MOTION_DOC)):
+        problems.append(Problem(MOTION_DOC, line, (
+            '这一行的第一格没有用反引号包起来（比如 `press`、`MotionTiming.fadeIn`），检查会跳过它。加上反引号。')))
     for _, arg, begin, rows, duplicates in table_blocks(repo.text(MOTION_DOC), ('motion',)):
         if arg in seen or arg not in ('tempos', 'numbers'):
             problems.append(Problem(MOTION_DOC, begin, (

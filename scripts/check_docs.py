@@ -334,6 +334,9 @@ def table_blocks(text: str, names=('directories', 'checks')):
         name, arg, begin = start.group(1), start.group(2), i + 1
         rows, duplicates, i = {}, [], i + 1
         while i < len(lines) and not re.match(rf'^<!--\s*end {name}\s*-->$', lines[i].strip()):
+            if re.match(rf'^<!--\s*{name}:', lines[i].strip()):
+                i -= 1  # the end marker is missing: the next table starts here
+                break
             match = TABLE_ROW.match(lines[i])
             if match:
                 cells = [c.strip() for c in match.group(2).split('|')]
@@ -407,7 +410,8 @@ MOTION_NUMBERS = {
 MOTION_PLATFORMS = (('phone', 'iPhone'), ('mac', 'Mac'))
 NUMBER = re.compile(r'(?<![A-Za-z0-9_.])-?\d[\d_]*(?:\.\d[\d_]*)?(?![A-Za-z0-9_.])')
 # A declaration at the top of a file, attributes and modifiers allowed.
-SWIFT_DECL = r'^(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+(?:\([^)]*\))?\s+)*?(?:enum|struct|class|actor|extension)\s+{}\b'
+SWIFT_DECL = (r'^(?:[ \t]+(?=(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+\s+)*?extension\b))?'
+              r'(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+(?:\([^)]*\))?\s+)*?(?:enum|struct|class|actor|extension)\s+{}\b')
 # Attributes and modifiers before a declaration: `@available(macOS 14, *)`,
 # `public`, `nonisolated(unsafe)`, `private(set)`.
 SWIFT_PREFIX = r'(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:\w+(?:\([^)]*\))?\s+)*?'
@@ -423,6 +427,10 @@ TEMPO_CASE = re.compile(
 
 class Unreadable(Exception):
     """The check can no longer read the code it compares the guide with."""
+
+    def __init__(self, what: str, path: str | None = None):
+        super().__init__(what)
+        self.path = path
 
 
 def unreadable(what: str, path: str) -> Problem:
@@ -467,11 +475,17 @@ def swift_types(text: str, name: str) -> list[list[tuple[int, str]]]:
         body, depth, opened = [], 0, False
         while i < len(lines):
             line = lines[i]
+            if not opened and '{' in line:
+                # `extension X { static let a = 1 }`: the members after the
+                # brace on the declaration's own line count too.
+                line = line[line.index('{') + 1:]
+                depth, opened = 1, True
             before = depth
             depth += line.count('{') - line.count('}')
-            if opened:
+            if opened and depth <= 0:
+                line = line[:line.rindex('}')] if '}' in line else line
+            if opened and line.strip():
                 body.append((before, line))
-            opened = opened or '{' in line
             i += 1
             if opened and depth <= 0:
                 break
@@ -498,9 +512,14 @@ def swift_constants(bodies) -> dict[str, float | None]:
 
 def swift_function(bodies, name: str) -> list[str] | None:
     """The lines of function `name`, its signature included."""
+    return member_lines(bodies, rf'\bfunc\s+{re.escape(name)}\s*[(<]')
+
+
+def member_lines(bodies, pattern: str) -> list[str] | None:
+    """The lines of the first member whose declaration matches `pattern`."""
     for body in bodies:
         for index, (depth, line) in enumerate(body):
-            if depth == 1 and re.search(rf'\bfunc\s+{re.escape(name)}\s*[(<]', line):
+            if depth == 1 and re.search(pattern, line):
                 text, level = [], 0
                 for _, part in body[index:]:
                     text.append(part)
@@ -518,11 +537,19 @@ def type_bodies(repo: Repo, type_name: str, home: str) -> list[list[tuple[int, s
     if not hasattr(repo, 'swift_texts'):
         repo.swift_texts = {name: repo.text(name) for name in sorted(repo.files)
                             if name.startswith('macos/') and name.endswith('.swift')}
-    bodies = swift_types(repo.text(home), type_name) if home in repo.files else []
-    pattern = re.compile(r'\b(?:enum|struct|class|actor|extension)[ \t]+' + re.escape(type_name) + r'\b')
-    for other, text in repo.swift_texts.items():
-        if other != home and type_name in text and pattern.search(text):
-            bodies += swift_types(text, type_name)
+    pattern = re.compile(r'\b(?:enum|struct|class|actor|extension)[ \t]+' + re.escape(type_name) + r'\b(?![.\w])')
+    bodies = []
+    for path in [home] + [other for other in repo.swift_texts if other != home]:
+        if path not in repo.files:
+            continue
+        text = repo.swift_texts.get(path) or repo.text(path)
+        if type_name not in text:
+            continue
+        code = re.sub(r'//[^\n]*', '', re.sub(r'/\*.*?\*/', '', text, flags=re.S))
+        found = swift_types(text, type_name)
+        if len(found) != len(pattern.findall(code)):
+            raise Unreadable(f'`{type_name}` 的声明（这个文件里有，但没读出来）', path)
+        bodies += found
     return bodies
 
 
@@ -607,34 +634,36 @@ MAC_TEMPO_BODY = (
 PLATFORM_BODY = ('#if os(macOS)', 'return .mac', '#else', 'return .phone', '#endif')
 
 
+# How a spring's numbers are kept.
+TEMPO_INIT_BODY = ('self.duration = duration', 'self.bounce = bounce')
+
+
+def pinned(lines: list[str] | None) -> tuple[str, ...] | None:
+    """A member's body, one statement per line, signature and braces left out."""
+    if lines is None:
+        return None
+    body = (re.sub(r'\s+', ' ', line).strip() for line in lines[1:])
+    return tuple(line for line in body if line and line != '}')
+
+
 def check_mac_tempo(repo: Repo) -> list[Problem]:
+    """What turns a tempo row into what each platform plays."""
     problems = []
-    current = None
-    for body in swift_types(repo.text(MOTION_TEMPO), 'MotionPlatform'):
-        for index, (depth, line) in enumerate(body):
-            if depth == 1 and re.search(r'\bstatic\s+var\s+current\b', line):
-                part, level = [], 0
-                for _, piece in body[index:]:
-                    part.append(piece)
-                    level += piece.count('{') - piece.count('}')
-                    if level <= 0:
-                        break
-                current = tuple(p for p in (re.sub(r'\s+', ' ', x).strip() for x in part[1:]) if p and p != '}')
-    if current != PLATFORM_BODY:
-        problems.append(Problem(MOTION_DOC, 1, (
-            f'`{MOTION_TEMPO}` 的 `MotionPlatform.current` 不再是「Mac 用 Mac 那一列、iPhone 用 iPhone 那一列」，'
-            '节奏表就对不上真正播放的时长了。改回原样；确实要改，同时改规范和 `scripts/check_docs.py` 的 `PLATFORM_BODY`。')))
-    lines = next((found for body in swift_types(repo.text(MOTION_APP), 'Animation')
-                  if (found := swift_function([body], 'tempo'))), None)
-    if not lines:
-        return problems + [unreadable('`Animation.tempo(_:)`', MOTION_APP)]
-    body = tuple(re.sub(r'\s+', ' ', line).strip() for line in lines[1:])
-    body = tuple(line for line in body if line and line != '}')
-    if body != MAC_TEMPO_BODY:
-        return problems + [Problem(MOTION_DOC, 1, (
-            f'`{MOTION_APP}` 的 `Animation.tempo(_:)` 不再原样把档位变成弹簧，Mac 上的节奏就和规范的节奏表对不上了。'
-            '改回原样；确实要改（比如 Mac 统一再快一点），先给 maple 看动图，改代码的同时改规范，'
-            '再把 `scripts/check_docs.py` 的 `MAC_TEMPO_BODY` 改成新的写法。'))]
+    for type_name, home, pattern, expected, name, label, what in (
+        ('MotionPlatform', MOTION_TEMPO, r'\bstatic\s+var\s+current\b', PLATFORM_BODY, 'PLATFORM_BODY',
+         '`MotionPlatform.current`', '不再是「Mac 用 Mac 那一列、iPhone 用 iPhone 那一列」'),
+        ('MotionTempo', MOTION_TEMPO, r'\binit\s*\(', TEMPO_INIT_BODY, 'TEMPO_INIT_BODY',
+         '`MotionTempo.init`', '不再原样记下时长和回弹'),
+        ('Animation', MOTION_APP, r'\bfunc\s+tempo\s*\(', MAC_TEMPO_BODY, 'MAC_TEMPO_BODY',
+         '`Animation.tempo(_:)`', '不再原样把档位变成弹簧'),
+    ):
+        body = pinned(member_lines(type_bodies(repo, type_name, home), pattern))
+        if body is None:
+            problems.append(unreadable(label, home))
+        elif body != expected:
+            problems.append(Problem(MOTION_DOC, 1, (
+                f'{label} {what}，节奏表就对不上真正播放的时长了。改回原样；确实要改（比如 Mac 统一再快一点），'
+                f'先给 maple 看动图，改代码的同时改规范，再把 `scripts/check_docs.py` 的 `{name}` 改成新的写法。')))
     return problems
 
 
@@ -652,6 +681,12 @@ def read_motion_names(repo: Repo) -> tuple[dict[str, str], set[str], list[Proble
         for index, (depth, line) in enumerate(body):
             if re.match(r'^\s*#\s*if\b', line):
                 raise Unreadable(f'`Motion` 里按平台分开写的部分（这一行「{line.strip()}」）')
+            nested = re.search(r'\b(?:enum|struct|class|actor)\s+(\w+)', line)
+            if nested:
+                problems.append(Problem(MOTION_DOC, 1, (
+                    f'`Motion` 里多了一个类型 `{nested.group(1)}`，动效规范的检查读不到它里面的数。'
+                    '把它挪出 `Motion`，或改成 `Motion` 认得的成员。')))
+                continue
             if depth != 1:
                 continue
             declared = re.search(r'\b(?:let|var|func|case)\s+(\w+)', line)
@@ -663,12 +698,11 @@ def read_motion_names(repo: Repo) -> tuple[dict[str, str], set[str], list[Proble
             members.add(f'Motion.{name}')
             member = STATIC_STORED.match(line)
             value = re.sub(r'\s+', ' ', member.group(2)) if member and member.group(1) == name else ''
-            tempo = re.fullmatch(r'(?:Animation)?\.tempo\(\s*\.(\w+)\s*\)', value)
-            if tempo:
-                names.setdefault(tempo.group(1), f'Motion.{name}')
+            value = re.sub(r'^Animation(?=\.)', '', value)
+            if value == f'.tempo(.{name})':
+                names[name] = f'Motion.{name}'  # a tempo is called after its step
                 continue
-            if value in (f'Animation.easeOut(duration: MotionTiming.{name})',
-                         f'.seconds(MotionTiming.{name})'):
+            if value in (f'.easeOut(duration: MotionTiming.{name})', f'.seconds(MotionTiming.{name})'):
                 continue
             if name == 'animation' and re.search(r'\bfunc\s+animation\b', line):
                 lines = swift_function([body], 'animation') or []
@@ -677,7 +711,7 @@ def read_motion_names(repo: Repo) -> tuple[dict[str, str], set[str], list[Proble
                     continue
             problems.append(Problem(MOTION_DOC, 1, (
                 f'`Motion.{name}` 的写法动效规范的检查不认得（这一行「{line.strip()}」）。`Motion` 里只放档位'
-                '（`static let 名字 = Animation.tempo(.档位)`）、取 `MotionTiming` 同名数的淡入淡出'
+                '（`static let 档位名 = Animation.tempo(.档位名)`，名字和档位一样）、取 `MotionTiming` 同名数的淡入淡出'
                 '（`Animation.easeOut(duration: MotionTiming.同名)`、`.seconds(MotionTiming.同名)`），'
                 '和 `animation(_:reduceMotion:)`。改回这几种写法；确实要加新的，先给 maple 看动图，'
                 '再同时改规范和 `scripts/check_docs.py`。')))
@@ -699,9 +733,12 @@ def check_motion_tempos(repo: Repo, begin: int, rows) -> list[Problem]:
         return [unreadable(str(error), MOTION_TEMPO)]
     try:
         names, members, problems = read_motion_names(repo)
+        # Until every member of Motion is one the check knows, the
+        # "Mac 里写" cells cannot be judged: say only what to fix in code.
+        judge_names = not problems
+        problems += check_mac_tempo(repo)
     except Unreadable as error:
-        return [unreadable(str(error), MOTION_APP)]
-    problems += check_mac_tempo(repo)
+        return [unreadable(str(error), error.path or MOTION_APP)]
     for step in sorted({step for step, _ in tempos} - set(steps)):
         problems.append(unreadable(f'`tempo(on:)` 里的 `.{step}`（`MotionStep` 里没读到这一档）', MOTION_TEMPO))
     for step in steps:
@@ -742,7 +779,7 @@ def check_motion_tempos(repo: Repo, begin: int, rows) -> list[Problem]:
                 '两边要一样（iPhone 和 Mac 不同时写成「iPhone / Mac」）。')))
         want = {names[step]} if step in names else set()
         written = code_cell(code)
-        if written != want:
+        if judge_names and written != want:
             drifted = sorted((written & members) - want)
             if drifted and not want:
                 message = (f'`{drifted[0]}` 在 `{MOTION_APP}` 里没有用 `Animation.tempo(.{step})`，'
@@ -750,7 +787,8 @@ def check_motion_tempos(repo: Repo, begin: int, rows) -> list[Problem]:
             elif want:
                 message = f'「Mac 里写」一格应为 `{names[step]}`（`{MOTION_APP}` 的 `Motion`）。'
             else:
-                message = (f'`{MOTION_APP}` 的 `Motion` 里没有 `{step}` 这一档，「Mac 里写」一格不要写 `Motion.…`，'
+                message = (f'`Motion` 里没有 `Motion.{step}`（`static let {step} = Animation.tempo(.{step})`）。'
+                           'Mac 上要用这一档就把它加回去；Mac 确实不用它，「Mac 里写」一格就不要写 `Motion.…`，'
                            '写清 Mac 上用什么（比如系统自己的动画）。')
             problems.append(Problem(MOTION_DOC, line, message))
     for stale in sorted(set(rows) - set(steps) - {step for step, _ in tempos}):
@@ -837,6 +875,17 @@ def check_motion(repo: Repo) -> list[Problem]:
     if MOTION_TEMPO not in repo.files:
         return [unreadable('八档节奏（文件不见了）', MOTION_TEMPO)]
     problems, seen = [], set()
+    open_at = None
+    for number_, line in enumerate(repo.text(MOTION_DOC).splitlines(), 1):
+        if re.match(r'^<!--\s*motion:', line.strip()):
+            if open_at:
+                problems.append(Problem(MOTION_DOC, open_at, (
+                    '这张受检查的表少了结束的 `<!-- end motion -->`，加在表的最后一行后面。')))
+            open_at = number_
+        elif re.match(r'^<!--\s*end motion\s*-->$', line.strip()):
+            open_at = None
+    if open_at:
+        problems.append(Problem(MOTION_DOC, open_at, '这张受检查的表少了结束的 `<!-- end motion -->`，加在表的最后一行后面。'))
     for line in loose_rows(repo.text(MOTION_DOC)):
         problems.append(Problem(MOTION_DOC, line, (
             '这一行的第一格没有用反引号包起来（比如 `press`、`MotionTiming.fadeIn`），检查会跳过它。加上反引号。')))
@@ -849,7 +898,10 @@ def check_motion(repo: Repo) -> list[Problem]:
         for line, key in duplicates:
             problems.append(Problem(MOTION_DOC, line, f'`{key}` 在这张表里写了两次，只留一行。'))
         check = check_motion_tempos if arg == 'tempos' else check_motion_numbers
-        problems += check(repo, begin, rows)
+        try:
+            problems += check(repo, begin, rows)
+        except Unreadable as error:
+            problems.append(unreadable(str(error), error.path or MOTION_DOC))
     for needed in ('tempos', 'numbers'):
         if needed not in seen:
             problems.append(Problem(MOTION_DOC, 1, (

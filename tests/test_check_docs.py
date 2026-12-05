@@ -363,6 +363,16 @@ public enum MotionStep: String, CaseIterable, Sendable {
     case glass
 }
 
+public struct MotionTempo: Equatable, Sendable {
+    public let duration: Double
+    public let bounce: Double
+
+    public init(duration: Double, bounce: Double) {
+        self.duration = duration
+        self.bounce = bounce
+    }
+}
+
 public enum MotionPlatform: Sendable {
     case phone
     case mac
@@ -560,8 +570,16 @@ class MotionGuideTests(unittest.TestCase):
         messages = self.messages()
         self.assertEqual(len(messages), 1)
         self.assertIn("`Motion.success`", messages[0])
+        self.assertIn("名字和档位一样", messages[0])
+        self.change("macos/Sources/Moments/Design/Paper.swift", "static let success = Animation.tempo(.pop)",
+                    "static let pop = Animation.tempo(.pop)")
+        self.change("docs/design/motion.md", "| `Motion.pop` |", "| `Motion.quick` |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("应为 `Motion.pop`", messages[0])
+        self.change("docs/design/motion.md", "| `Motion.quick` |", "| `Motion.pop` |")
         self.change("docs/design/motion.md", "| 用系统自己的动画 |", "| `Motion.glass` |")
-        self.assertTrue(any("没有 `glass`" in m for m in self.messages()))
+        self.assertTrue(any("没有 `Motion.glass`" in m for m in self.messages()))
 
     def test_a_changed_number_is_reported(self):
         self.change(CORE + "Design/MotionTempo.swift", "staggerStep: Double = 0.04", "staggerStep: Double = 0.05")
@@ -681,9 +699,8 @@ class MotionGuideTests(unittest.TestCase):
         self.change("macos/Sources/Moments/Design/Paper.swift", "static let press = Animation.tempo(.press)",
                     "static let press = Animation.spring(duration: 0.2)")
         messages = self.messages()
-        self.assertTrue(any("不认得" in m for m in messages), messages)
-        self.assertTrue(any("没有用 `Animation.tempo(.press)`" in m for m in messages), messages)
-        self.assertFalse(any("删掉这一行" in m for m in messages), messages)
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("不认得", messages[0])
 
     def test_a_constant_with_attributes_is_still_read(self):
         self.change(CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04",
@@ -794,6 +811,81 @@ class MotionGuideTests(unittest.TestCase):
                     self.assertIn("不认得", messages[0])
                 finally:
                     self.change(paper, new, old)
+
+    def test_a_fade_or_tempo_pointed_elsewhere_never_blames_a_correct_row(self):
+        paper = "macos/Sources/Moments/Design/Paper.swift"
+        for old, new in (
+            ("static let settle = Animation.easeOut(duration: MotionTiming.settle)", "static let settle = Animation.tempo(.press)"),
+            ("static let press = Animation.tempo(.press)", "static let press = Animation.tempo(.pop)"),
+            ("    static let press =", "    static let slide = Animation.tempo(.pop)\n    static let press ="),
+            ("    static let settle =", "    enum Extra {\n        static let blink = Animation.easeOut(duration: 0.9)\n    }\n    static let settle ="),
+        ):
+            with self.subTest(new=new):
+                self.change(paper, old, new)
+                try:
+                    problems = self.problems()
+                    self.assertTrue(problems)
+                    self.assertTrue(all(p.line == 1 for p in problems), [p.show() for p in problems])
+                finally:
+                    self.change(paper, new, old)
+
+    def test_the_leading_dot_form_is_the_same_member(self):
+        self.change("macos/Sources/Moments/Design/Paper.swift",
+                    "static let settle = Animation.easeOut(duration: MotionTiming.settle)",
+                    "static let settle: Animation = .easeOut(duration: MotionTiming.settle)")
+        self.assertEqual(self.messages(), [])
+
+    def test_one_line_and_indented_extensions_are_read(self):
+        self.repo.write(CORE + "Design/More.swift", "extension MotionTiming { static let flightHold: Double = 0.3 }\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.flightHold", messages[0])
+        self.repo.write(CORE + "Design/More.swift",
+                        "#if os(macOS)\n    extension MotionTiming {\n        static let flightHold: Double = 0.3\n    }\n#endif\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.flightHold", messages[0])
+        self.repo.write("macos/Sources/Moments/Design/More.swift",
+                        "extension Motion { static let fadeOut = Animation.easeOut(duration: 0.4) }\n")
+        (self.repo.root / CORE / "Design/More.swift").unlink()
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Motion.fadeOut", messages[0])
+
+    def test_a_type_declared_in_a_way_the_check_cannot_read_is_loud(self):
+        self.repo.write(CORE + "Design/More.swift", "struct Box {\n    enum MotionTiming {\n        static let x = 1\n    }\n}\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("读不懂", messages[0])
+        self.assertIn("More.swift", messages[0])
+
+    def test_renaming_paper_swift_keeps_the_check_working(self):
+        paper = self.repo.root / "macos/Sources/Moments/Design/Paper.swift"
+        self.repo.write("macos/Sources/Moments/Design/Look.swift", paper.read_text())
+        paper.unlink()
+        self.assertEqual([p.message for p in self.problems() if p.file == "docs/design/motion.md"], [])
+        self.change("macos/Sources/Moments/Design/Look.swift", "static let pop = Animation.tempo(.pop)", "")
+        self.assertTrue(any("Motion.pop" in m for m in self.messages()))
+
+    def test_a_missing_end_marker_is_reported_once(self):
+        self.change("docs/design/motion.md", "<!-- end motion -->\n\n<!-- motion: numbers -->", "\n<!-- motion: numbers -->")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("end motion", messages[0])
+
+    def test_pinned_bodies_are_checked(self):
+        for old, new in (
+            ("self.duration = duration", "self.duration = duration * 0.8"),
+            ("        return .mac\n", "        return .phone\n"),
+        ):
+            with self.subTest(new=new):
+                self.change(CORE + "Design/MotionTempo.swift", old, new)
+                try:
+                    messages = self.messages()
+                    self.assertEqual(len(messages), 1)
+                    self.assertIn("改回原样", messages[0])
+                finally:
+                    self.change(CORE + "Design/MotionTempo.swift", new, old)
 
     def test_a_motion_member_written_per_platform_is_unreadable(self):
         self.change("macos/Sources/Moments/Design/Paper.swift", "    static let pop = Animation.tempo(.pop)\n",

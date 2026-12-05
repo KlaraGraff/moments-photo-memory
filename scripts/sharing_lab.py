@@ -1,0 +1,1082 @@
+#!/usr/bin/env python3
+"""Sharing lab: Moments' whole two-person sharing flow, run by a script.
+
+Two macOS users on the owner's Mac are set aside for the lab, each signed in
+to the Apple Account that plays one side (owner or partner) and logged in in
+the background. A small helper in each (scripts/sharing_lab_helper.sh) starts
+a development-signed debug build of Moments with `-MomentsSharingLab
+<folder>`, which takes commands through that folder (see
+macos/Sources/Moments/Sharing/SharingLab.swift). This script, run in the
+owner's own user, builds the app, has both helpers start it from an empty
+library, runs the scenario (invite, accept, share a trip, write memories,
+rename, unshare, leave, stop) and writes a report. See docs/sharing-lab.md.
+
+Everything stays on the Mac: synthetic photos, CloudKit's development
+environment, results in a local folder. The partner account's sign-in name
+lives only in the local config file, never in the repository, and is
+replaced by <redacted> in every file the lab writes.
+
+Only the Python standard library is used, so the scenario logic is tested on
+Linux (tests/test_sharing_lab.py) with fake apps behind the same mailbox.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+REPO = Path(__file__).resolve().parents[1]
+DEFAULT_ROOT = Path("~/Moments-Builds.noindex/sharing-lab").expanduser()
+DEFAULT_SHARED = "/Users/Shared/MomentsLab"
+HELPER = REPO / "scripts" / "sharing_lab_helper.sh"
+
+CONFIG_TEMPLATE = {
+    # The macOS users set aside for the lab (short names), each signed in to
+    # one side's Apple Account.
+    "owner": {"user": "momentsowner"},
+    "partner": {"user": "momentspartner", "account": "APPLE-ACCOUNT-OF-THE-PARTNER"},
+    # The folder both users and this one share: mailboxes, the build, the
+    # helper.
+    "shared": DEFAULT_SHARED,
+    # The Apple developer team that signs the debug build.
+    "team": "",
+    # Optional: a folder the report is also copied to (for example one a
+    # Claude thread can read).
+    "results_copy": "",
+}
+
+
+# MARK: Mailbox and devices
+
+
+class LabError(Exception):
+    """A step that cannot go on: the app said no, or nothing came in time."""
+
+
+class OlderHelper(LabError):
+    """A helper installed before helpers updated themselves: it runs its old
+    code until it restarts, and a run restarts it (`Lab.renew_helper`)."""
+
+
+class Device:
+    """One Moments app, reached through its mailbox folder."""
+
+    def __init__(self, name: str, folder: Path, *, answer_timeout: float = 180.0, poll: float = 0.25,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
+        self.name = name
+        self.folder = Path(folder)
+        self.answer_timeout = answer_timeout
+        self.poll = poll
+        self.clock = clock
+        self.sleep = sleep
+        self.sequence = 0
+        self.transcript: list[dict] = []
+
+    @property
+    def inbox(self) -> Path:
+        return self.folder / "inbox"
+
+    @property
+    def outbox(self) -> Path:
+        return self.folder / "outbox"
+
+    @property
+    def hello_file(self) -> Path:
+        return self.folder / "hello.json"
+
+    def clear(self) -> None:
+        """Empties the inbox and outbox; an app already listening goes on.
+        The folders stay, with the rights setup gave them."""
+        for sub in (self.inbox, self.outbox):
+            sub.mkdir(parents=True, exist_ok=True)
+            for path in sub.iterdir():
+                if not path.is_dir() or path.is_symlink():
+                    path.unlink()
+        self.sequence = 0
+
+    def reset(self) -> None:
+        """Empties the whole mailbox before the app starts."""
+        self.clear()
+        if self.hello_file.exists():
+            self.hello_file.unlink()
+
+    def read_hello(self) -> dict | None:
+        """The app's hello, if it has said one. An app that will not run
+        the lab (not in a virtual Mac, or a production build) says why."""
+        if not self.hello_file.exists():
+            return None
+        try:
+            hello = json.loads(self.hello_file.read_text())
+        except json.JSONDecodeError:
+            return None
+        if hello.get("refused"):
+            raise LabError(f"{self.name}: the app will not run the lab: {hello['refused']}")
+        return hello
+
+    def listening(self) -> bool:
+        """Whether the app said hello and did not refuse the lab."""
+        try:
+            return self.read_hello() is not None
+        except LabError:
+            return False
+
+    def wait_hello(self, timeout: float) -> dict:
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            hello = self.read_hello()
+            if hello is not None:
+                return hello
+            self.sleep(self.poll)
+        raise LabError(f"{self.name}: the app did not start listening within {timeout:.0f} s. If this keeps "
+                       "happening, a prompt may be waiting in that test user: switch to it once and look.")
+
+    def send(self, op: str, *, wait: float | None = None, **args: str) -> dict:
+        """Sends one command and waits for its answer (`wait` seconds, or
+        the device's usual time). A refused command raises with the app's
+        own words."""
+        self.sequence += 1
+        ident = f"{self.sequence:04d}"
+        self.inbox.mkdir(parents=True, exist_ok=True)
+        payload = {"id": ident, "op": op, "args": {k: str(v) for k, v in args.items()}}
+        temp = self.inbox / f".{ident}.json.tmp"
+        temp.write_text(json.dumps(payload))
+        temp.rename(self.inbox / f"{ident}.json")
+        answer_path = self.outbox / f"{ident}.json"
+        timeout = self.answer_timeout if wait is None else wait
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            if answer_path.exists():
+                try:
+                    answer = json.loads(answer_path.read_text())
+                except json.JSONDecodeError:
+                    self.sleep(self.poll)
+                    continue
+                self.transcript.append({"op": op, "args": _redact(args), "ok": answer.get("ok"),
+                                        "error": answer.get("error"), "seconds": answer.get("seconds")})
+                if not answer.get("ok"):
+                    raise LabError(f"{self.name} {op}: {answer.get('error')}")
+                return answer.get("result", {})
+            self.sleep(self.poll)
+        self.transcript.append({"op": op, "args": _redact(args), "ok": None, "error": "no answer"})
+        raise LabError(f"{self.name} {op}: no answer within {timeout:.0f} s")
+
+
+def _redact(args: dict) -> dict:
+    """The partner's account name stays out of reports."""
+    return {k: ("<redacted>" if k == "account" else v) for k, v in args.items()}
+
+
+class Redactor:
+    """Takes a sign-in name (email address or phone number) out of text:
+    as written, in any letter case, and a phone number's digits with any
+    spacing (the full number, and its last ten digits without the country
+    code). Apple's error messages and the app's log may quote it."""
+
+    def __init__(self, *secrets: str):
+        patterns: set[str] = set()
+        for secret in secrets:
+            value = (secret or "").strip()
+            if len(value) < 3:
+                continue
+            patterns.add(re.escape(value))
+            digits = "".join(ch for ch in value if ch.isdigit())
+            if "@" not in value and len(digits) >= 6:
+                for run_ in {digits, digits[-10:]}:
+                    patterns.add(r"[\s\-().+]*".join(run_))
+        ordered = sorted(patterns, key=len, reverse=True)
+        self.pattern = re.compile("|".join(ordered), re.IGNORECASE) if ordered else None
+
+    def text(self, value: str) -> str:
+        return self.pattern.sub("<redacted>", value) if self.pattern else value
+
+    def folder(self, folder: Path) -> None:
+        """Rewrites every file under `folder` without the name."""
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                text = path.read_bytes().decode("utf-8", errors="replace")
+                cleaned = self.text(text)
+                if cleaned != text:
+                    path.write_text(cleaned)
+
+
+# MARK: Reading a snapshot
+
+
+def trip(snapshot: dict, trip_id: str) -> dict | None:
+    for value in snapshot.get("trips", []):
+        if value.get("id") == trip_id:
+            return value
+    return None
+
+
+def storage_full(snapshot: dict) -> bool:
+    """Whether the app shows iCloud as full (its Sharing page says the
+    changes wait on this Mac)."""
+    return bool((snapshot.get("sync") or {}).get("storageFull"))
+
+
+def memories(snapshot: dict, *, text: str | None = None) -> list[dict]:
+    found = snapshot.get("memories", [])
+    return [m for m in found if text is None or m.get("text") == text]
+
+
+# MARK: Scenario
+
+
+@dataclass
+class Step:
+    name: str
+    title: str
+    status: str = "pending"  # passed, failed, skipped
+    seconds: float = 0.0
+    detail: str = ""
+
+
+@dataclass
+class Report:
+    run_id: str
+    started: str
+    steps: list[Step] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def passed(self) -> bool:
+        return all(s.status == "passed" for s in self.steps) and bool(self.steps)
+
+    def to_json(self) -> dict:
+        return {
+            "run_id": self.run_id,
+            "started": self.started,
+            "passed": self.passed,
+            "steps": [s.__dict__ for s in self.steps],
+            "notes": self.notes,
+        }
+
+    def to_markdown(self) -> str:
+        mark = {"passed": "✅", "failed": "❌", "skipped": "⏭️", "pending": "…"}
+        lines = [
+            f"# Sharing lab {self.run_id}",
+            "",
+            f"Result / 结果: {'PASSED 通过' if self.passed else 'FAILED 未通过'}",
+            "",
+            "| | Step / 步骤 | Seconds | Detail |",
+            "|---|---|---:|---|",
+        ]
+        for s in self.steps:
+            detail = s.detail.replace("|", "\\|").replace("\n", " ")
+            lines.append(f"| {mark.get(s.status, '?')} | {s.title} | {s.seconds:.1f} | {detail} |")
+        if self.notes:
+            lines += ["", "## Notes", ""] + [f"- {n}" for n in self.notes]
+        return "\n".join(lines) + "\n"
+
+
+OWNER_TRIPS = [
+    {"id": "lab-trip-1", "name": "Lab Trip 1", "photos": 3},
+    {"id": "lab-trip-2", "name": "Lab Trip 2", "photos": 2},
+    {"id": "lab-private", "name": "Lab Private", "photos": 2},
+]
+# Index 11: another week, place and colours than the owner's trips (the
+# app's hue for photo p of trip index i is (5 i + p) mod 12), so her own
+# photos are no copies of his.
+PARTNER_TRIPS = [{"id": "lab-partner-own", "name": "Lab Partner Own", "photos": 2, "index": 11}]
+
+
+class Scenario:
+    """The whole flow. Each step waits for the other Mac to show the result,
+    syncing both sides while it waits, and records how long that took."""
+
+    def __init__(self, owner: Device, partner: Device, partner_account: str, *, run_id: str | None = None,
+                 wait_timeout: float = 300.0, poll: float = 3.0,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
+        self.owner = owner
+        self.partner = partner
+        self.partner_account = partner_account
+        self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.wait_timeout = wait_timeout
+        self.poll = poll
+        self.clock = clock
+        self.sleep = sleep
+        self.report = Report(run_id=self.run_id, started=_dt.datetime.now().isoformat(timespec="seconds"))
+        self.url: str | None = None
+
+    # Waiting
+
+    def wait_for(self, device: Device, what: str, check: Callable[[dict], bool], *, sync_both: bool = True,
+                 timeout: float | None = None, read_only: bool = False) -> dict:
+        """Syncs (both Macs, the other one first) and reads `device` until
+        `check` holds. `read_only` only reads: the app's own passes do the
+        rest."""
+        limit = self.wait_timeout if timeout is None else timeout
+        deadline = self.clock() + limit
+        other = self.partner if device is self.owner else self.owner
+        last: dict = {}
+        while True:
+            if sync_both and not read_only:
+                other.send("sync")
+            if not read_only:
+                device.send("sync")
+            last = device.send("snapshot")
+            if check(last):
+                return last
+            if self.clock() >= deadline:
+                raise LabError(f"{device.name}: still not {what} after {limit:.0f} s "
+                               f"(phase {last.get('phase')}, sync {json.dumps(last.get('sync'))}, "
+                               f"error {last.get('lastError')})")
+            self.sleep(self.poll)
+
+    def wait_phase(self, device: Device, phases: set[str], timeout: float | None = None, sync_both: bool = False) -> dict:
+        return self.wait_for(device, f"in phase {sorted(phases)}", lambda s: s.get("phase") in phases,
+                             sync_both=sync_both, timeout=timeout)
+
+    # Running
+
+    def run(self) -> Report:
+        steps: list[tuple[str, str, Callable[[], str]]] = [
+            ("ready", "Both apps signed in, development environment / 两边已登录、开发环境", self.step_ready),
+            ("clean", "Leftovers from earlier runs removed / 清掉上次留下的", self.step_clean),
+            ("seed", "Synthetic trips on both Macs / 两边放入虚拟旅程", self.step_seed),
+            ("invite", "Owner invites the partner / 发邀请", self.step_invite),
+            ("accept", "Partner accepts the link in code / 对方接受", self.step_accept),
+            ("joined", "Owner sees the partner joined / 看到「已加入」", self.step_joined),
+            ("arrived", "Shared trip arrives with previews / 共享旅程和预览图到达", self.step_arrived),
+            ("partner-memory", "Partner's memory reaches the owner / 她写的回忆到你这边", self.step_partner_memory),
+            ("owner-memory", "Owner's memory reaches the partner / 你写的回忆到她那边", self.step_owner_memory),
+            ("rename", "Owner renames the trip / 改旅程名", self.step_rename),
+            ("share-more", "A second trip is shared / 再共享一个旅程", self.step_share_more),
+            ("unshare", "The second trip is unshared / 取消共享这个旅程", self.step_unshare),
+            ("private", "Unshared and own trips never cross / 没共享的不会过去", self.step_private),
+            ("full-owner", "Owner's iCloud full: his memory waits, then goes by itself / 你的 iCloud 满了：回忆先留着，有空间后自动补传",
+             self.step_full_owner),
+            ("full-partner", "Full while she writes: her memory waits, then goes by itself / 她写时空间满：回忆先留着，之后自动补传",
+             self.step_full_partner),
+            ("leave", "Partner leaves; owner keeps her words / 对方退出，她写的话留在你这边", self.step_leave),
+            ("stop", "Owner stops sharing / 停止共享", self.step_stop),
+        ]
+        failed = False
+        for name, title, action in steps:
+            step = Step(name=name, title=title)
+            self.report.steps.append(step)
+            if failed:
+                step.status = "skipped"
+                continue
+            started = self.clock()
+            try:
+                step.detail = action() or ""
+                step.status = "passed"
+            except (LabError, OSError) as error:
+                step.status = "failed"
+                step.detail = str(error)
+                failed = True
+            step.seconds = self.clock() - started
+        self.cleanup()
+        return self.report
+
+    def cleanup(self) -> None:
+        for device in (self.owner, self.partner):
+            try:
+                device.send("wipeCloud")
+            except (LabError, OSError) as error:
+                self.report.notes.append(f"cleanup on {device.name}: {error}")
+
+    # Steps
+
+    def step_ready(self) -> str:
+        out = []
+        for device in (self.owner, self.partner):
+            deadline = self.clock() + 120
+            status = device.send("ping")
+            while status.get("phase") in {"checking", None} and self.clock() < deadline:
+                self.sleep(self.poll)
+                status = device.send("ping")
+            if status.get("phase") in {"checking", None}:
+                raise LabError(f"{device.name}: still checking iCloud after 120 s (error {status.get('lastError')})")
+            if status.get("environment") != "development":
+                raise LabError(f"{device.name}: the build uses CloudKit environment {status.get('environment')!r}, "
+                               "not development; build it with sharing_lab.py build")
+            if status.get("phase") in {"unavailable", "signedOut"}:
+                raise LabError(f"{device.name}: phase {status.get('phase')}: the account is not signed in to "
+                               "iCloud, or the build has no iCloud entitlement")
+            out.append(f"{device.name} {status.get('phase')}")
+        return ", ".join(out)
+
+    def step_clean(self) -> str:
+        for device in (self.owner, self.partner):
+            device.send("wipeCloud")
+        for device in (self.owner, self.partner):
+            self.wait_phase(device, {"notShared"}, timeout=60)
+        return ""
+
+    def step_seed(self) -> str:
+        owner = self.owner.send("seed", trips=json.dumps(OWNER_TRIPS))
+        partner = self.partner.send("seed", trips=json.dumps(PARTNER_TRIPS))
+        return f"owner {len(owner.get('trips', []))} trips, partner {len(partner.get('trips', []))}"
+
+    def step_invite(self) -> str:
+        result = self.owner.send("invite", account=self.partner_account, trips="lab-trip-1")
+        self.url = result.get("url")
+        if not self.url:
+            raise LabError("owner: the invitation gave no link")
+        if result.get("phase") not in {"invited", "sharedOwner"}:
+            raise LabError(f"owner: phase {result.get('phase')} after inviting")
+        return "link made"
+
+    def step_accept(self) -> str:
+        assert self.url
+        result = self.partner.send("accept", url=self.url)
+        if result.get("phase") != "sharedPartner":
+            raise LabError(f"partner: phase {result.get('phase')} after accepting "
+                           f"(joining {result.get('joining')}, error {result.get('lastError')})")
+        return ""
+
+    def step_joined(self) -> str:
+        # The lab syncs as the Sync now button does and never relaunches, so
+        # this passes only if the owner's Mac shows her joining by itself.
+        try:
+            self.wait_phase(self.owner, {"sharedOwner"}, sync_both=True)
+        except LabError as error:
+            raise LabError(f"{error}; the owner's Mac did not show her joining without a relaunch") from error
+        return ""
+
+    def step_arrived(self) -> str:
+        def ok(s: dict) -> bool:
+            t = trip(s, "lab-trip-1")
+            return bool(t) and len(t["photos"]) == 3 and t["fromPartner"] == 3 and t["partnerPreviews"] == 3
+        self.wait_for(self.partner, "showing Lab Trip 1 with 3 photos and previews", ok)
+        return ""
+
+    def step_partner_memory(self) -> str:
+        text = f"Lab memory from the partner {self.run_id}"
+        self.partner.send("writeMemory", photo="lab-trip-1-p0", text=text)
+        self.wait_for(self.owner, "showing the partner's memory",
+                      lambda s: any(m.get("photo") == "lab-trip-1-p0" and m.get("mine") is False
+                                    for m in memories(s, text=text)))
+        return ""
+
+    def step_owner_memory(self) -> str:
+        text = f"Lab memory from the owner {self.run_id}"
+        self.owner.send("writeMemory", photo="lab-trip-1-p1", text=text)
+        self.wait_for(self.partner, "showing the owner's memory",
+                      lambda s: any(m.get("photo") == "lab-trip-1-p1" and m.get("mine") is False
+                                    for m in memories(s, text=text)))
+        return ""
+
+    def step_rename(self) -> str:
+        name = f"Lab Trip 1 {self.run_id}"
+        self.owner.send("renameTrip", trip="lab-trip-1", name=name)
+        self.wait_for(self.partner, "showing the new trip name",
+                      lambda s: (trip(s, "lab-trip-1") or {}).get("name") == name)
+        return ""
+
+    def step_share_more(self) -> str:
+        result = self.owner.send("shareTrip", trip="lab-trip-2")
+        if "lab-trip-2" not in result.get("sharedTrips", []):
+            raise LabError(f"owner: Lab Trip 2 is not in the shared trips after sharing it (phase {result.get('phase')})")
+        self.wait_for(self.partner, "showing Lab Trip 2",
+                      lambda s: len((trip(s, "lab-trip-2") or {}).get("photos", [])) == 2)
+        return ""
+
+    def step_unshare(self) -> str:
+        result = self.owner.send("unshareTrip", trip="lab-trip-2")
+        if "lab-trip-2" in result.get("sharedTrips", []):
+            raise LabError("owner: Lab Trip 2 is still in the shared trips after unsharing it")
+        self.wait_for(self.partner, "without Lab Trip 2", lambda s: trip(s, "lab-trip-2") is None)
+        return ""
+
+    def step_private(self) -> str:
+        owner = self.owner.send("snapshot")
+        partner = self.partner.send("snapshot")
+        problems = []
+        if trip(partner, "lab-private"):
+            problems.append("the partner sees the owner's unshared trip")
+        if trip(owner, "lab-partner-own"):
+            problems.append("the owner sees the partner's own trip")
+        if problems:
+            raise LabError("; ".join(problems))
+        return ""
+
+    def held_while_full(self, writer: Device, reader: Device, photo: str, text: str) -> str:
+        """`writer` writes a memory while its iCloud is pretended full (no
+        real account is ever filled) and shows the storage as full. Space
+        comes back, but the app only finds out at its next try: until then
+        its own passes send nothing and `reader` does not get the memory.
+        Then the wait is over (the lab skips it) and the memory reaches
+        `reader` with nobody pressing Sync now: `writer` gets only `pass`,
+        never `sync`."""
+        writer.send("pretendStorageFull", full="true")
+        switched = False
+        try:
+            writer.send("writeMemory", photo=photo, text=text)
+            # The pass the app runs a moment after a save: refused.
+            writer.send("pass")
+            self.wait_for(writer, "showing iCloud as full", storage_full, read_only=True,
+                          timeout=min(60.0, self.wait_timeout))
+            switched = True
+        finally:
+            try:
+                writer.send("pretendStorageFull", full="false")
+            except (LabError, OSError) as error:
+                self.report.notes.append(f"{writer.name}: could not end the pretended full iCloud: {error}")
+                if switched:
+                    raise LabError(f"{writer.name}: could not end the pretended full iCloud: {error}") from error
+        writer.send("pass")
+        for _ in range(2):
+            reader.send("sync")
+        if memories(reader.send("snapshot"), text=text):
+            raise LabError(f"{reader.name}: the memory arrived before {writer.name}'s next try, "
+                           "while iCloud showed as full")
+        held = writer.send("snapshot")
+        pending = (held.get("sync") or {}).get("pending") or 0
+        if not storage_full(held) or pending < 1:
+            raise LabError(f"{writer.name}: before its next try it shows full {storage_full(held)} "
+                           f"with {pending} change(s) waiting")
+        writer.send("retryStorage")
+        self.wait_for(reader, "showing the memory written while iCloud was full",
+                      lambda s: any(m.get("photo") == photo and m.get("mine") is False
+                                    for m in memories(s, text=text)), sync_both=False)
+        after = self.wait_for(writer, "no longer showing iCloud as full", lambda s: not storage_full(s),
+                              read_only=True, timeout=min(60.0, self.wait_timeout))
+        return f"{pending} change(s) held, then sent; error after: {(after.get('sync') or {}).get('lastError')}"
+
+    def step_full_owner(self) -> str:
+        return self.held_while_full(self.owner, self.partner, "lab-trip-1-p2",
+                                    f"Lab memory while the owner's iCloud was full {self.run_id}")
+
+    def step_full_partner(self) -> str:
+        # The shared trip counts against the owner's storage, so what she
+        # writes into it waits when that is full.
+        return self.held_while_full(self.partner, self.owner, "lab-trip-1-p1",
+                                    f"Lab memory from the partner while iCloud was full {self.run_id}")
+
+    def step_leave(self) -> str:
+        self.partner.send("leave")
+        self.wait_for(self.partner, "without the shared trip after leaving",
+                      lambda s: s.get("phase") == "notShared" and trip(s, "lab-trip-1") is None, sync_both=False,
+                      timeout=120)
+        text = f"Lab memory from the partner {self.run_id}"
+        owner = self.wait_for(self.owner, "back to waiting for a partner",
+                              lambda s: s.get("phase") in {"invited", "notShared"})
+        if not memories(owner, text=text):
+            raise LabError("owner: the partner's memory is gone after she left")
+        return f"owner phase {owner.get('phase')}"
+
+    def step_stop(self) -> str:
+        result = self.owner.send("stopSharing")
+        if result.get("phase") != "notShared":
+            raise LabError(f"owner: phase {result.get('phase')} after stopping")
+        return ""
+
+
+# MARK: The test users
+
+
+def run(cmd: list[str], *, check: bool = True, capture: bool = False, timeout: float | None = None,
+        input_text: str | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, check=check, text=True, capture_output=capture, timeout=timeout,
+                          input=input_text, env=env)
+
+
+# What each test user may do in its own folder (and what it creates there):
+# read, add and remove files and folders. Nobody else but the owner's own
+# user may write there.
+ACL_RIGHTS = ("list,add_file,search,add_subdirectory,delete_child,delete,readattr,writeattr,readextattr,"
+              "writeextattr,readsecurity,file_inherit,directory_inherit")
+
+
+@dataclass
+class Lab:
+    """The shared folder and the helper in each test user."""
+
+    root: Path
+    config: dict
+    clock: Callable[[], float] = time.time
+    sleep: Callable[[float], None] = time.sleep
+
+    @classmethod
+    def load(cls, root: Path, *, needs_account: bool = True) -> "Lab":
+        """The config. Setting up the shared folder needs only the users;
+        a run also needs the partner's sign-in name, which the owner side
+        invites."""
+        path = root / "config.json"
+        if not path.exists():
+            raise SystemExit(f"No config at {path}. Run: sharing_lab.py init")
+        config = json.loads(path.read_text())
+        # The partner's sign-in name and every report stay this user's.
+        os.chmod(root, 0o700)
+        os.chmod(path, 0o600)
+        missing = []
+        if needs_account and (config.get("partner", {}).get("account") or "APPLE-ACCOUNT").startswith("APPLE-ACCOUNT"):
+            missing.append("partner.account")
+        for role in ROLES:
+            if not config.get(role, {}).get("user"):
+                missing.append(f"{role}.user")
+        if missing:
+            raise SystemExit(f"Fill in {', '.join(missing)} in {path}")
+        return cls(root=root, config=config)
+
+    @property
+    def shared(self) -> Path:
+        return Path(self.config.get("shared") or DEFAULT_SHARED)
+
+    def user(self, role: str) -> str:
+        return self.config[role]["user"]
+
+    def mailbox(self, role: str) -> Path:
+        return self.shared / role
+
+    def control(self, role: str) -> Path:
+        return self.mailbox(role) / "control"
+
+    @property
+    def app(self) -> Path:
+        return self.root / "build" / "Build" / "Products" / "Debug" / "Moments.app"
+
+    # The shared folder
+
+    def setup_shared(self, *, strict: bool = True) -> list[str]:
+        """Makes the shared folder, owned by this user: the build and the
+        helper readable by everyone and writable by this user only, each
+        role's folder open to its test user only. A test user that does not
+        exist yet is skipped (and named) unless `strict`: the folder can be
+        made first, and the next run lets the user in. Refused in a test
+        user, and when the folder belongs to someone else."""
+        me = pwd.getpwuid(os.getuid()).pw_name
+        if me in {self.user(role) for role in ROLES}:
+            raise LabError(f"{me} is one of the lab's test users; run the lab from your own user")
+        self.shared.mkdir(parents=True, exist_ok=True)
+        owner = self.shared.stat().st_uid
+        if owner != os.getuid():
+            raise LabError(f"{self.shared} belongs to another user ({_user_name(owner)}); the lab needs it to be "
+                           f"{me}'s. Remove it, then run setup again.")
+        os.chmod(self.shared, 0o755)
+        run(["chmod", "-N", str(self.shared)], check=False, capture=True)
+        self.install_helper_script()
+        skipped = []
+        for role in ROLES:
+            folder = self.mailbox(role)
+            user = self.user(role)
+            exists = run(["id", "-u", user], check=False, capture=True).returncode == 0
+            if not exists:
+                if strict:
+                    raise LabError(f"{role}: there is no macOS user {user!r} on this Mac")
+                skipped.append(user)
+            for sub in (folder, folder / "inbox", folder / "outbox", folder / "control", folder / "logs"):
+                sub.mkdir(parents=True, exist_ok=True)
+                os.chmod(sub, 0o700)
+                # Left alone when it is already right: between taking the
+                # entries away and adding the test user's back, an app or
+                # helper writing there (a run going on) would fail.
+                if exists and self.only_grant(sub, user):
+                    continue
+                run(["chmod", "-N", str(sub)], check=False, capture=True)
+                if not exists:
+                    continue
+                result = run(["chmod", "+a", f"user:{user} allow {ACL_RIGHTS}", str(sub)], check=False, capture=True)
+                if result.returncode != 0:
+                    raise LabError(f"{role}: could not let the macOS user {user!r} write to {sub}: "
+                                   f"{(result.stderr or '').strip()}")
+        return skipped
+
+    @staticmethod
+    def only_grant(folder: Path, user: str) -> bool:
+        """Whether the folder's access list is exactly the test user's
+        entry that setup gives it."""
+        listing = run(["ls", "-led", str(folder)], check=False, capture=True).stdout or ""
+        entries = [m.group(1).strip() for m in re.finditer(r"^\s*\d+: (.*)$", listing, re.MULTILINE)]
+        if len(entries) != 1 or not entries[0].startswith(f"user:{user} allow "):
+            return False
+        return set(entries[0].split(" allow ", 1)[1].split(",")) == set(ACL_RIGHTS.split(","))
+
+    def install_helper_script(self) -> None:
+        """The helper beside the mailboxes, replaced in one step and only
+        when it changed (a running helper restarts when it does)."""
+        target = self.shared / "helper.sh"
+        content = HELPER.read_bytes()
+        if not target.exists() or target.read_bytes() != content:
+            temp = self.shared / ".helper.sh.tmp"
+            temp.write_bytes(content)
+            os.chmod(temp, 0o644)
+            temp.replace(target)
+        os.chmod(target, 0o644)
+        run(["chmod", "-N", str(target)], check=False, capture=True)
+
+    def deploy(self) -> None:
+        """Puts the build where both helpers copy it from."""
+        if not self.app.exists():
+            raise LabError(f"No build at {self.app}. Run: sharing_lab.py build")
+        target = self.shared / "build" / "Moments.app"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(target.parent, 0o755)
+        if target.exists():
+            shutil.rmtree(target)
+        run(["ditto", str(self.app), str(target)])
+
+    # The helpers
+
+    def helper(self, role: str) -> dict | None:
+        path = self.mailbox(role) / "helper.json"
+        try:
+            return json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def check_helper(self, role: str, *, fresh: float = 90.0, wait: float = 0.0) -> dict:
+        """The helper's heartbeat: the test user is logged in and listening,
+        and set aside for the lab. `wait` gives a helper just let in to its
+        folder time for a beat."""
+        deadline = self.clock() + wait
+        beat = self.helper(role)
+        while (not beat or self.clock() - float(beat.get("time", 0)) > fresh) and self.clock() < deadline:
+            self.sleep(1)
+            beat = self.helper(role)
+        if not beat or self.clock() - float(beat.get("time", 0)) > fresh:
+            raise LabError(f"{role}: the test user {self.user(role)!r} is not logged in, or its helper is not "
+                           "installed (log in to that user once, then switch back)")
+        if beat.get("user") != self.user(role):
+            raise LabError(f"{role}: the helper runs as {beat.get('user')!r}, not {self.user(role)!r}")
+        if "problem" not in beat:
+            raise OlderHelper(f"{role}: the helper in {self.user(role)!r} is an older version; the next run "
+                              "restarts it with the new one")
+        if beat.get("problem"):
+            raise LabError(f"{role}: the helper in {self.user(role)!r} will not run the lab: {beat['problem']}")
+        return beat
+
+    def ask(self, role: str, request: str, argument: str = "", *, timeout: float = 120.0) -> str:
+        """Leaves a request for the helper and waits for its answer. Each
+        request has its own id, so a late answer to an earlier one is never
+        taken for this one's."""
+        control = self.control(role)
+        name = f"{request}.{uuid.uuid4().hex[:12]}"
+        done = control / f"{name}.done"
+        temp = control / f".{name}.request.tmp"
+        temp.write_text(argument)
+        temp.rename(control / f"{name}.request")
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            if done.exists():
+                answer = done.read_text().strip()
+                done.unlink()
+                if not answer.splitlines() or answer.splitlines()[-1] != "ok":
+                    raise LabError(f"{role} helper, {request}: {answer}")
+                return answer
+            self.sleep(1)
+        raise LabError(f"{role} helper, {request}: no answer within {timeout:.0f} s")
+
+    def renew_helper(self, role: str, *, timeout: float = 420.0) -> dict:
+        """Restarts a helper installed before helpers updated themselves,
+        with nobody in its user: it is asked, the way it understands, to
+        start the build from the shared folder, and the build restarts it
+        (SharingLab.restartHelperIfAsked) because the mailbox asks for that.
+        launchd then starts the helper that is in the shared folder now."""
+        marker = self.mailbox(role) / "restart-helper"
+        control = self.control(role)
+        marker.write_text("")
+        temp = control / ".launch.request.tmp"
+        temp.write_text("")
+        temp.rename(control / "launch.request")
+        deadline = self.clock() + timeout
+        try:
+            while self.clock() < deadline:
+                beat = self.helper(role)
+                if beat and "problem" in beat and self.clock() - float(beat.get("time", 0)) < 30:
+                    return beat
+                self.sleep(2)
+        finally:
+            for leftover in (marker, control / "launch.request", control / "launch.done"):
+                if leftover.exists():
+                    leftover.unlink()
+        raise LabError(f"{role}: the older helper in {self.user(role)!r} did not restart within {timeout:.0f} s; "
+                       "in that user, paste the install line again")
+
+    def launch(self, role: str) -> None:
+        """Moments from the build, from an empty library, listening."""
+        self.ask(role, "launch", timeout=180)
+
+    def collect_logs(self, role: str, folder: Path, minutes: int, device: Device | None = None) -> None:
+        """The app's own log: the app saves it if it still listens (macOS
+        lets a process read its own log), otherwise the helper tries. The
+        raw copy in the shared folder is removed once it is in `folder`."""
+        raw = self.mailbox(role) / "logs" / "app.log"
+        if raw.exists():
+            raw.unlink()
+        saved = False
+        if device is not None and device.listening():
+            try:
+                device.send("saveLog", wait=60, minutes=str(minutes))
+                saved = raw.exists()
+            except LabError:
+                saved = False
+        if not saved:
+            self.ask(role, "logs", str(minutes), timeout=600)
+        try:
+            shutil.copyfile(raw, folder / f"{role}-app.log")
+        finally:
+            if raw.exists():
+                raw.unlink()
+
+    def stop(self, role: str) -> None:
+        self.ask(role, "quit", timeout=60)
+
+
+def build_command(repo: Path, derived: Path, team: str | None) -> list[str]:
+    """A development-signed debug build with the iCloud entitlement, so the
+    app talks to CloudKit's development environment."""
+    cmd = [
+        "xcodebuild", "-project", str(repo / "macos" / "Moments.xcodeproj"), "-scheme", "Moments",
+        "-configuration", "Debug", "-destination", "platform=macOS", "-derivedDataPath", str(derived),
+        "-allowProvisioningUpdates",
+        "MOMENTS_ENTITLEMENTS=Config/Moments.entitlements", "MOMENTS_HARDENED_RUNTIME=YES",
+        "MOMENTS_APS_ENVIRONMENT=development",
+        "CODE_SIGNING_ALLOWED=YES", "CODE_SIGNING_REQUIRED=YES", "CODE_SIGN_IDENTITY=Apple Development",
+        "CODE_SIGN_STYLE=Automatic",
+    ]
+    if team:
+        cmd.append(f"DEVELOPMENT_TEAM={team}")
+    cmd.append("build")
+    return cmd
+
+
+# MARK: Commands
+
+
+def _user_name(uid: int) -> str:
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+
+def cmd_init(args) -> None:
+    root = args.root
+    root.mkdir(parents=True, exist_ok=True)
+    os.chmod(root, 0o700)
+    path = root / "config.json"
+    if path.exists():
+        print(f"{path} exists; left as it is")
+        return
+    path.touch(mode=0o600)
+    path.write_text(json.dumps(CONFIG_TEMPLATE, indent=2) + "\n")
+    print(f"Wrote {path}. Fill in owner.user and partner.user (the macOS users set aside for the lab), "
+          "partner.account (the email or phone number the partner's Apple Account signs in with) and team. "
+          "Then run: sharing_lab.py setup")
+
+
+def cmd_setup(args) -> int:
+    lab = Lab.load(args.root, needs_account=False)
+    try:
+        skipped = lab.setup_shared(strict=False)
+    except (LabError, OSError, subprocess.SubprocessError) as error:
+        print(f"Setup failed: {error}", file=sys.stderr)
+        return 1
+    print(f"Lab folder ready at {lab.shared}. In each test user, open Terminal and paste:")
+    for role in ROLES:
+        print(f"  {lab.user(role)}:  bash {lab.shared}/helper.sh install {role}")
+    if skipped:
+        print(f"Not on this Mac yet: {', '.join(skipped)}. Run setup again once they exist "
+              "(each run also does it).")
+    return 0
+
+
+def cmd_status(args) -> int:
+    lab = Lab.load(args.root, needs_account=False)
+    try:
+        lab.setup_shared(strict=False)
+    except (LabError, OSError, subprocess.SubprocessError) as error:
+        print(f"Setup failed: {error}", file=sys.stderr)
+        return 1
+    ready = True
+    for role in ROLES:
+        try:
+            beat = lab.check_helper(role)
+            print(f"{role}: {lab.user(role)} logged in, helper listening"
+                  + (f", Moments running (pid {beat['pid']})" if beat.get("pid") else ""))
+        except LabError as error:
+            ready = False
+            print(error)
+    return 0 if ready else 1
+
+
+def cmd_build(args) -> None:
+    lab = Lab.load(args.root)
+    run(["xcodegen", "generate", "--spec", str(args.repo / "macos" / "project.yml")])
+    derived = lab.root / "build"
+    run(build_command(args.repo, derived, args.team or lab.config.get("team")))
+    entitlements = run(["codesign", "-d", "--entitlements", ":-", str(lab.app)], capture=True, check=False).stdout
+    if "icloud-container-identifiers" not in entitlements:
+        raise SystemExit("The build has no iCloud entitlement; check signing (Local.xcconfig / Xcode account).")
+    print(f"Built {lab.app}")
+
+
+def cmd_stop(args) -> None:
+    lab = Lab.load(args.root)
+    for role in ROLES:
+        try:
+            lab.stop(role)
+        except LabError as error:
+            print(error)
+
+
+def cmd_scenario(args) -> int:
+    lab = Lab.load(args.root)
+    return run_scenario(lab, args, launch=False)
+
+
+def cmd_run(args) -> int:
+    lab = Lab.load(args.root)
+    if not args.no_build:
+        cmd_build(args)
+    return run_scenario(lab, args, launch=True)
+
+
+ROLES = ("owner", "partner")
+SETUP_TITLE = "Test users logged in, app started and listening / 测试用户在线、App 启动并开始听命令"
+
+
+def prepare(lab, devices: dict[str, Device], *, launch: bool) -> str:
+    """Gets both apps listening. With `launch`, the build goes to the shared
+    folder and each test user's helper starts it from an empty library with
+    an empty mailbox; without it, the apps already running are asked for a
+    ping (their hello stays)."""
+    hellos = {}
+    if launch:
+        lab.setup_shared()
+        older = []
+        for role in ROLES:
+            try:
+                lab.check_helper(role, wait=15)
+            except OlderHelper:
+                older.append(role)
+        lab.deploy()
+        for role in older:
+            lab.renew_helper(role)
+            lab.check_helper(role)
+        for role in ROLES:
+            devices[role].reset()
+            lab.launch(role)
+        for role in ROLES:
+            hellos[role] = devices[role].wait_hello(timeout=180)
+    else:
+        for role in ROLES:
+            devices[role].read_hello()  # raises if the app refused the lab
+            devices[role].clear()
+            hellos[role] = devices[role].send("ping")
+    return ", ".join(f"{role} {hellos[role].get('phase')}" for role in ROLES)
+
+
+def write_results(lab, report: Report, devices: dict[str, Device], redactor: Redactor, *,
+                  log_minutes: int | None) -> Path:
+    """The report, the transcript and (after a launch) each app's log, with
+    the partner's sign-in name taken out of all of them, also copied to
+    `results_copy` when set."""
+    out = lab.root / "results" / report.run_id
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
+    (out / "summary.md").write_text(report.to_markdown())
+    (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
+                                                    indent=2, ensure_ascii=False) + "\n")
+    if log_minutes is not None:
+        for role in ROLES:
+            try:
+                lab.collect_logs(role, out, log_minutes, devices[role])
+            except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
+                (out / f"{role}-app.log").write_text(f"log collection failed: {error}\n")
+    redactor.folder(out)
+    copy_to = lab.config.get("results_copy")
+    if copy_to:
+        shutil.copytree(out, Path(copy_to).expanduser() / report.run_id, dirs_exist_ok=True)
+    return out
+
+
+def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: float = 3.0) -> int:
+    """Gets the apps listening, runs the scenario and writes the report.
+    Whatever fails, a report is written and (after a launch) both apps are
+    quit, so nothing runs on all night."""
+    started = time.monotonic()
+    account = lab.config["partner"]["account"]
+    redactor = Redactor(account)
+    devices = {role: Device(role, lab.mailbox(role), poll=poll) for role in ROLES}
+    scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll)
+    report = scenario.report
+    setup = Step(name="setup", title=SETUP_TITLE)
+    report.steps.append(setup)
+    out = None
+    try:
+        try:
+            setup.detail = prepare(lab, devices, launch=launch)
+            setup.status = "passed"
+        except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
+            setup.status = "failed"
+            setup.detail = str(error)
+        setup.seconds = time.monotonic() - started
+        if setup.status == "passed":
+            scenario.run()
+    finally:
+        minutes = int((time.monotonic() - started) / 60) + 5
+        try:
+            out = write_results(lab, report, devices, redactor, log_minutes=minutes if launch else None)
+        finally:
+            if launch and not getattr(args, "keep_running", False):
+                for role in ROLES:
+                    try:
+                        lab.stop(role)
+                    except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
+                        print(redactor.text(f"stopping {role}: {error}"), file=sys.stderr)
+            # The commands (the invite names the partner's account) do not
+            # stay in the shared folder.
+            for role in ROLES:
+                try:
+                    devices[role].clear()
+                except OSError:
+                    pass
+    print(redactor.text(report.to_markdown()))
+    print(f"Report: {out}")
+    return 0 if report.passed else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="lab folder (config, builds, results)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("init", help="write a config template").set_defaults(func=cmd_init)
+    sub.add_parser("setup", help="make the shared folder and print the helper install lines").set_defaults(func=cmd_setup)
+    sub.add_parser("status", help="are both test users logged in with their helper?").set_defaults(func=cmd_status)
+    for name, func, help_text in (("build", cmd_build, "development-signed debug build"),
+                                  ("run", cmd_run, "build, start both apps and run the scenario"),
+                                  ("scenario", cmd_scenario, "run the scenario against apps already listening")):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--repo", type=Path, default=REPO)
+        p.add_argument("--team", default=None)
+        p.add_argument("--wait", type=float, default=300.0, help="seconds each step waits for the other side")
+        p.add_argument("--no-build", action="store_true")
+        p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
+        p.set_defaults(func=func)
+    sub.add_parser("stop", help="quit Moments in both test users").set_defaults(func=cmd_stop)
+    args = parser.parse_args(argv)
+    if args.command in {"build", "run", "scenario"}:
+        stay_awake(sys.argv if argv is None else [sys.argv[0], *argv])
+    result = args.func(args)
+    return result if isinstance(result, int) else 0
+
+
+def stay_awake(argv: list[str], *, execv: Callable = os.execvp, which: Callable = shutil.which) -> None:
+    """Runs the rest under `caffeinate`, so the Mac does not sleep during a
+    night run (on power, with the lid open; a closed MacBook still sleeps).
+    Once only: the inner run sees MOMENTS_LAB_AWAKE."""
+    if os.environ.get("MOMENTS_LAB_AWAKE") or sys.platform != "darwin" or not which("caffeinate"):
+        return
+    os.environ["MOMENTS_LAB_AWAKE"] = "1"
+    execv("caffeinate", ["caffeinate", "-ims", sys.executable, str(Path(argv[0]).resolve()), *argv[1:]])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

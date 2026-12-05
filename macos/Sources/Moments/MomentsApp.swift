@@ -91,11 +91,15 @@ struct MomentsApp: App {
         #endif
         LibraryThumbnailSize.migrateLegacyLevel()
         #if DEBUG
+        // First of the probes, so a launch that hangs before the window
+        // shows still leaves the main thread's stack.
+        StuckWatchdog.startIfAsked()
         FlashProbe.startIfRequested()
         ScrollProbe.startIfRequested()
         ResizeProbe.startIfRequested()
         PageProbe.startIfRequested()
         StressLibrary.prepareIfRequested()
+        SharingLab.restartHelperIfAsked()
         #endif
         // One budget for background work on the main thread. Unit tests keep
         // the plain yields their timings were written for.
@@ -156,8 +160,9 @@ struct MomentsApp: App {
             #endif
             LibraryDecisions.shared.configure(container: container, importingFrom: importsDecisions ? .standard : nil)
             #if DEBUG
-            // The on-disk UI-test store holds only what the test imports.
-            if Self.uiTestStoreDirectory == nil {
+            // The on-disk UI-test store holds only what the test imports;
+            // a sharing-lab library holds only what the lab seeds.
+            if Self.uiTestStoreDirectory == nil && !SharingLab.isEnabled {
                 try? DemoSeeder.seedIfNeeded(context: container.mainContext)
                 if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPeople") {
                     try? DemoSeeder.seedPeopleForUITests(context: container.mainContext)
@@ -270,6 +275,11 @@ struct MomentsApp: App {
                         importController.configure(container: modelContainer)
                         peopleController.configure(container: modelContainer)
                         photosImportController.configure(container: modelContainer)
+                        // An import holds the main thread: decorations skip
+                        // straight to their result meanwhile.
+                        InkReveal.isBusy = { [importController, photosImportController] in
+                            importController.isRunning || photosImportController.isRunning
+                        }
                         // New and deleted photos in Apple Photos while Moments was closed.
                         if Self.checksApplePhotosAtLaunch {
                             Task { await photosImportController.catchUpAtLaunch() }
@@ -286,6 +296,7 @@ struct MomentsApp: App {
                         #if DEBUG
                         PageProbe.attach(container: modelContainer, selection: selection, people: peopleController, stacks: stackAnalyzer, importer: importController)
                         StressLibrary.startIfRequested(container: modelContainer)
+                        SharingLabRemote.startIfRequested(sharing: sharing, container: modelContainer)
                         #endif
                     }
                     // Map and Chapters only read the stacks, so new results

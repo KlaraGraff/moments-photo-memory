@@ -117,6 +117,21 @@ let chapterSourceEntityNames: Set<String> = [
     String(describing: UserGroupItem.self)
 ]
 
+/// Which context saved, and to which container, as identities only: the
+/// context itself stays on its own thread. Built on the saving thread, inside
+/// `save()` (it reads `context.container`). The store compares them only
+/// with its own context and container, which are alive, so an identity is
+/// never one reused by another object.
+struct LibrarySaveSource: Sendable {
+    let context: ObjectIdentifier
+    let container: ObjectIdentifier
+
+    init(_ context: ModelContext) {
+        self.context = ObjectIdentifier(context)
+        self.container = ObjectIdentifier(context.container)
+    }
+}
+
 /// The library's photos, faces and places, fetched once for every page
 /// instead of once per page. Pages read these lists and use `revision` in
 /// their rebuild keys, so switching pages fetches nothing and hashes nothing.
@@ -610,6 +625,50 @@ final class LibraryStore {
     @ObservationIgnored private(set) var stringIDFetches = 0
     #endif
 
+    /// The new photo rows of the batch being applied that the photo
+    /// replica had already read, with their records: `upsertPhoto` takes
+    /// their values from these, and the store holds only a placeholder
+    /// model for each (`model(for:)`, nothing read), instead of fetching
+    /// every new row's values on the main thread. Emptied after each apply.
+    @ObservationIgnored private var batchRecords: [PersistentIdentifier: PhotoRecord] = [:]
+    /// The new face rows of the batch being applied that the replica had
+    /// already read, with their records, as `batchRecords` for photos:
+    /// `upsertFace` takes their facts from these and the store holds a
+    /// placeholder, so a face's crop and features are read only when shown
+    /// or compared. Emptied after each apply.
+    @ObservationIgnored private var batchFaceRecords: [PersistentIdentifier: FaceRecord] = [:]
+    /// The faces held as placeholders (registered from a record) whose
+    /// values no fetch has loaded since. A walk that has to read some of
+    /// them from their models (`currentFaceRows`) loads them in one fetch
+    /// first, instead of one store read each.
+    @ObservationIgnored private var placeholderFaces: Set<PersistentIdentifier> = []
+    /// Whether new photo and face rows are taken from the replica's records
+    /// when it has them (on by default); `-MomentsHubRecords NO` turns it off, so
+    /// one build can measure both ways.
+    static var takesNewRowsFromRecords: Bool = {
+        let defaults: UserDefaults = UserDefaults.standard
+        return defaults.object(forKey: "MomentsHubRecords") == nil ? true : defaults.bool(forKey: "MomentsHubRecords")
+    }()
+    #if DEBUG
+    /// New photo rows taken from a record, for tests.
+    @ObservationIgnored private(set) var photosFromRecords = 0
+    /// Tests: each photo registered from a record is also read from its
+    /// model, and a difference is counted here (the model's values win).
+    static var checksRecordReads: Bool = UnitTestHostDelegate.isUnitTestHost
+    @ObservationIgnored private(set) var recordReadMismatches = 0
+    /// New face rows taken from a record, and face records that differed
+    /// from their model, as for photos.
+    @ObservationIgnored private(set) var facesFromRecords = 0
+    @ObservationIgnored private(set) var faceRecordMismatches = 0
+    /// How many walks loaded placeholder faces in one fetch, for tests.
+    @ObservationIgnored private(set) var placeholderFaceLoads = 0
+    /// Tests: while true, saves wait to be applied; set back to false, what
+    /// waits is applied at once.
+    @ObservationIgnored var holdsApplies = false {
+        didSet { if oldValue, !holdsApplies { applyPending() } }
+    }
+    #endif
+
     @ObservationIgnored private var faceByPID: [PersistentIdentifier: FaceObservation] = [:]
     @ObservationIgnored private var faceHash: [PersistentIdentifier: Int] = [:]
     @ObservationIgnored private var faceSum = 0
@@ -688,14 +747,24 @@ final class LibraryStore {
         refreshNow()
         photoReplica.onSnapshotCorrected = { [weak self] (ids: Set<String>) in self?.noteReplicaCorrected(ids) }
         photoReplica.start(container: context.container)
-        observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: .main) { [weak self] notification in
-            // Read what changed before leaving the notification's own thread.
-            let changes = LibraryStore.changes(in: notification.userInfo)
-            let savedContext = notification.object as? ModelContext
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.received(changes, from: savedContext)
+        // No queue: with one (`.main`), a save on another thread waited
+        // inside `save()` until the main thread had run this, so a main
+        // thread held up (by a long job, or for example by MapKit waiting on
+        // its own render queue) held up every background save too, and an
+        // import, face scan or place-name save stood still while holding its
+        // context. Now the saving thread only reads what changed and goes on;
+        // the main thread takes it in when it is free, in the order the saves
+        // were posted (a save on the main thread at once, as before).
+        observer = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] notification in
+            // Read what changed, and who saved, on the saving thread.
+            let changes: SavedChanges = LibraryStore.changes(in: notification.userInfo)
+            let source: LibrarySaveSource? = (notification.object as? ModelContext).map(LibrarySaveSource.init)
+            let take: @Sendable () -> Void = {
+                MainActor.assumeIsolated {
+                    self?.received(changes, from: source)
+                }
             }
+            if Thread.isMainThread { take() } else { DispatchQueue.main.async(execute: take) }
         }
     }
 
@@ -703,10 +772,12 @@ final class LibraryStore {
     /// other containers (each test builds its own). Their identifiers name
     /// rows this store's context cannot read, and reading one is a crash,
     /// so only saves to this store's own container count.
-    private func received(_ changes: SavedChanges, from savedContext: ModelContext?) {
+    private func received(_ changes: SavedChanges, from source: LibrarySaveSource?) {
         guard let context, let container else { return }
+        // No context to tell which store it saved to: counted as this one.
+        let ours: Bool = source.map { (source: LibrarySaveSource) -> Bool in source.container == ObjectIdentifier(container) } ?? true
         #if DEBUG
-        if PageProbe.isEnabled, savedContext == nil || savedContext?.container === container {
+        if PageProbe.isEnabled, ours {
             let names: String = changes.touchedEntities.sorted().joined(separator: ",")
             let count: Int = changes.inserted.count + changes.updated.count + changes.deleted.count
             PageProbe.event("store: save seen, \(count) listed rows, \(changes.isKnown ? "" : "unknown, ")[\(names)]")
@@ -716,32 +787,32 @@ final class LibraryStore {
         // it is not told about by its own revisions, so any save that touched
         // one of them (or could not say what it touched) moves theirs.
         if changes.touchesGroupSources || !changes.isKnown {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 groupSourcesRevision &+= 1
             }
         }
         if changes.touchesWrittenText || !changes.isKnown {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 writtenTextRevision &+= 1
             }
         }
         if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: chapterSourceEntityNames) {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 chapterSourcesRevision &+= 1
             }
         }
         if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: libraryRowEntityNames) {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 libraryRowsRevision &+= 1
             }
         }
         if !changes.isKnown || changes.touchedEntities.contains(String(describing: PlaceOverride.self)) {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 placeOverrideRowsRevision &+= 1
             }
         }
         if !changes.touchedSearchSources.isEmpty || !changes.isKnown {
-            if savedContext == nil || savedContext?.container === container {
+            if ours {
                 if !changes.isKnown { unknownSaveRevision &+= 1 }
                 for name in changes.touchedSearchSources { searchSourceRevisions[name, default: 0] &+= 1 }
                 if changes.isKnown { logSearchSources(changes) }
@@ -750,13 +821,13 @@ final class LibraryStore {
         // Autosave fires often with nothing this store lists. (The photo
         // replica follows saves itself, as they are made.)
         if changes.isKnown && changes.isEmpty { return }
-        guard let savedContext else {
+        guard let source else {
             // No context to check: fetch again from this store's own context.
             scheduleRefresh()
             return
         }
-        guard savedContext.container === container else { return }
-        saved(changes, fromOwnContext: savedContext === context)
+        guard ours else { return }
+        saved(changes, fromOwnContext: source.context == ObjectIdentifier(context))
     }
 
     deinit {
@@ -866,6 +937,7 @@ final class LibraryStore {
         faceByFaceID = [:]
         facePIDsByPhoto = [:]
         faceRejections = [:]
+        placeholderFaces = []
         faceSum = 0
         faceFactsGeneration &+= 1
         // Every face is read below: nothing waits to be applied any more.
@@ -991,6 +1063,9 @@ final class LibraryStore {
         pendingTask = nil
         pendingImmediately = false
         firstPendingSave = nil
+        #if DEBUG
+        if holdsApplies { return }
+        #endif
         // A running slice task applies its own batch. Saves that arrived
         // meanwhile stay pending and are applied right after the last slice.
         if sliceTask != nil { return }
@@ -1198,6 +1273,11 @@ final class LibraryStore {
         defer { PageProbe.job(finish ? "store: apply" : "store: apply slice", since: probeStarted) }
         #endif
         guard let context else { return }
+        // The records of this batch's new photos are for this batch only.
+        defer {
+            batchRecords = [:]
+            batchFaceRecords = [:]
+        }
         // What earlier slices of this batch touched joins this slice's; the
         // last slice rebuilds the lists and bumps `revision` once for all.
         // Taken over rather than merged into an empty one, so a batch of
@@ -1284,8 +1364,9 @@ final class LibraryStore {
         var photosByID: [String: MediaItem] = [:]
         photosByID.reserveCapacity(photos.count)
         for (id, model) in photos {
-            // The recorded id, so no field is read again for it.
-            photosByID[itemKeys[id]?.id ?? model.id] = model
+            // The recorded id, so no field is read again for it (and a
+            // placeholder taken with its record is not read at all).
+            photosByID[itemKeys[id]?.id ?? batchRecords[id]?.id ?? model.id] = model
         }
         let faces = refreshedFaceModels(for: updatedIDs, in: context)
 
@@ -1424,8 +1505,9 @@ final class LibraryStore {
             }
         }
         // Every field once: the hashes, the stack fields and the sort keys
-        // share most of them.
-        let read = PhotoRead(model)
+        // share most of them. A new row the replica had read comes from its
+        // record: its model is a placeholder nothing has read.
+        let read: PhotoRead = photoRead(id, model: model)
         let hash: Int = read.hash
         let layout: Int = read.layoutHash
         let fields: StackFields = read.stackFields
@@ -1479,6 +1561,22 @@ final class LibraryStore {
         if !existed { touched.photoLists = true }
     }
 
+    /// The photo's fields from this batch's record of it, else from its model.
+    private func photoRead(_ id: PersistentIdentifier, model: MediaItem) -> PhotoRead {
+        guard let record = batchRecords[id] else { return PhotoRead(model) }
+        let read = PhotoRead(record: record)
+        #if DEBUG
+        if Self.checksRecordReads {
+            let fromModel = PhotoRead(model)
+            if fromModel != read {
+                recordReadMismatches += 1
+                return fromModel
+            }
+        }
+        #endif
+        return read
+    }
+
     private func removePhoto(_ id: PersistentIdentifier, touched: inout Touched) {
         // The recorded id: a removed model must not be read.
         if let photoID = itemKeys[id]?.id {
@@ -1511,13 +1609,14 @@ final class LibraryStore {
 
     private func upsertFace(_ id: PersistentIdentifier, model: FaceObservation, touched: inout Touched) {
         if let old = faceHash[id] { faceSum &-= old }
-        let facts = Self.facts(of: model)
+        // A new face the replica had read comes from its record: its model
+        // is a placeholder nothing has read.
+        let (facts, rejected): (FaceFacts, Set<String>) = faceRead(id, model: model)
         let hash = Self.hash(of: facts)
         faceHash[id] = hash
         faceSum &+= hash
         let existed = faceByPID[id] != nil
         faceByPID[id] = model
-        let rejected: Set<String> = model.rejectedPersonIDSet
         faceRejections[id] = rejected.isEmpty ? nil : rejected
         if let oldID = faceIDs[id], oldID != facts.id, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         faceIDs[id] = facts.id
@@ -1539,10 +1638,34 @@ final class LibraryStore {
         if !existed { touched.faces = true }
     }
 
+    /// A face's facts and rejected people from this batch's record of it,
+    /// else from its model.
+    private func faceRead(_ id: PersistentIdentifier, model: FaceObservation) -> (FaceFacts, Set<String>) {
+        guard let record = batchFaceRecords[id] else { return (Self.facts(of: model), model.rejectedPersonIDSet) }
+        let rejected: Set<String> = Self.personIDSet(record.rejectedPersonIDs)
+        #if DEBUG
+        if Self.checksRecordReads {
+            let facts: FaceFacts = Self.facts(of: model)
+            let modelRejected: Set<String> = model.rejectedPersonIDSet
+            if facts != record.facts || modelRejected != rejected {
+                faceRecordMismatches += 1
+                return (facts, modelRejected)
+            }
+        }
+        #endif
+        return (record.facts, rejected)
+    }
+
+    /// `FaceObservation.rejectedPersonIDSet` for the stored string.
+    private static func personIDSet(_ stored: String) -> Set<String> {
+        Set(stored.split(separator: ",").map(String.init).filter { (id: String) -> Bool in !id.isEmpty })
+    }
+
     private func removeFace(_ id: PersistentIdentifier, touched: inout Touched) {
         if let old = faceHash.removeValue(forKey: id) { faceSum &-= old }
         let model: FaceObservation? = faceByPID.removeValue(forKey: id)
         faceRejections[id] = nil
+        placeholderFaces.remove(id)
         if let oldID = faceIDs.removeValue(forKey: id), let model, faceByFaceID[oldID] === model { faceByFaceID[oldID] = nil }
         if let facts = faceFacts.removeValue(forKey: id) {
             forgetFace(id, inPhoto: facts.mediaID)
@@ -1617,6 +1740,7 @@ final class LibraryStore {
         if unappliedFacesUnknown {
             // A full fetch is coming; until then read every model, as before,
             // but never one a known save deleted.
+            loadPlaceholderFaces(placeholderFaces.subtracting(gone))
             for (pid, model) in faceByPID where !gone.contains(pid) {
                 let facts: FaceFacts = Self.facts(of: model)
                 let rejected: Set<String> = model.rejectedPersonIDSet
@@ -1632,6 +1756,7 @@ final class LibraryStore {
                 rows.append(FaceRow(pid: pid, facts: facts, rejected: rejected))
             }
             if !fresh {
+                loadPlaceholderFaces(changed.intersection(placeholderFaces).subtracting(gone))
                 for pid in changed where !gone.contains(pid) {
                     // A face not fetched yet is not walked, as before.
                     guard let model = faceByPID[pid] else { continue }
@@ -1649,6 +1774,23 @@ final class LibraryStore {
             }
         }
         return rows
+    }
+
+    /// Loads these placeholder faces' values with one fetch per chunk, so a
+    /// walk that reads their models does not read the store once per face.
+    /// A face a save deleted meanwhile is not returned, and stays unread.
+    private func loadPlaceholderFaces(_ ids: Set<PersistentIdentifier>) {
+        guard !ids.isEmpty, let context else { return }
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { PageProbe.job("store: load placeholder faces", since: probeStarted) }
+        placeholderFaceLoads += 1
+        #endif
+        for chunk in Array(ids).chunked(every: Self.fetchChunkSize) {
+            let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
+            let found: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
+            for model in found { placeholderFaces.remove(model.persistentModelID) }
+        }
     }
 
     /// The live photos that are not screen images (`regularIDs`), as a set.
@@ -1922,8 +2064,10 @@ final class LibraryStore {
     /// the other context saved. `model(for:)` alone would hand back a model
     /// this context already holds with the values it read earlier.
     ///
-    /// A photo this store has never seen is new: `model(for:)` has nothing
-    /// stale to return for it and is used directly.
+    /// A photo this store has never seen is new. When the photo replica has
+    /// read it since its save and this context holds no model of it
+    /// (`isUnregistered`), its values come from the record and `model(for:)`
+    /// gives a placeholder; otherwise it is fetched in chunks (`newModels`).
     ///
     /// `MediaItem.id` is not unique in the schema, so one string id can name
     /// several rows. The fetch asks once per distinct string id and then
@@ -1934,14 +2078,37 @@ final class LibraryStore {
         var wantedIDs = Set<String>()
         var wantedPIDs = Set<PersistentIdentifier>()
         var newPIDs: [PersistentIdentifier] = []
+        // The replica answers for the new rows it has read since their save;
+        // asked once, as it answers for none while a related row waits.
+        let replica: PhotoReplica? = Self.takesNewRowsFromRecords && photoReplica.answersRecords ? photoReplica : nil
+        #if DEBUG
+        var fromRecords = 0
+        #endif
         for id in ids where id.entityName == String(describing: MediaItem.self) {
             if let known = itemKeys[id]?.id ?? itemByPID[id]?.id {
                 wantedIDs.insert(known)
                 wantedPIDs.insert(id)
+            } else if let replica, Self.isUnregistered(id, in: context), let record = replica.currentRecord(at: id),
+                      let placeholder = context.model(for: id) as? MediaItem {
+                // A new row whose values the replica read off the main
+                // thread: a placeholder, its values from the record. A page
+                // that shows it reads that one row when it does. A row this
+                // context already holds is fetched instead: its model may
+                // hold values read before the save, which only a fetch
+                // replaces.
+                batchRecords[id] = record
+                result[id] = placeholder
+                #if DEBUG
+                fromRecords += 1
+                #endif
             } else {
                 newPIDs.append(id)
             }
         }
+        #if DEBUG
+        photosFromRecords += fromRecords
+        if fromRecords > 0 { PageProbe.event("store: \(fromRecords) new photos from the replica's records") }
+        #endif
         let newPhotos: [PersistentIdentifier: MediaItem] = Self.newModels(newPIDs, in: context) { (chunk: [PersistentIdentifier]) throws -> [MediaItem] in
             let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { chunk.contains($0.persistentModelID) })
             let found: [MediaItem] = try context.fetch(descriptor)
@@ -1989,6 +2156,19 @@ final class LibraryStore {
             }
         }
         return result
+    }
+
+    /// Whether `context` holds no model for this row yet, so `model(for:)`
+    /// gives a placeholder with nothing read, not a model with old values.
+    private static func isUnregistered(_ id: PersistentIdentifier, in context: ModelContext) -> Bool {
+        let held: MediaItem? = context.registeredModel(for: id)
+        return held == nil
+    }
+
+    /// The same for a face row.
+    private static func isUnregisteredFace(_ id: PersistentIdentifier, in context: ModelContext) -> Bool {
+        let held: FaceObservation? = context.registeredModel(for: id)
+        return held == nil
     }
 
     /// Rows the store does not list yet (an import's or a face scan's), by
@@ -2040,14 +2220,33 @@ final class LibraryStore {
         var wantedIDs = Set<String>()
         var wantedPIDs = Set<PersistentIdentifier>()
         var newPIDs: [PersistentIdentifier] = []
+        let replica: PhotoReplica? = Self.takesNewRowsFromRecords && photoReplica.isReady ? photoReplica : nil
+        #if DEBUG
+        var fromRecords = 0
+        #endif
         for id in ids where id.entityName == String(describing: FaceObservation.self) {
             if let known = faceIDs[id] {
                 wantedIDs.insert(known)
                 wantedPIDs.insert(id)
+            } else if let replica, Self.isUnregisteredFace(id, in: context), let record = replica.currentFaceRecord(at: id),
+                      let placeholder = context.model(for: id) as? FaceObservation {
+                // As for a new photo: the record the replica read off the
+                // main thread, and a placeholder; a face this context holds
+                // already is fetched, as its model may hold older values.
+                batchFaceRecords[id] = record
+                placeholderFaces.insert(id)
+                result[id] = placeholder
+                #if DEBUG
+                fromRecords += 1
+                #endif
             } else {
                 newPIDs.append(id)
             }
         }
+        #if DEBUG
+        facesFromRecords += fromRecords
+        if fromRecords > 0 { PageProbe.event("store: \(fromRecords) new faces from the replica's records") }
+        #endif
         let newFaces: [PersistentIdentifier: FaceObservation] = Self.newModels(newPIDs, in: context) { (chunk: [PersistentIdentifier]) throws -> [FaceObservation] in
             let descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate<FaceObservation> { chunk.contains($0.persistentModelID) })
             let found: [FaceObservation] = try context.fetch(descriptor)
@@ -2066,6 +2265,7 @@ final class LibraryStore {
             guard let found: [FaceObservation] = try? context.fetch(descriptor), !found.isEmpty else { continue }
             for model in found where wantedPIDs.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model
+                placeholderFaces.remove(model.persistentModelID)
             }
             for id in chunk { unresolved.remove(id) }
         }
@@ -2089,6 +2289,7 @@ final class LibraryStore {
             let found: [FaceObservation] = (try? context.fetch(descriptor)) ?? []
             for model in found where unresolved.contains(model.persistentModelID) {
                 result[model.persistentModelID] = model
+                placeholderFaces.remove(model.persistentModelID)
             }
         }
         return result
@@ -2740,7 +2941,7 @@ final class LibraryStore {
     /// A photo's fields the store hashes and sorts by, each read from the
     /// model once. Reading a model property has a cost of its own (a lock and
     /// a snapshot lookup), and the hashes below share most fields.
-    private struct PhotoRead {
+    private struct PhotoRead: Equatable {
         let id: String
         let captureDate: Date?
         let effectiveCaptureDate: Date?
@@ -2769,6 +2970,24 @@ final class LibraryStore {
             updatedAt = item.updatedAt
             deletedAt = item.deletedAt
             perceptualHash = item.perceptualHash
+        }
+
+        /// The same fields from the photo replica's record, which reads each
+        /// as the model property it is named after.
+        init(record: PhotoRecord) {
+            id = record.id
+            captureDate = record.captureDate
+            effectiveCaptureDate = record.effectiveCaptureDate
+            localDayKey = record.localDayKey
+            latitude = record.latitude
+            longitude = record.longitude
+            tripID = record.tripID
+            placeID = record.placeID
+            kindRaw = record.kindRaw
+            isScreenshot = record.isScreenshot
+            updatedAt = record.updatedAt
+            deletedAt = record.deletedAt
+            perceptualHash = record.perceptualHash
         }
 
         /// Everything pages group or filter by for one photo. `isFavorite` is

@@ -33,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac, or a GitHub image such as macos-15 (default: the MAC_RUNNER repository variable; GitHub no longer offers macos-14)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac, or a GitHub image such as macos-15 (default: the owner''s Mac, unless maple set the MAC_RUNNER repository variable to "hosted"; GitHub no longer offers macos-14)'
         required: false
         default: ''
       backup_timing_count:
@@ -59,13 +59,14 @@ concurrency:
 jobs:
   native:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    # The owner's Mac (self-hosted, labels below) when the repository variable
-    # MAC_RUNNER is "self" or a manual run asks for "self"; a GitHub Mac
-    # otherwise. Pull requests from forks never go to the owner's Mac.
-    runs-on: ${{ fromJSON((inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_RUNNER == 'self' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))) && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || format('"{0}"', ((inputs.runner || 'hosted') == 'hosted') && 'macos-latest' || inputs.runner)) }}
-    # The owner's Mac runs one job at a time for several repositories, and
-    # the wait for it counts toward this limit.
-    timeout-minutes: ${{ vars.MAC_RUNNER == 'self' && 120 || 60 }}
+    # maple's Mac, parallel lane (builds and tests that open no window: the
+    # unit-test host stays invisible, and the iPhone simulator runs headless).
+    # A fork's pull request, a manual run asking for "hosted" (or an image),
+    # or MAC_RUNNER set to "hosted" by maple: a GitHub Mac. Nothing switches
+    # to GitHub by itself; while the Mac is off, jobs wait for it.
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"macos-latest"' || inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-build"]' || (inputs.runner || '') != '' && format('"{0}"', inputs.runner == 'hosted' && 'macos-latest' || inputs.runner) || vars.MAC_RUNNER == 'hosted' && '"macos-latest"' || '["self-hosted","macOS","ARM64","moments-photo-memory-mac-build"]') }}
+    # On maple's Mac the wait in its queue counts toward this limit.
+    timeout-minutes: 120
     steps:
       - name: Mark the start of the job
         run: touch "$RUNNER_TEMP/job-start"
@@ -143,7 +144,7 @@ jobs:
           TEST_RUNNER_MOMENTS_BACKUP_TIMING_COUNT: ${{ github.event.inputs.backup_timing_count }}
           TEST_RUNNER_MOMENTS_LOOKUP_TIMING_COUNT: ${{ github.event.inputs.lookup_timing_count }}
           TEST_RUNNER_MOMENTS_REPLICA_TIMING_COUNT: ${{ github.event.inputs.replica_timing_count }}
-        run: xcodebuild -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test
+        run: xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme Moments -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build test
       - name: Check the app does not call Date >= or <=
         run: bash scripts/check_date_symbols.sh macos/.derivedData/Build/Products/Debug/Moments.app
       # The binary check above only catches Date >= / <= when this runner's
@@ -175,13 +176,13 @@ jobs:
           done
           exit "$status"
       - name: Build Release app
-        run: xcodebuild -project macos/Moments.xcodeproj -scheme Moments -configuration Release -destination 'generic/platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build
+        run: xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme Moments -configuration Release -destination 'generic/platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build
       - name: Check the Release app is Apple silicon only
         run: |
           lipo -info macos/.derivedData/Build/Products/Release/Moments.app/Contents/MacOS/Moments
           bash scripts/check_app_archs.sh macos/.derivedData/Build/Products/Release/Moments.app
       - name: Compile native UI smoke tests
-        run: xcodebuild -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
+        run: xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -project macos/Moments.xcodeproj -scheme MomentsUITests -destination 'platform=macOS' -derivedDataPath macos/.derivedData CODE_SIGNING_ALLOWED=NO build-for-testing
       - name: Save the build cache
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
         uses: actions/cache/save@v4.2.4
@@ -207,7 +208,7 @@ jobs:
             swiftpm-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('macos/MomentsCore/Package.swift', 'macos/MomentsCore/Package.resolved') }}-
       - name: Test MomentsCore package on macOS
         id: core-test
-        run: swift test --package-path macos/MomentsCore
+        run: swift test ${MAPLE_MAC_CORES:+--jobs "$MAPLE_MAC_CORES"} --package-path macos/MomentsCore
       - name: Save the MomentsCore build
         if: ${{ !cancelled() && runner.environment == 'github-hosted' && steps.core-test.outcome == 'success' && steps.core-cache.outputs.cache-hit != 'true' && github.event_name == 'workflow_dispatch' }}
         uses: actions/cache/save@v4.2.4
@@ -299,7 +300,7 @@ jobs:
           # Only the summary lines, failures and errors: the full log of 700
           # tests would push the end of the job log out of reach. pipefail
           # keeps xcodebuild's exit status.
-          xcodebuild test -scheme "$scheme" -destination "id=$udid" \
+          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} test -scheme "$scheme" -destination "id=$udid" \
             -derivedDataPath "$RUNNER_TEMP/core-ios-derived" CODE_SIGNING_ALLOWED=NO \
             | grep -E "^Test Suite '(All tests|MomentsCoreTests.xctest)'|Executed [0-9]+ test|error:|failed \(|\*\* TEST"
       - name: Save the MomentsCore iPhone build
@@ -323,7 +324,7 @@ jobs:
         id: export
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
         run: |
-          xcodebuild -exportLocalizations \
+          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} -exportLocalizations \
             -project macos/Moments.xcodeproj \
             -localizationPath "$RUNNER_TEMP/loc" \
             -exportLanguage de -exportLanguage zh-Hans \

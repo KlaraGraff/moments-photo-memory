@@ -1,3 +1,5 @@
+> **历史记录（2026-12-05 归档），不要据此改代码。** 这是 2026-10 做共享之前写的方案（issue #14），有些已过时（示例容器名、「本机库只有演示数据」、迁移步骤）。共享现在以代码、`docs/architecture.md` 和 `docs/sharing-lab.md` 为准。
+
 # Moments sharing architecture (issue #14)
 
 ## Decision

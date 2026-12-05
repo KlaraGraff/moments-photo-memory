@@ -44,7 +44,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite follows the MAC_UI_RUNNER repository variable; the page probe stays on a GitHub Mac, where its earlier results were measured)'
+        description: 'Optional: "self" for the owner''s Mac, "hosted" for a GitHub Mac (default: the UI suite goes to the owner''s Mac unless maple set the MAC_UI_RUNNER repository variable to "hosted"; the page probe stays on a GitHub Mac, where its earlier results were measured)'
         required: false
         default: ''
       suite:
@@ -94,14 +94,13 @@ jobs:
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
-    # The owner's Mac when MAC_UI_RUNNER is "self" (or a manual run asks for
-    # it), never for a fork's pull request. Its own switch, apart from
-    # MAC_RUNNER: UI tests there need the runner account allowed to drive
-    # the UI while another user is at the screen (see AGENTS.md).
-    runs-on: ${{ fromJSON((inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_UI_RUNNER == 'self' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))) && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-latest"') }}
-    # A GitHub Mac takes about 45 minutes for the whole suite (81 tests on
-    # 12-04: build 5, tests 40), so 45 ended runs whose tests had all passed.
-    timeout-minutes: ${{ (inputs.runner == 'self' || ((inputs.runner || '') == '' && vars.MAC_UI_RUNNER == 'self')) && 90 || 60 }}
+    # maple's Mac, window lane (one window job on the whole Mac at a time). A
+    # fork's pull request, a manual run asking for "hosted", or MAC_UI_RUNNER
+    # set to "hosted" by maple: a GitHub Mac. Nothing switches by itself.
+    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '"macos-latest"' || inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]' || (inputs.runner || '') != '' && '"macos-latest"' || vars.MAC_UI_RUNNER == 'hosted' && '"macos-latest"' || '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]') }}
+    # On maple's Mac the wait in its queue counts toward this limit. A GitHub
+    # Mac takes about 45 minutes for the whole suite (81 tests on 12-04).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -250,7 +249,7 @@ jobs:
             echo 'xcodebuild only-testing arguments: (none; full suite)'
           fi
           # Ad-hoc signing is enough for the test runner on the hosted Mac.
-          xcodebuild \
+          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
             -project macos/Moments.xcodeproj \
             -scheme MomentsUITests \
             -destination 'platform=macOS' \
@@ -284,6 +283,12 @@ jobs:
           dir="$RUNNER_TEMP/flash"
           [ -f "$dir/report.txt" ] || { echo "no flash report"; exit 0; }
           cat "$dir/report.txt"
+          # On maple's Mac a capture can show his desktop: no images in the
+          # public log there.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            echo "evidence images are not printed on the owner's Mac"
+            exit 0
+          fi
           for f in "$dir"/*.png; do
             [ -f "$f" ] || continue
             out="$(mktemp -d)/shot.jpg"
@@ -304,7 +309,9 @@ jobs:
       - name: Print evidence screenshots
         # Screenshots named *-evidence are printed as small base64 JPEGs so a
         # reviewer without artifact access can read them from the job log.
-        if: always()
+        # Not on maple's Mac: a screenshot there can show the account's whole
+        # desktop (Terminal, Dock, machine name), and this log is public.
+        if: always() && runner.environment == 'github-hosted'
         run: |
           python3 - "$RUNNER_TEMP/ui-screenshots" <<'PY'
           import base64, json, os, subprocess, sys, tempfile
@@ -328,7 +335,9 @@ jobs:
                   print(f"EVIDENCE-END {name}")
           PY
       - name: Upload screenshots
-        if: always()
+        # Not on maple's Mac, for the same reason (failure screenshots are
+        # whole-screen captures).
+        if: always() && runner.environment == 'github-hosted'
         uses: actions/upload-artifact@v4
         with:
           name: ui-screenshots
@@ -366,7 +375,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.suite != 'smoke'
     # A GitHub Mac unless the run asks for "self": earlier probe results were
     # measured there, and a probe holds the owner's Mac for up to 100 minutes.
-    runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac"]' || '"macos-latest"') }}
+    runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]' || '"macos-latest"') }}
     # Build about 6 minutes, probe 15 to 25 at 5,000 photos, the folder import
     # a few more; the test itself gives up after 50 minutes for the pages and
     # 40 for the folder import, and the watchdog much sooner when stuck.
@@ -413,7 +422,7 @@ jobs:
           else
             echo "optimiser: off"
           fi
-          xcodebuild \
+          xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
             -project macos/Moments.xcodeproj \
             -scheme MomentsUITests \
             -destination 'platform=macOS' \
@@ -475,7 +484,7 @@ jobs:
             --diagnostics "$RUNNER_TEMP/probe-diagnostics" \
             --launch-grace 600 --stale-heartbeat 180 --main-silent 240 --no-progress 900 \
             -- \
-            xcodebuild \
+            xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
               -project macos/Moments.xcodeproj \
               -scheme MomentsUITests \
               -destination 'platform=macOS' \
@@ -493,6 +502,11 @@ jobs:
             echo "-- main thread stacks the app took while its main thread did not answer --"
             cat "$RUNNER_TEMP/pages/page-stuck-main.txt"
           fi
+      - name: Keep the owner's screen and processes out of the upload
+        # On maple's Mac the watchdog's screen capture shows his desktop and
+        # the process list shows other work on the Mac; artifacts are public.
+        if: always() && runner.environment == 'self-hosted'
+        run: rm -f "$RUNNER_TEMP/probe-diagnostics/screen.png" "$RUNNER_TEMP/probe-diagnostics/processes.txt"
       - name: Upload the probe's files
         if: always()
         uses: actions/upload-artifact@v4

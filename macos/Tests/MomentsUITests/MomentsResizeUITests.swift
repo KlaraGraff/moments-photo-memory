@@ -124,7 +124,7 @@ final class MomentsResizeUITests: XCTestCase {
 
     /// The most photos side by side in one row on screen, and their width.
     private func rows(in app: XCUIApplication) -> (perRow: Int, photoWidth: CGFloat) {
-        XCTAssertEqual(app.state, .runningForeground, "Moments lost focus")
+        app.assertForeground("Moments lost focus")
         let window = app.windows.firstMatch.frame
         let frames = photos(in: app).allElementsBoundByIndex.map(\.frame)
             .filter { !$0.isEmpty && window.contains(CGPoint(x: $0.midX, y: $0.midY)) }

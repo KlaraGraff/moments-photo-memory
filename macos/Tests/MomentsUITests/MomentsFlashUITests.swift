@@ -31,7 +31,7 @@ final class MomentsFlashUITests: XCTestCase {
         // One capture session per click, in this order.
         var clicks: [(name: String, judged: Bool)] = []
         func sidebar(_ name: String) {
-            XCTAssertEqual(app.state, .runningForeground, "Moments lost focus; stopping before clicking another app")
+            app.assertForeground()
             let item = app.descendants(matching: .any).matching(identifier: "sidebar.\(name)").firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: launchTimeout))
             item.click()
@@ -39,7 +39,7 @@ final class MomentsFlashUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 2)
         }
         func blank(_ name: String) {
-            XCTAssertEqual(app.state, .runningForeground, "Moments lost focus; stopping before clicking another app")
+            app.assertForeground()
             app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.08)).click()
             clicks.append((name, true))
             Thread.sleep(forTimeInterval: 2)

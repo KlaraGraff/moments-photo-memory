@@ -234,8 +234,11 @@ def check_paths(repo: Repo, doc: str, text: str, docs_dir: str, skip=frozenset()
             target = os.path.normpath(f'{docs_dir}/{value}')
             if target == '.' or target == '..' or target.startswith('../'):
                 continue  # the repository itself, or outside it (`cd ../..`)
-            if kind == 'relative' and target.split('/', 1)[0] not in repo.top:
-                continue  # `../moments-wt`: relative to a shell, not to the document
+            if kind == 'relative':
+                first = target.split('/', 1)[0]
+                root_file = '/' not in target and Path(target).suffix in SOURCE_SUFFIXES | {'.md'}
+                if first not in repo.top and not root_file:
+                    continue  # `../moments-wt`: relative to a shell, not to the document
             if not repo.exists(target):
                 unresolved.append((line, target, in_code))
         elif kind == 'test':

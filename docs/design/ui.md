@@ -4,7 +4,7 @@
 
 网页原型时期的《UI 质感准则》已并进这里，原文在 `docs/archive/ui-quality-principles.md`。
 
-所有数值都在 `macos/Sources/Moments/Design/Paper.swift`，这份文档写它们是什么、用在哪、怎么选。`scripts/check_design.py` 在每个 PR 和 `main` 上（`guard.yml`，约 1 秒）检查 App 代码有没有绕开它们（第 9 节）。
+所有数值都在 `macos/Sources/Moments/Design/Paper.swift`，这份文档写它们是什么、用在哪、怎么选。第 3、4、5、9 节的表和第 6 节的档位由 `scripts/check_docs.py` 对着代码查，对不上 PR 就报红；改了 `Paper.swift` 而没改这份文档也报红（确实不用改，在 PR 描述里写一行 `Docs-not-needed: <原因>`）。`scripts/check_design.py` 在每个 PR 和 `main` 上（`guard.yml`，约 1 秒）检查 App 代码有没有绕开它们（第 9 节）。
 
 ## 1. 谁定
 
@@ -25,6 +25,7 @@
 
 都在 `enum Paper` 里。用名字，不写数值；不要在别的文件里给 `Paper` 加颜色或起别名。
 
+<!-- ui: colours -->
 | 名字 | 色值 | 用在哪 |
 |---|---|---|
 | `Paper.canvas` | #FBF1EA | 窗口底色（`Paper.content` 是同一个） |
@@ -41,6 +42,7 @@
 | `Paper.positive` | #5D7A4F | 成功、已加入、已同步：鼠尾草绿，唯一的成功色 |
 | `Paper.partner` | #8A5A8C | 对方：头像、对方写的字 |
 | `Paper.printPaper` | #FEFEFD | 冲印照片的白边，唯一接近白的面 |
+<!-- end ui -->
 
 - **白色（`.white`）**只用在压在照片或强调色上的字和图标；不当底色。
 - **出错和成功**用 `PaperStatus`：出错是强调色的警示三角 + 墨色字，成功是鼠尾草绿加勾（maple 12-05 定）。不用系统的红、绿。等待中的状态用 `WaitingIndicator`。
@@ -50,6 +52,7 @@
 
 衬线标题只有三档（加一个纪念日专用），都在 `enum PaperType` 里，粗细一律 medium：
 
+<!-- ui: type -->
 | 名字 | 字号 | 用在哪 |
 |---|---|---|
 | `PaperType.hero` | 30 | 一页只出现一次的大标题：首次打开的欢迎语 |
@@ -58,6 +61,7 @@
 | `PaperType.numeral` | 44 | 只给纪念日卡上的大日期数字 |
 | `PaperType.memory` | 正文 13 衬线 | 照片下面写的回忆 |
 | `PaperType.comment` | 说明 12 衬线 | 留言；卡片上引用的一小句回忆 |
+<!-- end ui -->
 
 其余的字用系统文字档，会跟着系统的字号设置走：
 
@@ -76,6 +80,7 @@
 
 六档，都在 `enum PaperRadius` 里，转角一律用苹果的连续曲线：`RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous)` 或 `.rect(cornerRadius:)`。
 
+<!-- ui: corners -->
 | 名字 | 圆角 | 用在哪 |
 |---|---|---|
 | `PaperRadius.mark` | 4 | 小标记、徽章、很小的预览 |
@@ -84,6 +89,7 @@
 | `PaperRadius.group` | 10 | 成组的行（`paperWell`）、「时刻」顶上的抬头条 |
 | `PaperRadius.card` | 12 | 卡片（`paperCard`）、提示条（`PaperBanner`） |
 | `PaperRadius.panel` | 14 | 浮在地图上的面板（`paperFloatingPanel`） |
+<!-- end ui -->
 
 圆的东西（小标签、筛选、头像）用 `Capsule` 或 `Circle`。
 
@@ -134,6 +140,7 @@
 
 `scripts/check_design.py` 在 App 代码里（`Design/` 文件夹外）拦这些新写法，报错用中文说该改成什么：
 
+<!-- ui: rules -->
 | 规则 | 拦什么 | 改成 |
 |---|---|---|
 | `color-literal` | 写死的颜色数值 | `Paper` 里有名字的颜色 |
@@ -153,6 +160,7 @@
 | `raw-spinner` | 裸的转圈 `ProgressView()` | `WaitingIndicator` |
 | `ns-alert` | `NSAlert` | `.alert`、`.confirmationDialog` |
 | `animation-literal` | 自带时长或曲线的动画 | `Motion` 的八档 |
+<!-- end ui -->
 
 - 规则之前就有的旧写法记在 `scripts/design_baseline.json`，按规则和文件记数，只许减少不许增加；改到那个文件时顺手改掉，再跑 `python3 scripts/check_design.py --update` 收紧名单。`--list <规则>` 列出某条规则的所有旧问题。
 - 一行确实要例外（画进 PDF 的字号、看不见的占位按钮），在行尾或上一行单独写 `// design-allow: <规则> <原因>`。

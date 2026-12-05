@@ -126,7 +126,7 @@ The owner's description is a hint for locating the bug, not a diagnosis. If what
 ## People and iCloud
 
 - People prominence follows Apple Photos' actual behavior as far as it can be observed or is publicly documented; do not invent a ranking rule from a phrase like "main people". Observation notes and screenshots of the owner's library stay outside the repository.
-- Original photos are downloaded from iCloud only when the owner opens a large view or plays a video. Face scanning, burst detection and every other background job use only images already on the device. Missing a very small face is an accepted cost.
+- Original photos are downloaded from iCloud only when the owner opens a large view or plays a video. One exception (owner, 2026-12-05): while packing a chapter film, a clear copy that is not on the Mac may be fetched from iCloud once at 2048 px, never the original. Face scanning, burst detection and every other background job use only images already on the device. Missing a very small face is an accepted cost.
 - Face-scanning changes live in one task at a time; two implementers never edit them concurrently.
 
 ## Preview for the owner
@@ -147,6 +147,8 @@ Cloud threads build on the owner's Mac only through its sessions (see Threads an
 - `demo/sample-data.json` stays synthetic (`kind: synthetic-demo-only`, coordinates near 0,0). Tests and scale measurements use synthetic data.
 - When adding a new file type or folder, extend the allowlist in `scripts/check_privacy.py` narrowly.
 - Do not put personal details about the owner or their partner in repository files.
+- **What the app sends to an AI or any other third party** is the owner's decision, one flow at a time (the people's own iCloud and the partner are not third parties here). Originals, videos, file names, paths, EXIF and exact coordinates never go out. Face data (people's names, who is in which photo, face positions, embeddings, face crops) never goes to an AI or any third party, except for chapter films below. Memory organizing sends only the user's own words, the photo's date and its place name to the AI the user set up.
+- **Chapter films (owner, 2026-12-05):** to make one chapter's animated film, the app may send that chapter's package to Claude only, through the owner's own relay: both people's memories, comments and place notes; the chapter's days, places and route as the app already grouped them (coordinates rounded to about 1 km, private places such as home and work left out); who is in each photo; a thumbnail of at most 512 px on the long edge for every photo; and clear copies of at most 2048 px on the long edge for up to about 60 photos most likely to appear, plus any single photo Claude asks for while drawing. Never originals, videos, file names, paths, other EXIF, face embeddings or face crops. The relay deletes a package once its film is collected, and nothing from a package, a character design or a finished film is committed to any repository.
 
 ## UI
 

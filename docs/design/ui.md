@@ -1,6 +1,6 @@
 # 界面规范
 
-现行的界面设计规范。改任何看得见的东西（页面、弹窗、按钮、提示、颜色、字、间距）之前先读这份。动画看 `Motion`（`Paper.swift`）和 `MotionTempo.swift` 里的八档，文字看 `docs/design/copy.md`；仓库的流程规则仍只在 `AGENTS.md`。
+现行的界面设计规范。改任何看得见的东西（页面、弹窗、按钮、提示、颜色、字、间距）之前先读这份。动画看 `docs/design/motion.md`，文字看 `docs/design/copy.md`；仓库的流程规则仍只在 `AGENTS.md`。
 
 网页原型时期的《UI 质感准则》已并进这里，原文在 `docs/archive/ui-quality-principles.md`。
 
@@ -16,7 +16,7 @@
 
 - 照片是纸，控件是玻璃。整个 App 像一叠暖色的纸：底色是米色，没有纯黑、没有纯白，只有浅色模式。
 - **层次靠深浅和柔和的暖色阴影，不靠线。** 每一层和它下面那层只差 1–3% 的亮度；卡片、提示条不描边。细线（`Paper.line`）只用作分隔线。
-- **衬线字只给标题和人写的话**（回忆、评论），其余都是系统字。
+- **衬线字只给标题和人写的话**（回忆、留言），其余都是系统字。
 - 强调色（赤陶）只有一个，用在主按钮、选中、链接和需要注意的地方；出错也用它，配警示三角（第 3 节）。
 - 窗口小（约 900×600）时也要好看：放不下就只留图标，放得下就图标加文字。
 - 新界面交付前至少看一遍这些状态：空、加载、展开、成功、出错、减弱动态效果、小窗口。
@@ -53,11 +53,11 @@
 | 名字 | 字号 | 用在哪 |
 |---|---|---|
 | `PaperType.hero` | 30 | 一页只出现一次的大标题：首次打开的欢迎语 |
-| `PaperType.title` | 21 | 卡片、弹窗、分段、篇章里每一天的标题；点人物或地点后图库顶上的名字；空页面的标题 |
+| `PaperType.title` | 21 | 卡片、弹窗、分段、篇章里每一天的标题；点人物或地点后「时刻」顶上的名字；空页面的标题 |
 | `PaperType.heading` | 17 | 页面或面板里的小标题（「旅行前后」、地图里的列表） |
 | `PaperType.numeral` | 44 | 只给纪念日卡上的大日期数字 |
 | `PaperType.memory` | 正文 13 衬线 | 照片下面写的回忆 |
-| `PaperType.comment` | 说明 12 衬线 | 评论；卡片上引用的一小句回忆 |
+| `PaperType.comment` | 说明 12 衬线 | 留言；卡片上引用的一小句回忆 |
 
 其余的字用系统文字档，会跟着系统的字号设置走：
 
@@ -81,7 +81,7 @@
 | `PaperRadius.mark` | 4 | 小标记、徽章、很小的预览 |
 | `PaperRadius.photo` | 6 | 照片和缩略图 |
 | `PaperRadius.control` | 8 | 输入框、按钮、小块 |
-| `PaperRadius.group` | 10 | 成组的行（`paperWell`）、图库顶上的抬头条 |
+| `PaperRadius.group` | 10 | 成组的行（`paperWell`）、「时刻」顶上的抬头条 |
 | `PaperRadius.card` | 12 | 卡片（`paperCard`）、提示条（`PaperBanner`） |
 | `PaperRadius.panel` | 14 | 浮在地图上的面板（`paperFloatingPanel`） |
 
@@ -127,7 +127,7 @@
 - **提示和确认**：用 SwiftUI 的 `.alert` 或 `.confirmationDialog`，删除这类按钮标 `role: .destructive`；不用 AppKit 的 `NSAlert`。
 - **菜单**：只有图标的菜单用 `.menuStyle(.borderlessButton)` 加 `.menuIndicator(.hidden)`。
 - **筛选**：所有页面统一用右上角「+」右边的「筛选」按钮，首页不放常驻展开的筛选条（maple 11-27 定）。
-- **动画**：从 `Motion` 的八档里选，包一层 `Motion.animation(_, reduceMotion:)`。
+- **动画**：从 `Motion` 的八档里选，包一层 `Motion.animation(_, reduceMotion:)`（`docs/design/motion.md`）。
 - **颜色、字号、圆角、间距**：见第 3–6 节。
 
 ## 9. 检查

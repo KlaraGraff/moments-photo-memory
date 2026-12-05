@@ -316,9 +316,15 @@ public final class PhotosImportController {
         guard !Task.isCancelled else { return }
 
         var history: PhotosHistory?
-        if let token = userDefaults.data(forKey: Self.changeTokenDefaultsKey) {
-            history = try? await source.history(since: token)
+        let savedToken = userDefaults.data(forKey: Self.changeTokenDefaultsKey)
+        if let savedToken {
+            history = try? await source.history(since: savedToken)
         }
+        // Photos kept a token but cannot say what changed since (its history
+        // expired, or the token is another Mac's): new photos are found by
+        // comparing, or the ones added meanwhile would never be offered.
+        let historyUnreadable = savedToken != nil && history == nil
+        var canMoveToken = true
         let net = history.map { PhotosLibraryChanges.net($0.batches) }
         var compareAll = history == nil
         if let net {
@@ -347,6 +353,22 @@ public final class PhotosImportController {
             }.value
             known.formUnion(plan.relinked.values)
             relinkedCount += plan.relinked.count
+            if historyUnreadable, let selection = lastImportSelection {
+                let caughtUpAt = (userDefaults.object(forKey: Self.changeTokenDateDefaultsKey) as? Date)
+                    ?? entries.compactMap(\.captureDate).max()
+                if let candidates = try? await source.importableAssets(in: selection) {
+                    inserted = PhotosLibraryChanges.missedWhileHistoryWasUnreadable(
+                        candidates,
+                        known: known,
+                        removedInMoments: PhotosRemovedInMoments.identifiers(),
+                        caughtUpAt: caughtUpAt
+                    )
+                } else {
+                    // Nothing could be compared: keep the old token, so the
+                    // next launch looks again instead of skipping ahead.
+                    canMoveToken = false
+                }
+            }
         } else if let net {
             deleted = net.deleted
             inserted = await insertedIdentifiers(in: net.inserted)
@@ -365,10 +387,10 @@ public final class PhotosImportController {
             alreadyImported: known
         )
         refreshMissingCount()
-        if pendingNewAssetIdentifiers.isEmpty {
+        if pendingNewAssetIdentifiers.isEmpty, canMoveToken {
             // Everything up to now is in the library: next time, look from here.
             if let token = history?.token ?? source.currentChangeToken() {
-                userDefaults.set(token, forKey: Self.changeTokenDefaultsKey)
+                saveChangeToken(token)
             }
         }
     }
@@ -378,7 +400,14 @@ public final class PhotosImportController {
     /// identifiers are never written to user defaults.
     private func saveChangeTokenIfCaughtUp() {
         guard pendingNewAssetIdentifiers.isEmpty, let token = importer.source.currentChangeToken() else { return }
+        saveChangeToken(token)
+    }
+
+    /// The token, and when Moments caught up to it: if Photos later cannot
+    /// read its history from the token, photos taken since then are compared.
+    private func saveChangeToken(_ token: Data) {
         userDefaults.set(token, forKey: Self.changeTokenDefaultsKey)
+        userDefaults.set(Date.now, forKey: Self.changeTokenDateDefaultsKey)
     }
 
     private func refreshMissingCount() {
@@ -405,10 +434,12 @@ public final class PhotosImportController {
         pendingNewAssetIdentifiers = []
         pendingDeletedAssetCount = 0
         userDefaults.removeObject(forKey: Self.changeTokenDefaultsKey)
+        userDefaults.removeObject(forKey: Self.changeTokenDateDefaultsKey)
     }
 
     private static let lastImportScopeDefaultsKey = "Moments.photosImport.lastScope"
     private static let changeTokenDefaultsKey = "Moments.photosImport.changeToken"
+    private static let changeTokenDateDefaultsKey = "Moments.photosImport.changeTokenSavedAt"
     private static let dismissedMissingDefaultsKey = "Moments.photosImport.dismissedMissingCount"
 
     private func persistLastImportSelection(_ selection: PhotosImportSelection?) {

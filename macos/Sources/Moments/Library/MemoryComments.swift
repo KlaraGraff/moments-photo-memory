@@ -84,7 +84,7 @@ struct MemoryByline: View {
                         .lineLimit(1)
                 }
                 if !memory.revisions.isEmpty {
-                    Button(String(localized: "Edit history")) { showsHistory = true }
+                    Button(String(localized: "Earlier versions")) { showsHistory = true }
                         .buttonStyle(.link)
                         .font(.caption)
                         .accessibilityIdentifier("library.memory.history.\(memory.id)")
@@ -108,7 +108,7 @@ struct MemoryHistory: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(String(localized: "\(name)’s memory · Edit history"))
+            Text(String(localized: "\(name)’s memory · Earlier versions"))
                 .font(.headline)
                 .foregroundStyle(Paper.ink)
             ScrollView {
@@ -172,7 +172,7 @@ struct MemoryComments: View {
         if isLarge {
             CommentThreadList(memoryID: memory.id, comments: comments)
         } else if !comments.isEmpty {
-            Button(String(localized: "\(comments.count) comments")) { showsPopover = true }
+            Button(String(localized: "\(comments.count) replies")) { showsPopover = true }
                 .buttonStyle(.link)
                 .font(.caption)
                 .accessibilityIdentifier("library.comments.count.\(memory.id)")
@@ -215,7 +215,7 @@ private struct CommentThreadList: View {
             if composingFor == memoryID {
                 CommentComposer(memoryID: memoryID, parentID: nil) { composingFor = nil }
             } else {
-                Button(String(localized: "Comment")) { composingFor = memoryID }
+                Button(String(localized: "Write back")) { composingFor = memoryID }
                     .buttonStyle(.link)
                     .font(.caption)
                     .accessibilityIdentifier("library.comment.new.\(memoryID)")
@@ -270,7 +270,7 @@ private struct CommentRow: View {
             }
         }
         .accessibilityIdentifier("library.comment.\(comment.id)")
-        .confirmationDialog(String(localized: "Delete this comment?"), isPresented: $confirmsDelete) {
+        .confirmationDialog(String(localized: "Delete this reply?"), isPresented: $confirmsDelete) {
             Button(String(localized: "Delete"), role: .destructive) { delete() }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
@@ -294,7 +294,7 @@ private struct CommentRow: View {
                 context.saveOrReport()
             }
         }
-        undoManager.setActionName(String(localized: "Delete Comment"))
+        undoManager.setActionName(String(localized: "Delete Reply"))
     }
 }
 
@@ -344,7 +344,7 @@ private struct CommentComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            TextField("", text: text, prompt: Text(String(localized: "Write a comment…")), axis: .vertical)
+            TextField("", text: text, prompt: Text(String(localized: "Write back…")), axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(.callout, design: .serif))
                 .foregroundStyle(Paper.ink)

@@ -49,8 +49,8 @@ struct ContentView: View {
                     // chapters to look back on. People and places are not
                     // pages: they show on the photos and chapters themselves.
                     Section {
-                        sidebarRow("Library", icon: "photo.on.rectangle.angled", section: .library, identifier: "sidebar.library")
-                        sidebarRow("Chapters", icon: "book.pages", section: .trips, identifier: "sidebar.trips")
+                        sidebarRow(String(localized: "page.moments", defaultValue: "Moments"), icon: "photo.on.rectangle.angled", section: .library, identifier: "sidebar.library")
+                        sidebarRow(String(localized: "Chapters"), icon: "book.pages", section: .trips, identifier: "sidebar.trips")
                     }
 
                     // Shown once something was deleted, like a Trash that
@@ -321,7 +321,7 @@ struct ContentView: View {
     }
 
     private func sidebarRow(
-        _ title: LocalizedStringKey,
+        _ title: String,
         icon: String,
         section: SidebarDestination,
         identifier: String

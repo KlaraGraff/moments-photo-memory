@@ -264,9 +264,108 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         XCTAssertFalse(PhotosImportStatusRows.hasContent(controller))
     }
 
+    /// Photos' history expired while Moments was closed: the photos taken
+    /// since Moments caught up are found by comparing, and the token stays
+    /// put until they are imported. Older unknown photos (removed from
+    /// Moments before it kept a list of them) and screenshots stay out.
+    func testPhotosAddedWhileTheHistoryExpiredAreFoundByComparing() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [
+            asset("synthetic-expired-kept", album: nil),
+            asset("synthetic-expired-removed-long-ago", album: nil, offset: 60)
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        // Removed from the library by an older Moments, which kept no list.
+        let context = ModelContext(container)
+        for item in try context.fetch(FetchDescriptor<MediaItem>()) where item.photosLocalIdentifier == "synthetic-expired-removed-long-ago" {
+            context.delete(item)
+        }
+        try context.save()
+        defaults.set(date.addingTimeInterval(86_400 * 2), forKey: Self.tokenDateKey)
+
+        source.assets += [
+            asset("synthetic-expired-new", album: nil, offset: 86_400 * 3),
+            PhotosAssetDescriptor(
+                localIdentifier: "synthetic-expired-shot",
+                creationDate: date.addingTimeInterval(86_400 * 3),
+                mediaType: .image,
+                mediaSubtypes: [.screenshot],
+                pixelWidth: 1_170,
+                pixelHeight: 2_532
+            )
+        ]
+        source.token = token("t2")
+        source.historyResult = nil
+
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(source.historyTokens, [token("t1")])
+        XCTAssertEqual(relaunched.pendingNewAssetIdentifiers, ["synthetic-expired-new"])
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t1"))
+
+        relaunched.importPendingChanges()
+        try await wait(relaunched) { $0.state == .finished }
+        XCTAssertEqual(relaunched.summary?.importedCount, 1)
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t2"))
+    }
+
+    /// A version that kept no catch-up date: the newest photo in the library
+    /// stands in for it.
+    func testWithoutACaughtUpDateTheNewestPhotoBoundsTheComparison() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [asset("synthetic-bound-a", album: nil), asset("synthetic-bound-b", album: nil, offset: 86_400 * 10)])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        defaults.removeObject(forKey: Self.tokenDateKey)
+
+        source.assets += [
+            asset("synthetic-bound-new", album: nil, offset: 86_400 * 12),
+            asset("synthetic-bound-old", album: nil, offset: 86_400 * 2)
+        ]
+        source.historyResult = nil
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(relaunched.pendingNewAssetIdentifiers, ["synthetic-bound-new"])
+    }
+
+    /// A photo removed from Moments for good never comes back as new, even
+    /// when it was taken after Moments caught up.
+    func testAPhotoRemovedForGoodIsNotOfferedAgainWhenComparing() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [
+            asset("synthetic-purge-kept", album: nil),
+            asset("synthetic-purge-gone", album: nil, offset: 60)
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        let context = ModelContext(container)
+        let gone = try context.fetch(FetchDescriptor<MediaItem>()).filter { $0.photosLocalIdentifier == "synthetic-purge-gone" }
+        XCTAssertEqual(RecentlyDeleted.moveToTrash(gone, context: context).count, 1)
+        XCTAssertEqual(RecentlyDeleted.deletePermanently(gone, context: context), 1)
+        XCTAssertTrue(PhotosRemovedInMoments.identifiers().contains("synthetic-purge-gone"))
+        defaults.set(date, forKey: Self.tokenDateKey)
+
+        source.assets.append(asset("synthetic-purge-new", album: nil, offset: 120))
+        source.historyResult = nil
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(relaunched.pendingNewAssetIdentifiers, ["synthetic-purge-new"])
+    }
+
     // MARK: - Helpers
 
     private static let tokenKey = "Moments.photosImport.changeToken"
+    private static let tokenDateKey = "Moments.photosImport.changeTokenSavedAt"
 
     private func makeDefaults() throws -> UserDefaults {
         let name = "Moments-PhotosLaunchCatchUpTests-\(UUID().uuidString)"

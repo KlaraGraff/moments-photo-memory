@@ -140,6 +140,53 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         return identifiers.filter(found.contains)
     }
 
+    /// Identifiers and dates only: no cloud identifiers and nothing cached,
+    /// so a library of 50,000 is one quick pass. Runs off the main thread.
+    public func importableAssets(in selection: PhotosImportSelection) async throws -> [PhotosLibraryCandidate] {
+        guard authorizationStatus.canRead else { return [] }
+        var candidates: [PhotosLibraryCandidate] = []
+        var seen = Set<String>()
+        switch selection {
+        case .all:
+            Self.collectCandidates(PHAsset.fetchAssets(with: nil as PHFetchOptions?), into: &candidates, seen: &seen)
+        case .identifiers(let identifiers):
+            for chunk in Self.chunks(identifiers) {
+                try Task.checkCancellation()
+                Self.collectCandidates(PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: nil), into: &candidates, seen: &seen)
+            }
+        case .dateRange(let start, let end):
+            let options = PHFetchOptions()
+            options.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate <= %@", start as NSDate, end as NSDate)
+            Self.collectCandidates(PHAsset.fetchAssets(with: options), into: &candidates, seen: &seen)
+        case .albums(let identifiers):
+            let collections = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: identifiers, options: nil)
+            var albums: [PHAssetCollection] = []
+            collections.enumerateObjects { collection, _, _ in albums.append(collection) }
+            for album in albums {
+                try Task.checkCancellation()
+                Self.collectCandidates(PHAsset.fetchAssets(in: album, options: nil), into: &candidates, seen: &seen)
+            }
+        }
+        return candidates
+    }
+
+    /// Screenshots are never imported (`PhotosAssetDescriptor.isSkippedOnImport`).
+    private static func collectCandidates(
+        _ result: PHFetchResult<PHAsset>,
+        into candidates: inout [PhotosLibraryCandidate],
+        seen: inout Set<String>
+    ) {
+        var found: [PhotosLibraryCandidate] = []
+        found.reserveCapacity(result.count)
+        result.enumerateObjects { asset, _, _ in
+            guard !asset.mediaSubtypes.contains(.photoScreenshot) else { return }
+            found.append(PhotosLibraryCandidate(localIdentifier: asset.localIdentifier, creationDate: asset.creationDate))
+        }
+        for candidate in found where seen.insert(candidate.localIdentifier).inserted {
+            candidates.append(candidate)
+        }
+    }
+
     public func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
         let token = PhotoKitChangeObservation(source: self, handler: handler)
         lock.lock()

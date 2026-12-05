@@ -236,6 +236,6 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
 
 ## 13. 会被什么检查
 
-- `scripts/check_docs.py`（每个 PR，约 1 秒）：第 3 节的表要和 `MotionTempo.swift` 的每一档、每个平台的时长和回弹一致，「Mac 里写」一列要和 `Paper.swift` 的 `Motion` 一致；第 4 节的表要和代码里的数一致，`MotionTiming`、`RemovalMotion`、`ViewerZoomPath` 新加的数要补一行。改了 `MotionTempo.swift` 而没改这份文档也报红；确实不用改，就在 PR 描述里写一行 `Docs-not-needed: <原因>`。
+- `scripts/check_docs.py`（每个 PR，约 1 秒）：第 3 节的表要和 `MotionTempo.swift` 的每一档、每个平台的时长和回弹一致，「Mac 里写」一列要和 `Paper.swift` 的 `Motion` 一致，`Animation.tempo(_:)` 要原样把档位变成弹簧；第 4 节的表要和代码里的数一致，`MotionTiming`、`RemovalMotion`、`ViewerZoomPath` 新加的数要补一行。改了 `MotionTempo.swift` 而没改这份文档也报红；确实不用改，就在 PR 描述里写一行 `Docs-not-needed: <原因>`。
 - `scripts/check_design.py`：App 代码在 `Design/` 外不许写自己的时长和曲线，不许另写转圈。
 - 其余的规矩（转场不自带 `.animation`、不做大面积模糊、错开不超过 6 样……）现在没有自动检查，靠写代码的人读这份规范、靠审查和界面测试。能写成检查的，以后补进上面两个脚本。

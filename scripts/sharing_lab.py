@@ -82,6 +82,9 @@ class Device:
         self.sleep = sleep
         self.sequence = 0
         self.transcript: list[dict] = []
+        # Says whether the app is no longer running (its helper sees no
+        # Moments process); then a command stops waiting at once.
+        self.gone: Callable[[], bool] | None = None
 
     @property
     def inbox(self) -> Path:
@@ -155,7 +158,16 @@ class Device:
         answer_path = self.outbox / f"{ident}.json"
         timeout = self.answer_timeout if wait is None else wait
         deadline = self.clock() + timeout
+        next_look = self.clock() + 10
+        gone_twice = 0
         while self.clock() < deadline:
+            if self.gone is not None and self.clock() >= next_look:
+                next_look = self.clock() + 10
+                gone_twice = gone_twice + 1 if self.gone() else 0
+                if gone_twice >= 2 and not answer_path.exists():
+                    self.transcript.append({"op": op, "args": _redact(args), "ok": None, "error": "app not running"})
+                    raise LabError(f"{self.name} {op}: Moments is no longer running in that test user "
+                                   "(it quit or crashed; see the crash reports in the results)")
             if answer_path.exists():
                 try:
                     answer = json.loads(answer_path.read_text())
@@ -751,6 +763,30 @@ class Lab:
             raise LabError(f"{role}: the helper in {self.user(role)!r} will not run the lab: {beat['problem']}")
         return beat
 
+    def app_gone(self, role: str) -> bool:
+        """Whether the helper's last beat (at most 30 s old) saw no Moments
+        running in that test user."""
+        beat = self.helper(role)
+        if not beat or self.clock() - float(beat.get("time", 0)) > 30:
+            return False
+        return not beat.get("pid")
+
+    def collect_crashes(self, role: str, folder: Path, minutes: int) -> list[str]:
+        """Moments' crash, hang and spin reports of the last minutes in that
+        test user (only its helper can read them), into `folder` as
+        `<role>-crash-<name>`. Returns the names."""
+        logs = self.mailbox(role) / "logs"
+        self.ask(role, "crashes", str(minutes), timeout=120)
+        names = []
+        for report in sorted(logs.glob("crash-*")):
+            try:
+                target = folder / f"{role}-{report.name}"
+                shutil.copyfile(report, target)
+                names.append(target.name)
+            finally:
+                report.unlink()
+        return names
+
     def ask(self, role: str, request: str, argument: str = "", *, timeout: float = 120.0) -> str:
         """Leaves a request for the helper and waits for its answer. Each
         request has its own id, so a late answer to an earlier one is never
@@ -906,6 +942,40 @@ def cmd_status(args) -> int:
     return 0 if ready else 1
 
 
+def cmd_crashes(args) -> int:
+    """Fetches Moments' crash reports of the last minutes from both test
+    users, for a run whose apps went away (runs from now on collect them
+    by themselves)."""
+    lab = Lab.load(args.root, needs_account=False)
+    lab.install_helper_script()
+    redactor = Redactor((lab.config.get("partner") or {}).get("account") or "")
+    out = lab.root / "results" / f"crashes-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    out.mkdir(parents=True, exist_ok=True)
+    failed = False
+    for role in ROLES:
+        names: list[str] = []
+        for attempt in range(3):
+            try:
+                names = lab.collect_crashes(role, out, args.minutes)
+                break
+            except LabError as error:
+                # A helper still on the version before this request
+                # restarts itself with the new one within seconds.
+                if "unknown request" in str(error) and attempt < 2:
+                    lab.sleep(10)
+                    continue
+                print(redactor.text(str(error)), file=sys.stderr)
+                failed = True
+                break
+        print(f"{role}: {len(names)} report(s)" + (f": {', '.join(names)}" if names else ""))
+    redactor.folder(out)
+    copy_to = lab.config.get("results_copy")
+    if copy_to:
+        shutil.copytree(out, Path(copy_to).expanduser() / out.name, dirs_exist_ok=True)
+    print(f"Saved in {out}")
+    return 1 if failed else 0
+
+
 def cmd_build(args) -> None:
     lab = Lab.load(args.root)
     run(["xcodegen", "generate", "--spec", str(args.repo / "macos" / "project.yml")])
@@ -980,6 +1050,15 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
     `results_copy` when set."""
     out = lab.root / "results" / report.run_id
     out.mkdir(parents=True, exist_ok=True)
+    if log_minutes is not None:
+        for role in ROLES:
+            try:
+                names = lab.collect_crashes(role, out, log_minutes)
+            except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
+                report.notes.append(f"{role}: crash reports could not be collected: {error}")
+                continue
+            if names:
+                report.notes.append(f"{role}: Moments crashed or hung during the run: {', '.join(names)}")
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
     (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
@@ -1005,6 +1084,8 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     account = lab.config["partner"]["account"]
     redactor = Redactor(account)
     devices = {role: Device(role, lab.mailbox(role), poll=poll) for role in ROLES}
+    for role, device in devices.items():
+        device.gone = lambda role=role: lab.app_gone(role)
     scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll)
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
@@ -1061,6 +1142,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
         p.set_defaults(func=func)
     sub.add_parser("stop", help="quit Moments in both test users").set_defaults(func=cmd_stop)
+    p = sub.add_parser("crashes", help="fetch Moments' crash reports from both test users")
+    p.add_argument("--minutes", type=int, default=60, help="reports of the last this many minutes")
+    p.set_defaults(func=cmd_crashes)
     args = parser.parse_args(argv)
     if args.command in {"build", "run", "scenario"}:
         stay_awake(sys.argv if argv is None else [sys.argv[0], *argv])

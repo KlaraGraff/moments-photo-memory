@@ -130,12 +130,18 @@ python3 scripts/sharing_lab.py run            # build, start both apps, run, qui
 python3 scripts/sharing_lab.py run --no-build # reuse the last build
 python3 scripts/sharing_lab.py scenario       # apps already listening
 python3 scripts/sharing_lab.py stop           # quit Moments in both test users
+python3 scripts/sharing_lab.py crashes --minutes 600  # Moments' crash reports from both test users
 ```
 
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 `summary.md` (one line per step, with seconds; the first line is getting both
 users and apps ready), `report.json`, `transcript.json` (every command and
-answer), and each app's log. Nothing opens in the owner's own user, so a run
+answer), each app's log, and Moments' crash, hang and spin reports of the
+run from each test user (`<role>-crash-<name>`; only that user's helper can
+read them, and the summary's notes name them). When an app is no longer
+running, the step waiting on it fails within about 20 seconds and says so,
+instead of waiting out its time; `crashes` fetches the reports of an earlier
+run. Nothing opens in the owner's own user, so a run
 never takes over the screen; it still builds and runs two copies of Moments,
 so it runs when the owner is not using the Mac. `build`, `run` and `scenario`
 keep the Mac awake while they last (`caffeinate`), and the lab app keeps it

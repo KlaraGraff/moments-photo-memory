@@ -21,9 +21,11 @@ def beat(id_, status='completed', conclusion='success', minutes=5):
 
 
 class FakeHub:
-    def __init__(self, beats=(), fast=True, runs=(), jobs=None, fail=False, ui_runs=()):
+    def __init__(self, beats=(), fast=True, runs=(), jobs=None, fail=False, ui_runs=(), answers=None):
         self.beats, self.fast, self.runs, self.jobs, self.fail = list(beats), fast, list(runs), jobs or {}, fail
         self.ui_runs = list(ui_runs)
+        # What a requested heartbeat does: None = never runs, else a conclusion.
+        self.answers = answers
         self.posts = []
 
     def get(self, path):
@@ -46,8 +48,10 @@ class FakeHub:
             return {'status': 'completed'}
         raise AssertionError(path)
 
-    def post(self, path):
+    def post(self, path, data=None):
         self.posts.append(path)
+        if path.endswith('mac-heartbeat.yml/dispatches') and self.answers:
+            self.beats.insert(0, beat(99, conclusion=self.answers, minutes=0))
 
 
 def run(id_, status='queued', attempt=1, path='.github/workflows/macos.yml'):
@@ -59,39 +63,63 @@ def mac_job(status='queued', minutes=25, lane='build', runner=None):
                 labels=['self-hosted', 'macOS', 'ARM64', f'moments-photo-memory-mac-{lane}'])
 
 
+NO_SLEEP = dict(sleep=lambda s: None)
+
+
 class MacState(unittest.TestCase):
     def test_a_fresh_fast_heartbeat_means_reachable(self):
-        self.assertTrue(mp.mac_state(FakeHub([beat(1, minutes=10)]), NOW)[0])
+        self.assertTrue(mp.mac_state(FakeHub([beat(1, minutes=10)]), NOW, **NO_SLEEP)[0])
 
     def test_a_slow_download_means_unreachable(self):
-        up, reason = mp.mac_state(FakeHub([beat(1)], fast=False), NOW)
+        up, reason = mp.mac_state(FakeHub([beat(1)], fast=False), NOW, **NO_SLEEP)
         self.assertFalse(up); self.assertIn('slowly', reason)
 
     def test_an_old_heartbeat_means_unreachable(self):
-        self.assertFalse(mp.mac_state(FakeHub([beat(1, minutes=50)]), NOW)[0])
+        self.assertFalse(mp.mac_state(FakeHub([beat(1, minutes=50)]), NOW, **NO_SLEEP)[0])
 
     def test_a_heartbeat_waiting_20_minutes_means_unreachable(self):
         hub = FakeHub([beat(2, status='queued', conclusion=None, minutes=24), beat(1, minutes=25)])
-        self.assertFalse(mp.mac_state(hub, NOW)[0])
+        self.assertFalse(mp.mac_state(hub, NOW, **NO_SLEEP)[0])
 
     def test_a_short_wait_is_fine(self):
         hub = FakeHub([beat(2, status='queued', conclusion=None, minutes=5), beat(1, minutes=12)])
-        self.assertTrue(mp.mac_state(hub, NOW)[0])
+        self.assertTrue(mp.mac_state(hub, NOW, **NO_SLEEP)[0])
 
     def test_cancelled_heartbeats_are_ignored(self):
         hub = FakeHub([beat(2, conclusion='cancelled', minutes=1), beat(1, minutes=10)])
-        self.assertTrue(mp.mac_state(hub, NOW)[0])
+        self.assertTrue(mp.mac_state(hub, NOW, **NO_SLEEP)[0])
+
+    def test_an_old_heartbeat_asks_for_a_fresh_one(self):
+        hub = FakeHub([beat(1, minutes=300)], answers='success')
+        up, reason = mp.mac_state(hub, NOW, **NO_SLEEP)
+        self.assertTrue(up, reason)
+        self.assertEqual(hub.posts, ['actions/workflows/mac-heartbeat.yml/dispatches'])
+
+    def test_a_fresh_heartbeat_that_never_runs_means_unreachable(self):
+        hub = FakeHub([beat(1, minutes=300)])
+        up, reason = mp.mac_state(hub, NOW, **NO_SLEEP)
+        self.assertFalse(up); self.assertIn('did not finish', reason)
+
+    def test_a_waiting_heartbeat_is_not_asked_for_twice(self):
+        hub = FakeHub([beat(2, status='queued', conclusion=None, minutes=3), beat(1, minutes=300)])
+        mp.mac_state(hub, NOW, **NO_SLEEP)
+        self.assertEqual(hub.posts, [])
+
+    def test_a_slow_heartbeat_is_not_asked_again(self):
+        hub = FakeHub([beat(1, minutes=5)], fast=False, answers='success')
+        mp.mac_state(hub, NOW, **NO_SLEEP)
+        self.assertEqual(hub.posts, [])
 
     def test_our_job_running_there_means_reachable(self):
         hub = FakeHub([beat(1, minutes=50)], runs=[run(7, status='in_progress')],
                       jobs={7: [mac_job('in_progress', runner='OAMacBook-Pro-moments-photo-memory')]})
-        self.assertTrue(mp.mac_state(hub, NOW)[0])
+        self.assertTrue(mp.mac_state(hub, NOW, **NO_SLEEP)[0])
 
 
 class Pick(unittest.TestCase):
     def pick(self, hub, lane='build', **env):
         out = io.StringIO()
-        code = mp.pick(lane, env, hub, out)
+        code = mp.pick(lane, env, hub, out, **NO_SLEEP)
         return code, dict(l.split('=', 1) for l in out.getvalue().splitlines())
 
     def test_reachable_goes_to_the_lane(self):
@@ -130,7 +158,7 @@ class SilentScreen(unittest.TestCase):
         hub = FakeHub([beat(1)], ui_runs=[run(20 + i) for i in range(len(ui_jobs))],
                       jobs={20 + i: [j] for i, j in enumerate(ui_jobs)})
         out = io.StringIO()
-        mp.pick('window', {}, hub, out)
+        mp.pick('window', {}, hub, out, **NO_SLEEP)
         return dict(l.split('=', 1) for l in out.getvalue().splitlines())['runs-on']
 
     def test_a_silent_screen_sends_ui_tests_to_github_for_two_hours(self):
@@ -147,7 +175,7 @@ class SilentScreen(unittest.TestCase):
         self.assertIn('mac-window', self.pick_window([ui_job('failure', 10, runner='GitHub Actions 7')]))
         hub = FakeHub([beat(1)], ui_runs=[run(20)], jobs={20: [ui_job('failure', 10)]})
         out = io.StringIO()
-        mp.pick('build', {}, hub, out)
+        mp.pick('build', {}, hub, out, **NO_SLEEP)
         self.assertIn('mac-build', out.getvalue())
 
 
@@ -171,7 +199,8 @@ class Rescue(unittest.TestCase):
     def test_moves_a_waiting_mac_job_while_unreachable(self):
         hub = FakeHub([beat(1, minutes=90)], runs=[run(7)], jobs={7: [mac_job()]})
         mp.rescue(hub, sleep=lambda s: None)
-        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
+        self.assertEqual(hub.posts, ['actions/workflows/mac-heartbeat.yml/dispatches',
+                                     'actions/runs/7/cancel', 'actions/runs/7/rerun'])
 
     def test_leaves_everything_while_reachable(self):
         hub = FakeHub([beat(1)], runs=[run(7)], jobs={7: [mac_job()]})
@@ -184,7 +213,7 @@ class Rescue(unittest.TestCase):
                       jobs={7: [mac_job(minutes=5)], 8: [mac_job()], 9: [mac_job()],
                             10: [dict(mac_job(), labels=['macos-latest'])]})
         mp.rescue(hub, sleep=lambda s: None)
-        self.assertEqual(hub.posts, [])
+        self.assertEqual(hub.posts, ['actions/workflows/mac-heartbeat.yml/dispatches'])
 
 
 if __name__ == '__main__':

@@ -8,9 +8,11 @@ UI run on the Mac found its screen silent (locked or asleep,
 scripts/ui_screen_watch.py).
 
 Reachable means the newest finished heartbeat (mac-heartbeat.yml, a
-few-second job on the Mac every 15 minutes that downloads 256 KB from the
-host every job's "Set up job" uses) passed less than 40 minutes ago, and no
-heartbeat has waited for the Mac 20 minutes or more. A Mac busy with one of
+few-second job on the Mac that downloads 256 KB from the host every job's
+"Set up job" uses) passed less than 40 minutes ago, and no heartbeat has
+waited for the Mac 20 minutes or more. When the newest heartbeat is older
+(GitHub fires the 15-minute schedule rarely), the pick asks for one and
+waits up to 4 minutes for it. A Mac busy with one of
 this repository's own jobs counts as reachable either way.
 
   mac_pick.py pick --lane build|window   writes runs-on and self to $GITHUB_OUTPUT
@@ -21,7 +23,7 @@ this repository's own jobs counts as reachable either way.
       pick job sends them to GitHub's Macs; also runs again a UI run that a
       silent screen stopped in the last hour
 
-Needs GH_TOKEN (actions: read; write for rescue) and GITHUB_REPOSITORY.
+Needs GH_TOKEN (actions: write, to ask for a heartbeat) and GITHUB_REPOSITORY.
 """
 import json, os, re, sys, time, urllib.request
 from datetime import datetime, timezone
@@ -33,6 +35,8 @@ FRESH_MINUTES = 40
 WAIT_MINUTES = 20
 HOSTED = '"macos-latest"'
 UI_WORKFLOW = 'ui-tests.yml'
+HEARTBEAT_REF = 'main'
+REFRESH_SECONDS = 240
 SCREEN_STEP = "Check that the Mac's screen answered UI tests"
 SCREEN_PAUSE_MINUTES = 120
 
@@ -47,8 +51,9 @@ class GitHub:
         self.base = os.environ.get('GITHUB_API_URL', 'https://api.github.com')
         self.token = os.environ['GH_TOKEN']
 
-    def call(self, path, method='GET'):
-        req = urllib.request.Request(f'{self.base}/repos/{self.repo}/{path}', method=method, headers={
+    def call(self, path, method='GET', data=None):
+        req = urllib.request.Request(f'{self.base}/repos/{self.repo}/{path}', method=method,
+                                     data=None if data is None else json.dumps(data).encode(), headers={
             'Authorization': f'Bearer {self.token}', 'Accept': 'application/vnd.github+json'})
         with urllib.request.urlopen(req, timeout=30) as r:
             body = r.read()
@@ -57,8 +62,8 @@ class GitHub:
     def get(self, path):
         return self.call(path)
 
-    def post(self, path):
-        return self.call(path, 'POST')
+    def post(self, path, data=None):
+        return self.call(path, 'POST', data)
 
 
 def minutes_since(stamp, now):
@@ -74,35 +79,52 @@ def busy_with_our_job(hub):
     return False
 
 
-def mac_state(hub, now=None):
-    """(reachable, reason)."""
+def heartbeat_verdict(hub, now=None):
+    """(reachable, reason, stale): stale when only an old or missing
+    heartbeat stands in the way, so a fresh one could settle it."""
     now = now or datetime.now(timezone.utc)
     runs = hub.get(f'actions/workflows/{HEARTBEAT}/runs?per_page=20').get('workflow_runs', [])
     waiting = [r for r in runs if r['status'] != 'completed']
     finished = [r for r in runs if r['status'] == 'completed' and r.get('conclusion') not in ('cancelled', 'skipped')]
     longest = max((minutes_since(r['created_at'], now) for r in waiting), default=0)
-    problem = None
     if longest >= WAIT_MINUTES:
-        problem = f'a heartbeat has waited {longest:.0f} minutes for the Mac'
-    elif not finished:
-        problem = 'no finished heartbeat yet'
-    else:
-        last = finished[0]
-        age = minutes_since(last['updated_at'], now)
-        if last['conclusion'] != 'success':
-            problem = f"the newest heartbeat ended in {last['conclusion']} {age:.0f} minutes ago"
-        elif age > FRESH_MINUTES:
-            problem = f'the newest heartbeat finished {age:.0f} minutes ago'
+        return False, f'a heartbeat has waited {longest:.0f} minutes for the Mac', False
+    if not finished:
+        return False, 'no finished heartbeat yet', True
+    last = finished[0]
+    age = minutes_since(last['updated_at'], now)
+    if age > FRESH_MINUTES:
+        return False, f'the newest heartbeat finished {age:.0f} minutes ago', True
+    if last['conclusion'] != 'success':
+        return False, f"the newest heartbeat ended in {last['conclusion']} {age:.0f} minutes ago", False
+    steps = [s for j in hub.get(f"actions/runs/{last['id']}/jobs").get('jobs', [])
+             for s in j.get('steps', []) if s['name'] == 'Fast enough for jobs']
+    if not steps or steps[0].get('conclusion') != 'success':
+        return False, f'the newest heartbeat, {age:.0f} minutes ago, downloaded too slowly', False
+    return True, f'its heartbeat passed {age:.0f} minutes ago', False
+
+
+def mac_state(hub, now=None, sleep=time.sleep, refresh=True):
+    """(reachable, reason). GitHub runs scheduled heartbeats rarely (12-05:
+    none in five hours), so an old or missing heartbeat is settled by asking
+    for one now and waiting up to REFRESH_SECONDS for it."""
+    up, reason, stale = heartbeat_verdict(hub, now)
+    if not up and stale and refresh:
+        runs = hub.get(f'actions/workflows/{HEARTBEAT}/runs?per_page=5').get('workflow_runs', [])
+        if not any(r['status'] != 'completed' for r in runs):
+            hub.post(f'actions/workflows/{HEARTBEAT}/dispatches', {'ref': HEARTBEAT_REF})
+        for _ in range(REFRESH_SECONDS // 10):
+            sleep(10)
+            up, reason, stale = heartbeat_verdict(hub)
+            if up or not stale:
+                break
         else:
-            steps = [s for j in hub.get(f"actions/runs/{last['id']}/jobs").get('jobs', [])
-                     for s in j.get('steps', []) if s['name'] == 'Fast enough for jobs']
-            if not steps or steps[0].get('conclusion') != 'success':
-                problem = f'the newest heartbeat, {age:.0f} minutes ago, downloaded too slowly'
-            else:
-                return True, f'its heartbeat passed {age:.0f} minutes ago'
+            reason = f'a fresh heartbeat did not finish within {REFRESH_SECONDS // 60} minutes ({reason})'
+    if up:
+        return True, reason
     if busy_with_our_job(hub):
-        return True, f'one of our jobs is running there ({problem})'
-    return False, problem
+        return True, f'one of our jobs is running there ({reason})'
+    return False, reason
 
 
 def screen_silent(hub, now=None):
@@ -126,7 +148,7 @@ def screen_silent(hub, now=None):
     return None
 
 
-def pick(lane, env, hub, out):
+def pick(lane, env, hub, out, sleep=time.sleep):
     def choose(runs_on, self_, reason):
         where = "the owner's Mac" if self_ else runs_on.strip('"')
         print(f'PICK {where}: {reason}')
@@ -152,7 +174,7 @@ def pick(lane, env, hub, out):
     if switch == 'hosted':
         return choose(HOSTED, False, 'maple set the switch to "hosted"')
     try:
-        up, reason = mac_state(hub)
+        up, reason = mac_state(hub, sleep=sleep)
         if up and lane == 'window':
             silent = screen_silent(hub)
             if silent:
@@ -203,7 +225,7 @@ def rescue(hub, sleep=time.sleep):
     for run in silent_screen_runs(hub):
         print(f"Running UI run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: the Mac's screen was silent")
         hub.post(f"actions/runs/{run['id']}/rerun")
-    up, reason = mac_state(hub)
+    up, reason = mac_state(hub, sleep=sleep)
     print(f"The owner's Mac is {'reachable' if up else 'unreachable'}: {reason}")
     if up:
         return 0

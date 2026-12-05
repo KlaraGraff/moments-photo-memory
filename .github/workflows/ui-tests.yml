@@ -102,9 +102,10 @@ jobs:
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Up to 4 minutes waiting for a fresh heartbeat (scripts/mac_pick.py).
+    timeout-minutes: 15
     permissions:
-      actions: read
+      actions: write  # to ask for a heartbeat
       contents: read
     outputs:
       mode: ${{ steps.pick.outputs.mode }}

@@ -1,0 +1,56 @@
+# Temporary feasibility probe for chapter films drawn on the Mac (branch only,
+# never merged): can the system WebKit draw the sample film's looks, how fast,
+# and does an off-screen window still draw. Fictional sample film, no user data.
+name: Film WebKit probe
+on:
+  push:
+    branches: [claude/project-thread-rnhvdu]
+    paths: ['experiments/chapter-film-webkit/**', '.github/workflows/film-webkit-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: experiments/chapter-film-webkit
+    steps:
+      - uses: actions/checkout@v4
+      - name: Font cache
+        id: font
+        uses: actions/cache@v4
+        with:
+          path: experiments/chapter-film-webkit/fonts
+          key: ${{ runner.os }}-lxgw-wenkai-webfont-1.7.0
+      - name: Font (LXGW WenKai, OFL)
+        if: steps.font.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p fonts && cd fonts
+          npm pack lxgw-wenkai-webfont@1.7.0 --silent
+          tar xzf lxgw-wenkai-webfont-1.7.0.tgz && rm lxgw-wenkai-webfont-1.7.0.tgz
+      - name: Build probe
+        run: |
+          sw_vers; swift --version
+          swiftc -O probe.swift -o probe
+      - name: Nine looks, 4 s each, window on screen
+        run: >
+          ./probe page/vlog.html out/onscreen
+          flat:24:28:32:mp4 paper:12:28:32:mp4 brush:24:28:32:mp4 crayon:12:28:32:mp4
+          water:24:28:32:mp4 pixel:12:28:32:mp4 chalk:12:28:32:mp4 u-pencil:12:28:32:mp4 u-film:24:28:32:mp4
+      - name: Window off screen
+        env:
+          OFFSCREEN: '1'
+        run: ./probe page/vlog.html out/offscreen flat:24:28:30 water:24:28:30
+      - name: Whole film, flat
+        run: ./probe page/vlog.html out/full flat:24:0:51:mp4
+      - name: Report
+        if: always()
+        run: cat out/*/report.json || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: film-webkit-probe
+          path: experiments/chapter-film-webkit/out
+          retention-days: 7

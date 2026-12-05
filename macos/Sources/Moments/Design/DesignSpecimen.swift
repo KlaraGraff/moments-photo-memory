@@ -28,8 +28,8 @@ struct DesignSpecimenView: View {
     var body: some View {
         content
             .padding(28)
-            .frame(width: 940, alignment: .topLeading)
-            .frame(minHeight: 640, alignment: .topLeading)
+            .frame(width: 860, alignment: .topLeading)
+            .frame(minHeight: 600, alignment: .topLeading)
             .background(Paper.canvas)
             .foregroundStyle(Paper.ink)
             .tint(Paper.accent)
@@ -133,7 +133,7 @@ private struct TitlesSpecimen: View {
         VStack(alignment: .leading, spacing: 0) {
             SpecimenHeader(title: "标题字号：现在 8 种 → 3 档",
                            note: "左边是 App 现在各处的写法，右边是统一后。衬线标题只留 30 / 21 / 17 三档，全部同一粗细。")
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 18, verticalSpacing: 12) {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 18, verticalSpacing: 11) {
                 GridRow {
                     ColumnHead(text: "用在哪")
                     ColumnHead(text: "现在")
@@ -145,7 +145,7 @@ private struct TitlesSpecimen: View {
                         Text(verbatim: row.place)
                             .font(.callout)
                             .foregroundStyle(Paper.muted)
-                            .frame(width: 190, alignment: .leading)
+                            .frame(width: 180, alignment: .leading)
                         titleCell(row.sample, row.english, font: row.before, label: row.beforeLabel)
                         titleCell(row.sample, row.english, font: row.after, label: row.afterLabel)
                     }
@@ -161,18 +161,13 @@ private struct TitlesSpecimen: View {
                 .font(font)
                 .lineLimit(1)
                 .fixedSize()
-            Text(verbatim: english)
-                .font(font)
-                .lineLimit(1)
-                .fixedSize()
-                .foregroundStyle(Paper.ink.opacity(0.55))
             Spacer(minLength: 4)
             Text(verbatim: label)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(Paper.muted)
+                .fixedSize()
         }
-        .frame(width: 330, alignment: .leading)
-        .clipped()
+        .frame(width: 300, alignment: .leading)
     }
 }
 
@@ -223,7 +218,7 @@ private struct SmallTextSpecimen: View {
             Text(verbatim: "“那天下午的光特别好。”").font(memory).foregroundStyle(Paper.ink).padding(.top, 4)
         }
         .padding(14)
-        .frame(width: 400, alignment: .leading)
+        .frame(width: 380, alignment: .leading)
         .background(Paper.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .shadow(color: Paper.shadow.opacity(0.05), radius: 1, y: 1)
         .shadow(color: Paper.shadow.opacity(0.04), radius: 8, y: 3)
@@ -355,22 +350,22 @@ private struct RadiusSpecimen: View {
         VStack(alignment: .leading, spacing: 0) {
             SpecimenHeader(title: "圆角：现在 11 种 → 6 档 + 胶囊",
                            note: "7、9 并到 8，3、5 并到 4，2 和 0 按用途归档；转角一律用苹果那种更圆润的连续曲线（现在有 20 处没用）。差别只有 1 点，肉眼基本看不出。")
-            HStack(alignment: .top, spacing: 16) {
+            HStack(alignment: .top, spacing: 14) {
                 ForEach(tiers.indices, id: \.self) { (index: Int) in
                     let tier: (Double, String) = tiers[index]
                     VStack(spacing: 8) {
                         RoundedRectangle(cornerRadius: tier.0, style: .continuous)
                             .fill(Paper.raised)
-                            .frame(width: 104, height: 70)
+                            .frame(width: 96, height: 70)
                             .shadow(color: Paper.shadow.opacity(0.08), radius: 1, y: 1)
                             .shadow(color: Paper.shadow.opacity(0.06), radius: 8, y: 3)
                         Text(verbatim: "\(Int(tier.0))").font(.headline.monospacedDigit())
                         Text(verbatim: tier.1).font(.caption).foregroundStyle(Paper.muted)
-                            .multilineTextAlignment(.center).frame(width: 104)
+                            .multilineTextAlignment(.center).frame(width: 96)
                     }
                 }
                 VStack(spacing: 8) {
-                    Capsule().fill(Paper.well).frame(width: 104, height: 30).padding(.vertical, 20)
+                    Capsule().fill(Paper.well).frame(width: 96, height: 30).padding(.vertical, 20)
                     Text(verbatim: "胶囊").font(.headline)
                     Text(verbatim: "小标签、筛选").font(.caption).foregroundStyle(Paper.muted)
                 }
@@ -434,7 +429,7 @@ private struct BannerSpecimen: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .frame(width: 840)
+        .frame(width: 760)
         .background(Paper.raised, in: shape)
         .overlay(shape.strokeBorder(line ? Paper.line : Color.clear))
         .shadow(color: Paper.shadow.opacity(line ? 0 : 0.05), radius: 1, y: 1)
@@ -457,7 +452,7 @@ private struct EmptySpecimen: View {
                     } description: {
                         Text(verbatim: "导入照片后，旅行会自动出现在这里。点 + 可以新建活动、纪念日或任意一段时光。")
                     }
-                    .frame(width: 420, height: 300)
+                    .frame(width: 380, height: 300)
                     .background(Paper.canvas)
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Paper.line))
                 }
@@ -477,7 +472,7 @@ private struct EmptySpecimen: View {
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 320)
                     }
-                    .frame(width: 420, height: 300)
+                    .frame(width: 380, height: 300)
                     .background(Paper.canvas)
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Paper.line))
                 }
@@ -501,7 +496,7 @@ private struct SheetSpecimen: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ColumnHead(text: "现在")
                     before
-                        .frame(width: 430, height: 330, alignment: .topLeading)
+                        .frame(width: 390, height: 330, alignment: .topLeading)
                         .background(Paper.canvas)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .shadow(color: Paper.shadow.opacity(0.16), radius: 12, y: 4)
@@ -509,7 +504,7 @@ private struct SheetSpecimen: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ColumnHead(text: "统一后", highlighted: true)
                     after
-                        .frame(width: 430, height: 330, alignment: .topLeading)
+                        .frame(width: 390, height: 330, alignment: .topLeading)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .shadow(color: Paper.shadow.opacity(0.16), radius: 12, y: 4)
                 }

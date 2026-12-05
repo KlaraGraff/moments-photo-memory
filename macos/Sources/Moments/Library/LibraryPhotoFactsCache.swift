@@ -86,7 +86,8 @@ final class LibraryPhotoFactsCache {
     var afterEachYield: (() -> Void)?
     #endif
 
-    /// Forgets everything; the next call reads every photo.
+    /// Forgets everything; the next call reads every photo. Called by
+    /// `forgetStale` (which then reads the places again) and by tests.
     func reset() {
         storeID = nil
         byID = [:]
@@ -171,6 +172,7 @@ final class LibraryPhotoFactsCache {
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("photo facts: forget stale", since: probeStarted) }
         #endif
+        // Nothing here adds facts, so fewer of them means some were dropped.
         let keptBefore: Int = byID.count
         defer { if byID.count < keptBefore { dropGeneration &+= 1 } }
         let id = ObjectIdentifier(store)

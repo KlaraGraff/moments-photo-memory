@@ -686,7 +686,7 @@ final class LibraryRegroupEngineTests: XCTestCase {
         let read: [String: LibraryPhotoFacts] = try await facts(cache, store, context)
         XCTAssertTrue(dropped, "the read never yielded")
         XCTAssertEqual(read.count, fixture.all.count, "every live photo has facts")
-        XCTAssertGreaterThan(cache.readCount, fixture.all.count, "the dropped facts were read again")
+        XCTAssertEqual(cache.readCount, fixture.all.count + 10, "the first slice's facts, dropped, were read again")
     }
 
     func testCachedFactsGiveTheSameGridAsFreshOnes() async throws {

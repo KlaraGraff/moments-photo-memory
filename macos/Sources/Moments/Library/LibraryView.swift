@@ -995,7 +995,8 @@ struct LibraryView: View {
         Self.runningPass = (baseKey: baseKey, cancellation: cancellation)
         let finished: LibraryRegroupEngine.Output? = await Task.detached(priority: .userInitiated) {
             () -> LibraryRegroupEngine.Output? in
-            guard let facts = loan.takePhotos()?.facts() else { return nil }
+            // A pass already overtaken does not put the lists together.
+            guard !cancellation.isCancelled, let facts = loan.takePhotos()?.facts() else { return nil }
             let filled: LibraryRegroupEngine.Input = input.with(items: facts.regular, screenshots: facts.screenshots)
             guard let output: LibraryRegroupEngine.Output = LibraryRegroupEngine.run(filled, cancellation: cancellation) else { return nil }
             if let items: LibraryLiveItems = loan.items {

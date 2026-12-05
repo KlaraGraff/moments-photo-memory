@@ -21,8 +21,9 @@ def beat(id_, status='completed', conclusion='success', minutes=5):
 
 
 class FakeHub:
-    def __init__(self, beats=(), fast=True, runs=(), jobs=None, fail=False):
+    def __init__(self, beats=(), fast=True, runs=(), jobs=None, fail=False, ui_runs=()):
         self.beats, self.fast, self.runs, self.jobs, self.fail = list(beats), fast, list(runs), jobs or {}, fail
+        self.ui_runs = list(ui_runs)
         self.posts = []
 
     def get(self, path):
@@ -30,6 +31,8 @@ class FakeHub:
             raise OSError('offline')
         if path.startswith('actions/workflows/mac-heartbeat.yml/runs'):
             return {'workflow_runs': self.beats}
+        if path.startswith('actions/workflows/ui-tests.yml/runs'):
+            return {'workflow_runs': self.ui_runs}
         if path.startswith('actions/runs?status='):
             status = path.split('status=')[1].split('&')[0]
             return {'workflow_runs': [r for r in self.runs if r['status'] == status]}
@@ -117,7 +120,54 @@ class Pick(unittest.TestCase):
         self.assertEqual(self.pick(FakeHub(), MANUAL='macos-15')[0], 1)
 
 
+def ui_job(conclusion, minutes, runner='OAMacBook-Pro-moments-photo-memory'):
+    return dict(status='completed', runner_name=runner, completed_at=ago(minutes),
+                steps=[dict(name=mp.SCREEN_STEP, conclusion=conclusion)])
+
+
+class SilentScreen(unittest.TestCase):
+    def pick_window(self, ui_jobs):
+        hub = FakeHub([beat(1)], ui_runs=[run(20 + i) for i in range(len(ui_jobs))],
+                      jobs={20 + i: [j] for i, j in enumerate(ui_jobs)})
+        out = io.StringIO()
+        mp.pick('window', {}, hub, out)
+        return dict(l.split('=', 1) for l in out.getvalue().splitlines())['runs-on']
+
+    def test_a_silent_screen_sends_ui_tests_to_github_for_two_hours(self):
+        self.assertEqual(self.pick_window([ui_job('failure', 30)]), '"macos-latest"')
+
+    def test_after_two_hours_the_mac_is_tried_again(self):
+        self.assertIn('mac-window', self.pick_window([ui_job('failure', 130)]))
+
+    def test_the_newest_ui_job_decides(self):
+        self.assertIn('mac-window', self.pick_window([ui_job('success', 10), ui_job('failure', 40)]))
+        self.assertEqual(self.pick_window([ui_job('failure', 10), ui_job('success', 40)]), '"macos-latest"')
+
+    def test_github_jobs_and_the_build_lane_are_not_affected(self):
+        self.assertIn('mac-window', self.pick_window([ui_job('failure', 10, runner='GitHub Actions 7')]))
+        hub = FakeHub([beat(1)], ui_runs=[run(20)], jobs={20: [ui_job('failure', 10)]})
+        out = io.StringIO()
+        mp.pick('build', {}, hub, out)
+        self.assertIn('mac-build', out.getvalue())
+
+
 class Rescue(unittest.TestCase):
+    def test_runs_a_ui_run_stopped_by_a_silent_screen_again(self):
+        stopped = dict(run(30, status='completed'), conclusion='failure', event='workflow_dispatch',
+                       head_branch='main', updated_at=ago(10))
+        older = dict(stopped, id=31)
+        hub = FakeHub([beat(1)], ui_runs=[stopped, older], jobs={30: [ui_job('failure', 10)], 31: [ui_job('failure', 50)]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, ['actions/runs/30/rerun'])
+
+    def test_leaves_other_failed_ui_runs(self):
+        failed = dict(run(30, status='completed'), conclusion='failure', event='pull_request',
+                      head_branch='b', updated_at=ago(10))
+        hub = FakeHub([beat(1)], ui_runs=[failed, dict(failed, id=32, head_branch='c', updated_at=ago(90))],
+                      jobs={30: [ui_job('success', 10)], 32: [ui_job('failure', 90)]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+
     def test_moves_a_waiting_mac_job_while_unreachable(self):
         hub = FakeHub([beat(1, minutes=90)], runs=[run(7)], jobs={7: [mac_job()]})
         mp.rescue(hub, sleep=lambda s: None)

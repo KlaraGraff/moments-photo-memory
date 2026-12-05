@@ -3,6 +3,10 @@
 Macs while it is not (maple, 12-05: "如果本机连接不上了，就把测试都改到
 github 的云端上执行").
 
+UI tests (the window lane) also go to GitHub's Macs for two hours after a
+UI run on the Mac found its screen silent (locked or asleep,
+scripts/ui_screen_watch.py).
+
 Reachable means the newest finished heartbeat (mac-heartbeat.yml, a
 few-second job on the Mac every 15 minutes that downloads 256 KB from the
 host every job's "Set up job" uses) passed less than 40 minutes ago, and no
@@ -14,7 +18,8 @@ this repository's own jobs counts as reachable either way.
       MAC_UI_RUNNER>, ALLOW_IMAGE=true|false)
   mac_pick.py rescue                     while the Mac is unreachable, cancels
       runs whose Mac job has waited 20 minutes and runs them again, so their
-      pick job sends them to GitHub's Macs
+      pick job sends them to GitHub's Macs; also runs again a UI run that a
+      silent screen stopped in the last hour
 
 Needs GH_TOKEN (actions: read; write for rescue) and GITHUB_REPOSITORY.
 """
@@ -27,6 +32,9 @@ HEARTBEAT = 'mac-heartbeat.yml'
 FRESH_MINUTES = 40
 WAIT_MINUTES = 20
 HOSTED = '"macos-latest"'
+UI_WORKFLOW = 'ui-tests.yml'
+SCREEN_STEP = "Check that the Mac's screen answered UI tests"
+SCREEN_PAUSE_MINUTES = 120
 
 
 def labels(lane):
@@ -97,6 +105,27 @@ def mac_state(hub, now=None):
     return False, problem
 
 
+def screen_silent(hub, now=None):
+    """A reason when the newest UI job on the Mac found its screen silent
+    (locked or asleep, scripts/ui_screen_watch.py) less than two hours ago;
+    else None. After two hours UI tests try the Mac again."""
+    now = now or datetime.now(timezone.utc)
+    newest = None
+    for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=10').get('workflow_runs', []):
+        for job in hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []):
+            if not (job.get('runner_name') or '').startswith(RUNNER_PREFIX) or not job.get('completed_at'):
+                continue
+            for step in job.get('steps', []):
+                if step['name'] == SCREEN_STEP and step.get('conclusion') in ('success', 'failure'):
+                    if newest is None or job['completed_at'] > newest[0]:
+                        newest = (job['completed_at'], step['conclusion'])
+    if newest and newest[1] == 'failure':
+        age = minutes_since(newest[0], now)
+        if age < SCREEN_PAUSE_MINUTES:
+            return f"the Mac's screen did not answer UI tests {age:.0f} minutes ago"
+    return None
+
+
 def pick(lane, env, hub, out):
     def choose(runs_on, self_, reason):
         where = "the owner's Mac" if self_ else runs_on.strip('"')
@@ -124,6 +153,10 @@ def pick(lane, env, hub, out):
         return choose(HOSTED, False, 'maple set the switch to "hosted"')
     try:
         up, reason = mac_state(hub)
+        if up and lane == 'window':
+            silent = screen_silent(hub)
+            if silent:
+                up, reason = False, silent
     except Exception as e:  # an unreadable API never strands a job
         up, reason = False, f'the heartbeat could not be read ({e})'
     return choose(labels(lane), True, reason) if up else choose(HOSTED, False, reason)
@@ -145,7 +178,31 @@ def stuck_runs(hub, now=None):
     return found
 
 
+def silent_screen_runs(hub, now=None):
+    """The newest UI run per branch and event, finished in the last hour,
+    whose Mac job stopped because the screen was silent."""
+    now = now or datetime.now(timezone.utc)
+    found, seen = [], set()
+    for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=20').get('workflow_runs', []):
+        key = (run.get('event'), run.get('head_branch'))
+        if key in seen:
+            continue
+        seen.add(key)
+        if (run['status'] != 'completed' or run.get('conclusion') != 'failure' or run.get('run_attempt', 1) >= 3
+                or minutes_since(run['updated_at'], now) > 60):
+            continue
+        jobs = hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', [])
+        if any(st['name'] == SCREEN_STEP and st.get('conclusion') == 'failure' for j in jobs for st in j.get('steps', [])):
+            found.append(run)
+    return found
+
+
 def rescue(hub, sleep=time.sleep):
+    # UI runs stopped by a silent screen run again; their pick now chooses
+    # GitHub's Macs (see screen_silent).
+    for run in silent_screen_runs(hub):
+        print(f"Running UI run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: the Mac's screen was silent")
+        hub.post(f"actions/runs/{run['id']}/rerun")
     up, reason = mac_state(hub)
     print(f"The owner's Mac is {'reachable' if up else 'unreachable'}: {reason}")
     if up:

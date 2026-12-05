@@ -21,6 +21,23 @@ private enum LibraryRegroupProbe {
     static var lastStarted: [String: Int] = [:]
 }
 
+/// What the Library page's body read differently from its last evaluation,
+/// so the page probe can say what made SwiftUI ask for it again ("nothing
+/// tracked moved": a query fetched again with the same rows, or a parent).
+/// Only values the body reads anyway, so counting adds no dependency.
+@MainActor
+private enum LibraryBodyProbe {
+    static var last: [String: Int] = [:]
+
+    static func note(_ parts: [(String, Int)]) {
+        var moved: [String] = []
+        for part in parts where last[part.0] != part.1 { moved.append(part.0) }
+        for part in parts { last[part.0] = part.1 }
+        let cause: String = moved.isEmpty ? "nothing tracked moved" : moved.joined(separator: " + ")
+        PageProbe.tally("body: library page (" + cause + ")")
+    }
+}
+
 #endif
 struct LibraryView: View {
     @Environment(SelectionModel.self) private var selection
@@ -316,6 +333,30 @@ struct LibraryView: View {
             ("stack records", records.finalize())
         ]
     }
+
+    /// Cheap values the body reads on every evaluation (counts and
+    /// revisions), for `LibraryBodyProbe`.
+    private var bodyProbeParts: [(String, Int)] {
+        var filters = Hasher()
+        combineFilters(into: &filters)
+        return [
+            ("filters", filters.finalize()),
+            ("scope", selection.libraryScope?.itemIDs.count ?? -1),
+            ("store.photoFaceRevision", store.photoFaceRevision),
+            ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
+            ("stacks.generation", stacks.generation),
+            ("trips query", allTrips.count),
+            ("people query", people.count),
+            ("stack records query", stackRecords.count),
+            ("place notes query", placeNotes.count),
+            ("collection memories query", collectionMemories.count),
+            ("sections", cachedSections.count),
+            ("grid generation", Self.gridGeneration),
+            ("visible count", cachedVisibleCount),
+            ("grouped", hasGrouped ? 1 : 0),
+            ("reveal", revealTrigger)
+        ]
+    }
     #endif
     /// The memories a section can show, so they are matched again when one is
     /// added, edited or removed outside `regroup()`. The sections and their day
@@ -339,8 +380,9 @@ struct LibraryView: View {
 
     var body: some View {
         #if DEBUG
-        // How often SwiftUI asks for it, per probe phase.
+        // How often SwiftUI asks for it, per probe phase, and what moved.
         let _ = PageProbe.tally("body: library page")
+        let _ = LibraryBodyProbe.note(bodyProbeParts)
         #endif
         Group {
             if LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {

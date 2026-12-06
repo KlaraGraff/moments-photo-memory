@@ -134,24 +134,20 @@ python3 scripts/sharing_lab.py crashes --minutes 600  # Moments' crash reports f
 ```
 
 Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
-`summary.md` (one line per step, with seconds; the first line is getting both
-users and apps ready), `report.json`, `transcript.json` (every command and
-answer), each app's log, what macOS logged for each test user's Moments
-(`<role>-system.log`, read by the user that runs the lab, since a test user
-may not read the system log; that needs an administrator, otherwise the file
-says why), where an app's main thread was if it stopped
-answering for 3 seconds (`<role>-stuck.log`, named in the summary's notes),
-and Moments' crash, hang and spin reports of the
-run from each test user (`<role>-crash-<name>`; only that user's helper can
-read them, and the summary's notes name them). When an app is no longer
-running, the step waiting on it fails within about 20 seconds and says so,
-instead of waiting out its time; `crashes` fetches the reports of an earlier
-run. Nothing opens in the owner's own user, so a run
-never takes over the screen; it still builds and runs two copies of Moments,
-so it runs when the owner is not using the Mac. `build`, `run` and `scenario`
-keep the Mac awake while they last (`caffeinate`), and the lab app keeps it
-awake and out of App Nap while it listens; a MacBook still has to be on
-power with its lid open.
+
+- `summary.md` (one line per step, with seconds; the first line is getting both users and apps ready), `report.json`, and `transcript.json` (every command and answer);
+- each app's log;
+- what macOS logged for each test user's Moments (`<role>-system.log`), read by the user that runs the lab, since a test user may not read the system log.
+  That needs an administrator; otherwise the file says why.
+  macOS shows one build under the first path it saw it at, so both test users' copies log under one path: each file holds the lines of that app's own process IDs, which the app gives in every answer.
+  An app that never answered gets both apps' lines, and its file says so;
+- the pushes for Moments that reached each test user (`pushes.log`, from each user's `usernoted`), counted in the summary's notes;
+- where an app's main thread was if it stopped answering for 3 seconds (`<role>-stuck.log`, named in the summary's notes);
+- Moments' crash, hang and spin reports of the run from each test user (`<role>-crash-<name>`; only that user's helper can read them, and the summary's notes name them).
+
+When an app is no longer running, the step waiting on it fails within about 20 seconds and says so, instead of waiting out its time; `crashes` fetches the reports of an earlier run.
+Nothing opens in the owner's own user, so a run never takes over the screen; it still builds and runs two copies of Moments, so it runs when the owner is not using the Mac.
+`build`, `run` and `scenario` keep the Mac awake while they last (`caffeinate`), and the lab app keeps it awake and out of App Nap while it listens; a MacBook still has to be on power with its lid open.
 
 The lab starts when the app launches, not when its window appears: in a
 test user's background session macOS sometimes restores Moments with no
@@ -163,6 +159,14 @@ stalls, and a slow launch in the background session can be one of them.
 If a run still stops at the first line because an app never started
 listening, read `<role>-system.log` and `<role>-stuck.log`; a prompt may also
 be waiting in that test user: switch to it once and look.
+
+A change from the other Mac arrives by push.
+`CKSyncEngine` fetches when a push comes, and at launch.
+In the 12-06 run, after the partner's memory reached iCloud, the owner's app asked the engine to fetch (`fetchChanges`, as the lab's `sync` and the Sync now button do) every few seconds for five minutes; each time the engine logged "no zone IDs needing to be fetched, not fetching changes" and asked iCloud nothing.
+The engine registers for pushes by itself (each test user's `usernoted` logs "registered push … cloudkit: true" when the app starts syncing).
+In the first run that got that far (12-06), the partner's memory reached iCloud at once, but the first pushes reached the test users about 20 minutes later, after the run had given up.
+So the first memory each way may wait up to 25 minutes (`--first-push-wait`, in seconds), syncing every 30 seconds once past `--wait`; the other steps keep `--wait`.
+When a step waiting for the other Mac fails, read `pushes.log` and the summary's notes first: no push means iCloud never told that Mac, not that the app lost the change.
 
 `setup` (and each run) copies in the repository's helper, and a running
 helper restarts itself when it changes, so nobody pastes the install line
@@ -179,8 +183,7 @@ These stay on the owner's final check with the real accounts:
 - the release build (Developer ID) and CloudKit's production environment;
 - the system sharing panel and clicking the link in Messages or Mail (the lab
   adds the participant and accepts in code, the documented in-process path);
-- how quickly a change arrives through push alone (the lab syncs as Sync now
-  does);
+- how quickly a change arrives on a Mac that someone uses: the test users' sessions run in the background, and the lab reads the first pushes' delay there (`pushes.log`) but not a signed-in user's;
 - a really full iCloud: CloudKit's own refusal (whether `CKSyncEngine` keeps
   a refused change among its own pending changes: the lab has it forget the
   change, the stricter case), a send where only some saves fit (a preview

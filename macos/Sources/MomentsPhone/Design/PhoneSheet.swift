@@ -1,0 +1,93 @@
+import SwiftUI
+
+/// The shell for a sheet that rises from the bottom on the iPhone (the
+/// approved mock-up's sheets): a serif title in the middle of a 52-point
+/// header, round glass buttons at its ends (cancel or back on the left, the
+/// answer on the right; use `PhoneGlassButton(…, iconOnly: true)`), then the
+/// content, which scrolls. The sheet's own glass, grabber and detents are
+/// the system's: present it with `.sheet` and pick its detents there. Like
+/// `Text`, a literal title is a key of the String Catalog.
+struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
+    let title: Text
+    @ViewBuilder var content: Content
+    @ViewBuilder var leading: Leading
+    @ViewBuilder var trailing: Trailing
+
+    init(
+        _ titleKey: LocalizedStringKey,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.init(title: Text(titleKey), content: content(), leading: leading(), trailing: trailing())
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(
+        _ title: S,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) {
+        self.init(title: Text(title), content: content(), leading: leading(), trailing: trailing())
+    }
+
+    private init(title: Text, content: Content, leading: Leading, trailing: Trailing) {
+        self.title = title
+        self.content = content
+        self.leading = leading
+        self.trailing = trailing
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                title
+                    .font(PaperType.title)
+                    .foregroundStyle(Paper.ink)
+                    .lineLimit(1)
+                    .padding(.horizontal, PhoneMetrics.control + 8)
+                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    leading
+                    Spacer(minLength: 0)
+                    trailing
+                }
+            }
+            .frame(minHeight: 52)
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+            ScrollView {
+                content
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .foregroundStyle(Paper.ink)
+        .tint(Paper.accent)
+        .presentationDragIndicator(.visible)
+    }
+}
+
+extension PhoneSheet where Leading == EmptyView {
+    init(_ titleKey: LocalizedStringKey, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
+        self.init(titleKey, content: content, leading: { EmptyView() }, trailing: trailing)
+    }
+
+    @_disfavoredOverload
+    init<S: StringProtocol>(_ title: S, @ViewBuilder content: () -> Content, @ViewBuilder trailing: () -> Trailing) {
+        self.init(title, content: content, leading: { EmptyView() }, trailing: trailing)
+    }
+}
+
+extension View {
+    /// A group of rows inside a sheet (the mock-up's settings and choices):
+    /// the well tone, rounded 24.
+    func phoneGroup() -> some View {
+        self
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous))
+    }
+}

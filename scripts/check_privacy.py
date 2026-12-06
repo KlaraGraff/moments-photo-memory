@@ -41,7 +41,9 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archiv
        'macos/Sources/Moments/AppIcon.icon/Assets/art-dark.svg',
        # The same plane, alone, for the first-launch screen.
        'macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/Contents.json',
-       'macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/PaperPlane.svg'}
+       'macos/Sources/Moments/Assets.xcassets/PaperPlane.imageset/PaperPlane.svg',
+       'macos/Sources/Moments/Assets.xcassets/PaperPlaneNight.imageset/Contents.json',
+       'macos/Sources/Moments/Assets.xcassets/PaperPlaneNight.imageset/PaperPlaneNight.svg'}
 # Third-party binaries allowed only byte for byte. Regenerate SFace with
 # scripts/convert_sface_coreml.py and update these hashes in the same commit.
 PINNED={

@@ -155,7 +155,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Backup` | The automatic daily backup, restoring a library, and Settings' backup rows |
 | `macos/Sources/Moments/Corrections` | Hand corrections to dates, places and people, each undoable |
 | `macos/Sources/Moments/Decisions` | Choices the person made about their library, kept in the store |
-| `macos/Sources/Moments/Design` | The shared look (`Paper.swift`: palette, type and corner tiers, motion, fields, cards, sheets, banners, empty states, status lines, waiting, confirmations, ink reveal), date comparison helpers, the title bar's double click |
+| `macos/Sources/Moments/Design` | The shared look (`Paper.swift`: palette in light and dark pairs, type and corner tiers, motion, fields, cards, sheets, banners, empty states, status lines, waiting, confirmations, ink reveal), the app icon's paper plane for both apps, date comparison helpers, the title bar's double click |
 | `macos/Sources/Moments/Diagnostics` | The one logger and the save guard |
 | `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |
 | `macos/Sources/Moments/Footprints` | City-level place names for the footprint counts |
@@ -184,6 +184,8 @@ screens from here together with the shared app files listed in
 | Directory | What lives here |
 |---|---|
 | `macos/Sources/MomentsPhone/App` | Start-up, the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
+| `macos/Sources/MomentsPhone/Debug` | Debug builds only: the design showcase (every shared piece in light, dark and any text size, opened with `-MomentsPhoneShowcase`) |
+| `macos/Sources/MomentsPhone/Design` | The iPhone's own look on top of `Paper.swift`: its corners and distances, glass buttons, chips, panels and notices, the tab bar, cards, sheets, avatars, the writer dot, the sent paper plane, the two haptic taps (`docs/design/ui.md`, iPhone) |
 <!-- end directories -->
 
 ## Directories of the package

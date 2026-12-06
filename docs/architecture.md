@@ -41,6 +41,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | The library's photos, faces and places for every page | `LibraryStore`: fetched once for all pages, then patched from each save | `macos/Sources/Moments/Library/LibraryStore.swift` |
 | Reading photos to build a page off the main thread | the photo replica's records and snapshots; pages only read it, and a missing field is added there | `macos/Sources/Moments/Library/PhotoReplica.swift`, `ReplicaRecords.swift`, `ReplicaSnapshotFile.swift` |
 | Background work on the main thread | ask the shared turn budget before each unit of work | `macos/Sources/Moments/MainThreadTurns.swift`, `macos/MomentsCore/Sources/MomentsCore/Scheduling/` |
+| Background scans of photos (faces, stacks, screen images) | an error from Vision or the face model is not a result: the photo is tried again, up to three tries, and only its last try is recorded as read | `ScanRetry` in `macos/MomentsCore/Sources/MomentsCore/Scheduling/ScanRetry.swift` |
 | Images | decoded off the main thread; thumbnails from the cache; loads from Apple Photos through one source | `macos/Sources/Moments/Library/ImageDecoding.swift`, `ThumbnailCache.swift`, `macos/Sources/Moments/Import/Photos/PhotoKitAssetSource.swift` |
 | Deleting photos | every way of deleting goes through one place, into Recently Deleted | `macos/Sources/Moments/Library/DeletionViews.swift`, `RecentlyDeleted.swift` |
 | Hand corrections | one undoable correction each | `macos/Sources/Moments/Corrections/CorrectionUndo.swift` |
@@ -68,10 +69,13 @@ code goes:
 | Pages | layout and gestures only | Mac: the rest of `macos/Sources/Moments`; iPhone: macos/Sources/MomentsPhone/, one folder per page | each app's UI tests and release tour |
 
 - Can it be pure logic? Into the package. Does it touch the store or the system? Into the shared layer (list the file). Is it only layout? A page.
-- An iPhone page reads what it shows from the shared layer and never opens the store, iCloud or Photos itself; when the shared layer lacks something, extend it, so the Mac gets it too. Wiring the data and sync in lives in the iPhone app's App folder (and its Debug folder for the debug-only self-check page). `scripts/check_design.py` stops a page that imports SwiftData, CloudKit or Photos, or uses a model context, `@Query`, a fetch descriptor or a CloudKit or Photos object (`phone-data`), and shown text the String Catalog does not have (`phone-copy`), besides every look rule that holds for the Mac.
+- An iPhone page reads what it shows from the shared layer and never opens the store, iCloud or Photos itself; when the shared layer lacks something, extend it, so the Mac gets it too.
+  Wiring the data and sync in lives in the iPhone app's App folder (and its Debug folder for the debug-only self-check page).
+  `scripts/check_design.py` stops a page that imports SwiftData, CloudKit or Photos, or uses a model context, `@Query`, a fetch descriptor or a CloudKit or Photos object (`phone-data`), and shown text the String Catalog does not have (`phone-copy`), besides every look rule that holds for the Mac.
 - Colours are defined only in `Paper.swift`, as light and dark pairs; the iPhone's shared components (glass controls, tab bar, bottom panels) live in the iPhone app's Design folder, and changing them updates the iPhone section of `docs/design/ui.md`.
 - Strings: one catalog for both apps, `macos/Sources/Moments/Resources/Localizable.xcstrings`; reuse the Mac's entries where the words fit.
-- Each iPhone page has its own folder, its own tests and its own release-tour file (in macos/Tests/MomentsPhoneUITests/, with `Tour` in the name; `scripts/check_tour.py`), and its approved list `docs/design/approved/iphone-<page>.md`. A page thread changes only those; the App and Design folders, the shared layer and the package's sync folder have owner threads (`AGENTS.md`, Threads and work split).
+- Each iPhone page has its own folder, its own tests and its own release-tour file (in macos/Tests/MomentsPhoneUITests/, with `Tour` in the name; `scripts/check_tour.py`), and its approved list `docs/design/approved/iphone-<page>.md`.
+  A page thread changes only those; the App and Design folders, the shared layer and the package's sync folder have owner threads (`AGENTS.md`, Threads and work split).
 
 (Paths without backticks above are folders that are not built yet; the thread that creates one puts its backticks back so `scripts/check_docs.py` checks it.)
 
@@ -132,9 +136,11 @@ Debug builds carry measuring and seeding code that only runs when a UI test
 passes its launch argument (see `macos/Sources/Moments/MomentsApp.swift`):
 `DemoSeeder.swift` and `StressLibrary.swift` make synthetic libraries;
 `PageProbe.swift`, `ScrollProbe.swift`, `ResizeProbe.swift`, `FlashProbe.swift`
-and `MainThreadSampler.swift` measure; `UnitTestHost.swift` keeps the unit-test
-host windowless; `macos/Sources/Moments/Sharing/SharingLab.swift` lets the
-sharing lab (`docs/sharing-lab.md`) drive the app. Under UI testing, AI keys
+and `MainThreadSampler.swift` measure (Mac only: on the iPhone,
+`ProbeStandIns.swift` takes the probe calls of shared files and does
+nothing); `UnitTestHost.swift` keeps the unit-test host windowless;
+`macos/Sources/Moments/Sharing/SharingLab.swift` lets the sharing lab
+(`docs/sharing-lab.md`) drive the app. Under UI testing, AI keys
 are kept in memory instead of the keychain (`AIKeychain` in
 `macos/Sources/Moments/Notes/NoteOrganizers.swift`), and the AI settings live
 in a defaults suite of their own (`AISettings.store`), emptied at each launch,
@@ -198,7 +204,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |
 | `macos/MomentsCore/Sources/MomentsCore/Places` | Finding trips (`TripSegmenter.swift`), clustering places, routes, the map's viewport, camera flight and pins, known places, long stays, big days, Set Location rules |
 | `macos/MomentsCore/Sources/MomentsCore/Postcards` | Where everything sits on a postcard |
-| `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes |
+| `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes; how often a photo scan that failed is tried again |
 | `macos/MomentsCore/Sources/MomentsCore/Search` | How search folds and compares words, the search index, the index of everything written |
 | `macos/MomentsCore/Sources/MomentsCore/SharingLab` | The mailbox the sharing lab and the app talk through |
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |

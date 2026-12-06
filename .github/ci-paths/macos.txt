@@ -15,6 +15,7 @@ scripts/check_date_operators.sh
 scripts/check_date_operators.py
 scripts/check_app_archs.sh
 scripts/mac_pick.py
+scripts/trim_app_defaults.py
 scripts/already_passed.py
 scripts/check_localization.py
 scripts/check_ios_shared.sh

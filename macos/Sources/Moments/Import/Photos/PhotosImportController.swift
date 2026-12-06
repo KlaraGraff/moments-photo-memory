@@ -191,6 +191,17 @@ public final class PhotosImportController {
     private var maybeNewLookWhileFollowing = Set<String>()
     /// How many times edits were followed, for tests.
     private(set) var editRounds = 0
+    /// The chosen albums are looked at again: photos already in Photos
+    /// that were added to them come in too.
+    private var albumCheckTask: Task<Void, Never>?
+    private var albumsChangedSince: Date?
+    private var lastAlbumChange: Date?
+    /// How many times the chosen albums were looked at, for tests.
+    private(set) var albumChecks = 0
+    /// Writing down the chosen albums' members after an import of them.
+    private var albumBaselineTask: Task<Void, Never>?
+    /// Album photos offered as new this session.
+    private var albumPhotosOffered = Set<String>()
     /// Thumbnails to make again after edits in Photos: every one of the
     /// first set, and those of the second saved before the given time.
     /// Set by tests; the app's thumbnail cache otherwise.
@@ -267,6 +278,7 @@ public final class PhotosImportController {
                     queueEdits(event.changedLocalIdentifiers, newLook: event.contentChangedLocalIdentifiers, whileOpen: true)
                 }
                 pendingDeletedAssetCount += event.deletedLocalIdentifiers.count
+                noteAlbumsMayHaveChanged(whileOpen: true)
                 // One event after the other: a deletion undone at once in
                 // Photos finds the deletion already followed.
                 let previous = followTask
@@ -450,6 +462,13 @@ public final class PhotosImportController {
                 refreshMissingCount()
                 // Photos that arrived while this import ran.
                 scheduleAutomaticImport()
+                // The albums as they are now, so photos added to them later
+                // are found.
+                if !automatic, case .albums(let albums) = selection {
+                    rememberAlbumsAfterImport(albums)
+                } else {
+                    noteAlbumsMayHaveChanged(whileOpen: false)
+                }
                 // After a regroup still running on the edit worker; the
                 // library may be closed by then: nothing to suggest.
                 BackgroundTripEdits.whenIdle { [weak container] in
@@ -477,6 +496,10 @@ public final class PhotosImportController {
                     // Try Again stays in the status bar; no retrying in a loop.
                     if automatic { automaticStopped = true }
                     scheduleAutomaticImport()
+                    // Albums still empty: photos put into them later come in.
+                    if case PhotosImportError.noAssets = error, !automatic, case .albums(let albums) = selection {
+                        rememberAlbumsAfterImport(albums, empty: true)
+                    }
                 }
             }
         }
@@ -694,6 +717,141 @@ public final class PhotosImportController {
         saveChangeTokenIfCaughtUp()
     }
 
+    // MARK: Photos added to the chosen albums
+
+    /// With albums as the scope, any change in Photos may have put an older
+    /// photo into one of them. They are looked at again once Photos has been
+    /// quiet for a while (at most five minutes), and at launch.
+    private func noteAlbumsMayHaveChanged(whileOpen: Bool) {
+        guard case .albums? = lastImportSelection else { return }
+        if whileOpen { lastAlbumChange = Date.now }
+        if albumsChangedSince == nil { albumsChangedSince = Date.now }
+        guard albumCheckTask == nil else { return }
+        albumCheckTask = Task { [weak self] in
+            while true {
+                guard let delay = self?.secondsUntilAlbumCheck() else {
+                    self?.albumCheckTask = nil
+                    return
+                }
+                if delay <= 0 { break }
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(min(delay, 3_600) * 1_000_000_000))
+                } catch {
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.albumsChangedSince = nil
+            await self.checkAlbums()
+            guard !Task.isCancelled else { return }
+            self.albumCheckTask = nil
+            // Photos changed again while the albums were read.
+            if self.albumsChangedSince != nil { self.noteAlbumsMayHaveChanged(whileOpen: false) }
+        }
+    }
+
+    /// Writes down the albums' members right after importing them by hand,
+    /// so a quit before the next look loses nothing: the photos in the
+    /// library (or removed from it) are the ones seen, and the rest joined
+    /// during the import and are found by the next look. Albums still empty
+    /// are written down as empty.
+    private func rememberAlbumsAfterImport(_ albums: [String], empty: Bool = false) {
+        guard let container else { return }
+        let source = importer.source
+        albumBaselineTask?.cancel()
+        albumBaselineTask = Task { [weak self] in
+            let candidates: [PhotosLibraryCandidate]
+            if empty {
+                candidates = []
+            } else {
+                guard let found = try? await source.importableAssets(in: .albums(albums)) else {
+                    // Photos could not say: the next look writes them down.
+                    guard !Task.isCancelled else { return }
+                    self?.albumBaselineTask = nil
+                    self?.noteAlbumsMayHaveChanged(whileOpen: false)
+                    return
+                }
+                candidates = found
+            }
+            guard !Task.isCancelled else { return }
+            let removed = PhotosRemovedInMoments.identifiers()
+            let baseline = await Task.detached(priority: .utility) { () -> Set<String> in
+                let members = Set(candidates.map(\.localIdentifier))
+                guard !members.isEmpty else { return [] }
+                let known = Set(PhotosLibraryStore.entries(in: container).map(\.localIdentifier))
+                return members.filter { known.contains($0) || removed.contains($0) }
+            }.value
+            // Replaced by a newer import meanwhile: that one writes its own.
+            guard let self, !Task.isCancelled else { return }
+            PhotosAlbumMembers.remember(baseline, for: albums)
+            self.albumBaselineTask = nil
+            // Photos that joined during the import are looked for next.
+            self.noteAlbumsMayHaveChanged(whileOpen: false)
+        }
+    }
+
+    private func secondsUntilAlbumCheck() -> TimeInterval? {
+        guard let start = automaticTiming.start(waitingSince: albumsChangedSince, lastChange: lastAlbumChange, lastInput: nil, launchedAt: launchedAt) else { return nil }
+        let delay = start.timeIntervalSince(Date.now)
+        // Not while an import runs: it may be reading the albums right now.
+        return state == .importing ? max(delay, 5) : delay
+    }
+
+    /// Offers the photos that joined the chosen albums since the last look
+    /// as new photos; they come in like any other (by themselves, or with a
+    /// click when that is turned off). The remembered members only grow,
+    /// and photos offered but not imported yet are left out of them, so they
+    /// are found again after a relaunch.
+    private func checkAlbums() async {
+        defer { albumChecks += 1 }
+        // The members an import is writing down come first.
+        await albumBaselineTask?.value
+        let source = importer.source
+        guard let container, case .albums(let albums)? = lastImportSelection, source.authorizationStatus.canRead else { return }
+        // An album Photos cannot find right now (still syncing, or gone)
+        // would read as empty: look again another time.
+        guard let available = try? await source.fetchAlbums(),
+              Set(albums).isSubset(of: Set(available.map(\.localIdentifier))),
+              let candidates = try? await source.importableAssets(in: .albums(albums)) else { return }
+        guard !Task.isCancelled, case .albums(let current)? = lastImportSelection, current == albums else { return }
+        guard state != .importing else {
+            // An import started meanwhile: look once it is done.
+            albumsChangedSince = albumsChangedSince ?? Date.now
+            return
+        }
+        let removed = PhotosRemovedInMoments.identifiers()
+        let waiting = Set(pendingNewAssetIdentifiers).union(inFlightIdentifiers).union(pendingScopeCheckIdentifiers)
+        let offered = albumPhotosOffered
+        // Off the main thread: an album can hold thousands of photos, and the
+        // library is read when one of them is new.
+        let added = await Task.detached(priority: .utility) { () -> [String] in
+            let members = Set(candidates.map(\.localIdentifier))
+            let notNew = removed.union(waiting).union(offered)
+            guard let seen = PhotosAlbumMembers.seen(for: albums) else {
+                // Albums chosen before Moments wrote down their members
+                // (an import writes them): everything in them now counts as
+                // seen.
+                PhotosAlbumMembers.remember(members, for: albums)
+                return []
+            }
+            // Most looks end here: no album gained a photo.
+            let unseen = members.subtracting(seen).subtracting(notNew)
+            var added: [String] = []
+            if !unseen.isEmpty {
+                let known = Set(PhotosLibraryStore.entries(in: container).map(\.localIdentifier))
+                added = PhotosLibraryChanges.addedToAlbums(members: Array(unseen), seenBefore: [], known: known, removedInMoments: removed)
+            }
+            // Offered earlier and no longer waiting: imported, or Photos had
+            // nothing to hand over. Either way seen.
+            let remembered = seen.union(members.subtracting(added).subtracting(waiting))
+            if remembered != seen { PhotosAlbumMembers.remember(remembered, for: albums) }
+            return added
+        }.value
+        guard !Task.isCancelled, case .albums(let current)? = lastImportSelection, current == albums else { return }
+        albumPhotosOffered.formUnion(added)
+        queueInsertedIdentifiers(added)
+    }
+
     private func hideAutomaticResultLater() {
         resultHideTask?.cancel()
         let seconds = automaticTiming.resultShownFor
@@ -891,6 +1049,7 @@ public final class PhotosImportController {
                 saveChangeToken(token)
             }
         }
+        noteAlbumsMayHaveChanged(whileOpen: false)
     }
 
     /// What Moments does when photos were deleted or restored in Apple
@@ -960,6 +1119,12 @@ public final class PhotosImportController {
         newLookIdentifiers = []
         maybeNewLookIdentifiers = []
         editsWaitingSince = nil
+        albumCheckTask?.cancel()
+        albumCheckTask = nil
+        albumsChangedSince = nil
+        albumBaselineTask?.cancel()
+        albumBaselineTask = nil
+        albumPhotosOffered = []
         pendingScopeCheckIdentifiers.removeAll()
         pendingNewAssetIdentifiers = []
         pendingDeletedAssetCount = 0

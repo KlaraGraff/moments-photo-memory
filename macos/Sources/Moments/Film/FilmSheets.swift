@@ -21,6 +21,8 @@ struct FilmPanels: ViewModifier {
                 FilmStartSheet(trip: trip, title: title) { panel = nil }
             case .script:
                 FilmScriptSheet(trip: trip, title: title, itemByID: itemByID) { panel = nil }
+            case .player:
+                FilmPlayerSheet(chapterID: trip.id, title: title) { panel = nil }
             }
         }
     }

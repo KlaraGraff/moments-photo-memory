@@ -2994,7 +2994,7 @@ private struct TripDetailView: View {
                 .padding(.bottom, 30)
 
                 if makesFilms {
-                    FilmPosterRow(chapterID: trip.id, title: TripText.name(trip))
+                    FilmPosterRow(chapterID: trip.id, title: TripText.name(trip), panel: $filmPanel)
                         .padding(.bottom, 32)
                 }
 

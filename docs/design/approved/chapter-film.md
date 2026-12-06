@@ -2,7 +2,7 @@
 
 <!-- approved: macos/Sources/Moments/Film/*.swift -->
 
-maple 2026-12-06 01:29 在项目聊天说「没有意见，就是这样」，定的是 `/mnt/project-files/design/chapter-film-2026-12-06/` 六张（01:28 改过的版本）。第四张「存成视频只出横屏」的播放页、「改一改」「换画风」还没做，做的时候补巡检站和测试。
+maple 2026-12-06 01:29 在项目聊天说「没有意见，就是这样」，定的是 `/mnt/project-files/design/chapter-film-2026-12-06/` 六张（01:28 改过的版本）。第四张播放页上的「改一改」「换画风」还没做（不在清单里），做的时候补行。
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
 |---|---|---|---|---|---|---|
@@ -13,7 +13,7 @@ maple 2026-12-06 01:29 在项目聊天说「没有意见，就是这样」，定
 | chapter-film.script | 看剧本面板 | 标题「篇章名 · 剧本」，下面画风、秒数、镜头数；按开场、每一天、结尾分组，组头写镜头数和秒数；每个镜头：拖动的点、编号、用到的照片小图、画什么、字幕（点一下就改，标「改过」或「原话」）、几秒、×；底下一句话输入框和「重写剧本」；最底「画镜头和合成大约 20 到 40 分钟，做好会通知你们两个」、「关掉，等会儿再看」「就这样画」 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/02-看剧本.png | 09c-07 | `MomentsUITests/MomentsFilmUITests/testTheOwnerMakesAChapterIntoAFilm` |
 | chapter-film.ask-notification | 对方发起 · 你 Mac 上的系统通知 | 「对方名字想把「篇章名」做成动画」，下面画风；按钮「确认」「取消」 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/03-对象发起时你Mac上的确认.png | — 系统通知截不到 | — 测试里不发系统通知 |
 | chapter-film.ask-banner | 对方发起 · 你的篇章页顶上 | 同一句话，下面「画风：… · 用你的 Claude 额度」；「取消」「确认」两个按钮 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/03-对象发起时你Mac上的确认.png | 09d-01 | `MomentsUITests/MomentsFilmUITests/testTheOwnerConfirmsThePartnersFilmOnItsChapter` |
-| chapter-film.save-video | 播放页 · 存成视频… | 只出横屏 16:9；点「存成视频…」弹系统分享（隔空投送、信息等），最后一项「存到文件夹…」 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/04-存成视频只出横屏.png | — 还没做 | — 还没做 |
+| chapter-film.save-video | 播放页 · 存成视频… | 只出横屏 16:9；点「存成视频…」弹系统分享（隔空投送、信息等），最后一项「存到文件夹…」 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/04-存成视频只出横屏.png | 09c-09 | `MomentsUITests/MomentsFilmUITests/testTheOwnerMakesAChapterIntoAFilm` |
 | chapter-film.settings-owner | 设置 · 做动画（你的 Mac，连上了） | 和「整理回忆」分开一节；中转站地址；状态只写「已连上」，没有次数；对方的 Mac 和「移除…」；「邀请对方…」；这台 Mac 和「断开…」；底下一段说明发什么、不发什么 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/05-做动画设置.png | 09b-01 | `MomentsUITests/MomentsFilmUITests/testTheOwnerInvitesRemovesAndDisconnectsInSettings` |
 | chapter-film.settings-not-connected | 设置 · 做动画（还没连上） | 只有「还没连上」和「导入邀请…」 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/05-做动画设置.png | — 巡检的 Mac 都是连上的 | `MomentsUITests/MomentsFilmUITests/testTheOwnerInvitesRemovesAndDisconnectsInSettings` |
 | chapter-film.settings-paused | 设置 · 中转站停住了（只有你的 Mac） | 状态写停住的原因（如「已暂停：短时间里被叫醒太多次」）和「继续」按钮 | 2026-12-06 | /mnt/project-files/design/chapter-film-2026-12-06/05-做动画设置.png | 09d-02 | `MomentsUITests/MomentsFilmUITests/testThePausedRelayIsResumedFromTheOwnersSettings` |

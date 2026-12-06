@@ -12,6 +12,8 @@ enum FilmPanel: String, Identifiable {
     case start
     /// Read and edit the script before it is drawn.
     case script
+    /// Play the film, and save it as a video.
+    case player
 
     var id: String { rawValue }
 }
@@ -210,6 +212,7 @@ struct FilmSteps: View {
 struct FilmPosterRow: View {
     let chapterID: String
     let title: String
+    @Binding var panel: FilmPanel?
     private let director = FilmDirector.shared
 
     var body: some View {
@@ -217,7 +220,7 @@ struct FilmPosterRow: View {
             let _ = director.revision
             HStack(alignment: .top, spacing: 16) {
                 Button {
-                    NSWorkspace.shared.open(film.film)
+                    panel = .player
                 } label: {
                     ZStack(alignment: .bottomTrailing) {
                         poster(film.poster)

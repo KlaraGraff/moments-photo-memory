@@ -109,6 +109,10 @@ final class MomentsFilmUITests: XCTestCase {
 
         XCTAssertTrue(exists(app, "film.poster", timeout: 90), "The film's poster did not appear on the chapter page")
         capture(app, named: "film-05-poster-evidence")
+        tap(app, "film.poster")
+        XCTAssertTrue(exists(app, "film.player"), "The poster does not open the film")
+        XCTAssertTrue(exists(app, "film.player.save"), "The film has no Save as Video…")
+        capture(app, named: "film-08-player-evidence")
         app.terminate()
     }
 

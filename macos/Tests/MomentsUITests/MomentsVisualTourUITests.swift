@@ -974,11 +974,19 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("07", "做动画：看剧本", "剧本一直没写好")
         }
 
-        if find("film.poster", timeout: 90) != nil {
+        if let poster = find("film.poster", timeout: 90) {
             settle(0.6)
             shot("08", "做动画：做好了的海报")
+            poster.click()
+            if find("film.player.save") != nil {
+                settle(0.8)
+                shot("09", "做动画：播放（存成视频…）")
+            } else {
+                missing("09", "做动画：播放（存成视频…）", "点海报没有打开动画")
+            }
         } else {
             missing("08", "做动画：做好了的海报", "动画一直没做好")
+            missing("09", "做动画：播放（存成视频…）", "动画一直没做好")
         }
         finish()
     }

@@ -9,8 +9,10 @@ import Foundation
 // goes. The other person's photos, and everything resting on them (this
 // person's own words on them included), reach this person's devices only
 // through the shared zone. So when they leave the share they leave every
-// device, a new one included, and nothing of theirs is left behind in this
-// person's iCloud.
+// device, a new one included, and none of their photos, or anything on
+// them, is left behind in this person's iCloud. (What the other person made
+// that rests on this person's photos, such as a tag on one or the tag
+// itself, goes with this person's photo.)
 //
 // Face data will live only in the own zone (AGENTS.md, Privacy): face record
 // types list only `.own` in ``SyncRecordType/spaces``.
@@ -159,7 +161,9 @@ public struct OwnZoneScope: Sendable {
 
     /// What a kept version can be a version of: every type with authored
     /// text (``SyncMerger`` keeps the losing words of any of them). Its
-    /// `memoryID` names the record by ID only.
+    /// `memoryID` names the record by ID only. These types' IDs are UUIDs,
+    /// so one record at most has the ID; were two to share one, the first
+    /// found in this order would decide.
     static let revisedTypes: [SyncRecordType] = [.memory, .photoNote, .placeNote, .collectionMemory, .comment]
 
     /// One record being decided: what it rests on, how far through that
@@ -253,6 +257,11 @@ public struct OwnZoneScope: Sendable {
                 continue
             }
             onStack.remove(top.key)
+            // With today's anchors every loop is one of replies, which comes
+            // out the same from any start, so no test tells this apart from
+            // remembering every answer. It keeps the answer right should
+            // anchors ever make a loop's answer depend on where the walk
+            // starts.
             let looped: Bool = top.result == .undecided && top.looped
             if !looped { memo[top.key] = top.result }
             handed = (top.result, looped)
@@ -330,7 +339,9 @@ public struct OwnZoneScope: Sendable {
                 trips.insert(record.id)
             case .mediaItem:
                 let owner: SyncAuthorRole = accounts.role(of: record.fields["ownerAccountID"]?.stringValue)
-                if owner != .me, let trip = record.fields["tripID"]?.stringValue { holding.insert(trip) }
+                // An account neither person has (one removed from the
+                // share) does not make a trip the other person's.
+                if owner == .partner, let trip = record.fields["tripID"]?.stringValue { holding.insert(trip) }
             default:
                 break
             }

@@ -145,9 +145,13 @@ final class OwnZoneScopeTests: XCTestCase {
     func testReceivedTripsAreTheTripsHoldingTheOtherPersonsPhotos() {
         let records: [SyncRecord] = [
             SyncFixtures.trip("t1"), SyncFixtures.trip("t2"), photo("h1", trip: "t1", owner: other), photo("m2", trip: "t2"),
-            photo("h9", trip: "t-gone", owner: other)
+            photo("h9", trip: "t-gone", owner: other),
+            SyncFixtures.trip("t3"), photo("x3", trip: "t3", owner: "_someoneelse000000000000000000000")
         ]
-        XCTAssertEqual(OwnZoneScope.receivedTrips(records: records, accounts: accounts), ["t1"], "only trips on this device")
+        XCTAssertEqual(
+            OwnZoneScope.receivedTrips(records: records, accounts: accounts), ["t1"],
+            "only trips on this device, and only the other person's photos"
+        )
     }
 
     func testAPhotoOfAnUnknownAccountIsNotThisPersons() {

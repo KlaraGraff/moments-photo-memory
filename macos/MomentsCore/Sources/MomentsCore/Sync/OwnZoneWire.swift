@@ -9,8 +9,11 @@ import Foundation
 /// encrypted one, so with Advanced Data Protection on, what a person keeps in
 /// their own zone (words, places, coordinates, and later face data) is
 /// readable only on their own devices. Assets are always encrypted by
-/// CloudKit; record names never are, which is fine because Moments IDs are
-/// opaque (UUIDs or digests).
+/// CloudKit; record names never are. ``SyncRecordName`` writes a safe ID
+/// out as it is (a trip's ID can come from a place name) and its digests can
+/// be reversed for short names, so own-zone record names must be keyed
+/// hashes, with the key in iCloud Keychain: the package that builds the own
+/// zone (M2) adds them (own-zone design note, section 4).
 ///
 /// Decided in the own-zone design (iPhone plan package M1). The schema file
 /// and the CloudKit coder pick these up when the own zone is built.

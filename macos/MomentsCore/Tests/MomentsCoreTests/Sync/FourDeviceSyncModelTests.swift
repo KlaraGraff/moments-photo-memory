@@ -1034,6 +1034,28 @@ final class FourDeviceSyncModelTests: XCTestCase {
         }
     }
 
+    /// He stops sharing a trip and shares it again before his Mac has
+    /// fetched its own deletions. What his Mac deleted from the shared zone
+    /// comes back from the fetch as deletions; they are his own, so they
+    /// must not hold anything back: the trip reaches her again. (M2's fix
+    /// for deletions of records a device never saw in a zone must keep this
+    /// passing: section 3.7 of the design note.)
+    func testATripSharedAgainBeforeHisMacFetchedItsOwnDeletionsReachesHerAgain() {
+        hisMac.sharedTrips = []
+        hisMac.macSync()
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), [])
+        hisMac.sharedTrips = ["t1"]
+        settle()
+        XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), ["m1"])
+        XCTAssertEqual(zoneIDs(sharedZone, .memory, ["mem1"]), ["mem1"])
+        for device in [herMac!, herPhone!] {
+            XCTAssertTrue(device.has(.mediaItem, "m1"))
+            XCTAssertEqual(device.text(of: "mem1"), "his words")
+        }
+        XCTAssertTrue(hisMac.shared.library.heldKeys.isEmpty, "nothing held back")
+        XCTAssertTrue(hisMac.own.library.heldKeys.isEmpty, "nothing held back")
+    }
+
     func testHerPhoneDeletingHerCommentKeepsHisWords() {
         herPhone.phoneWrite(SyncFixtures.comment("hc", memory: "mem1", text: "her comment", at: 50))
         settle()
@@ -1054,8 +1076,8 @@ final class FourDeviceSyncModelTests: XCTestCase {
     // note, section 3.7, says what M2 builds). Each test asserts what
     // happens today, with "known gap" in its messages, so the gap cannot be
     // missed; M2 turns each into a must-pass test with the opposite result.
-    // In none does anything reach the other person: each undoes a deletion,
-    // or loses a link, on one person's own devices.
+    // Three undo a deletion, or lose a link, on one person's own devices;
+    // the fourth brings deleted words back to the other person's devices too.
 
     /// His phone writes a memory on his shared photo, and deletes it while
     /// his Mac is between the two zones: his Mac fetched the memory from the
@@ -1112,8 +1134,8 @@ final class FourDeviceSyncModelTests: XCTestCase {
     }
 
     /// He stops sharing a trip. His Mac takes his photo and the tag on it
-    /// out of the shared zone in two batches, the tag first. His other Mac
-    /// fetches between the two: the tag is gone while his photo is still
+    /// out of the shared zone in separate batches, the tag first. His other
+    /// Mac fetches between the two: the tag is gone while his photo is still
     /// there, which is how the other person deleting it looks, so today it
     /// deletes his tag, from his zone too. M2: a photo leaves a zone in one
     /// batch with every link on it, or the two cases are told apart some
@@ -1132,13 +1154,11 @@ final class FourDeviceSyncModelTests: XCTestCase {
         hisMac.fetch(hisMac.shared)
         hisMac.fetch(hisMac.own)
         hisMac.syncSharedZone(sending: false)
-        // The first batch: links go before photos.
-        let coordinator: SyncCoordinator = hisMac.shared.coordinator
-        for outgoing in coordinator.outgoingBatch(limit: 200) {
-            if case .delete(let type, let name, let change) = outgoing, type.uploadRank == SyncRecordType.mediaTag.uploadRank {
-                XCTAssertTrue(sharedZone.delete(type, recordName: name))
-                coordinator.didDelete(change)
-            }
+        // The engine's own batches, made small, until the tag has left:
+        // links go before photos. Once M2 sends a photo's links with it,
+        // the photo leaves in the same batch.
+        while zoneIDs(sharedZone, .mediaTag, [tagOnM1.id]) == [tagOnM1.id] {
+            if !sendOneBatch(of: hisMac.shared.coordinator, to: sharedZone, limit: 1) { break }
         }
         XCTAssertEqual(zoneIDs(sharedZone, .mediaTag, [tagOnM1.id]), [])
         XCTAssertEqual(zoneIDs(sharedZone, .mediaItem, ["m1"]), ["m1"])
@@ -1153,6 +1173,52 @@ final class FourDeviceSyncModelTests: XCTestCase {
             XCTAssertTrue(device.has(.mediaItem, "m1"))
             XCTAssertEqual(device.text(of: "mem1"), "his words")
         }
+    }
+
+    /// His phone writes a memory on his shared photo, so it goes to both
+    /// zones. His Mac has fetched only the shared zone when he deletes the
+    /// memory by hand on the Mac. Today the Mac finds the deletion by
+    /// comparing with each zone; his zone's copy has not reached it, so its
+    /// deletion there is dropped, the next fetch of his zone brings the
+    /// memory back, and his Mac shares it again. M2: what a person deletes
+    /// by hand stays deleted on that device (a mark that wins over the same
+    /// record fetched from a zone this device had not seen it in) until the
+    /// deletion has gone to every zone whose rule may hold it.
+    func testKnownGapWordsHisMacDeletesBeforeItFetchedHisZoneComeBackForBoth() {
+        hisPhone.phoneWrite(SyncFixtures.memory("mem7", media: "m1", text: "phone words", at: 80))
+        hisPhone.phoneSync()
+        XCTAssertEqual(zoneIDs(hisZone, .memory, ["mem7"]), ["mem7"])
+        hisMac.fetch(hisMac.shared)
+        hisMac.syncSharedZone()
+        XCTAssertEqual(hisMac.text(of: "mem7"), "phone words")
+        hisMac.local.remove(SyncRecordKey(.memory, "mem7"))
+        settle()
+        for zone in [sharedZone!, hisZone!] {
+            XCTAssertEqual(zoneIDs(zone, .memory, ["mem7"]), ["mem7"], "known gap: back in the zone")
+        }
+        for device in [hisMac!, hisPhone!, herMac!, herPhone!] {
+            XCTAssertEqual(device.text(of: "mem7"), "phone words", "known gap: back on every device")
+        }
+    }
+
+    /// Sends one batch the engine picks for a zone, of at most `limit`
+    /// records, as the driver does. False when nothing is left to send.
+    private func sendOneBatch(of coordinator: SyncCoordinator, to zone: InMemorySyncServer, limit: Int) -> Bool {
+        let batch: [SyncOutgoing] = coordinator.outgoingBatch(limit: limit)
+        for outgoing in batch {
+            switch outgoing {
+            case .save(let record, let name, let fields, let change):
+                guard case .saved(let stored, let systemFields)? = zone.save(record, recordName: name, systemFields: fields) else {
+                    XCTFail("the save of \(record.key) did not go through")
+                    return false
+                }
+                coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: systemFields)
+            case .delete(let type, let name, let change):
+                XCTAssertTrue(zone.delete(type, recordName: name))
+                coordinator.didDelete(change)
+            }
+        }
+        return !batch.isEmpty
     }
 
     // MARK: Old and new versions side by side

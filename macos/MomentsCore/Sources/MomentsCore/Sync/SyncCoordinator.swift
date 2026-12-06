@@ -725,10 +725,33 @@ public final class SyncCoordinator {
     /// restore that this Mac had (its deletion came, and the app deleted it
     /// here, with what it deletes along: a photo's memories), kept on disk
     /// for a catch-up that spans launches (``SyncStateStore/loadTakenOutSinceRestore()``).
-    /// What left this Mac with one of these was not deleted here
-    /// (``wentWithTheZone(_:depth:)``). Nil until read from disk.
+    /// What left this Mac with one of these was not deleted here, until it
+    /// is back (``wentWithTheZone(_:)``). Nil until read from disk.
     private var takenOutByTheZone: Set<SyncRecordKey>?
     private var takenOutDirty = false
+    /// While catching up after a restore: what the zone showed this Mac
+    /// again after it left with something taken out, and was put back here
+    /// (``SyncStateStore/loadBackFromTheZone()``). Gone from here again, it
+    /// was deleted here. Nil until read from disk.
+    private var backFromTheZone: Set<SyncRecordKey>?
+    /// What of ``backFromTheZone`` is on disk.
+    private var backOnDisk = Set<SyncRecordKey>()
+    private var backDirty = false
+
+    private func takenOut() -> Set<SyncRecordKey> {
+        if let takenOutByTheZone { return takenOutByTheZone }
+        let loaded: Set<SyncRecordKey> = state.loadTakenOutSinceRestore()
+        takenOutByTheZone = loaded
+        return loaded
+    }
+
+    private func back() -> Set<SyncRecordKey> {
+        if let backFromTheZone { return backFromTheZone }
+        let loaded: Set<SyncRecordKey> = state.loadBackFromTheZone()
+        backFromTheZone = loaded
+        backOnDisk = loaded
+        return loaded
+    }
 
     private func loadRestoredCopies() {
         guard !restoredCopiesLoaded else { return }
@@ -779,42 +802,89 @@ public final class SyncCoordinator {
     /// copy must not come back. Every copy the zone shows this Mac is put in
     /// place, so one with a server version (`base`) that is gone was deleted
     /// here after it came; one without was deleted before, if the restored
-    /// library held it. Not when it left this Mac with something the zone
-    /// took out meanwhile (``wentWithTheZone(_:depth:)``): the other person
-    /// took it out (or what it rests on), and the zone has it again.
+    /// library held it. Asked only of what did not leave this Mac with
+    /// something the zone took out (``wentWithTheZone(_:)``).
     private func goneSinceRestore(_ server: SyncRecord, base: SyncRecord?) -> Bool {
-        if wentWithTheZone(server) { return false }
         if base != nil { return true }
         if restoredKeys == nil { restoredKeys = state.loadRestoredKeys() }
         return restoredKeys?.contains(server.key) ?? false
     }
 
     /// While catching up after a restore: the zone took this record out, and
-    /// it left this Mac (``takenOutByTheZone``).
+    /// it leaves this Mac (``takenOutByTheZone``), with what the app deletes
+    /// along with it here. What of that is back from the zone, and here,
+    /// goes with it once more.
     private func noteTakenOutByTheZone(_ key: SyncRecordKey) {
         guard state.isCatchingUpAfterRestore else { return }
-        if takenOutByTheZone == nil { takenOutByTheZone = state.loadTakenOutSinceRestore() }
-        if takenOutByTheZone?.insert(key).inserted == true { takenOutDirty = true }
+        var taken: Set<SyncRecordKey> = takenOut()
+        if taken.insert(key).inserted {
+            takenOutByTheZone = taken
+            takenOutDirty = true
+        }
+        var backHere: Set<SyncRecordKey> = back()
+        let goingAgain: [SyncRecordKey] = backHere.filter { (other: SyncRecordKey) -> Bool in
+            if other == key { return true }
+            guard let record = local.record(for: other) else { return false }
+            return goesWithChain(record).contains(key)
+        }
+        guard !goingAgain.isEmpty else { return }
+        backHere.subtract(goingAgain)
+        backFromTheZone = backHere
+        backDirty = true
     }
 
-    /// While catching up after a restore: the zone took out this record, or
-    /// what it rests on however far up (``restsOn(_:)``: a photo for what is
-    /// on it, a memory for its comments and earlier versions), since the
-    /// restore (``takenOutByTheZone``). Gone from here, it went with that,
-    /// as the app deletes a photo's memories with it: it was not deleted
-    /// here.
-    private func wentWithTheZone(_ record: SyncRecord, depth: Int = 0) -> Bool {
-        if takenOutByTheZone == nil { takenOutByTheZone = state.loadTakenOutSinceRestore() }
-        guard let takenOut = takenOutByTheZone, !takenOut.isEmpty else { return false }
-        if takenOut.contains(record.key) { return true }
-        guard depth < 4 else { return false }
-        for key in restsOn(record) {
-            if takenOut.contains(key) { return true }
-            if let parent = state.base(for: key) ?? local.record(for: key), wentWithTheZone(parent, depth: depth + 1) {
-                return true
-            }
+    /// While catching up after a restore: the zone showed this Mac again a
+    /// record that left it with something the zone took out (or that would
+    /// count as such, were it gone: it came back before, and this Mac quit
+    /// before noting it), and it is here. Gone from here again, it was
+    /// deleted here.
+    private func noteBackFromTheZone(_ key: SyncRecordKey) {
+        var backHere: Set<SyncRecordKey> = back()
+        guard backHere.insert(key).inserted else { return }
+        backFromTheZone = backHere
+        backDirty = true
+    }
+
+    /// While catching up after a restore, for a record gone from here: the
+    /// zone took it out since the restore, or what the app deleted it with
+    /// (``goesWithChain(_:)``: the photo a memory is on, the memory an
+    /// earlier version is of), so it was not deleted here. Not once the zone
+    /// has shown it to this Mac again and it was put back here
+    /// (``backFromTheZone``): gone again, it was deleted here, as is what
+    /// the app deleted with something that came back and is gone again.
+    private func wentWithTheZone(_ record: SyncRecord) -> Bool {
+        let taken: Set<SyncRecordKey> = takenOut()
+        guard !taken.isEmpty else { return false }
+        let backHere: Set<SyncRecordKey> = back()
+        guard !backHere.contains(record.key) else { return false }
+        if taken.contains(record.key) { return true }
+        for up in goesWithChain(record) {
+            if backHere.contains(up), local.record(for: up) == nil { return false }
+            if taken.contains(up) { return true }
         }
         return false
+    }
+
+    /// What the app deletes a record with here, nearest first: the photo a
+    /// memory is on, and the memory an earlier version is of (then its
+    /// photo). Nothing else goes with what it rests on: tags, chapter rows,
+    /// notes and comments stay until the zone takes them out too.
+    private func goesWithChain(_ record: SyncRecord) -> [SyncRecordKey] {
+        var chain: [SyncRecordKey] = []
+        var current: SyncRecord = record
+        while chain.count < 2 {
+            let up: SyncRecordKey?
+            switch current.type {
+            case .memory: up = ref(current, "mediaID").map { SyncRecordKey(.mediaItem, $0) }
+            case .memoryRevision: up = ref(current, "memoryID").map { SyncRecordKey(.memory, $0) }
+            default: up = nil
+            }
+            guard let up else { break }
+            chain.append(up)
+            guard let parent = state.base(for: up) ?? local.record(for: up) else { break }
+            current = parent
+        }
+        return chain
     }
 
     /// On the partner's Mac, whose shared set grows only as the zone comes
@@ -918,7 +988,7 @@ public final class SyncCoordinator {
             }
         }
         // What left this Mac with something the zone took out meanwhile
-        // and that the zone still has (``wentWithTheZone(_:depth:)``): a
+        // and that the zone still has (``wentWithTheZone(_:)``): a
         // memory the app deleted with the other person's photo, which they
         // took out of the share and put back. It was not deleted here, so it
         // does not leave the zone: it comes back as the zone has it once what
@@ -970,6 +1040,9 @@ public final class SyncCoordinator {
         try flush()
         takenOutByTheZone = nil
         takenOutDirty = false
+        backFromTheZone = nil
+        backOnDisk.removeAll()
+        backDirty = false
         try saveLibrary()
         try state.finishCatchingUpAfterRestore(confirmingShare: database == .sharedDatabase)
         return !lettingGo.isEmpty || !putBack.isEmpty
@@ -980,8 +1053,7 @@ public final class SyncCoordinator {
     /// something the zone took out meanwhile, when what it rests on is here;
     /// adds the rest of it to `lettingGo`. Returns what was put back.
     private func putBackWhatWentWithTheZone(_ localRecords: [SyncRecord], lettingGo: inout Set<SyncRecordKey>) -> [SyncRecord] {
-        if takenOutByTheZone == nil { takenOutByTheZone = state.loadTakenOutSinceRestore() }
-        guard !(takenOutByTheZone ?? []).isEmpty else { return [] }
+        guard !takenOut().isEmpty else { return [] }
         let here = Set(localRecords.lazy.map(\.key))
         var wentWithIt: [SyncRecord] = []
         for key in state.allBaseKeys() where !here.contains(key) {
@@ -1331,18 +1403,24 @@ public final class SyncCoordinator {
         if landsOnOwnUnsharedPhoto(server) { return nil }
         let catchingUp = state.isCatchingUpAfterRestore
         let mine: SyncRecord? = catchingUp ? local.record(for: key) : nil
+        // Gone from here with something the zone took out while catching
+        // up (or it would count as such, were it gone), and in the zone
+        // again: it comes back, and once here it counts as anything else
+        // here (``wentWithTheZone(_:)``).
+        let comingBack: Bool = catchingUp && wentWithTheZone(server)
         // Deleted here while catching up after a restore: the zone's copy
         // becomes the server version and stays out, even when the other
         // person changed it meanwhile. Once the whole zone is here, the
         // reconcile that ends the catch-up takes it out of the zone as any
         // delete made here (or only forgets it, when it is not this
         // person's to delete).
-        if catchingUp, mine == nil, goneSinceRestore(server, base: base) {
+        if catchingUp, mine == nil, !comingBack, goneSinceRestore(server, base: base) {
             state.setBase(server, recordName: recordName, systemFields: systemFields)
             sharedKeys?.insert(key)
             forgetRestoredCopy(key)
             return nil
         }
+        defer { if comingBack, local.record(for: key) != nil { noteBackFromTheZone(key) } }
         // After a restore from a backup this device knows no server
         // versions yet, and its copy of a record is the backup's. Most often
         // the zone's copy is newer, made from this one: it replaces it, and
@@ -1447,8 +1525,37 @@ public final class SyncCoordinator {
         return state.key(type: type, hashedRecordName: recordName)
     }
 
-    /// Persist the queue and merge bases. Call before saving engine state.
+    /// While catching up after a restore: saves what the zone took out
+    /// (``noteTakenOutByTheZone(_:)``), and that what came back and was
+    /// taken out again is not back any more. Call after a fetch, before
+    /// saving the library that no longer holds them, so that after a crash
+    /// between the two what went from here with them never reads as deleted
+    /// here. What came back is saved once the library holds it
+    /// (``flush()``), which saves this too.
+    public func saveWhatTheZoneTookOut() throws {
+        if takenOutDirty, let takenOutByTheZone {
+            try state.saveTakenOutSinceRestore(takenOutByTheZone)
+            takenOutDirty = false
+        }
+        if let backFromTheZone, !backOnDisk.isSubset(of: backFromTheZone) {
+            let stillBack: Set<SyncRecordKey> = backOnDisk.intersection(backFromTheZone)
+            try state.saveBackFromTheZone(stillBack)
+            backOnDisk = stillBack
+        }
+    }
+
+    /// Persist the queue and merge bases. Call after saving the library,
+    /// before saving engine state.
     public func flush() throws {
+        // Before the server versions: after a crash between the two, what
+        // the zone took out and what came back from it never read as
+        // deleted here.
+        try saveWhatTheZoneTookOut()
+        if backDirty, let backFromTheZone {
+            try state.saveBackFromTheZone(backFromTheZone)
+            backOnDisk = backFromTheZone
+            backDirty = false
+        }
         try state.flushBases()
         try state.savePending(pending)
         if restoredCopiesDirty {
@@ -1459,10 +1566,6 @@ public final class SyncCoordinator {
         if restoredKeysDirty, let restoredKeys {
             try state.saveRestoredKeys(restoredKeys)
             restoredKeysDirty = false
-        }
-        if takenOutDirty, let takenOutByTheZone {
-            try state.saveTakenOutSinceRestore(takenOutByTheZone)
-            takenOutDirty = false
         }
     }
 

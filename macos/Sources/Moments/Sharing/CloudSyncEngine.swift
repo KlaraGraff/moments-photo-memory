@@ -720,6 +720,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func saveLocal() {
         do {
+            // What the zone took out is on disk before the library goes
+            // without it (see `SyncCoordinator.saveWhatTheZoneTookOut()`).
+            try coordinator.saveWhatTheZoneTookOut()
             try store.save()
             try coordinator.flush()
         } catch {

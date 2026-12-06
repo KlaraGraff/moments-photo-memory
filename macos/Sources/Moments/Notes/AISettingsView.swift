@@ -83,7 +83,13 @@ struct AISettingsSections: View {
                         .accessibilityIdentifier("settings.ai-model")
                     SecureField(String(localized: "API key"), text: Binding(
                         get: { apiKey },
-                        set: { apiKey = $0; keyEdited = true; markEdited() }
+                        set: { (typed: String) in
+                            // Focus writes back the same key: not a change.
+                            guard typed != apiKey else { return }
+                            apiKey = typed
+                            keyEdited = true
+                            markEdited()
+                        }
                     ))
                     .onSubmit { storeKey() }
                     .accessibilityIdentifier("settings.ai-key")
@@ -120,8 +126,15 @@ struct AISettingsSections: View {
         }
     }
 
+    /// Only a different value counts: a field that takes the focus (as the
+    /// address does when Settings opens) writes back what it shows, which
+    /// must not test the connection or replace the last failure shown.
     private func edited(_ binding: Binding<String>) -> Binding<String> {
-        Binding(get: { binding.wrappedValue }, set: { binding.wrappedValue = $0; markEdited() })
+        Binding(get: { binding.wrappedValue }, set: { (typed: String) in
+            guard typed != binding.wrappedValue else { return }
+            binding.wrappedValue = typed
+            markEdited()
+        })
     }
 
     /// What the person types here is the custom model from now on, even if

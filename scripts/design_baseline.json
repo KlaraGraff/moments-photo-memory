@@ -7,15 +7,12 @@
   },
   "catalog-json": {},
   "catalog-languages": {},
-  "color-literal": {
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
-  },
+  "color-literal": {},
   "copy-punctuation": {},
   "core-import": {},
   "corner-radius": {
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
-   "macos/Sources/Moments/Import/FolderImportViews.swift": 2,
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
+   "macos/Sources/Moments/Import/FolderImportViews.swift": 2
   },
   "corner-style": {
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
@@ -59,9 +56,7 @@
    "macos/Sources/Moments/Import/ScreenImageSweep.swift": 1,
    "macos/Sources/Moments/Places/ManualLocationEditing.swift": 2
   },
-  "spacing-scale": {
-   "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
-  },
+  "spacing-scale": {},
   "system-color": {
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1
   },

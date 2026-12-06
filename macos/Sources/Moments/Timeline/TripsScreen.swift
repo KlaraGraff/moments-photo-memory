@@ -2741,7 +2741,6 @@ struct TripPrints: View {
 
     /// The white border round each print.
     static let border: CGFloat = 6
-    static let paper = Color(red: 0.998, green: 0.996, blue: 0.992)
     /// The size the prints' photos are read at; the cover starts from it too.
     static let thumbnailSize = (width: 400, height: 320)
 
@@ -2773,7 +2772,7 @@ struct TripPrints: View {
         let isFlying: Bool = flightID != nil && flight?.hiddenPrints == flightID
         ZStack(alignment: .topLeading) {
             if places.isEmpty {
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous)
                     .fill(Paper.well)
                     .overlay {
                         Image(systemName: "book.pages")
@@ -2828,7 +2827,7 @@ struct TripPrints: View {
         ThumbnailView(item: item, width: thumbnailSize.width, height: thumbnailSize.height)
             .clipShape(Rectangle())
             .padding(border)
-            .background(paper)
+            .background(Paper.printPaper)
             .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
             .shadow(color: Paper.shadow.opacity(0.12), radius: 6, y: 3)
     }
@@ -3212,6 +3211,7 @@ private struct TripDetailView: View {
             }
             .padding(.horizontal, PaperMetrics.screenInset)
             .padding(.top, cover == nil ? PaperMetrics.screenTopInset : 22)
+            // design-allow: spacing-scale room under the last day for the notice bar at the bottom
             .padding(.bottom, 80)
             #if DEBUG
             .onAppear { PageProbe.contentReady(token: PageProbe.phaseToken) }

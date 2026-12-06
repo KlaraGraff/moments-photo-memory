@@ -209,7 +209,7 @@ def check_lists(root: Path, files: list[str], lists: list[ApprovedList]) -> list
             if not row.mockup:
                 problems.append(Problem(p, row.line, f'{where}：「样稿」写样稿图在哪（项目文件夹里的路径或链接）。'))
             for stop in row.stops():
-                if stops and stop not in stops:
+                if (stops or phone) and stop not in stops:
                     problems.append(Problem(p, row.line, f'{where}：巡检站 {stop} 在 {tour} 里没有。用巡检里截这个状态的那一站（组号-站号），没有就先加一站。'))
             if not row.stops() and (not row.tour.startswith('—') or len(row.tour.strip('— ')) < 2):
                 problems.append(Problem(p, row.line, f'{where}：「巡检站」写截这个状态的那一站（如 04-02），巡检截不到就写「— 原因」。'))
@@ -332,7 +332,8 @@ def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedLis
 def pairs(root: Path) -> list[dict]:
     files = tracked(root)
     return [{'id': row.id, 'list': approved.path, 'page': row.page, 'approved': row.approved, 'date': row.date,
-             'mockup': row.mockup.strip('` '), 'stops': row.stops(), 'test': row.test}
+             'mockup': row.mockup.strip('` '), 'stops': row.stops(), 'test': row.test,
+             'phone': approved.name.startswith(PHONE_LIST)}
             for approved in read_lists(root, files) for row in approved.rows]
 
 

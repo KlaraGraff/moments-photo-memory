@@ -72,12 +72,18 @@ PHONE_PLUMBING = (PHONE + 'App/', PHONE + 'Debug/')
 # What an iPhone sheet may be built on: the Mac's shell, or the iPhone's own
 # in MomentsPhone/Design/ (docs/design/ui.md, iPhone).
 SHEET_SHELLS = ('PaperSheet', 'PhoneSheet')
+# The table SwiftUI's Text("…") looks a key up in (one for both apps).
+STRINGS_TABLE = '/Localizable.xcstrings'
 PAPER = DESIGN + 'Paper.swift'
 BASELINE = 'scripts/design_baseline.json'
 SHARED_LIST = 'macos/ios-shared-sources.txt'
 UI_SPEC = 'docs/design/ui.md'
 
 SYSTEM_COLORS = r'(?:red|green|blue|orange|yellow|purple|pink|gray|grey|teal|mint|indigo|brown|cyan)'
+# UIKit's colours that change with light and dark: the iPhone's way around the
+# Paper pairs.
+UI_SEMANTIC = (r'(?:label|secondaryLabel|tertiaryLabel|quaternaryLabel|separator|opaqueSeparator|link|'
+               r'placeholderText|lightText|darkText|tintColor|\w*[sS]ystem\w*(?:Background|Fill)\w*)')
 
 
 class Rule:
@@ -190,6 +196,7 @@ LINE_RULES = [
          '有名字、写明用途的颜色；新颜色要 maple 看过。'),
     Rule('system-color', 'ui-colour',
          rf'\b(?:Color|NSColor|UIColor)\.(?:{SYSTEM_COLORS}|system[A-Z]\w*)\b|'
+         rf'\bUIColor\.(?:{UI_SEMANTIC})\b|\bColor\(\s*(?:uiColor\s*:\s*)?(?:UIColor)?\.(?:system[A-Z]\w*|{UI_SEMANTIC})\b|'
          rf'\b(?:foregroundStyle|foregroundColor|fill|tint|background|stroke|strokeBorder|border)\(\s*\.{SYSTEM_COLORS}\b',
          '用了系统颜色（.red、.green…），它不在 Paper 色板里，和暖纸配色不搭。换成 Paper 里的颜色。'
          '出错、成功用 PaperStatus（出错是强调色的警示三角 + 墨色字，不用红；成功是 Paper.positive 的鼠尾草绿），'
@@ -268,9 +275,10 @@ LINE_RULES = [
          '用了 UIKit 的 UIAlertController。iPhone 上的提示和确认也用 SwiftUI 的 .alert 或 .confirmationDialog，'
          '和 Mac 用同一套写法、同样的按钮顺序。'),
     Rule('phone-data', 'phone-page',
-         r'^\s*(?:@\w+\s+)*import\s+(?:SwiftData|CoreData|CloudKit|Photos)\b|'
-         r'\b(?:ModelContext|ModelContainer|FetchDescriptor|CKContainer|CKDatabase|CKSyncEngine|PHAsset|'
-         r'PHFetchOptions|PHPhotoLibrary|PHImageManager)\b|@Query\b|\.modelContext\b',
+         r'^\s*(?:@\w+\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?'
+         r'(?:SwiftData|CoreData|CloudKit|Photos)\b|'
+         r'\b(?:ModelContext|ModelContainer|FetchDescriptor|NSFetchRequest|NSManagedObjectContext)\b|'
+         r'\bCK[A-Z]\w*|\bPH(?!Picker)[A-Z]\w*|@Query\b|\.model(?:Context|Container)\b',
          'iPhone 页面只管排版和手势，不直接读写数据库、iCloud 或相册。要显示什么从共用层拿（LibraryStore、'
          'PhotoReplica、TimelineDocument 和各页面的显示计算），缺什么就去扩它们，Mac 和 iPhone 一起受益；'
          '把数据和同步接进来的代码放 MomentsPhone/App/。见 docs/architecture.md 的「Where iPhone code goes」。'),
@@ -756,7 +764,8 @@ SHEET_STRUCT = re.compile(r'\bstruct\s+(\w+Sheet)\s*(?:<[^>]*>)?\s*:\s*(?:[\w.]+
 
 def sheet_shell(path, code_lines, lines, allowed, shells=('PaperSheet',)) -> list[Finding]:
     """A view named *Sheet in a file that never uses the shared shell."""
-    if any(shell in line for line in code_lines for shell in shells):
+    used = re.compile(r'\b(?:' + '|'.join(shells) + r')\b')
+    if any(used.search(line) for line in code_lines):
         return []
     findings = []
     for number, line in enumerate(code_lines, 1):
@@ -966,7 +975,7 @@ def glossary_removals(root: Path, base: str) -> list[str]:
 def catalog_keys(root: Path, files: list[str]) -> frozenset[str]:
     keys = set()
     for path in files:
-        if path.endswith('.xcstrings') and path.startswith('macos/'):
+        if path.endswith(STRINGS_TABLE):
             try:
                 keys.update(json.loads((root / path).read_text(encoding='utf-8')).get('strings', {}))
             except json.JSONDecodeError:

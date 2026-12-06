@@ -81,6 +81,48 @@ class TourTests(unittest.TestCase):
         self.fixture.commit('a sheet and its stop')
         self.assertEqual(self.fixture.check()[0], [])
 
+    def test_another_pages_tour_does_not_count(self):
+        self.add_phone_sheet()
+        self.fixture.write(check_tour.PHONE_TOURS + 'RecentTourUITests.swift', 'func testTour() {}\n')
+        self.fixture.commit('a sheet, the wrong page tour')
+        problems, _ = self.fixture.check()
+        self.assertEqual(len(problems), 1)
+        self.assertIn('ChaptersTourUITests.swift', problems[0])
+
+    def test_app_and_design_surfaces_take_any_iphone_tour(self):
+        self.fixture.write(check_tour.PHONE + 'App/Tabs.swift', 'struct Tabs: View { var body: some View { x.sheet(item: $i) { _ in } } }\n')
+        self.fixture.write(check_tour.PHONE_TOURS + 'RecentTourUITests.swift', 'func testTour() {}\n')
+        self.fixture.commit('an app sheet')
+        self.assertEqual(self.fixture.check()[0], [])
+
+    def test_an_iphone_push_counts_but_not_on_the_mac(self):
+        self.fixture.write(PHONE_PAGE, 'struct ChaptersList: View { var body: some View { x.navigationDestination(for: T.self) { _ in } } }\n')
+        self.fixture.write(MAC_PAGE, 'struct Screen: View { var body: some View { x.navigationDestination(for: T.self) { _ in } } }\n')
+        self.fixture.commit('pushes')
+        problems, _ = self.fixture.check()
+        self.assertEqual(len(problems), 1)
+        self.assertIn('navigationDestination', problems[0])
+
+    def test_iphone_tour_groups_are_unique_across_files(self):
+        self.fixture.write(check_tour.PHONE_TOURS + 'ChaptersTourUITests.swift', 'begin("01", "a")\nbegin("02", "b")\n')
+        self.fixture.write(check_tour.PHONE_TOURS + 'RecentTourUITests.swift', 'begin("02", "c")\nbegin("03", "d")\nbegin("03", "e")\n')
+        self.fixture.commit('two tours')
+        with mock.patch.dict(os.environ, {'GITHUB_ACTIONS': ''}):
+            problems = check_tour.phone_tour_groups(self.fixture.root)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(any('组号 02' in p and 'ChaptersTourUITests' in p for p in problems))
+
+    def test_the_command_line_reads_the_pr_body(self):
+        self.add_phone_sheet()
+        self.fixture.commit('a sheet')
+        out = io.StringIO()
+        with mock.patch.object(check_tour, 'ROOT', self.fixture.root), contextlib.redirect_stdout(out), \
+                mock.patch.dict(os.environ, {'GITHUB_ACTIONS': '', 'PR_BODY': ''}):
+            self.assertEqual(check_tour.main(['--base', 'main']), 1)
+        with mock.patch.object(check_tour, 'ROOT', self.fixture.root), contextlib.redirect_stdout(out), \
+                mock.patch.dict(os.environ, {'GITHUB_ACTIONS': '', 'PR_BODY': 'Tour-not-needed: same sheet\n'}):
+            self.assertEqual(check_tour.main(['--base', 'main']), 0)
+
     def test_a_file_without_tour_in_its_name_is_not_a_tour(self):
         self.add_phone_sheet()
         self.fixture.write(check_tour.PHONE_TOURS + 'ChaptersUITests.swift', 'func testX() {}\n')
@@ -138,6 +180,10 @@ class OtherAppTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(self.fixture.check(body, one_release=True)[0], [])
         self.assertEqual(len(self.fixture.check('Other-app: <what>\n', one_release=True)[0]), 1)
+
+    def test_a_commit_message_line_counts_too(self):
+        self.fixture.git('-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'note\n\nOther-app: Mac only, no phone menu bar')
+        self.assertEqual(self.fixture.check(one_release=True)[0], [])
 
     def test_nothing_visible_needs_no_line(self):
         self.fixture.git('checkout', '-q', 'main')

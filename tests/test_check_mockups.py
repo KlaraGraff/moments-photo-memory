@@ -186,6 +186,39 @@ class PhoneListTests(unittest.TestCase):
         self.assertIn('巡检站 03-01', out)
         self.assertIn('MomentsPhoneUITests', out)
 
+    def test_an_iphone_stop_before_the_iphone_tour_exists_fails(self):
+        code, out = self.fixture.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn('巡检站 03-01', out)
+        self.fixture.write('docs/design/approved/iphone-chapters.md',
+                           self.PHONE_APPROVED.replace('| 03-01 |', '| — iPhone 巡检还没建 |'))
+        code, out = self.fixture.run()
+        self.assertEqual(code, 0, out)
+
+    def test_a_changed_iphone_page_needs_the_comparison(self):
+        self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',
+                           'func testTour() {\n    begin("03", "篇章")\n    shot("01", "列表")\n}\n')
+        self.fixture.commit('the iPhone list')
+        self.fixture.git('checkout', '-q', 'main')
+        self.fixture.git('merge', '-q', 'work')
+        self.fixture.git('checkout', '-q', '-b', 'page')
+        self.fixture.write('macos/Sources/MomentsPhone/Chapters/ChaptersList.swift', 'struct ChaptersList { let x = 1 }\n')
+        self.fixture.commit('change the iPhone page')
+        code, out = self.fixture.run('--base', 'main', body='Fixes the page.')
+        self.assertEqual(code, 1, out)
+        self.assertIn('iphone-chapters.list', out)
+        body = table(('iphone-chapters.list', '做了', '![浅色](https://example.invalid/l.png) ![深色](https://example.invalid/d.png)', ''))
+        code, out = self.fixture.run('--base', 'main', body=body)
+        self.assertEqual(code, 0, out)
+
+    def test_the_release_check_leaves_iphone_rows_to_the_iphone_tour(self):
+        rows = check_mockups.pairs(self.fixture.root)
+        self.assertEqual({r['id']: r['phone'] for r in rows},
+                         {'first-launch.importing': False, 'first-launch.empty': False, 'iphone-chapters.list': True})
+        with tempfile.TemporaryDirectory() as tmp:
+            lines = preflight.compare_mockups(Path(tmp), [r for r in rows if r['phone']])
+        self.assertEqual(lines, [])
+
     def test_a_mac_list_does_not_see_iphone_stops(self):
         self.fixture.write(LIST, APPROVED.replace('| 12-02 |', '| 12-09 |'))
         self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',

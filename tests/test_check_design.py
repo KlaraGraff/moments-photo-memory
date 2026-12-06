@@ -872,9 +872,6 @@ class ThisRepositoryTests(unittest.TestCase):
                 self.assertRegex(rule.message, r"用|走|放进")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 PHONE = MODULE.PHONE
 PHONE_PAGE = PHONE + "Chapters/ChaptersList.swift"
@@ -976,6 +973,51 @@ class PhoneTests(unittest.TestCase):
         self.assertIn("phone-copy", MODULE.known_rules())
 
 
+class PhoneGapTests(unittest.TestCase):
+    def test_colours_that_follow_light_and_dark_go_around_paper(self):
+        for source in ("let c = UIColor.secondarySystemBackground\n", "let c = UIColor.label\n",
+                       "let c = Color(uiColor: .systemRed)\n", "let c = Color(.systemGray6)\n",
+                       "let c = Color(UIColor.separator)\n"):
+            with self.subTest(source=source):
+                self.assertIn("system-color", phone_rules(PHONE_PAGE, source))
+        self.assertEqual(phone_rules(PHONE_PAGE, "let c = Paper.ink\nlet l = label\n"), [])
+
+    def test_every_way_into_the_store_icloud_or_photos(self):
+        for source in ("import class CloudKit.CKShare\n", "let m = PHCachingImageManager()\n",
+                       "let c = PHAssetCollection.self\n", "let s = CKShare.self\n",
+                       "x.modelContainer(for: Trip.self)\n"):
+            with self.subTest(source=source):
+                self.assertIn("phone-data", phone_rules(PHONE_PAGE, source))
+        self.assertEqual(phone_rules(PHONE_PAGE, "let f = PHPickerFilter.images\n"), [])
+
+    def test_a_sheet_named_after_the_shell_does_not_exempt_itself(self):
+        sheet = "struct ChapterPhoneSheet: View {\n    var body: some View { EmptyView() }\n}\n"
+        self.assertEqual(phone_rules(PHONE_PAGE, sheet), ["sheet-shell"])
+
+
+class PhoneCatalogTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.fixture = Fixture(self.directory.name)
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_shown_text_is_looked_up_in_localizable_only(self):
+        entry = {"localizations": {"de": {"stringUnit": {"value": "Kapitel"}},
+                                   "zh-Hans": {"stringUnit": {"value": "篇章"}}}}
+        self.fixture.write(APP + "Resources/Localizable.xcstrings",
+                           json.dumps({"sourceLanguage": "en", "strings": {"Chapters": entry}}))
+        self.fixture.write(APP + "Resources/InfoPlist.xcstrings",
+                           json.dumps({"sourceLanguage": "en", "strings": {"Recent": entry}}))
+        self.fixture.write(PHONE_PAGE, 'Text("Chapters")\nText("Recent")\n')
+        self.fixture.commit("a page")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1, out)
+        self.assertIn("「Recent」不在字串表里", out)
+        self.assertNotIn("「Chapters」", out)
+
+
 class PhoneBaselineTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -997,3 +1039,11 @@ class PhoneBaselineTests(unittest.TestCase):
         code, out = self.fixture.run()
         self.assertEqual(code, 1, out)
         self.assertIn("ChaptersList.swift:2:", out)
+        self.fixture.commit("raise the list by hand")
+        code, out = self.fixture.run("--base", "main")
+        self.assertEqual(code, 1, out)
+        self.assertIn("ChaptersList.swift:2:", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

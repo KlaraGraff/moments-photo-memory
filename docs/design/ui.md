@@ -177,9 +177,9 @@
 iPhone 版（macos/Sources/MomentsPhone/）用的是同一套规范：同一个 `Paper`、同样的叫法、同样的动画八档、同样的检查。这一节只写 iPhone 和 Mac 不一样的地方。（下面没加反引号的路径是还没建好的文件夹，建好的线程顺手加上，让 `scripts/check_docs.py` 开始查它们。）具体数值由做 iPhone 设计底座的线程照定稿的手机样稿填进来（`Paper.swift` 和 MomentsPhone/Design/）；填之前，规范没写到的样子照第 1 节先问 maple。
 
 - **颜色成对。** `Paper` 里每个颜色一个浅色值、一个深色值，深色取自定稿样稿的「夜里的纸」。Mac 锁定浅色，看到的永远是浅色那个值。颜色仍然只在 `Paper.swift` 里定义：iPhone 的 `Design/` 也不另加颜色。
-- **字号跟随系统设置。** iPhone 上用系统文字档和 `PaperType`，跟着「设置 › 显示与亮度 › 文字大小」变大变小，不写死字号。iPhone 用哪几档：待设计底座线程按样稿定。
+- **字号跟随系统设置。** iPhone 上用系统文字档和 `PaperType`，跟着「设置 › 显示与亮度 › 文字大小」变大变小，不写死字号。iPhone 用哪几档：待设计底座线程按样稿定；定之前 `text-style` 规则按 Mac 的四档管 iPhone，定了由那个线程把规则和第 4 节一起改。
 - **iPhone 特有的共用件**（玻璃按钮、底栏、底部弹出的面板、手机的间距）都放 macos/Sources/MomentsPhone/Design/，页面只用它们。改这个文件夹要同时改这一节；建这个文件夹的线程同时在 `scripts/check_docs.py` 的 `COUPLINGS` 里把它和 `docs/design/ui.md` 绑上，之后改了文件夹没改这一节会报红。iPhone 的弹窗用 `PhoneSheet`（在 MomentsPhone/Design/）或 `PaperSheet`，`check_design.py` 的 `sheet-shell` 两个都认。
 - **页面只管排版和手势**：页面文件里不读写数据库、iCloud、相册，不写业务规则，不定颜色数值，给人看的字都在字串表里（`check_design.py` 的 `phone-data`、`phone-copy` 和上面第 9 节的规则拦）。放哪见 `docs/architecture.md` 的「Where iPhone code goes」。
-- **巡检**：iPhone 每个页面一个巡检文件，在 macos/Tests/MomentsPhoneUITests/，文件名带 `Tour`。新页面、弹窗、菜单、空状态要加一站（`scripts/check_tour.py` 查）。
-- **定稿清单**：maple 定过的手机样稿记在 `docs/design/approved/iphone-<页面>.md`，巡检站写 iPhone 巡检里的站号（`scripts/check_mockups.py` 查）。
+- **巡检**：iPhone 每个页面一个巡检文件，在 macos/Tests/MomentsPhoneUITests/，文件名以页面文件夹名开头、带 `Tour`（比如 `<页面>TourUITests.swift`），各文件的组号不重复。新页面、弹窗、菜单、空状态、新的跳转页（`navigationDestination`）要加一站（`scripts/check_tour.py` 查）。
+- **定稿清单**：maple 定过的手机样稿记在 `docs/design/approved/iphone-<页面>.md`，巡检站写 iPhone 巡检里的站号，iPhone 巡检还没有这一站就写「— 原因」（`scripts/check_mockups.py` 查）。
 - **旧问题名单不收 iPhone 代码**：iPhone 代码从第一行起就干净，`--update` 遇到 iPhone 文件里的违规会拒绝记名单。

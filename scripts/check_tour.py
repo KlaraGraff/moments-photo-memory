@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Keep the release tour complete: a pull request that adds a page, sheet,
+"""Keep the release tours complete: a pull request that adds a page, sheet,
 alert, confirmation, popover, menu, file panel, inspector or empty state to
-the app also adds a stop for it to the tour, so the overview image before a
-release shows it.
+the Mac app or the iPhone app also adds a stop for it to that app's tour, so
+the overview images before a release show it.
 
   python3 scripts/check_tour.py --base origin/main   # a pull request (guard.yml)
   python3 scripts/check_tour.py                      # the tour file alone
 
-The tour is macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift
-(scripts/preflight.py runs it). A new surface counts when a changed app
+The Mac tour is macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift
+(scripts/preflight.py runs it); the iPhone tour is one file per page in
+macos/Tests/MomentsPhoneUITests/ with "Tour" in its name. A new surface counts when a changed app
 file has more of the calls below than before (comments do not count), so
 moving one within a file passes. A page is a new `struct …Screen` or
 `struct …Page` view. When a change truly needs no new stop (a sheet that replaced
@@ -17,6 +18,12 @@ the pull request's description or a commit message lets it through;
 guard.yml runs again when the description is edited.
 
 Without --base it checks the tour itself: every group number used once.
+
+Once ONE_RELEASE is on (from the iPhone app's stage-1 acceptance), a pull
+request that adds such a surface to either app also says in its description
+what the other app does about it, in a line `Other-app: <what>` (for
+example "the iPhone shows it in Settings too", "Mac only: no phone camera"),
+so the two apps never drift apart unnoticed.
 """
 from __future__ import annotations
 
@@ -30,6 +37,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TOUR = 'macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift'
 APP = 'macos/Sources/Moments/'
+PHONE = 'macos/Sources/MomentsPhone/'
+PHONE_TOURS = 'macos/Tests/MomentsPhoneUITests/'
+# Turned on by the thread that passes the iPhone app's stage-1 acceptance
+# (docs/architecture.md, "Where iPhone code goes"); until then the line is
+# only suggested.
+ONE_RELEASE = False
 SURFACES = {
     'sheet': r'\.sheet\s*\(',
     'alert': r'\.alert\s*\(',
@@ -42,8 +55,10 @@ SURFACES = {
     'inspector': r'\.inspector\s*\(',
     'ContentUnavailableView': r'\bContentUnavailableView\s*[({]',
     'page': r'\bstruct\s+\w+(?:Screen|Page)\s*:[^{]*\bView\b',
+    'fullScreenCover': r'\.fullScreenCover\s*\(',
 }
 OVERRIDE = re.compile(r'^\s*Tour-not-needed:\s*(.+)$', re.MULTILINE)
+OTHER_APP = re.compile(r'^\s*(?:Other-app|另一端)\s*[:：]\s*(.+)$', re.MULTILINE)
 
 
 def git(*args: str, root: Path = ROOT) -> str:
@@ -87,7 +102,7 @@ def new_surfaces(base: str, root: Path = ROOT) -> list[tuple[str, str, int]]:
     changed = git('diff', '--name-only', f'{point}...HEAD', root=root).splitlines()
     found = []
     for path in changed:
-        if not (path.startswith(APP) and path.endswith('.swift')):
+        if not (path.startswith((APP, PHONE)) and path.endswith('.swift')):
             continue
         before, after = count(file_at(point, path, root)), count(file_at('HEAD', path, root))
         for kind in SURFACES:
@@ -96,10 +111,14 @@ def new_surfaces(base: str, root: Path = ROOT) -> list[tuple[str, str, int]]:
     return found
 
 
-def override_reason(base: str, body: str, root: Path = ROOT) -> str | None:
+def is_phone_tour(path: str) -> bool:
+    return path.startswith(PHONE_TOURS) and path.endswith('.swift') and 'Tour' in path.rsplit('/', 1)[-1]
+
+
+def override_reason(base: str, body: str, root: Path = ROOT, pattern=OVERRIDE) -> str | None:
     messages = git('log', '--format=%B', f'{base}..HEAD', root=root)
     for text in (body, messages):
-        for match in OVERRIDE.finditer(text or ''):
+        for match in pattern.finditer(text or ''):
             reason = match.group(1).strip()
             if not reason.strip('"\'“”「」`').startswith('<'):
                 return reason
@@ -116,6 +135,39 @@ def report(file: str, message: str) -> str:
     return f'{file}: {message}'
 
 
+def check_branch(base: str, body: str, root: Path = ROOT, one_release: bool | None = None) -> list[str]:
+    problems = []
+    found = new_surfaces(base, root)
+    changed = git('diff', '--name-only', f'{base}...HEAD', root=root).splitlines()
+    mac_touched = TOUR in changed
+    phone_touched = any(is_phone_tour(path) for path in changed)
+    reason = override_reason(base, body, root)
+    missing = [(path, kind, more) for path, kind, more in found
+               if not (phone_touched if path.startswith(PHONE) else mac_touched)]
+    if missing and reason:
+        print(f'巡检检查：按 PR 里写的原因放行（{reason}）')
+    elif missing:
+        for path, kind, more in missing:
+            where = (f'iPhone 的巡检（`{PHONE_TOURS}` 里这个页面的 …Tour… 文件）里加一站'
+                     if path.startswith(PHONE) else f'`{TOUR}` 里加一站')
+            problems.append(report(path, (
+                f'新加了 {more} 处 `{kind}`（页面、弹窗、菜单或空状态），发版前的巡检还没有它。'
+                f'在{where}：打开它，`shot("NN", "中文名")` 截一张，再关掉；'
+                '这样发版前的总览图里有它。确实不用加（比如只是换了写法），'
+                '在 PR 描述或提交说明里加一行 `Tour-not-needed: <原因>`。')))
+    if found and not override_reason(base, body, root, OTHER_APP):
+        first = found[0][0]
+        other = 'Mac' if first.startswith(PHONE) else 'iPhone'
+        message = (f'这次给一端加了看得见的东西（{first} 的 `{found[0][1]}`）。在 PR 描述里加一行 '
+                   f'`Other-app: <{other} 上怎么办>`：一起做、之后哪个包做，或为什么只有这一端有。'
+                   '这样两端不会悄悄走样。')
+        if ONE_RELEASE if one_release is None else one_release:
+            problems.append(report(first, message))
+        else:
+            print('提示（iPhone 版阶段 1 验收后变成必须）：' + message)
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--base', help='the branch a pull request merges into, e.g. origin/main')
@@ -130,19 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         if twice:
             problems.append(report(TOUR, f'巡检里组号 {", ".join(twice)} 用了不止一次：每组用自己的号，总览图按号排。'))
     if args.base:
-        found = new_surfaces(args.base)
-        touched = TOUR in git('diff', '--name-only', f'{args.base}...HEAD').splitlines()
-        reason = override_reason(args.base, os.environ.get('PR_BODY', ''))
-        if found and not touched:
-            if reason:
-                print(f'巡检检查：按 PR 里写的原因放行（{reason}）')
-            else:
-                for path, kind, more in found:
-                    problems.append(report(path, (
-                        f'新加了 {more} 处 `{kind}`（页面、弹窗、菜单或空状态），发版前的巡检还没有它。'
-                        f'在 `{TOUR}` 里加一站：打开它，`shot("NN", "中文名")` 截一张，再关掉；'
-                        '这样发版前的总览图里有它。确实不用加（比如只是换了写法），'
-                        '在 PR 描述或提交说明里加一行 `Tour-not-needed: <原因>`。')))
+        problems += check_branch(args.base, os.environ.get('PR_BODY', ''))
     for problem in problems:
         print(problem)
     if problems:

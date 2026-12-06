@@ -95,6 +95,8 @@
   "palette": {
    "macos/Sources/Moments/Views.swift": 1
   },
+  "phone-copy": {},
+  "phone-data": {},
   "raw-spinner": {
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Export/MemoryArchiveSheet.swift": 1,
@@ -163,6 +165,7 @@
    "macos/Sources/Moments/Timeline/SharedTripJoinOffer.swift": 1,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 5
   },
+  "ui-alert": {},
   "white-surface": {
    "macos/Sources/Moments/Library/DateFilterPicker.swift": 1,
    "macos/Sources/Moments/Library/LibraryView.swift": 1,

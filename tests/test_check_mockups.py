@@ -157,6 +157,44 @@ class ListTests(unittest.TestCase):
         self.assertEqual(rows[0]['mockup'], '/mnt/project-files/design/x/01.png')
 
 
+class PhoneListTests(unittest.TestCase):
+    PHONE_APPROVED = (
+        f'# 篇章列表\n\n<!-- approved: macos/Sources/MomentsPhone/Chapters/*.swift -->\n\n' + HEADER +
+        '| iphone-chapters.list | 篇章列表 · 有篇章 | 大封面卡片一列 | 2026-12-03 | /mnt/project-files/x.png | 03-01 | — 人看 |\n')
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.fixture = Fixture(self.directory.name)
+        self.fixture.write('macos/Sources/MomentsPhone/Chapters/ChaptersList.swift', 'struct ChaptersList {}\n')
+        self.fixture.write('docs/design/approved/iphone-chapters.md', self.PHONE_APPROVED)
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_an_iphone_list_reads_the_iphone_tour(self):
+        # The Mac tour has 12-01 and 12-02 only; 03-01 is the iPhone's.
+        self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',
+                           'func testTour() {\n    begin("03", "篇章")\n    shot("01", "列表")\n}\n')
+        code, out = self.fixture.run()
+        self.assertEqual(code, 0, out)
+
+    def test_a_missing_iphone_stop_names_the_iphone_tour(self):
+        self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',
+                           'func testTour() {\n    begin("03", "篇章")\n    shot("02", "列表")\n}\n')
+        code, out = self.fixture.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn('巡检站 03-01', out)
+        self.assertIn('MomentsPhoneUITests', out)
+
+    def test_a_mac_list_does_not_see_iphone_stops(self):
+        self.fixture.write(LIST, APPROVED.replace('| 12-02 |', '| 12-09 |'))
+        self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',
+                           'func testTour() {\n    begin("03", "篇章")\n    shot("01", "列表")\n    begin("12", "x")\n    shot("09", "y")\n}\n')
+        code, out = self.fixture.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn('巡检站 12-09', out)
+
+
 class PullRequestTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

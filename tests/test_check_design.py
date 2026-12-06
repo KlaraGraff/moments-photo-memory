@@ -874,3 +874,126 @@ class ThisRepositoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PHONE = MODULE.PHONE
+PHONE_PAGE = PHONE + "Chapters/ChaptersList.swift"
+
+
+def phone_rules(path, source, keys=frozenset()):
+    return [f.rule for f in MODULE.scan_swift(path, source, False, frozenset(keys))]
+
+
+class PhoneTests(unittest.TestCase):
+    def test_the_look_rules_hold_in_iphone_pages(self):
+        cases = {
+            "color-literal": "let c = UIColor(red: 1, green: 0, blue: 0, alpha: 1)\n",
+            "system-color": "let c = UIColor.systemRed\n",
+            "font-size": "let f = UIFont.systemFont(ofSize: 14)\n",
+            "animation-literal": "withAnimation { open = true }\n",
+            "raw-spinner": "ProgressView()\n",
+            "corner-radius": "RoundedRectangle(cornerRadius: 9, style: .continuous)\n",
+            "empty-state": "ContentUnavailableView(\"x\", systemImage: \"y\")\n",
+            "ui-alert": "let a = UIAlertController(title: nil, message: nil, preferredStyle: .alert)\n",
+            "log": "print(\"x\")\n",
+            "silent-save": "try? context.save()\n",
+        }
+        for rule, source in cases.items():
+            with self.subTest(rule=rule):
+                self.assertIn(rule, phone_rules(PHONE_PAGE, source))
+
+    def test_the_iphone_design_folder_may_style_but_never_define_colours(self):
+        design = PHONE + "Design/Glass.swift"
+        self.assertEqual(phone_rules(design, "let f = Font.system(size: 11)\nwithAnimation { x = 1 }\n"), [])
+        self.assertEqual(phone_rules(design, "let c = Color(red: 1, green: 0, blue: 0)\n"), ["color-literal"])
+        self.assertEqual(phone_rules(design, "extension Paper {\n}\n"), ["palette"])
+        # The Mac's Design/ (Paper.swift) is where colours live.
+        self.assertEqual(rules(APP + "Design/Paper.swift", "let c = Color(red: 1, green: 0, blue: 0)\n"), [])
+
+    def test_pages_never_read_the_store_icloud_or_photos(self):
+        cases = [
+            "import SwiftData\n",
+            "@preconcurrency import CloudKit\n",
+            "import Photos\n",
+            "@Environment(\\.modelContext) private var context\n",
+            "let d = FetchDescriptor<MediaItem>()\n",
+            "@Query var trips: [Trip]\n",
+            "let c = CKContainer.default()\n",
+            "let r = PHAsset.fetchAssets(with: nil)\n",
+        ]
+        for source in cases:
+            with self.subTest(source=source):
+                self.assertIn("phone-data", phone_rules(PHONE_PAGE, source))
+        self.assertEqual(phone_rules(PHONE_PAGE, "import SwiftUI\nimport PhotosUI\nimport MomentsCore\n"), [])
+        # App/ and Debug/ wire the data in.
+        for folder in ("App/", "Debug/"):
+            self.assertEqual(phone_rules(PHONE + folder + "Wiring.swift", "import SwiftData\nlet c = ModelContainer()\n"), [])
+        # The Mac is not held to it.
+        self.assertNotIn("phone-data", rules(APP + "Library/Screen.swift", "import SwiftData\n"))
+
+    def test_shown_text_must_be_in_the_catalog(self):
+        keys = {"Chapters", "%lld photos", "From %@", "Delete"}
+        source = (
+            'Text("Chapters")\n'
+            'Text("\\(count) photos")\n'
+            'Text("From \\(name)")\n'
+            'Button("Delete") { }\n'
+            'Text(verbatim: "debug-id")\n'
+            'Text("·")\n'
+            '// Text("Old words")\n'
+            'let s = "Text(\\"inside a string\\")"\n'
+            'Text(title)\n'
+        )
+        self.assertEqual(phone_rules(PHONE_PAGE, source, keys), [])
+        cases = [
+            'Text("Recently")\n',
+            '.navigationTitle("Chaptres")\n',
+            'Label("Share", systemImage: "square.and.arrow.up")\n',
+            'Text("\\(count) things")\n',
+            'let s = String(localized: "Nothing yet")\n',
+        ]
+        for source in cases:
+            with self.subTest(source=source):
+                found = MODULE.scan_swift(PHONE_PAGE, source, False, frozenset(keys))
+                self.assertEqual([f.rule for f in found], ["phone-copy"])
+                self.assertIn("add_translations.py", found[0].message)
+        self.assertEqual(phone_rules(PHONE_PAGE, 'Text("Recently") // design-allow: phone-copy test only\n', keys), [])
+        # The Mac's strings are extracted by Xcode and checked by macos.yml.
+        self.assertEqual(rules(APP + "Library/Screen.swift", 'Text("Recently")\n'), [])
+
+    def test_iphone_sheets_may_use_either_shell(self):
+        sheet = "struct ShareSheet: View {\n    var body: some View { EmptyView() }\n}\n"
+        self.assertEqual(phone_rules(PHONE_PAGE, sheet), ["sheet-shell"])
+        self.assertEqual(phone_rules(PHONE_PAGE, sheet + "let s = PhoneSheet(title: t) { }\n"), [])
+        self.assertEqual(phone_rules(PHONE_PAGE, sheet + "let s = PaperSheet(title: t) { }\n"), [])
+        # The Mac still needs PaperSheet itself.
+        self.assertIn("sheet-shell", rules(SCREEN, sheet + "let s = PhoneSheet(title: t) { }\n"))
+
+    def test_the_new_rules_are_named_for_the_ui_spec(self):
+        self.assertIn("ui-alert", MODULE.ui_rules())
+        self.assertIn("color-literal", MODULE.ui_rules())
+        self.assertNotIn("phone-data", MODULE.ui_rules())
+        self.assertIn("phone-copy", MODULE.known_rules())
+
+
+class PhoneBaselineTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.fixture = Fixture(self.directory.name)
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_iphone_code_is_never_listed(self):
+        self.fixture.write(PHONE_PAGE, 'func a() {\n    print("a")\n}\n')
+        self.fixture.commit("an iPhone page that logs")
+        code, out = self.fixture.run("--update")
+        self.assertEqual(code, 1)
+        self.assertIn("不能进旧问题名单", out)
+        # Even a list edited by hand does not cover it.
+        data = json.loads((self.fixture.root / MODULE.BASELINE).read_text())
+        data["rules"].setdefault("log", {})[PHONE_PAGE] = 1
+        self.fixture.write(MODULE.BASELINE, json.dumps(data))
+        code, out = self.fixture.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn("ChaptersList.swift:2:", out)

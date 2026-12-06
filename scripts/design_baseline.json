@@ -51,9 +51,7 @@
   "phone-copy": {},
   "phone-data": {},
   "raw-spinner": {
-   "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
-   "macos/Sources/Moments/Import/Photos/PhotosImportStatusRows.swift": 1,
    "macos/Sources/Moments/Library/LibraryView.swift": 1,
    "macos/Sources/Moments/Notes/AISettingsView.swift": 1,
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 2,

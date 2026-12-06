@@ -41,6 +41,7 @@ on:
       - 'macos/Config/**'
       - 'demo/sample-data.json'
       - 'scripts/make_synthetic_import_fixtures.swift'
+      - 'scripts/make_synthetic_photo_folder.swift'
       - 'scripts/release_mac.sh'
       - 'scripts/ui_core_tests.txt'
       - 'scripts/check_ui_core_tests.py'
@@ -268,11 +269,45 @@ jobs:
         # gives them today's, so a restored folder does too.
         if: steps.fixtures.outputs.cache-hit == 'true'
         run: find "$RUNNER_TEMP/synthetic-trip-folder" -type f -exec touch {} +
+      # The folders the import line test picks one after another while the
+      # first still imports (MomentsImportUITests): 40, 2,000 and 500
+      # synthetic photos, each folder at its own size so no two files are the
+      # same. Only for runs that include that test (the second part of the
+      # whole suite, or a manual run naming it); the core list does not.
+      - name: Restore the import line folders
+        id: line-folders
+        if: >-
+          (needs.plan.outputs.mode == 'full' && matrix.part != '1')
+          || (needs.plan.outputs.mode == 'only' && contains(inputs.only_testing, 'MomentsImportUITests'))
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/import-line
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-2000-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          restore-keys: |
+            ui-import-line-${{ runner.os }}-${{ runner.arch }}-
+      - name: Make the import line folders
+        if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
+        run: |
+          root="$RUNNER_TEMP/import-line"
+          rm -rf "$root"
+          start=$(date +%s)
+          swift scripts/make_synthetic_photo_folder.swift "$root/small" 40 800 600
+          swift scripts/make_synthetic_photo_folder.swift "$root/big" 2000 640 480
+          swift scripts/make_synthetic_photo_folder.swift "$root/mid" 500 720 540
+          echo "made the import line folders in $(( $(date +%s) - start )) s"
+          du -sh "$root"/*
+      - name: Save the import line folders
+        if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/import-line
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-2000-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
       - name: Clear old hang stacks
         run: rm -f /tmp/moments-stuck-auto-*.log 2>/dev/null || true
       - name: Run UI smoke suite and import check
         env:
           TEST_RUNNER_MOMENTS_UI_IMPORT_FOLDER: ${{ runner.temp }}/synthetic-trip-folder
+          TEST_RUNNER_MOMENTS_UI_IMPORT_LINE_FOLDERS: ${{ runner.temp }}/import-line
           TEST_RUNNER_MOMENTS_FLASH_DIR: ${{ runner.temp }}/flash
           TEST_RUNNER_MOMENTS_SCROLL_DIR: ${{ runner.temp }}/scroll
           TEST_RUNNER_MOMENTS_RESIZE_DIR: ${{ runner.temp }}/resize
@@ -405,10 +440,15 @@ jobs:
         env:
           XCODEGEN_HIT: ${{ steps.xcodegen.outputs.cache-hit }}
           FIXTURES_HIT: ${{ steps.fixtures.outputs.cache-hit }}
+          LINE_FOLDERS: ${{ steps.line-folders.outcome }}
+          LINE_FOLDERS_HIT: ${{ steps.line-folders.outputs.cache-hit }}
         run: |
           echo "RUNNER $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
           echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
           echo "CACHE fixtures: $([ "$FIXTURES_HIT" = true ] && echo hit || echo miss)"
+          if [ "$LINE_FOLDERS" = success ]; then
+            echo "CACHE import line folders: $([ "$LINE_FOLDERS_HIT" = true ] && echo hit || echo miss)"
+          fi
       - name: Print test failures
         # Last, so the failure messages stay in the end of the job log that
         # reviewers can fetch, after the screenshots.

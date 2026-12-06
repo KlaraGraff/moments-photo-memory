@@ -46,7 +46,6 @@
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Export/MemoryArchiveSheet.swift": 1,
    "macos/Sources/Moments/Export/MemoryBookSheet.swift": 1,
-   "macos/Sources/Moments/Import/ImportController.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportStatusRows.swift": 1,
    "macos/Sources/Moments/Library/LibraryView.swift": 1,
@@ -82,7 +81,6 @@
    "macos/Sources/Moments/Places/ManualLocationEditing.swift": 2
   },
   "system-color": {
-   "macos/Sources/Moments/Import/ImportController.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportStatusRows.swift": 1,
    "macos/Sources/Moments/Notes/AISettingsView.swift": 2,

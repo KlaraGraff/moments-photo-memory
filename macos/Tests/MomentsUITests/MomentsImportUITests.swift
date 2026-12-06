@@ -77,6 +77,73 @@ final class MomentsImportUITests: XCTestCase {
         exerciseVideoPlayback(in: app)
     }
 
+    /// A folder picked while another one imports waits its turn (review
+    /// item 2): the first goes on to its end, its line says one more folder
+    /// is waiting, nothing is stopped on the way, and in the end every photo
+    /// of all three folders is in, with one line saying how many came in.
+    /// Before, picking the second folder stopped the first, and none of its
+    /// photos came in. In Chinese, to set beside the agreed picture.
+    func testAFolderPickedDuringAnImportWaitsItsTurn() throws {
+        // Made by ui-tests.yml with scripts/make_synthetic_photo_folder.swift.
+        guard let root = ProcessInfo.processInfo.environment["MOMENTS_UI_IMPORT_LINE_FOLDERS"],
+              !root.isEmpty, FileManager.default.fileExists(atPath: root) else {
+            throw XCTSkip("MOMENTS_UI_IMPORT_LINE_FOLDERS was not supplied")
+        }
+        let folders = URL(fileURLWithPath: root, isDirectory: true)
+        let small: URL = folders.appendingPathComponent("small", isDirectory: true)
+        let big: URL = folders.appendingPathComponent("big", isDirectory: true)
+        let mid: URL = folders.appendingPathComponent("mid", isDirectory: true)
+        let smallCount: Int = try photoFileCount(in: small)
+        let bigCount: Int = try photoFileCount(in: big)
+        let midCount: Int = try photoFileCount(in: mid)
+        XCTAssertGreaterThanOrEqual(bigCount, 1_500, "The big folder is too small to still be importing when the second one is picked")
+
+        let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-import-line-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: storeDirectory) }
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans")
+
+        try importFolder(small, in: app, screenshotPrefix: "import-line-01")
+        XCTAssertEqual(photoCount(in: app), smallCount, "The small folder did not come in whole")
+
+        let probe = element(in: app, identifier: "import.finished")
+        let before: String = probe.label
+        XCTAssertTrue(openImportPanel(big, in: app), "The folder panel did not open for the big folder")
+        XCTAssertTrue(
+            element(in: app, identifier: "import.progress.indicator").waitForExistence(timeout: timeout),
+            "The big folder's import shows no progress"
+        )
+        XCTAssertTrue(openImportPanel(mid, in: app), "The folder panel did not open for the second folder")
+        // Picked while the big folder imports: it waits, nothing stops.
+        XCTAssertTrue(
+            element(in: app, identifier: "import.waiting").waitForExistence(timeout: 5),
+            "The line does not say a folder is waiting; the big folder may have ended before the second was picked (\(probe.label))"
+        )
+        XCTAssertTrue(element(in: app, identifier: "import.cancel").exists, "The running import has no Cancel")
+        XCTAssertFalse(element(in: app, identifier: "import.stopped").exists, "Picking a second folder stopped the first")
+        capture(app, named: "import-line-02-waiting-evidence")
+
+        let finished = NSPredicate(format: "label != %@", before)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [expectation(for: finished, evaluatedWith: probe)], timeout: 300), .completed,
+            "The two imports did not finish (\(probe.label))"
+        )
+        XCTAssertTrue(element(in: app, identifier: "import.summary").waitForExistence(timeout: 5), "No line says how many photos came in")
+        XCTAssertTrue(element(in: app, identifier: "import.summary.view").exists, "The summary has no View")
+        XCTAssertFalse(element(in: app, identifier: "import.stopped").exists, "An import was stopped on the way")
+        XCTAssertFalse(element(in: app, identifier: "import.failed").exists, "An import failed on the way")
+        capture(app, named: "import-line-03-summary-evidence")
+        XCTAssertEqual(photoCount(in: app), smallCount + bigCount + midCount, "Not every photo of the three folders came in")
+    }
+
+    /// The photos the synthetic folder holds.
+    private func photoFileCount(in folder: URL) throws -> Int {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .filter { (name: String) -> Bool in name.lowercased().hasSuffix(".jpg") }
+            .count
+    }
+
     /// The imported video plays in the large viewer. Showing the player once
     /// aborted the app, because nothing linked AVKit. The video is found by
     /// the mark on its thumbnail.
@@ -111,13 +178,16 @@ final class MomentsImportUITests: XCTestCase {
         if close.exists { close.click() } else { app.typeKey(.escape, modifierFlags: []) }
     }
 
-    private func launch(storeDirectory: URL) -> XCUIApplication {
+    private func launch(storeDirectory: URL, language: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITestStoreDirectory", storeDirectory.path,
             "-ApplePersistenceIgnoreState", "YES",
             "-NSQuitAlwaysKeepsWindows", "NO"
         ]
+        if let language {
+            app.launchArguments += ["-AppleLanguages", "(\(language))", "-AppleLocale", language]
+        }
         app.launch()
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout), "Moments is not the frontmost app")
@@ -170,7 +240,9 @@ final class MomentsImportUITests: XCTestCase {
         pathField.typeKey(.return, modifierFlags: [])
 
         guard panel.waitForExistence(timeout: timeout) else { return false }
-        let chooseButton = panel.buttons["Import Folder…"]
+        // The app's own button title, in English or Chinese.
+        let titled: NSPredicate = NSPredicate(format: "title IN %@ OR label IN %@", ["Import Folder…", "导入文件夹…"], ["Import Folder…", "导入文件夹…"])
+        let chooseButton = panel.buttons.matching(titled).firstMatch
         guard chooseButton.waitForExistence(timeout: timeout) else { return false }
         chooseButton.click()
         return true

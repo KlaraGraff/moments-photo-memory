@@ -163,7 +163,7 @@ struct RestoreBackupSheet: View {
                     .foregroundStyle(Paper.muted)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .background(Paper.well, in: RoundedRectangle(cornerRadius: 4))
+                    .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
             }
             Spacer(minLength: 8)
             Text(counts(entry.manifest))

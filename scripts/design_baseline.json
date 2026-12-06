@@ -14,18 +14,13 @@
   "copy-punctuation": {},
   "core-import": {},
   "corner-radius": {
-   "macos/Sources/Moments/Backup/BackupViews.swift": 1,
-   "macos/Sources/Moments/Import/FolderImportViews.swift": 2,
    "macos/Sources/Moments/Library/LibraryView.swift": 5,
    "macos/Sources/Moments/Library/PhotoViewer.swift": 5,
    "macos/Sources/Moments/Library/RecentlyDeletedScreen.swift": 2,
    "macos/Sources/Moments/Library/ThumbnailCache.swift": 2,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 11
   },
-  "corner-style": {
-   "macos/Sources/Moments/Backup/BackupViews.swift": 1,
-   "macos/Sources/Moments/Import/FolderImportViews.swift": 2
-  },
+  "corner-style": {},
   "empty-state": {
    "macos/Sources/Moments/Library/LibraryView.swift": 1,
    "macos/Sources/Moments/MomentsApp.swift": 1,

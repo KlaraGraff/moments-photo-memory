@@ -332,6 +332,28 @@ enum PhotosEditsOwed {
     }
 }
 
+/// The members of the chosen albums when Moments last looked, so a photo
+/// added to one of them later is found (`PhotosLibraryChanges.addedToAlbums`).
+/// Kept for one set of albums; choosing other albums starts over. Local
+/// identifiers of this Mac's library. A library decision: local, travels
+/// with backups, never synced.
+enum PhotosAlbumMembers {
+    static let key = "moments.photos.albumMembersSeen"
+    static let albumsKey = "moments.photos.albumMembersSeenAlbums"
+
+    /// The members seen for exactly these albums; nil before the first look.
+    static func seen(for albums: [String], store: any DecisionStore = LibraryDecisions.shared) -> Set<String>? {
+        guard let stored = store.stringArray(forKey: albumsKey), Set(stored) == Set(albums),
+              let members = store.stringArray(forKey: key) else { return nil }
+        return Set(members)
+    }
+
+    static func remember(_ members: Set<String>, for albums: [String], store: any DecisionStore = LibraryDecisions.shared) {
+        store.set(members.sorted(), forKey: key)
+        store.set(Array(Set(albums)).sorted(), forKey: albumsKey)
+    }
+}
+
 /// The Apple Photos assets whose photos went to Recently Deleted because
 /// they were deleted in Photos, so restoring one in Photos brings its photo
 /// back, and a photo deleted here by hand is never brought back that way.

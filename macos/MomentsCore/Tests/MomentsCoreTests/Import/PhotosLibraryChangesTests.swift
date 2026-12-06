@@ -131,4 +131,24 @@ final class PhotosLibraryChangesTests: XCTestCase {
     private func entry(_ id: String, local: String, cloud: String?, missing: Bool = false) -> PhotosLibraryReconciliation.Entry {
         PhotosLibraryReconciliation.Entry(id: id, localIdentifier: local, cloudIdentifier: cloud, isMarkedMissing: missing)
     }
+
+    func testAPhotoAddedToAChosenAlbumLaterIsNew() {
+        let added = PhotosLibraryChanges.addedToAlbums(
+            members: ["synthetic-old-member", "synthetic-added", "synthetic-imported", "synthetic-removed"],
+            seenBefore: ["synthetic-old-member"],
+            known: ["synthetic-imported"],
+            removedInMoments: ["synthetic-removed"]
+        )
+        XCTAssertEqual(added, ["synthetic-added"])
+    }
+
+    func testTheFirstLookAtTheAlbumsOnlyRemembersThem() {
+        let added = PhotosLibraryChanges.addedToAlbums(
+            members: ["synthetic-never-imported"],
+            seenBefore: nil,
+            known: [],
+            removedInMoments: []
+        )
+        XCTAssertEqual(added, [], "a photo removed before tombstones were kept must not come back")
+    }
 }

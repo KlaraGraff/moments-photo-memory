@@ -75,9 +75,10 @@ final class ChapterFlight {
     /// Laid-out places, written as views move; nothing redraws for them.
     @ObservationIgnored private var prints: [String: Prints] = [:]
     @ObservationIgnored private var covers: [String: (frame: CGRect, item: MediaItem)] = [:]
-    /// The page area, in window coordinates, title bar included.
+    /// The page area, in window coordinates.
     @ObservationIgnored var bounds: CGRect = .zero
-    /// How much of the top of `bounds` the title bar covers.
+    /// How much of the top of `bounds` the title bar covers: the title bar's
+    /// bottom edge is at `bounds.minY + titleBarHeight`.
     @ObservationIgnored var titleBarHeight: CGFloat = 0
     /// Set while a chapter is opening from its card, read once by its cover
     /// to hold its title back.
@@ -126,7 +127,7 @@ final class ChapterFlight {
         // accessibility frame takes in the whole photo, overflow included.
         let old: CGRect? = covers[tripID]?.frame
         if old.map({ (old: CGRect) -> Bool in abs(old.width - frame.width) >= 0.5 || abs(old.height - frame.height) >= 0.5 }) ?? true {
-            Self.note("cover:\(Int((frame.minY - bounds.minY).rounded())),\(Int(frame.width.rounded())),\(Int(frame.height.rounded()))")
+            Self.note("cover:\(Int(frame.minY.rounded())),\(Int(frame.width.rounded())),\(Int(frame.height.rounded()))")
         }
         #endif
         covers[tripID] = (frame, item)
@@ -152,11 +153,14 @@ final class ChapterFlight {
         Self.note("bar:paper")
     }
 
-    /// The page area as laid out, with the title bar's share of its top.
+    /// The page area as laid out, with the title bar's share of its top
+    /// (none when the area stops under the title bar, as an overlay's does).
+    /// Window coordinates start at the window's top edge, so the page,
+    /// title bar included, is as high as the area's bottom.
     func record(page frame: CGRect, titleBar: CGFloat) {
         bounds = frame
         titleBarHeight = titleBar
-        if abs(pageHeight - frame.height) >= 0.5 { pageHeight = frame.height }
+        if abs(pageHeight - frame.maxY) >= 0.5 { pageHeight = frame.maxY }
     }
 
     /// The cover's height: about four tenths of the page, title bar

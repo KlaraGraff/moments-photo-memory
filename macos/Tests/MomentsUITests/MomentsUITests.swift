@@ -359,8 +359,8 @@ final class MomentsUITests: XCTestCase {
         let opened: [CGRect] = flightRects(trace.label, after: "open:flew ")
         XCTAssertEqual(opened.count, 2, "No flight path in \(trace.label)")
         Thread.sleep(forTimeInterval: 1.6)
-        // The cover as laid out ("cover:y,w,h", y from the page's top edge,
-        // title bar included); its accessibility frame takes in the whole
+        // The cover as laid out ("cover:y,w,h", y from the window's top
+        // edge); its accessibility frame takes in the whole
         // photo, overflow included, so it is not compared.
         let laidOut: [Double] = lastCover(trace.label)
         XCTAssertEqual(laidOut.count, 3, "The cover reported no frame: \(trace.label)")

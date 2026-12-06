@@ -60,8 +60,9 @@ def run(id_, status='queued', attempt=1, path='.github/workflows/macos.yml'):
     return dict(id=id_, status=status, run_attempt=attempt, path=path, name='macOS', head_branch='b')
 
 
-def mac_job(status='queued', minutes=25, lane='build', runner=None):
-    return dict(status=status, created_at=ago(minutes), runner_name=runner,
+def mac_job(status='queued', minutes=25, lane='build', runner=None, ran=5):
+    return dict(status=status, created_at=ago(minutes), started_at=ago(ran) if status == 'in_progress' else None,
+                runner_name=runner,
                 labels=['self-hosted', 'macOS', 'ARM64', f'moments-photo-memory-mac-{lane}'])
 
 
@@ -211,6 +212,13 @@ class Rescue(unittest.TestCase):
                             8: [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, [])
+
+    def test_a_job_running_far_too_long_does_not_keep_the_lane_busy(self):
+        hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=30, lane='window')],
+                            8: [mac_job('in_progress', lane='window', ran=66, runner='OAMacBook-Pro-moments-photo-memory')]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
 
     def test_the_other_lane_being_busy_does_not_count(self):
         hub = FakeHub(runs=[run(7), run(8, status='in_progress')],

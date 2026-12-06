@@ -37,6 +37,9 @@ HOSTED = '"macos-latest"'
 UI_WORKFLOW = 'ui-tests.yml'
 RESCUE = 'mac-rescue.yml'
 LANE_PAUSE_MINUTES = 60
+# Longer than any of our jobs should run on that lane (window jobs are kept
+# under about 30 minutes; native takes 15 to 35).
+RUN_LIMIT_MINUTES = {'build': 60, 'window': 50}
 LANE_STEP = {'build': 'Parallel lane was stuck', 'window': 'Window lane was stuck'}
 HEARTBEAT_REF = 'main'
 REFRESH_SECONDS = 240
@@ -217,12 +220,17 @@ def open_jobs(hub):
 
 def stuck_lanes(pairs, now=None):
     """{lane: (minutes, runs)} for each Mac lane that has taken none of our
-    jobs while one waited WAIT_MINUTES: nothing of ours runs on it. A busy
-    lane is never stuck (a job waiting in the Mac's guard counts as running),
-    so this means its runner is gone: the Mac is off or asleep, its account
-    logged out, or the runner stopped."""
+    jobs while one waited WAIT_MINUTES, and runs none of ours that started in
+    the last RUN_LIMIT_MINUTES (a job waiting in the Mac's guard counts as
+    running). So its runner is gone (the Mac off or asleep, its account
+    logged out, the runner stopped) or hangs on one job."""
     now = now or datetime.now(timezone.utc)
-    busy = {lane_of_runner(job.get('runner_name')) for _, job in pairs if job['status'] == 'in_progress'}
+    # A lane is busy while one of our jobs runs on it, but not one that has
+    # run far longer than a job there should (12-06: a UI job ran over an hour
+    # on a screen that did not answer while 13 waited behind it).
+    busy = {lane_of_runner(job.get('runner_name')) for _, job in pairs
+            if job['status'] == 'in_progress' and job.get('started_at')
+            and minutes_since(job['started_at'], now) < RUN_LIMIT_MINUTES.get(lane_of_runner(job.get('runner_name')), 0)}
     stuck = {}
     for run, job in pairs:
         lane = lane_of_job(job)

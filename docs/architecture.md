@@ -36,6 +36,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Stored data | SwiftData models of the current schema version, with every older version kept and a migration stage for each step | `macos/Sources/Moments/Models.swift` (`SchemaV1` … `SchemaV11`, `MomentsMigrationPlan`), frozen older shapes in `SchemaV7Frozen.swift` and `SchemaV10Frozen.swift` |
 | Saving | `context.saveOrReport()`: a failed save is logged and shown, never dropped | `macos/Sources/Moments/Diagnostics/SaveProblems.swift` |
 | Logging | `MomentsLog`, the app's one logger | `macos/Sources/Moments/Diagnostics/MomentsLog.swift` |
+| Asking a cloud AI model (organizing a memory, judging a chapter, testing the connection, choosing a chapter's cover) | one request and answer reader for every service, and one reading of its failures by what the person has to do (`AIService`, `AIFailure`); the words for each failure in the app | `macos/MomentsCore/Sources/MomentsCore/AI/`, `macos/Sources/Moments/Notes/NoteOrganizers.swift`, `AIFailureWords.swift` |
 | The library's photos, faces and places for every page | `LibraryStore`: fetched once for all pages, then patched from each save | `macos/Sources/Moments/Library/LibraryStore.swift` |
 | Reading photos to build a page off the main thread | the photo replica's records and snapshots; pages only read it, and a missing field is added there | `macos/Sources/Moments/Library/PhotoReplica.swift`, `ReplicaRecords.swift`, `ReplicaSnapshotFile.swift` |
 | Background work on the main thread | ask the shared turn budget before each unit of work | `macos/Sources/Moments/MainThreadTurns.swift`, `macos/MomentsCore/Sources/MomentsCore/Scheduling/` |
@@ -89,6 +90,7 @@ code goes:
 | The map | `macos/Sources/Moments/Map/`, with the camera maths in `macos/MomentsCore/Sources/MomentsCore/Places/` |
 | People and faces | `macos/Sources/Moments/People/`, with the grouping maths in `macos/MomentsCore/Sources/MomentsCore/People/` |
 | The memory under a photo, and AI organizing | `macos/Sources/Moments/Notes/` |
+| What an AI service's error means, or what the person is told about it | `macos/MomentsCore/Sources/MomentsCore/AI/AIFailure.swift`, then the words in `macos/Sources/Moments/Notes/AIFailureWords.swift` |
 | Importing | `macos/Sources/Moments/Import/` (folders) and `macos/Sources/Moments/Import/Photos/` (Apple Photos) |
 | Settings | `macos/Sources/Moments/Settings/SettingsView.swift` (one page) and the section's own file |
 | A stored field | `macos/Sources/Moments/Models.swift`: a new schema version, a migration stage and a test that opens the previous version's store (see Data compatibility in `AGENTS.md`) |
@@ -132,7 +134,11 @@ passes its launch argument (see `macos/Sources/Moments/MomentsApp.swift`):
 `PageProbe.swift`, `ScrollProbe.swift`, `ResizeProbe.swift`, `FlashProbe.swift`
 and `MainThreadSampler.swift` measure; `UnitTestHost.swift` keeps the unit-test
 host windowless; `macos/Sources/Moments/Sharing/SharingLab.swift` lets the
-sharing lab (`docs/sharing-lab.md`) drive the app.
+sharing lab (`docs/sharing-lab.md`) drive the app. Under UI testing, AI keys
+are kept in memory instead of the keychain (`AIKeychain` in
+`macos/Sources/Moments/Notes/NoteOrganizers.swift`), and the AI settings live
+in a defaults suite of their own (`AISettings.store`), emptied at each launch,
+so a test never changes the Mac's real AI setup.
 
 ## Directories of the app
 
@@ -166,11 +172,13 @@ sharing lab (`docs/sharing-lab.md`) drive the app.
 <!-- directories: macos/MomentsCore/Sources/MomentsCore -->
 | Directory | What lives here |
 |---|---|
+| `macos/MomentsCore/Sources/MomentsCore/AI` | Asking a cloud AI model: the request for each kind of service, reading its answer, and what its failures mean |
 | `macos/MomentsCore/Sources/MomentsCore/Backup` | Which backups are kept |
 | `macos/MomentsCore/Sources/MomentsCore/Chapters` | Chapter kinds, the rule judge, the question put to a language model, the person's own decisions |
 | `macos/MomentsCore/Sources/MomentsCore/Collections` | Grouping related media, screenshots and screen images |
 | `macos/MomentsCore/Sources/MomentsCore/Design` | The eight motion tempos and timings shared by the Mac and iPhone apps, removal motion, the viewer's zoom path |
 | `macos/MomentsCore/Sources/MomentsCore/Diagnostics` | The diagnostics journal, report and upload, the save guard's core, sync diagnostics |
+| `macos/MomentsCore/Sources/MomentsCore/Film` | Chapter films: the relay invite, device-signed requests to the relay, the chapter package (what goes in, which photos get a clear copy, the zip) the script the two people edit before drawing, and an in-memory relay for tests |
 | `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, the line of folder imports (`FolderImportQueue`: waiting, stopped, failed), Apple Photos' change history, progress throttling, duplicates across sources |
 | `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
 | `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |

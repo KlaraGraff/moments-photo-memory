@@ -1,0 +1,264 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import XCTest
+@testable import MomentsCore
+
+/// The film relay as the app talks to it: invites, signatures, requests and
+/// answers. The relay itself is the film studio's `relay/server.js`.
+final class FilmRelayTests: XCTestCase {
+    // MARK: Hashing
+
+    func testSHA256MatchesTheStandardVectors() {
+        XCTAssertEqual(FilmHash.sha256Hex(Data()), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        XCTAssertEqual(FilmHash.sha256Hex(Data("abc".utf8)), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        let long = Data("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".utf8)
+        XCTAssertEqual(FilmHash.sha256Hex(long), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+    }
+
+    func testThePlainSHA256AgreesWithThePlatformOneOnEveryLength() {
+        for length in [0, 1, 55, 56, 63, 64, 65, 119, 120, 1000] {
+            let data = Data((0..<length).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+            XCTAssertEqual(PlainSHA256.hash(data), FilmHash.sha256(data), "length \(length)")
+        }
+    }
+
+    // MARK: Signing
+
+    func testTheSignedMessageIsMethodPathTimeAndBodyHash() {
+        let message = FilmRelaySignature.message(method: "POST", path: "/v1/jobs", time: 1_700_000_000_123, body: Data("{}".utf8))
+        let expected = "POST\n/v1/jobs\n1700000000123\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+        XCTAssertEqual(String(decoding: message, as: UTF8.self), expected)
+    }
+
+    func testRequestTimesAlwaysGrow() {
+        let fixed = Date(timeIntervalSince1970: 1_700_000_000)
+        let clock = FilmRelayClock(now: { fixed })
+        let times = (0..<5).map { _ in clock.next() }
+        XCTAssertEqual(times.first, 1_700_000_000_000)
+        XCTAssertEqual(times, times.sorted())
+        XCTAssertEqual(Set(times).count, 5)
+    }
+
+    // MARK: Invites
+
+    func testAnInviteFromTheRelayAdminIsRead() throws {
+        let file = Data(#"{"type":"moments-film-invite","relay":"https://film.example.org/","code":"abc_DEF-123","expires":"2026-12-07T00:30:00.000Z"}"#.utf8)
+        let invite = try FilmInvite.parse(file, now: Date(timeIntervalSince1970: 1_796_000_000)).get()
+        XCTAssertEqual(invite.relay.absoluteString, "https://film.example.org")
+        XCTAssertEqual(invite.code, "abc_DEF-123")
+        XCTAssertNotNil(invite.expires)
+    }
+
+    func testAnInviteWithMillisecondsExpiresOnTime() {
+        let file = Data(#"{"type":"moments-film-invite","relay":"https://film.example.org","code":"c","expires":1000000}"#.utf8)
+        XCTAssertEqual(FilmInvite.parse(file, now: Date(timeIntervalSince1970: 999)).map(\.code), .success("c"))
+        XCTAssertEqual(FilmInvite.parse(file, now: Date(timeIntervalSince1970: 1000)), .failure(.expired))
+    }
+
+    func testOtherFilesAndUnsafeAddressesAreRefused() {
+        XCTAssertEqual(FilmInvite.parse(Data("hello".utf8)), .failure(.notAnInvite))
+        XCTAssertEqual(FilmInvite.parse(Data(#"{"type":"other","relay":"https://a.b","code":"c"}"#.utf8)), .failure(.notAnInvite))
+        for relay in ["http://film.example.org", "https://film.example.org?x=1", "https://user@film.example.org", "ftp://a.b", "https://nodot", ""] {
+            let file = Data(#"{"type":"moments-film-invite","relay":"\#(relay)","code":"c"}"#.utf8)
+            XCTAssertEqual(FilmInvite.parse(file), .failure(.badAddress), relay)
+        }
+        XCTAssertNotNil(FilmInvite.relayAddress("http://127.0.0.1:8790"))
+    }
+
+    func testTheInviteWrittenForThePartnerReadsBack() throws {
+        let invite = FilmInvite(relay: URL(string: "https://film.example.org")!, code: "xyz", expires: Date(timeIntervalSince1970: 1_900_000_000))
+        let back = try FilmInvite.parse(invite.fileData(), now: Date(timeIntervalSince1970: 1_800_000_000)).get()
+        XCTAssertEqual(back, invite)
+    }
+
+    // MARK: Requests and answers
+
+    private final class Recorder: @unchecked Sendable {
+        var requests: [URLRequest] = []
+        var answers: [(String, Int)] = []
+        func transport() -> FilmRelayClient.Transport {
+            { request in
+                self.requests.append(request)
+                let (body, status) = self.answers.isEmpty ? ("{}", 200) : self.answers.removeFirst()
+                return (Data(body.utf8), status)
+            }
+        }
+    }
+
+    private struct FakeSigner: FilmRelaySigner {
+        let deviceID = "dTEST"
+        func signature(for message: Data) throws -> Data { FilmHash.sha256(message) }
+    }
+
+    private func client(_ recorder: Recorder, signed: Bool = true) -> FilmRelayClient {
+        FilmRelayClient(base: URL(string: "https://film.example.org")!, signer: signed ? FakeSigner() : nil,
+                        clock: FilmRelayClock(now: { Date(timeIntervalSince1970: 1_700_000_000) }), transport: recorder.transport())
+    }
+
+    func testJoiningSendsTheCodeAndPublicKeyUnsigned() async throws {
+        let recorder = Recorder()
+        recorder.answers = [(#"{"deviceId":"dABC","owner":true}"#, 200)]
+        let joined = try await client(recorder, signed: false).join(code: "code1", deviceName: "Mac", publicKey: Data(repeating: 7, count: 32))
+        XCTAssertEqual(joined, FilmRelayClient.Joined(deviceID: "dABC", isOwner: true))
+        let request = try XCTUnwrap(recorder.requests.first)
+        XCTAssertEqual(request.url?.absoluteString, "https://film.example.org/v1/join")
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertNil(request.value(forHTTPHeaderField: "X-Sig"))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String])
+        XCTAssertEqual(body["code"], "code1")
+        XCTAssertEqual(body["publicKey"], Data(repeating: 7, count: 32).base64EncodedString())
+    }
+
+    func testSignedRequestsCarryDeviceTimeAndASignatureOverTheBody() async throws {
+        let recorder = Recorder()
+        recorder.answers = [(#"{"id":"abcdefghij0123456789","kind":"script","status":"new","outputs":[],"requests":[],"createdAt":1700000000000}"#, 200)]
+        let job = try await client(recorder).createJob(.init(kind: .script, title: "雨城三日", style: "flat"))
+        XCTAssertEqual(job.id, "abcdefghij0123456789")
+        XCTAssertEqual(job.kind, .script)
+        XCTAssertEqual(job.status, .new)
+        let request = try XCTUnwrap(recorder.requests.first)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Device"), "dTEST")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Time"), "1700000000000")
+        let message = FilmRelaySignature.message(method: "POST", path: "/v1/jobs", time: 1_700_000_000_000, body: request.httpBody ?? Data())
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Sig"), FilmHash.sha256(message).base64EncodedString())
+    }
+
+    func testTheRelayStatusIsRead() async throws {
+        let recorder = Recorder()
+        recorder.answers = [(#"{"device":{"id":"d1","name":"Mac","owner":false},"paused":false,"models":[{"id":"opus","label":"Opus 5.5"}],"defaultModel":"opus","firesLeftToday":21}"#, 200)]
+        let status = try await client(recorder).status()
+        XCTAssertEqual(status.deviceID, "d1")
+        XCTAssertFalse(status.isOwner)
+        XCTAssertEqual(status.models, [.init(id: "opus", label: "Opus 5.5")])
+        XCTAssertEqual(status.firesLeftToday, 21)
+        XCTAssertEqual(recorder.requests.first?.httpMethod, "GET")
+        XCTAssertNil(recorder.requests.first?.httpBody)
+    }
+
+    func testAnInviteForThePartnerBecomesAnInviteFile() async throws {
+        let recorder = Recorder()
+        recorder.answers = [(#"{"relay":"https://film.example.org","code":"partner1","expires":4102444800000}"#, 200)]
+        let invite = try await client(recorder).makeInvite()
+        XCTAssertEqual(invite.code, "partner1")
+        XCTAssertEqual(invite.relay.host, "film.example.org")
+    }
+
+    func testAJobFromTheRelayIsReadWithItsRequestsAndSession() throws {
+        let object: [String: Any] = [
+            "id": "j1", "kind": "draw", "status": "running", "step": "drawing", "text": "第 3 个镜头",
+            "outputs": ["script.json"], "requests": [["name": "p012.jpg", "reason": "need the lantern"]],
+            "createdAt": 1_700_000_000_000, "session": ["id": "s", "url": "https://claude.ai/code/session_x"], "by": "partner",
+        ]
+        let job = try FilmRelayClient.job(object)
+        XCTAssertEqual(job.status, .running)
+        XCTAssertEqual(job.requests, [.init(name: "p012.jpg", reason: "need the lantern")])
+        XCTAssertEqual(job.sessionURL?.host, "claude.ai")
+        XCTAssertEqual(job.by, "partner")
+    }
+
+    func testErrorsKeepTheRelaysCodeAndAFailedConnectionIsOffline() async {
+        let recorder = Recorder()
+        recorder.answers = [(#"{"error":"bad-invite"}"#, 403)]
+        do {
+            _ = try await client(recorder, signed: false).join(code: "x", deviceName: "Mac", publicKey: Data(count: 32))
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 403, code: "bad-invite"))
+        }
+        let offline = FilmRelayClient(base: URL(string: "https://film.example.org")!, signer: FakeSigner(), transport: { _ in throw URLError(.notConnectedToInternet) })
+        do {
+            _ = try await offline.status()
+            XCTFail("expected offline")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .offline)
+        }
+    }
+
+    func testWithoutAKeyNothingSignedIsSent() async {
+        let recorder = Recorder()
+        do {
+            _ = try await client(recorder, signed: false).status()
+            XCTFail("expected notJoined")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .notJoined)
+        }
+        XCTAssertTrue(recorder.requests.isEmpty)
+    }
+
+    func testNamesThatCouldLeaveThePathAreRefused() {
+        XCTAssertNoThrow(try FilmRelayClient.pathPart("p012.jpg"))
+        for name in ["../x", "a/b", "", ".hidden", "名字", "a b"] {
+            XCTAssertThrowsError(try FilmRelayClient.pathPart(name), name)
+        }
+    }
+}
+
+/// The in-memory relay the UI tests use answers like the real one.
+final class FilmRelayStandInTests: XCTestCase {
+    private struct Key: FilmRelaySigner {
+        let deviceID: String
+        func signature(for message: Data) throws -> Data { Data() }
+    }
+
+    func testAPartnersFilmWaitsForTheOwnerAndShowsOnlyPreparing() async throws {
+        let relay = FilmRelayStandIn()
+        relay.outputs[.script] = ["script.json": Data("{}".utf8)]
+        let ownerJoin = try await FilmRelayClient(base: relay.address, signer: nil, transport: relay.transport)
+            .join(code: relay.invite(owner: true).code, deviceName: "his Mac", publicKey: Data(count: 32))
+        let owner = FilmRelayClient(base: relay.address, signer: Key(deviceID: ownerJoin.deviceID), transport: relay.transport)
+        let partnerInvite = try await owner.makeInvite()
+        let partnerJoin = try await FilmRelayClient(base: partnerInvite.relay, signer: nil, transport: relay.transport)
+            .join(code: partnerInvite.code, deviceName: "her Mac", publicKey: Data(count: 32))
+        XCTAssertFalse(partnerJoin.isOwner)
+        let partner = FilmRelayClient(base: relay.address, signer: Key(deviceID: partnerJoin.deviceID), transport: relay.transport)
+
+        let created = try await partner.createJob(.init(kind: .script))
+        let uploaded = try await partner.uploadPackage(job: created.id, package: Data([1]))
+        XCTAssertEqual(uploaded.status, .preparing)
+        let seenByOwner = try await owner.jobs()
+        XCTAssertEqual(seenByOwner.first?.status, .waiting)
+        XCTAssertEqual(seenByOwner.first?.by, "partner")
+        do {
+            _ = try await partner.confirm(job: created.id)
+            XCTFail("only the owner confirms")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 403, code: "owner-only"))
+        }
+        _ = try await owner.confirm(job: created.id)
+        var job = try await partner.job(created.id)
+        for _ in 0..<5 where job.status != .done { job = try await partner.job(created.id) }
+        XCTAssertEqual(job.status, .done)
+        XCTAssertEqual(job.outputs, ["script.json"])
+        let script = try await partner.output(job: job.id, name: "script.json")
+        XCTAssertEqual(script, Data("{}".utf8))
+        try await owner.removeDevice(partnerJoin.deviceID)
+        do {
+            _ = try await partner.status()
+            XCTFail("a removed device is unknown")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 401, code: "unknown-device"))
+        }
+    }
+
+    func testADrawJobWaitsForTheClearerPhotoItAskedFor() async throws {
+        let relay = FilmRelayStandIn()
+        relay.requestDuringDraw = "p003.jpg"
+        relay.outputs[.draw] = ["film.mp4": Data([0]), "poster.jpg": Data([1])]
+        let device = relay.addDevice(name: "Mac", owner: true)
+        let client = FilmRelayClient(base: relay.address, signer: Key(deviceID: device.id), transport: relay.transport)
+        let job = try await client.createJob(.init(kind: .draw))
+        _ = try await client.uploadPackage(job: job.id, package: Data([1]))
+        var seen = try await client.job(job.id)
+        for _ in 0..<3 where seen.requests.isEmpty { seen = try await client.job(job.id) }
+        XCTAssertEqual(seen.requests.map(\.name), ["p003.jpg"])
+        let stuck = try await client.job(job.id)
+        XCTAssertEqual(stuck.step, seen.step, "waits for the photo")
+        try await client.uploadFile(job: job.id, name: "p003.jpg", data: Data([2]))
+        for _ in 0..<10 where seen.status != .done { seen = try await client.job(job.id) }
+        XCTAssertEqual(seen.status, .done)
+        XCTAssertEqual(seen.outputs, ["film.mp4", "poster.jpg"])
+        XCTAssertEqual(relay.answeredFiles(of: job.id), ["p003.jpg"])
+    }
+}

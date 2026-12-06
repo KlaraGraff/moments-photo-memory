@@ -80,18 +80,30 @@ private struct LibraryRegroupModels: @unchecked Sendable {
     }
 }
 
-/// Lends a `LibraryLiveItems` snapshot to a background task and carries back
-/// the models it looked up: the task only reads the snapshot and leaves its
-/// result here, and the page takes both back on the main thread once the
-/// task is done. So a model is never freed off the main thread, whether
-/// the task's closure or its stored result is destroyed there.
-private final class LibraryLiveItemsLoan: @unchecked Sendable {
+/// What a regroup pass lends its background task, and what the task hands
+/// back. The store's id map (`LibraryLiveItems`) is only read there, and the
+/// page takes it back with the models the task looked up on the main thread
+/// once the task is done, so a model is never freed off the main thread,
+/// whether the task's closure or its stored result is destroyed there. The
+/// photos' facts (`LibraryPhotoFactsSnapshot`, no models) are taken by the
+/// task as soon as it starts, so the cache's facts are shared no longer than
+/// it takes to put the lists together.
+private final class LibraryRegroupLoan: @unchecked Sendable {
     private(set) var items: LibraryLiveItems?
+    private var photos: LibraryPhotoFactsSnapshot?
     /// Set by the background task, read on the main thread after it.
     var models: LibraryRegroupModels?
 
-    init(_ items: LibraryLiveItems) {
+    init(items: LibraryLiveItems, photos: LibraryPhotoFactsSnapshot) {
         self.items = items
+        self.photos = photos
+    }
+
+    /// The photos' facts, once: called by the background task.
+    func takePhotos() -> LibraryPhotoFactsSnapshot? {
+        let taken: LibraryPhotoFactsSnapshot? = photos
+        photos = nil
+        return taken
     }
 
     /// The models looked up, if any; empties the loan.
@@ -99,6 +111,7 @@ private final class LibraryLiveItemsLoan: @unchecked Sendable {
         let found: LibraryRegroupModels? = models
         models = nil
         items = nil
+        photos = nil
         return found
     }
 }
@@ -813,7 +826,8 @@ struct LibraryView: View {
     /// time, so the first background pass (often the first letter typed)
     /// does not have to.
     private func warmPhotoFacts() async {
-        _ = await LibraryPhotoFactsCache.shared.facts(
+        // Only read: the lists are not put together.
+        _ = await LibraryPhotoFactsCache.shared.factsSnapshot(
             store: store,
             memories: memoryRecords,
             overrides: placeOverrides,
@@ -942,18 +956,26 @@ struct LibraryView: View {
         #if DEBUG
         step("stacks update")
         #endif
-        guard let facts = await LibraryPhotoFactsCache.shared.facts(
+        // Read on the main thread (only the photos that changed); the two
+        // lists of every photo's facts are put together by the background
+        // task, which takes them from the loan, so nothing here holds them.
+        // The photos the grid shows are looked up there too, in the store's
+        // id map as it is now (no await until the task starts); used only if
+        // the map is the same when the pass is back (`makeResult`).
+        guard let loan: LibraryRegroupLoan = await LibraryPhotoFactsCache.shared.factsSnapshot(
             store: store,
             memories: memoryRecords,
             overrides: placeOverrides,
             favoritesMatter: currentCriteria.favoritesOnly
-        ) else { return true }
+        ).map({ (photos: LibraryPhotoFactsSnapshot) -> LibraryRegroupLoan in
+            LibraryRegroupLoan(items: store.liveItems(), photos: photos)
+        }) else { return true }
         #if DEBUG
         step("photo facts")
         PageProbe.event("library: photo facts ready")
         #endif
         let input: LibraryRegroupEngine.Input = regroupInput(
-            facts: facts,
+            facts: (regular: [], screenshots: []),
             criteria: currentCriteria,
             scopeIDs: scopeIDs,
             editingItemID: editingItemID,
@@ -971,19 +993,18 @@ struct LibraryView: View {
         let cancellation = LibraryRegroupEngine.Cancellation()
         if let running = Self.runningPass, running.baseKey != baseKey { running.cancellation.cancel() }
         Self.runningPass = (baseKey: baseKey, cancellation: cancellation)
-        // The photos the grid shows are looked up in the store's id map as
-        // it is now, off the main thread with the pass; used only if the map
-        // is the same when the pass is back (`makeResult`).
-        let lookup: LibraryLiveItemsLoan = LibraryLiveItemsLoan(store.liveItems())
         let finished: LibraryRegroupEngine.Output? = await Task.detached(priority: .userInitiated) {
             () -> LibraryRegroupEngine.Output? in
-            guard let output: LibraryRegroupEngine.Output = LibraryRegroupEngine.run(input, cancellation: cancellation) else { return nil }
-            if let items: LibraryLiveItems = lookup.items {
-                lookup.models = LibraryRegroupModels(output, lookup: items)
+            // A pass already overtaken does not put the lists together.
+            guard !cancellation.isCancelled, let facts = loan.takePhotos()?.facts() else { return nil }
+            let filled: LibraryRegroupEngine.Input = input.with(items: facts.regular, screenshots: facts.screenshots)
+            guard let output: LibraryRegroupEngine.Output = LibraryRegroupEngine.run(filled, cancellation: cancellation) else { return nil }
+            if let items: LibraryLiveItems = loan.items {
+                loan.models = LibraryRegroupModels(output, lookup: items)
             }
             return output
         }.value
-        let lookedUp: LibraryRegroupModels? = lookup.end()
+        let lookedUp: LibraryRegroupModels? = loan.end()
         if Self.runningPass?.cancellation === cancellation { Self.runningPass = nil }
         #if DEBUG
         // Wall time of the background pass; the main thread was free meanwhile.
@@ -1028,7 +1049,8 @@ struct LibraryView: View {
 
     /// The input of the facts pass: the facts, the filters and what the
     /// main actor holds (scope, the photo being edited, chapter names,
-    /// places).
+    /// places). The background pass hands in no facts and fills them in
+    /// itself (`Input.with`).
     private func regroupInput(
         facts: (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]),
         criteria currentCriteria: LibraryFilterCriteria,

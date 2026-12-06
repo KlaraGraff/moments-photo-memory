@@ -246,26 +246,10 @@ enum ChapterJudgeModel {
         return "English"
     }
 
-    struct CloudCall {
-        var isAnthropic: Bool
-        var apiKey: String
-        var model: String
-        var url: URL
-    }
+    typealias CloudCall = CloudModelCall
 
     static func cloudCall(settings: AISettings, apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> CloudCall? {
-        let model = settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if settings.provider == .claude {
-            guard let key = apiKey(.claude), !key.isEmpty else { return nil }
-            return CloudCall(isAnthropic: true, apiKey: key, model: model.isEmpty ? CloudProvider.claude.defaultModel : model, url: ClaudeOrganizer.endpoint)
-        }
-        guard let key = apiKey(.openAICompatible), !key.isEmpty else { return nil }
-        if NoteOrganizerFactory.isAnthropic(base) {
-            return CloudCall(isAnthropic: true, apiKey: key, model: model.isEmpty ? CloudProvider.claude.defaultModel : model, url: ClaudeOrganizer.endpoint)
-        }
-        guard !model.isEmpty, let url = OpenAICompatibleOrganizer.endpoint(from: base) else { return nil }
-        return CloudCall(isAnthropic: false, apiKey: key, model: model, url: url)
+        CloudModelCall.make(settings: settings, apiKey: apiKey)
     }
 
     /// The model's answer, as text, for the prompt.

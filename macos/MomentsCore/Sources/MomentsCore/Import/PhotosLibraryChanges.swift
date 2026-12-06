@@ -35,6 +35,19 @@ public enum PhotosLibraryChanges {
         return (inserted.sorted(), deleted.sorted())
     }
 
+    /// The assets Photos edited over several batches that were there before
+    /// and still are: added ones are new photos, removed ones are gone.
+    public static func edited(_ batches: [PhotosChangeBatch]) -> [String] {
+        let net = net(batches)
+        let skipped = Set(net.inserted).union(net.deleted)
+        var edited = Set<String>()
+        for batch in batches {
+            for id in batch.deleted { edited.remove(id) }
+            for id in batch.updated where !skipped.contains(id) { edited.insert(id) }
+        }
+        return edited.sorted()
+    }
+
     /// The new assets still to offer for import: the ones already waiting and
     /// the ones just added, without those removed since or already imported.
     public static func pending(

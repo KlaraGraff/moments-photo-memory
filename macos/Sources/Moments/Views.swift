@@ -301,7 +301,7 @@ struct ContentView: View {
             if selection != page { selection = page }
         }
         if closesChapter {
-            withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), apply)
+            withAnimation(Motion.animation(Motion.close, reduceMotion: reduceMotion), apply)
         } else {
             apply()
         }

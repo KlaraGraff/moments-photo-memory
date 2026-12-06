@@ -404,8 +404,18 @@ jobs:
           fi
           log="$RUNNER_TEMP/ui-test-output.log"
           : > "$log"
+          # On the owner's Mac the first keystroke or click of a run often
+          # waits 30 s and fails ("Timed out while synthesizing event",
+          # "...setting keyboard modifier flags"), while every later test
+          # passes (12-06, #371). Xcode's own retry runs a failed test once
+          # more there; "Print test failures" says when the run passed so.
+          retry=()
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            retry=(-retry-tests-on-failure -test-iterations 2)
+          fi
           # Ad-hoc signing is enough for the test runner on the hosted Mac.
           xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} \
+            ${retry[@]+"${retry[@]}"} \
             -project macos/Moments.xcodeproj \
             -scheme MomentsUITests \
             -destination 'platform=macOS' \
@@ -555,6 +565,8 @@ jobs:
           for failure in failures:
               print(f"{failure.get('testIdentifierString') or failure.get('testName')}: {failure.get('failureText')}")
           print("FAILURES-END")
+          if failures and summary.get("result") == "Passed":
+              print("The run passed: each test above failed once and passed when Xcode ran it again (owner's Mac).")
           PY
 
   page-probe:

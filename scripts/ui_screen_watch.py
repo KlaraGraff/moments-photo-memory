@@ -14,13 +14,24 @@ import os, signal, subprocess, sys, time
 
 TIMEOUT = 'Timed out while evaluating UI query'
 PASSED = "' passed ("
+FAILED = "' failed ("
+# What a test that failed because the screen or session did not answer says
+# (12-06: a run on #371 lost the app's focus in its first ten tests).
+NO_SCREEN = (TIMEOUT, 'Timed out while synthesizing event', 'Timed out while setting keyboard modifier',
+             'lost focus', 'Running Background', 'not foreground')
 
 
 def silent(text):
-    """True when the screen looks dead: two timeouts before any pass."""
+    """True when the screen looks dead: before any test passed, two query
+    timeouts, or two failed tests that each show the screen not answering.
+    One failed first test is not enough: on the owner's Mac the first
+    keystroke of a run often times out once."""
     first_pass = text.find(PASSED)
     head = text if first_pass < 0 else text[:first_pass]
-    return head.count(TIMEOUT) >= 2
+    if head.count(TIMEOUT) >= 2:
+        return True
+    tests = head.split(FAILED)[:-1]  # the output of each failed test
+    return sum(1 for t in tests if any(sign in t for sign in NO_SCREEN)) >= 2
 
 
 def alive(pid):

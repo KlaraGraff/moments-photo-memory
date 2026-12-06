@@ -2910,6 +2910,17 @@ private struct TripDetailView: View {
 
     private var model: Trip? { target?.trip }
 
+    /// The day as the page shows it: all of it, or only what passes the filters.
+    private static func shown(_ day: TimelineDay, passing: Set<String>?) -> TimelineDay? {
+        guard let passing else { return day }
+        return day.passing(passing)
+    }
+
+    /// Recorded together: shared from this Mac, or by the other person.
+    private var isTogether: Bool {
+        model != nil && (isReceived || sharing?.isShared(tripID: trip.id) == true)
+    }
+
     /// A trip the other person shared: its photos are theirs to move.
     private var isReceived: Bool { model != nil && actions.isReceived(trip.id) }
 
@@ -2968,6 +2979,8 @@ private struct TripDetailView: View {
                     tripID: trip.id,
                     item: cover,
                     name: TripText.name(trip),
+                    detail: TripText.summary(trip, spanDays: stay != nil),
+                    shared: isTogether,
                     entering: flight?.isEntering(trip.id) ?? false
                 ) {
                     dateHeading(onCover: true)
@@ -2987,12 +3000,12 @@ private struct TripDetailView: View {
                         dateHeading(onCover: false)
                     }
                     HStack(spacing: 8) {
-                        Text(TripText.summary(trip, spanDays: stay != nil))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(Paper.muted)
-                            #if DEBUG
-                            .onAppear { PageProbe.contentReady(token: PageProbe.phaseToken) }
-                            #endif
+                        // On the cover when there is one.
+                        if cover == nil {
+                            Text(TripText.summary(trip, spanDays: stay != nil))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(Paper.muted)
+                        }
                         if let model, let judged = actions.judged(model.id) {
                             ChapterKindTag(kind: judged.kind, verdict: judged.verdict, action: judged.action, choices: judged.choices) {
                                 actions.setKind(model, $0)
@@ -3057,11 +3070,25 @@ private struct TripDetailView: View {
                     let numbers: [String: Int] = dayNumbers
                     let firstDated: String? = firstDatedDayID
                     let dayMemories: [String: [CollectionMemory]] = memoriesByDay
+                    // While a filter or search is on, only the photos that pass it.
+                    let passing: Set<String>? = selection.filteredItemIDs
+                    if let passing, !trip.orderedItems.contains(where: { passing.contains($0.id) }) {
+                        PaperEmptyState(
+                            symbol: "line.3.horizontal.decrease.circle",
+                            title: String(localized: "No matching photos"),
+                            message: String(localized: "Try changing your filters.")
+                        ) { EmptyView() }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("trips.detail.noMatches")
+                    }
                     ForEach(rows) { (row: Row) in
                         switch row {
                         case let .outing(outing):
-                            LongStayOutingLine(outing: outing) { onOpenOuting(outing.id) }
-                        case let .day(day):
+                            if passing == nil {
+                                LongStayOutingLine(outing: outing) { onOpenOuting(outing.id) }
+                            }
+                        case let .day(whole):
+                            if let day: TimelineDay = Self.shown(whole, passing: passing) {
                             if starts.contains(day.id), let date = day.date {
                                 monthHeading(date: date, counts: day.memoryKey.flatMap { (key: String) -> (days: Int, photos: Int)? in counts[String(key.prefix(7))] })
                             }
@@ -3073,6 +3100,7 @@ private struct TripDetailView: View {
                                 onOpen: open,
                                 dayActions: dayActions(for: day, sharedDays: sharedDays, firstDatedDayID: firstDated)
                             )
+                            }
                         }
                     }
                 }
@@ -3087,17 +3115,34 @@ private struct TripDetailView: View {
             .padding(.horizontal, PaperMetrics.screenInset)
             .padding(.top, cover == nil ? PaperMetrics.screenTopInset : 22)
             .padding(.bottom, 80)
+            #if DEBUG
+            .onAppear { PageProbe.contentReady(token: PageProbe.phaseToken) }
+            #endif
             .modifier(ChapterBodyRise(entering: cover != nil && flight?.isEntering(trip.id) == true))
             }
         }
         .scrollIndicators(.automatic)
+        // The cover starts at the window's top edge, under the title bar.
+        .ignoresSafeArea(.container, edges: cover == nil ? [] : .top)
         .background(Paper.canvas)
         // The title bar holds the trip's name; double-click it to rename.
-        .modifier(TripWindowTitle(name: TripText.name(trip), target: target, rename: actions.rename))
-        .navigationSubtitle(TripWindowTitle.subtitle(for: target))
+        // While the cover is under it, the name is on the cover instead.
+        .modifier(TripWindowTitle(
+            name: TripText.name(trip),
+            compactLine: TripWindowTitle.compactLine(trip, locale: locale),
+            onCover: cover != nil && flight?.coverUnderTitleBar == trip.id,
+            target: target,
+            rename: actions.rename
+        ))
+        // The same filters as every page, from a Filter button (no search
+        // field here): the days keep only the photos that pass them.
+        .background { LibraryFilterPublisher() }
         // The window's back button returns to the shelf, or to where the
         // chapter was opened from.
         .toolbar {
+            ToolbarItem {
+                LibraryFilterToolbarButton()
+            }
             if let model, let sharing, sharing.canOfferSharing {
                 ToolbarItem {
                     TripShareButton(tripID: model.id, tripName: TripText.name(trip))
@@ -3626,18 +3671,36 @@ private struct TripDatesControl<Content: View>: View {
 /// title; photos in no trip get a plain title.
 private struct TripWindowTitle: ViewModifier {
     let name: String
+    /// Under the name once the cover has scrolled away: "Nov 27 – Dec 1 · 5 days".
+    let compactLine: String?
+    /// The cover is under the title bar: the bar shows no name.
+    let onCover: Bool
     let target: ChapterTarget?
     let rename: (ChapterTarget, String) -> Void
 
     func body(content: Content) -> some View {
         if let target, Self.isRenamable(target) {
             content.navigationTitle(Binding(
-                get: { name },
-                set: { rename(target, $0) }
+                get: { onCover ? "" : name },
+                set: { (new: String) in if !onCover { rename(target, new) } }
             ))
+            .navigationSubtitle(subtitle)
         } else {
-            content.navigationTitle(name)
+            content.navigationTitle(onCover ? "" : name)
+                .navigationSubtitle(subtitle)
         }
+    }
+
+    private var subtitle: String {
+        if onCover { return "" }
+        if let target, !Self.isRenamable(target) { return Self.subtitle(for: target) }
+        return compactLine ?? Self.subtitle(for: target)
+    }
+
+    static func compactLine(_ trip: TimelineTrip, locale: Locale) -> String? {
+        guard let span = TripText.dateSpan(trip, locale: locale) else { return nil }
+        let days: Int = trip.datedDayCount
+        return days > 0 ? span + " · " + String(localized: "\(days) days") : span
     }
 
     /// A chapter the other person made is theirs to rename (issue #28).

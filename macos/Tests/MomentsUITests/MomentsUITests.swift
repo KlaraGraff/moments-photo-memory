@@ -325,11 +325,15 @@ final class MomentsUITests: XCTestCase {
     }
 
     /// A chapter opens from its card: the print in front grows into the
-    /// cover at the top of the chapter's page (motion design 5.4), and Back
-    /// shrinks the cover onto the card again. With MOMENTS_MOTION_FRAMES=1 (a run of a
-    /// few named tests), the window's frames are kept and attached as frames.
+    /// cover at the top of the chapter's page (motion design 5.4), from the
+    /// window's top edge with the title bar see-through over it, and with
+    /// both people on it for a chapter recorded together. Scrolled down,
+    /// the title bar is paper again; back at the top it is see-through. Back
+    /// shrinks the cover onto the card again (docs/design/approved/chapter-open.md).
+    /// With MOMENTS_MOTION_FRAMES=1 (a run of a few named tests), the
+    /// window's frames are kept and attached as frames.
     func testChapterCoverGrowsOutOfItsCardAndBack() throws {
-        var arguments: [String] = ["-MomentsUITestForceMotion"]
+        var arguments: [String] = ["-MomentsUITestForceMotion", "-MomentsUITestSharedChapter", "journeyA"]
         var framesFolder: URL?
         let environment: [String: String] = ProcessInfo.processInfo.environment
         if environment["MOMENTS_MOTION_FRAMES"] == "1", let folder = environment["MOMENTS_FLASH_DIR"], folder.hasPrefix("/") {
@@ -360,7 +364,27 @@ final class MomentsUITests: XCTestCase {
             XCTAssertEqual(opened[1].height, cover.frame.height, accuracy: 2, "The print did not land on the cover")
         }
         Thread.sleep(forTimeInterval: 1.6)
+        let window: XCUIElement = app.windows.firstMatch
+        XCTAssertEqual(cover.frame.minY, window.frame.minY, accuracy: 2, "The cover does not start at the window's top edge")
+        XCTAssertEqual(lastBarState(trace.label), "bar:cover", "The title bar is not see-through over the cover: \(trace.label)")
+        XCTAssertTrue(element(in: app, identifier: "trips.chapterCover.shared").exists, "A chapter recorded together has no Shared on its cover")
         capture(app, named: "chapter-cover-01-open-evidence")
+
+        // Down to the days: the cover scrolls away and the title bar is paper.
+        window.scroll(byDeltaX: 0, deltaY: -900)
+        expectation(for: NSPredicate { [weak self] (_: Any?, _: [String: Any]?) -> Bool in
+            self?.lastBarState(trace.label) == "bar:paper"
+        }, evaluatedWith: nil)
+        waitForExpectations(timeout: launchTimeout)
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, named: "chapter-cover-02-scrolled-evidence")
+        // Back to the top: the cover again, under a see-through bar.
+        window.scroll(byDeltaX: 0, deltaY: 3000)
+        expectation(for: NSPredicate { [weak self] (_: Any?, _: [String: Any]?) -> Bool in
+            self?.lastBarState(trace.label) == "bar:cover"
+        }, evaluatedWith: nil)
+        waitForExpectations(timeout: launchTimeout)
+        Thread.sleep(forTimeInterval: 0.8)
 
         app.typeKey("[", modifierFlags: .command)
         XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "Back did not return to the shelf")
@@ -372,7 +396,7 @@ final class MomentsUITests: XCTestCase {
             XCTAssertLessThan(closed[1].width, closed[0].width / 1.5, "The cover did not shrink onto the card")
         }
         Thread.sleep(forTimeInterval: 1.6)
-        capture(app, named: "chapter-cover-02-closed-evidence")
+        capture(app, named: "chapter-cover-03-closed-evidence")
 
         // Both motions, frame by frame, named *-evidence.
         if let framesFolder {
@@ -389,6 +413,11 @@ final class MomentsUITests: XCTestCase {
                 add(attachment)
             }
         }
+    }
+
+    /// The title bar's latest state in the chapter trace: "bar:cover" or "bar:paper".
+    private func lastBarState(_ trace: String) -> String? {
+        trace.split(separator: ";").last { $0.hasPrefix("bar:") }.map(String.init)
     }
 
     /// "open:flew 1,2,3,4>5,6,7,8" → the two rectangles of the latest flight.

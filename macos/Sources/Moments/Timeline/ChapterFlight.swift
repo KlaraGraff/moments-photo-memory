@@ -64,12 +64,21 @@ final class ChapterFlight {
     var hiddenPrints: String?
     /// The chapter whose cover is drawn by the flight just now.
     var hiddenCover: String?
+    /// The chapter whose cover is under the window's title bar just now: the
+    /// bar is then see-through and its buttons float on the photo. Scrolled
+    /// past the cover, the bar is paper again with the chapter's name.
+    var coverUnderTitleBar: String?
+    /// The page area's height, title bar included; the cover takes about
+    /// four tenths of it.
+    var pageHeight: CGFloat = 0
 
     /// Laid-out places, written as views move; nothing redraws for them.
     @ObservationIgnored private var prints: [String: Prints] = [:]
     @ObservationIgnored private var covers: [String: (frame: CGRect, item: MediaItem)] = [:]
-    /// The page area, in window coordinates.
+    /// The page area, in window coordinates, title bar included.
     @ObservationIgnored var bounds: CGRect = .zero
+    /// How much of the top of `bounds` the title bar covers.
+    @ObservationIgnored var titleBarHeight: CGFloat = 0
     /// Set while a chapter is opening from its card, read once by its cover
     /// to hold its title back.
     @ObservationIgnored private(set) var enteringTripID: String?
@@ -113,11 +122,37 @@ final class ChapterFlight {
 
     func record(cover frame: CGRect, of tripID: String, item: MediaItem) {
         covers[tripID] = (frame, item)
+        let under: String? = frame.maxY > bounds.minY + titleBarHeight + 1 ? tripID : nil
+        if coverUnderTitleBar != under {
+            coverUnderTitleBar = under
+            Self.note(under == nil ? "bar:paper" : "bar:cover")
+        }
         // The cover the open flight is waiting for has been laid out.
         if var shot, shot.direction == .open, shot.tripID == tripID, shot.to == nil {
             shot.to = frame
             self.shot = shot
         }
+    }
+
+    /// The chapter's page went: the title bar is paper again.
+    func coverGone(_ tripID: String) {
+        guard coverUnderTitleBar == tripID else { return }
+        coverUnderTitleBar = nil
+        Self.note("bar:paper")
+    }
+
+    /// The page area as laid out, with the title bar's share of its top.
+    func record(page frame: CGRect, titleBar: CGFloat) {
+        bounds = frame
+        titleBarHeight = titleBar
+        if abs(pageHeight - frame.height) >= 0.5 { pageHeight = frame.height }
+    }
+
+    /// The cover's height: about four tenths of the page, title bar
+    /// included, as the approved design shows it.
+    var coverHeight: CGFloat {
+        guard pageHeight > 0 else { return ChapterCoverMetrics.fallbackHeight }
+        return min(ChapterCoverMetrics.maximumHeight, max(ChapterCoverMetrics.minimumHeight, (pageHeight * ChapterCoverMetrics.pageShare).rounded()))
     }
 
     func isEntering(_ tripID: String) -> Bool { enteringTripID == tripID }
@@ -163,7 +198,7 @@ final class ChapterFlight {
     func beginClose(_ tripID: String, reduceMotion: Bool) -> Bool {
         guard !reduceMotion, shot == nil, let cover = covers[tripID],
               cover.frame.width >= 1,
-              bounds.isEmpty || cover.frame.maxY > bounds.minY + 40
+              bounds.isEmpty || cover.frame.maxY > bounds.minY + titleBarHeight + 40
         else { return false }
         shot = Shot(
             tripID: tripID,
@@ -261,6 +296,11 @@ final class ChapterFlight {
 
 /// Over the chapters page: the prints and cover in flight.
 struct ChapterFlightLayer: View {
+    private struct LaidOut: Equatable {
+        let frame: CGRect
+        let titleBar: CGFloat
+    }
+
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     @State private var frame: CGRect = .zero
 
@@ -277,11 +317,13 @@ struct ChapterFlightLayer: View {
             #endif
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .global)
-        } action: { frame in
-            self.frame = frame
-            flight?.bounds = frame
+        // Up to the window's top edge: the cover reaches under the title bar.
+        .ignoresSafeArea()
+        .onGeometryChange(for: LaidOut.self) { proxy in
+            LaidOut(frame: proxy.frame(in: .global), titleBar: proxy.safeAreaInsets.top)
+        } action: { laidOut in
+            frame = laidOut.frame
+            flight?.record(page: laidOut.frame, titleBar: laidOut.titleBar)
         }
         .allowsHitTesting(false)
         .accessibilityHidden(!ChapterFlight.forcesMotion)
@@ -455,68 +497,90 @@ enum ChapterCoverTiming {
     static let bodyDelay: Double = MotionTiming.chapterBodyDelay
 }
 
-/// The chapter's cover at the top of its page: its first photo, with the
-/// chapter's name and dates on it.
+/// The cover's size: about four tenths of the page, title bar included.
+enum ChapterCoverMetrics {
+    static let pageShare: CGFloat = 0.4
+    static let maximumHeight: CGFloat = 360
+    static let minimumHeight: CGFloat = 200
+    /// Before the page has been measured.
+    static let fallbackHeight: CGFloat = 280
+    /// Scrolling, the photo moves this much slower than the page over it.
+    static let parallax: CGFloat = 0.3
+}
+
+/// The chapter's cover at the top of its page: its first photo, from the
+/// window's top edge (the title bar's buttons float on it), with the
+/// chapter's name and dates on it and, for a chapter recorded together,
+/// both people and "Shared".
 struct ChapterCover<DateLine: View>: View {
     let tripID: String
     let item: MediaItem
     let name: String
+    /// "5 days · 86 photos", after the dates.
+    var detail: String? = nil
+    var shared: Bool = false
     @ViewBuilder let dateLine: () -> DateLine
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     @State private var titleShown: Bool
     @State private var sharp: NSImage?
 
-    static var maximumHeight: CGFloat { 280 }
-    static var minimumHeight: CGFloat { 160 }
     /// The sharp image fades in no earlier than this after the page opens.
     static var sharpNotBefore: Double { MotionTiming.chapterSharpNotBefore }
 
-    init(tripID: String, item: MediaItem, name: String, entering: Bool, @ViewBuilder dateLine: @escaping () -> DateLine) {
+    init(
+        tripID: String,
+        item: MediaItem,
+        name: String,
+        detail: String? = nil,
+        shared: Bool = false,
+        entering: Bool,
+        @ViewBuilder dateLine: @escaping () -> DateLine
+    ) {
         self.tripID = tripID
         self.item = item
         self.name = name
+        self.detail = detail
+        self.shared = shared
         self.dateLine = dateLine
         _titleShown = State(initialValue: !entering)
     }
 
     var body: some View {
         let hidden: Bool = flight?.hiddenCover == tripID
+        let height: CGFloat = flight?.coverHeight ?? ChapterCoverMetrics.fallbackHeight
         ZStack(alignment: .bottomLeading) {
-            ZStack {
-                ThumbnailView(item: item, width: TripPrints.thumbnailSize.width, height: TripPrints.thumbnailSize.height)
-                if let sharp {
-                    Image(nsImage: sharp)
-                        .resizable()
-                        .scaledToFill()
-                        .transition(.opacity)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            .overlay {
-                LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom)
-            }
-            .opacity(hidden ? 0 : 1)
+            photo
+                .opacity(hidden ? 0 : 1)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(name)
-                    .font(PaperType.hero)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
-                dateLine()
+            HStack(alignment: .bottom, spacing: 20) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(name)
+                        .font(PaperType.hero)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        dateLine()
+                        if let detail {
+                            Text(verbatim: "· " + detail)
+                                .font(.callout.weight(.medium).monospacedDigit())
+                                .foregroundStyle(Color.white.opacity(0.92))
+                                .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+                if shared { ChapterTogetherBadge() }
             }
             .padding(.horizontal, PaperMetrics.screenInset)
-            .padding(.bottom, 20)
+            .padding(.bottom, 24)
             .opacity(titleShown ? 1 : 0)
             .offset(y: titleShown ? 0 : ChapterCoverTiming.titleRise)
         }
         .frame(maxWidth: .infinity)
-        // About a third of the page's height, as the design shows it.
-        .containerRelativeFrame(.vertical) { (height: CGFloat, _: Axis) -> CGFloat in
-            min(Self.maximumHeight, max(Self.minimumHeight, height * 0.34))
-        }
+        .frame(height: height)
+        .clipped()
         .onGeometryChange(for: CGRect.self) { proxy in
             proxy.frame(in: .global)
         } action: { frame in
@@ -526,6 +590,7 @@ struct ChapterCover<DateLine: View>: View {
             guard !titleShown else { return }
             withAnimation(Motion.move.delay(ChapterCoverTiming.titleDelay)) { titleShown = true }
         }
+        .onDisappear { flight?.coverGone(tripID) }
         .task(id: item.id) {
             let width = Int(Self.sharpSize.width), height = Int(Self.sharpSize.height)
             if let cached = ThumbnailCache.shared.cachedImage(for: item.id, width: width, height: height) {
@@ -544,8 +609,70 @@ struct ChapterCover<DateLine: View>: View {
         .accessibilityIdentifier("trips.chapterCover")
     }
 
+    /// The photo, a little slower than the page when scrolled, darkened at
+    /// the top under the title bar's buttons and at the bottom under the name.
+    private var photo: some View {
+        ZStack {
+            ThumbnailView(item: item, width: TripPrints.thumbnailSize.width, height: TripPrints.thumbnailSize.height)
+            if let sharp {
+                Image(nsImage: sharp)
+                    .resizable()
+                    .scaledToFill()
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .visualEffect { content, proxy in
+            let top: CGFloat = proxy.frame(in: .scrollView).minY
+            return content.offset(y: top < 0 ? -top * ChapterCoverMetrics.parallax : 0)
+        }
+        .clipped()
+        .overlay {
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.28), location: 0),
+                    .init(color: .clear, location: 0.26),
+                    .init(color: .clear, location: 0.5),
+                    .init(color: .black.opacity(0.5), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+    }
+
     /// Wide enough for a full-width cover on a large window.
-    static var sharpSize: CGSize { CGSize(width: 1600, height: 600) }
+    static var sharpSize: CGSize { CGSize(width: 1600, height: 720) }
+}
+
+/// On a chapter recorded together: both people, and "Shared".
+struct ChapterTogetherBadge: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: -8) {
+                face(Paper.accent)
+                face(Paper.partner)
+            }
+            Text(String(localized: "Shared"))
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.white)
+        }
+        .padding(.leading, 5)
+        .padding(.trailing, 12)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 1))
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("trips.chapterCover.shared")
+    }
+
+    private func face(_ color: Color) -> some View {
+        Circle()
+            .fill(color)
+            .frame(width: 24, height: 24)
+            .overlay(Circle().stroke(Color.white, lineWidth: 2))
+    }
 }
 
 /// Opening from the card, the cover stays where the photo lands and only

@@ -173,9 +173,14 @@ struct ContentView: View {
                 if MapViewProbe.isEnabled { MapViewProbe() }
             }
             #endif
-            // The title bar continues the page's paper instead of a white strip.
+            // The title bar continues the page's paper instead of a white strip;
+            // over a chapter's cover it is see-through and its buttons float on
+            // the photo.
             .toolbarBackground(MomentsPalette.content, for: .windowToolbar)
-            .toolbarBackground(.visible, for: .windowToolbar)
+            .toolbarBackground(
+                chapterFlight.coverUnderTitleBar != nil && shared.mapScope == nil ? .hidden : .visible,
+                for: .windowToolbar
+            )
         }
         // Folders and photos dragged in from Finder are imported.
         .modifier(ImportDropTarget())

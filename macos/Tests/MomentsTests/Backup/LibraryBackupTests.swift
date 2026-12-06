@@ -320,6 +320,7 @@ final class LibraryBackupTests: XCTestCase {
         let syncFolder: String = location.syncStateFolder.path
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: syncFolder)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: syncFolder) }
+        XCTAssertFalse(FileManager.default.isReadableFile(atPath: syncFolder), "needs a user that a folder can lock out (not root)")
 
         let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: origin.addingTimeInterval(3_600)))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: syncFolder)

@@ -76,6 +76,10 @@ final class PhotoNoteService {
     nonisolated static let lastFailureKey = "moments.ai.lastOrganizeFailure"
     /// Words written longer ago than this are not sent again by themselves.
     nonisolated static let keepsTryingFor: TimeInterval = 30 * 86_400
+    /// When this version first started, kept with the AI settings: words
+    /// kept from before carry no mark of which model read them
+    /// (`PhotoNote.staysOnDevice`).
+    nonisolated static let marksSinceKey = "moments.ai.organizerMarksSince"
 
     /// Where Settings › AI reads the last failure.
     private let defaults: UserDefaults
@@ -285,8 +289,9 @@ final class PhotoNoteService {
     /// reached, and never another once the on-device model was given the
     /// words. Expects the note to be marked running already.
     private func run(_ note: PhotoNote, item: MediaItem, context: ModelContext, organizers: [any NoteOrganizing]) async -> Outcome {
-        // Read once: the note may be deleted later.
+        // Read once: the note and its photo may be deleted later.
         let noteID = note.id
+        let mediaID = item.id
         note.status = .organizing
         context.saveOrReport()
 
@@ -308,7 +313,7 @@ final class PhotoNoteService {
                 let result = try await organizer.organize(request)
                 // Emptied from Recently Deleted, or removed by a sync, while
                 // the model read it: nothing to write to.
-                guard Self.isAlive(note, item) else { return .gone }
+                guard Self.isAlive(note, noteID, item, mediaID, context: context) else { return .gone }
                 // Only this photo's place: with nothing to confirm and no
                 // undo on screen, a wrong guess must not rename its neighbours.
                 let built = NoteSuggestionBuilder.suggestions(from: result, currentPlaceName: item.namedPlace, nearbyMediaIDs: [])
@@ -332,7 +337,7 @@ final class PhotoNoteService {
                 context.saveOrReport()
                 return .organized
             } catch {
-                guard Self.isAlive(note, item) else { return .gone }
+                guard Self.isAlive(note, noteID, item, mediaID, context: context) else { return .gone }
                 guard let failure = try? AIFailure.reading(error) else {
                     interrupted = true
                     continue
@@ -351,9 +356,13 @@ final class PhotoNoteService {
         return interrupted ? .interrupted : .noModel
     }
 
-    /// Neither the note nor its photo was deleted meanwhile.
-    private static func isAlive(_ note: PhotoNote, _ item: MediaItem) -> Bool {
-        !note.isDeleted && note.modelContext != nil && !item.isDeleted && item.modelContext != nil
+    /// Neither the note nor its photo was deleted meanwhile, here or (by a
+    /// sync) in another context.
+    private static func isAlive(_ note: PhotoNote, _ noteID: String, _ item: MediaItem, _ mediaID: String, context: ModelContext) -> Bool {
+        guard !note.isDeleted, note.modelContext != nil, !item.isDeleted, item.modelContext != nil else { return false }
+        let notes = FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.id == noteID })
+        let items = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID })
+        return ((try? context.fetchCount(notes)) ?? 0) > 0 && ((try? context.fetchCount(items)) ?? 0) > 0
     }
 
     /// A photo still in the library, where its memory can say why.
@@ -489,20 +498,38 @@ final class PhotoNoteService {
         guard self.context == nil else { return }
         self.context = context
         let organizing = PhotoNoteStatus.organizing.rawValue
+        let waiting = PhotoNoteStatus.waiting.rawValue
         let failed = PhotoNoteStatus.failed.rawValue
         let descriptor = FetchDescriptor<PhotoNote>(
-            predicate: #Predicate { $0.statusRaw == organizing || $0.statusRaw == failed },
+            predicate: #Predicate { $0.statusRaw == organizing || $0.statusRaw == waiting || $0.statusRaw == failed },
             sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
         )
+        let kept = ((try? context.fetch(descriptor)) ?? []).filter { AuthorNames.isLocal($0.authorAccountID) }
         let since = now().addingTimeInterval(-Self.keepsTryingFor)
+        let marksSince = marksStarted()
+        // Read only when it matters: it reads the key too.
+        var asksOnDevice: Bool?
         var changed = false
         var told: Set<AIFailure.Kind> = []
-        for note in (try? context.fetch(descriptor)) ?? [] where AuthorNames.isLocal(note.authorAccountID) {
+        for note in kept {
+            // Kept before marks were made: words the on-device model may
+            // have read stay on this Mac too.
+            if note.createdAt < marksSince, !note.staysOnDevice, Self.mayHaveBeenReadOnDevice(note) {
+                note.staysOnDevice = true
+                changed = true
+            }
+            guard note.status != .waiting else { continue }
             let failure = note.failure ?? AIFailure(.other)
             // The newest note still in the library says why, once for each
-            // reason; words too old to be sent again by themselves say nothing.
-            if note.status == .failed, since < note.createdAt, Self.isShown(note.mediaID, context: context),
-               told.insert(failure.kind).inserted {
+            // reason. Words too old to be sent again by themselves say
+            // nothing, nor do words waiting for the on-device model while
+            // another is chosen.
+            var says = note.status == .failed && since < note.createdAt
+            if says, note.staysOnDevice {
+                if asksOnDevice == nil { asksOnDevice = makeOrganizers().contains { $0.staysOnDevice } }
+                says = asksOnDevice == true
+            }
+            if says, Self.isShown(note.mediaID, context: context), told.insert(failure.kind).inserted {
                 reminders[note.id] = Reminder(mediaID: note.mediaID, failure: failure)
             } else {
                 note.status = .waiting
@@ -520,6 +547,23 @@ final class PhotoNoteService {
                 self?.tryKeptNotes()
             }
         }
+    }
+
+    /// When marks began: the first start of this version.
+    private func marksStarted() -> Date {
+        if let date = defaults.object(forKey: Self.marksSinceKey) as? Date { return date }
+        let date = now()
+        defaults.set(date, forKey: Self.marksSinceKey)
+        return date
+    }
+
+    /// Kept before marks were made, and maybe read by the on-device model:
+    /// a model was reading it when the app quit, nothing says why it waits,
+    /// or the failure isn't a service's (no HTTP status, no network code),
+    /// as the on-device model's own errors are.
+    private static func mayHaveBeenReadOnDevice(_ note: PhotoNote) -> Bool {
+        guard note.status != .organizing, let failure = note.failure else { return true }
+        return failure.kind == .other && failure.status == nil && failure.networkCode == nil
     }
 
     /// Settings found the setup working: every kept note goes now, also
@@ -608,20 +652,28 @@ final class PhotoNoteService {
     }
 
     /// Tries kept notes one at a time, the least recently tried first, each
-    /// once, until one fails (which closes the gate) or none is left.
+    /// once, until one fails (which closes the gate) or none is left. When
+    /// no model could run, they are looked at again now and then.
     private func catchUp(context: ModelContext, includingDeclined: Bool) async {
         var tried: Set<String> = []
+        var noModel = false
         while gate == .open {
+            guard let (note, item) = nextKept(context: context, skipping: tried, includingDeclined: includingDeclined) else { break }
+            // Only now, with words to send: it reads the key.
             let organizers = makeOrganizers()
             // AI is off: the words wait until it is on again.
             guard !organizers.isEmpty else { return }
-            guard let (note, item) = nextKept(context: context, skipping: tried, includingDeclined: includingDeclined) else { return }
             let noteID = note.id
             tried.insert(noteID)
-            // Words the on-device model was given wait for it alone.
+            // Words the on-device model was given wait for it alone, and
+            // without a word while another model is chosen: nothing in
+            // Settings could put it right for them.
             let onDeviceOnly = note.staysOnDevice
             let asked = onDeviceOnly ? organizers.filter { $0.staysOnDevice } : organizers
-            guard !asked.isEmpty else { continue }
+            guard !asked.isEmpty else {
+                quiet(note, context: context)
+                continue
+            }
             running[noteID] = item.id
             let outcome = await run(note, item: item, context: context, organizers: asked)
             switch outcome {
@@ -633,14 +685,28 @@ final class PhotoNoteService {
                 // go on waiting as they were.
                 note.status = reminders[noteID] == nil ? .waiting : .failed
                 context.saveOrReport()
+                noModel = true
             default:
                 settle(note, outcome, isRetry: true, context: context)
             }
             running[noteID] = nil
             // With no model at all, the rest wait too; words only the
             // on-device model may read say nothing about the others.
-            if outcome == .noModel, !onDeviceOnly { return }
+            if outcome == .noModel, !onDeviceOnly { break }
         }
+        // A model still downloading, say: nothing tells when it is ready.
+        if noModel, gate == .open {
+            close(forNetwork: false, after: OrganizeRetry.probeDelay(after: probes))
+            probes += 1
+        }
+    }
+
+    /// Words waiting for a model not chosen now: no line under their memory.
+    private func quiet(_ note: PhotoNote, context: ModelContext) {
+        guard note.status == .failed || reminders[note.id] != nil else { return }
+        reminders[note.id] = nil
+        note.status = .waiting
+        context.saveOrReport()
     }
 
     /// The next kept note to try and its photo. Notes whose photo is gone,

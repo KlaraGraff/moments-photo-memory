@@ -302,5 +302,16 @@ class ApiBudget(unittest.TestCase):
         self.assertIsNone(mp.rescued_lately(hub, own_id=61))
 
 
+    def test_an_api_refusal_says_why_and_when_the_budget_returns(self):
+        import email.message, urllib.error
+        headers = email.message.Message()
+        headers['X-RateLimit-Remaining'] = '0'
+        headers['X-RateLimit-Reset'] = str(int(datetime(2026, 12, 6, 7, 47, tzinfo=timezone.utc).timestamp()))
+        e = urllib.error.HTTPError('u', 403, 'Forbidden', headers, io.BytesIO(b'{"message": "API rate limit exceeded"}'))
+        err = mp.ApiError(e)
+        self.assertTrue(err.out_of_budget)
+        self.assertEqual(str(err), 'HTTP 403 API rate limit exceeded until 07:47 UTC')
+
+
 if __name__ == '__main__':
     unittest.main()

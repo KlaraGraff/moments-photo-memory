@@ -30,7 +30,7 @@ this repository's own jobs counts as reachable either way.
 
 Needs GH_TOKEN (actions: write, to ask for a heartbeat) and GITHUB_REPOSITORY.
 """
-import json, os, re, sys, time, urllib.request
+import json, os, re, sys, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 RUNNER_PREFIX = 'OAMacBook-Pro-moments-photo-memory'
@@ -66,6 +66,21 @@ def labels(lane):
     return json.dumps(['self-hosted', 'macOS', 'ARM64', LANE_LABEL + lane])
 
 
+class ApiError(Exception):
+    """An API refusal, with GitHub's reason and, when the token's hourly
+    budget is spent, when it comes back."""
+    def __init__(self, e):
+        try:
+            message = json.loads(e.read() or b'{}').get('message', '')
+        except ValueError:
+            message = ''
+        reset = e.headers.get('X-RateLimit-Reset') if e.headers else None
+        self.out_of_budget = (e.headers.get('X-RateLimit-Remaining') == '0') if e.headers else False
+        when = (' until ' + datetime.fromtimestamp(int(reset), timezone.utc).strftime('%H:%M UTC')
+                if self.out_of_budget and reset else '')
+        super().__init__(f'HTTP {e.code} {message}{when}'.strip())
+
+
 class GitHub:
     def __init__(self):
         self.repo = os.environ['GITHUB_REPOSITORY']
@@ -76,8 +91,11 @@ class GitHub:
         req = urllib.request.Request(f'{self.base}/repos/{self.repo}/{path}', method=method,
                                      data=None if data is None else json.dumps(data).encode(), headers={
             'Authorization': f'Bearer {self.token}', 'Accept': 'application/vnd.github+json'})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            body = r.read()
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                body = r.read()
+        except urllib.error.HTTPError as e:
+            raise ApiError(e) from None
         return json.loads(body) if body else {}
 
     def get(self, path):
@@ -383,21 +401,34 @@ def rescue(hub, sleep=time.sleep, out=None):
     return 0
 
 
+def rescue_once(hub, env):
+    """A rescue, unless one scanned in the last RESCUE_EVERY_MINUTES (a
+    manual run always scans)."""
+    own = env.get('GITHUB_RUN_ID')
+    lately = None if env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' else rescued_lately(hub, own)
+    if lately is not None and own:
+        print(f'A rescue scanned {lately:.0f} minutes ago; this one stops.')
+        hub.post(f'actions/runs/{own}/cancel')
+        time.sleep(60)
+        return 0
+    with open(env.get('GITHUB_OUTPUT', os.devnull), 'a') as out:
+        return rescue(hub, out=out)
+
+
 def main(argv):
     hub = GitHub()
     if argv[1:2] == ['pick'] and len(argv) == 4 and argv[2] == '--lane' and argv[3] in ('build', 'window'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
             return pick(argv[3], os.environ, hub, out)
     if argv[1:] == ['rescue']:
-        own = os.environ.get('GITHUB_RUN_ID')
-        lately = None if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' else rescued_lately(hub, own)
-        if lately is not None and own:
-            print(f'A rescue scanned {lately:.0f} minutes ago; this one stops.')
-            hub.post(f'actions/runs/{own}/cancel')
-            time.sleep(60)
+        try:
+            return rescue_once(hub, os.environ)
+        except ApiError as e:
+            if not e.out_of_budget:
+                raise
+            # The picks send jobs to GitHub's Macs meanwhile.
+            print(f"::warning::The workflows' API budget is spent ({e}); the next rescue tries again")
             return 0
-        with open(os.environ.get('GITHUB_OUTPUT', os.devnull), 'a') as out:
-            return rescue(hub, out=out)
     print(__doc__)
     return 2
 

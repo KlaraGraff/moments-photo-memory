@@ -89,6 +89,7 @@ class FakeApp(threading.Thread):
         return {'phase': phase, 'environment': 'development', 'sharedTrips': sorted(self.shared),
                 'sync': {'pending': len(self.held), 'syncing': False, 'storageFull': self.storage_full,
                          'lastError': 'quota' if self.storage_full else None},
+                'pid': 4242 if self.role == 'owner' else 4343,
                 'lastError': None}
 
     def snapshot(self):
@@ -256,6 +257,7 @@ class ScenarioTests(unittest.TestCase):
         return devices
 
     def scenario(self, owner, partner, **kwargs):
+        kwargs.setdefault('first_push_wait', 2)
         return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', wait_timeout=2, poll=0.01,
                             **kwargs)
 
@@ -267,6 +269,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertTrue(report.passed)
         self.assertEqual([s.name for s in report.steps][:4], ['ready', 'clean', 'seed', 'invite'])
         self.assertIn('✅', report.to_markdown())
+        # Each app's process ID is kept for its lines in the system log.
+        self.assertEqual((owner.pids, partner.pids), ({4242}, {4343}))
 
     def test_a_memory_that_never_arrives_fails_that_step_and_skips_the_rest(self):
         owner, partner = self.start(owner_faults={'drop-partner-memory'})
@@ -451,7 +455,12 @@ class FakeLab:
         (folder / f'{role}-stuck.log').write_text(f'stuck 1: the main thread has not answered for 4.0 s ({account})\n')
         return f'{role}-stuck.log'
 
-    def collect_system_log(self, role, folder, since):
+    def collect_pushes(self, folder, since):
+        self._step('collect_pushes', 'both')
+        (folder / 'pushes.log').write_text('owner: usernoted[1] Received push from topic\n')
+        return dict(getattr(self, 'push_counts', {'owner': 2, 'partner': 1}))
+
+    def collect_system_log(self, role, folder, since, pids=()):
         self._step('collect_system_log', role)
         (folder / f'{role}-system.log').write_text('Moments[4242] restoring windows\n')
 
@@ -498,8 +507,9 @@ class RunTests(unittest.TestCase):
         self.assertEqual(report['steps'][0]['name'], 'setup')
         self.assertEqual({f.name for f in folder.iterdir()},
                          {'report.json', 'summary.md', 'transcript.json', 'owner-app.log', 'partner-app.log',
-                          'owner-system.log', 'partner-system.log'})
-        self.assertEqual(report['notes'], [])
+                          'owner-system.log', 'partner-system.log', 'pushes.log'})
+        self.assertEqual(report['notes'],
+                         ['Pushes that reached each test user during the run (pushes.log): owner 2, partner 1'])
         self.assertIn(('stop', 'owner'), self.lab.calls)
         self.assertIn(('stop', 'partner'), self.lab.calls)
 
@@ -592,9 +602,9 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 1)
         account = 'partner@example.invalid'
         files = [p for p in list((self.root / 'results').rglob('*')) + list(copy.rglob('*')) if p.is_file()]
-        # Report, summary, transcript, two app logs, two system logs and
-        # the partner's stall log, here and in the copy.
-        self.assertEqual(len(files), 16)
+        # Report, summary, transcript, two app logs, two system logs, the
+        # pushes and the partner's stall log, here and in the copy.
+        self.assertEqual(len(files), 18)
         for path in files:
             self.assertNotIn(account, path.read_text().lower(), path)
         self.assertNotIn(account, printed.lower())
@@ -950,7 +960,7 @@ class HelperTests(unittest.TestCase):
         report = lab.Report(run_id='20261206-010739', started='2026-12-06T01:07:39')
         fake = FakeLab(self.lab.root / 'fake')
 
-        def broken(role, folder, since):
+        def broken(role, folder, since, pids=()):
             raise OSError('disk full')
         fake.collect_system_log = broken
         devices = {role: lab.Device(role, fake.mailbox(role)) for role in lab.ROLES}
@@ -968,7 +978,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn('3.2 s', (folder / 'owner-stuck.log').read_text())
         self.assertFalse(raw.exists())
 
-    def test_the_system_log_is_read_by_this_user_for_the_test_users_app_only(self):
+    def test_the_system_log_is_read_by_this_user_for_each_apps_own_process(self):
         folder = self.lab.root / 'results'
         folder.mkdir()
         commands = []
@@ -980,19 +990,97 @@ class HelperTests(unittest.TestCase):
         saved = lab.run
         lab.run = fake_run
         try:
-            self.lab.collect_system_log('owner', folder, '2026-12-06 01:06:39')
-            self.lab.config['partner']['user'] = 'lab"partner'
+            # Its process IDs from its answers: only those lines.
+            self.lab.collect_system_log('owner', folder, '2026-12-06 01:06:39', {4242, 4250})
+            # It never answered: both lab apps' lines, and the file says so.
             self.lab.collect_system_log('partner', folder, '2026-12-06 01:06:39')
         finally:
             lab.run = saved
-        [command] = commands
-        self.assertEqual(command[:5], ['/usr/bin/log', 'show', '--start', '2026-12-06 01:06:39', '--info'])
-        # Only that test user's copy of Moments (its home comes from the
-        # user database, here the usual place for a user it does not know).
-        self.assertTrue(command[-1].startswith('processImagePath BEGINSWITH "/'), command[-1])
-        self.assertTrue(command[-1].endswith('/labowner/Applications/Moments.app/"'), command[-1])
+        owner, partner = commands
+        self.assertEqual(owner[:5], ['/usr/bin/log', 'show', '--start', '2026-12-06 01:06:39', '--info'])
+        self.assertEqual(owner[-1], 'processIdentifier IN {4242, 4250}')
         self.assertEqual((folder / 'owner-system.log').read_text(), 'Moments[4242] restoring windows\n')
-        self.assertIn('not read', (folder / 'partner-system.log').read_text())
+        # Homes come from the user database, here the usual place for users
+        # it does not know.
+        clauses = partner[-1].split(' OR ')
+        self.assertEqual(len(clauses), 2, partner[-1])
+        self.assertTrue(clauses[0].startswith('processImagePath BEGINSWITH "/'), clauses[0])
+        self.assertTrue(clauses[0].endswith('/labowner/Applications/Moments.app/"'), clauses[0])
+        self.assertTrue(clauses[1].endswith('/labpartner/Applications/Moments.app/"'), clauses[1])
+        text = (folder / 'partner-system.log').read_text()
+        self.assertTrue(text.startswith('# This app never answered with its process ID'), text)
+        self.assertIn('Moments[4242] restoring windows', text)
+
+    def test_pushes_are_counted_for_each_test_user_from_its_usernoted(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        uids = {'labowner': 504, 'labpartner': 505}
+
+        class Entry:
+            def __init__(self, uid):
+                self.pw_uid = uid
+                self.pw_dir = '/nowhere'
+
+        def fake_getpwnam(name):
+            if name not in uids:
+                raise KeyError(name)
+            return Entry(uids[name])
+
+        log = ("Timestamp               Ty Process[PID:TID]\n"
+               "2026-12-06 14:12:45.792 Df usernoted[53114:192d224] [com.apple.unc:push] Push Client "
+               "com.momentsphotomemory.Moments registered push with environment development\n"
+               "2026-12-06 14:33:46.017 Df usernoted[53744:195cc57] [com.apple.unc:push] Received push from "
+               "topic com.apple.icloud-container.com.momentsphotomemory.Moments\n"
+               '            cid = "iCloud.com.momentsphotomemory.Moments";\n'
+               "2026-12-06 14:33:46.045 Df usernoted[53114:195cc4f] [com.apple.unc:push] Received push from "
+               "topic com.apple.icloud-container.com.momentsphotomemory.Moments\n"
+               "2026-12-06 14:34:00.000 Df usernoted[724:1] [com.apple.unc:push] Received push from topic "
+               "com.apple.icloud-container.com.momentsphotomemory.Moments\n")
+        commands = []
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            if cmd[0] == '/bin/ps':
+                return subprocess.CompletedProcess(cmd, 0, stdout=(
+                    '  724   501 /usr/sbin/usernoted\n53114   504 /usr/sbin/usernoted\n'
+                    '53142   504 /System/Library/PrivateFrameworks/CloudKitDaemon.framework/Support/cloudd\n'
+                    '53744   505 /usr/sbin/usernoted\n'), stderr='')
+            return subprocess.CompletedProcess(cmd, 0, stdout=log, stderr='')
+        saved_run, saved_pwd = lab.run, lab.pwd.getpwnam
+        lab.run, lab.pwd.getpwnam = fake_run, fake_getpwnam
+        try:
+            counts = self.lab.collect_pushes(folder, '2026-12-06 14:11:29')
+        finally:
+            lab.run, lab.pwd.getpwnam = saved_run, saved_pwd
+        self.assertEqual(counts, {'owner': 1, 'partner': 1})
+        self.assertEqual(commands[1][:4], ['/usr/bin/log', 'show', '--start', '2026-12-06 14:11:29'])
+        lines = (folder / 'pushes.log').read_text().splitlines()
+        # Another user's pushes and a push's payload stay out.
+        self.assertEqual([line.split(' ')[0] for line in lines], ['owner:', 'partner:', 'owner:'])
+        self.assertFalse(any('usernoted[724:' in line or 'cid =' in line for line in lines))
+
+    def test_the_report_says_how_many_pushes_came_and_what_none_means(self):
+        report = lab.Report(run_id='20261206-141229', started='2026-12-06T14:12:29')
+        fake = FakeLab(self.lab.root / 'fake')
+        fake.push_counts = {'owner': 1, 'partner': 0}
+        devices = {role: lab.Device(role, fake.mailbox(role)) for role in lab.ROLES}
+        out = lab.write_results(fake, report, devices, lab.Redactor('partner@example.invalid'), log_minutes=5)
+        summary = (out / 'summary.md').read_text()
+        self.assertIn('Pushes that reached each test user during the run (pushes.log): owner 1, partner 0', summary)
+        self.assertIn('partner: no push came', summary)
+        self.assertNotIn('owner: no push came', summary)
+
+    def test_an_unexpected_user_name_is_not_put_in_a_log_predicate(self):
+        folder = self.lab.root / 'results'
+        folder.mkdir()
+        self.lab.config['partner']['user'] = 'lab"partner'
+        saved = lab.run
+        lab.run = lambda cmd, **kwargs: self.fail(f'ran {cmd}')
+        try:
+            self.lab.collect_system_log('owner', folder, '2026-12-06 01:06:39', {4242})
+        finally:
+            lab.run = saved
+        self.assertIn('not read', (folder / 'owner-system.log').read_text())
 
     def test_a_fresh_beat_without_a_process_means_the_app_is_gone(self):
         path = self.lab.mailbox('owner') / 'helper.json'

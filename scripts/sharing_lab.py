@@ -34,7 +34,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_ROOT = Path("~/Moments-Builds.noindex/sharing-lab").expanduser()
@@ -85,6 +85,9 @@ class Device:
         # Says whether the app is no longer running (its helper sees no
         # Moments process); then a command stops waiting at once.
         self.gone: Callable[[], bool] | None = None
+        # The app's process IDs, from its answers (a relaunch adds one): its
+        # lines in the system log are found by them.
+        self.pids: set[int] = set()
 
     @property
     def inbox(self) -> Path:
@@ -189,7 +192,11 @@ class Device:
                                         "error": answer.get("error"), "seconds": answer.get("seconds")})
                 if not answer.get("ok"):
                     raise LabError(f"{self.name} {op}: {answer.get('error')}")
-                return answer.get("result", {})
+                result = answer.get("result", {})
+                pid = result.get("pid") if isinstance(result, dict) else None
+                if isinstance(pid, (int, float)) and int(pid) > 0:
+                    self.pids.add(int(pid))
+                return result
             self.sleep(self.poll)
         self.transcript.append({"op": op, "args": _redact(args), "ok": None, "error": "no answer"})
         raise LabError(f"{self.name} {op}: no answer within {timeout:.0f} s")
@@ -320,13 +327,18 @@ class Scenario:
     syncing both sides while it waits, and records how long that took."""
 
     def __init__(self, owner: Device, partner: Device, partner_account: str, *, run_id: str | None = None,
-                 wait_timeout: float = 300.0, poll: float = 3.0,
+                 wait_timeout: float = 300.0, poll: float = 3.0, first_push_wait: float = 1500.0,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.owner = owner
         self.partner = partner
         self.partner_account = partner_account
         self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.wait_timeout = wait_timeout
+        # The first change of each side that only a push brings: the other
+        # Mac's sync engine fetches on a push (or at launch), and iCloud took
+        # about 20 minutes to send the first push to a test user that had
+        # just registered (12-06).
+        self.first_push_wait = first_push_wait
         self.poll = poll
         self.clock = clock
         self.sleep = sleep
@@ -483,7 +495,8 @@ class Scenario:
         self.partner.send("writeMemory", photo="lab-trip-1-p0", text=text)
         self.wait_for(self.owner, "showing the partner's memory",
                       lambda s: any(m.get("photo") == "lab-trip-1-p0" and m.get("mine") is False
-                                    for m in memories(s, text=text)))
+                                    for m in memories(s, text=text)),
+                      timeout=max(self.wait_timeout, self.first_push_wait))
         return ""
 
     def step_owner_memory(self) -> str:
@@ -491,7 +504,8 @@ class Scenario:
         self.owner.send("writeMemory", photo="lab-trip-1-p1", text=text)
         self.wait_for(self.partner, "showing the owner's memory",
                       lambda s: any(m.get("photo") == "lab-trip-1-p1" and m.get("mine") is False
-                                    for m in memories(s, text=text)))
+                                    for m in memories(s, text=text)),
+                      timeout=max(self.wait_timeout, self.first_push_wait))
         return ""
 
     def step_rename(self) -> str:
@@ -872,33 +886,88 @@ class Lab:
             if raw.exists():
                 raw.unlink()
 
-    def collect_system_log(self, role: str, folder: Path, since: str) -> None:
+    def collect_system_log(self, role: str, folder: Path, since: str, pids: Iterable[int] = ()) -> None:
         """What macOS logged for the lab's app in that test user since
         `since` (local time, "YYYY-MM-DD HH:MM:SS"), read by this user: the
         test user may not read the system log, and an app that never started
         listening cannot save its own. Into `folder` as `<role>-system.log`.
-        Reading it needs an administrator; otherwise the file says why."""
-        user = self.user(role)
+        Reading it needs an administrator; otherwise the file says why.
+
+        The log names a program by the first path it saw that build at, so
+        both test users' copies show under one of their paths: this app's
+        lines are picked by its process IDs (`pids`, from its answers). An
+        app that never answered is looked for under both lab paths, and the
+        file says the other app's lines may be in it."""
         target = folder / f"{role}-system.log"
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", user):
-            target.write_text(f"not read: unexpected user name {user!r}\n")
-            return
-        try:
-            home = pwd.getpwnam(user).pw_dir
-        except KeyError:
-            home = f"/Users/{user}"
+        homes = []
+        for each in ROLES:
+            user = self.user(each)
+            if not re.fullmatch(r"[A-Za-z0-9._-]+", user):
+                target.write_text(f"not read: unexpected user name {user!r}\n")
+                return
+            try:
+                homes.append(pwd.getpwnam(user).pw_dir)
+            except KeyError:
+                homes.append(f"/Users/{user}")
+        known = sorted({int(pid) for pid in pids if int(pid) > 0})
+        if known:
+            header = ""
+            predicate = f"processIdentifier IN {{{', '.join(str(pid) for pid in known)}}}"
+        else:
+            header = ("# This app never answered with its process ID, so these are the lines of both lab apps "
+                      "(macOS shows one build under one path); the other app's are in here too.\n")
+            predicate = " OR ".join(f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"'
+                                    for home in homes)
         command = ["/usr/bin/log", "show", "--start", since, "--info", "--style", "compact",
-                   "--predicate", f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"']
+                   "--predicate", predicate]
         try:
             result = run(command, check=False, capture=True, timeout=300, errors="replace")
-            target.write_text(result.stdout + result.stderr)
+            target.write_text(header + result.stdout + result.stderr)
         except subprocess.TimeoutExpired as error:
             partial = error.stdout or ""
             if isinstance(partial, bytes):
                 partial = partial.decode(errors="replace")
-            target.write_text(partial + f"\nlog show stopped after {error.timeout:.0f} s\n")
+            target.write_text(header + partial + f"\nlog show stopped after {error.timeout:.0f} s\n")
         except (OSError, subprocess.SubprocessError) as error:
             target.write_text(f"log show failed: {error}\n")
+
+    def collect_pushes(self, folder: Path, since: str) -> dict[str, int]:
+        """The pushes for Moments that reached each test user since `since`,
+        as each user's usernoted logged them, into `folder` as `pushes.log`.
+        The sync engine fetches the other Mac's changes when a push comes
+        (or at launch), so a step that waits for one needs a push. Returns
+        how many came per role."""
+        roles_by_uid: dict[int, str] = {}
+        for role in ROLES:
+            try:
+                roles_by_uid[pwd.getpwnam(self.user(role)).pw_uid] = role
+            except KeyError:
+                continue
+        # usernoted runs once per logged-in user and keeps running.
+        listing = run(["/bin/ps", "-axo", "pid=,uid=,comm="], check=False, capture=True, timeout=30,
+                      errors="replace")
+        roles_by_pid: dict[int, str] = {}
+        for line in listing.stdout.splitlines():
+            parts = line.split(None, 2)
+            if (len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit()
+                    and parts[2].endswith("/usernoted") and int(parts[1]) in roles_by_uid):
+                roles_by_pid[int(parts[0])] = roles_by_uid[int(parts[1])]
+        command = ["/usr/bin/log", "show", "--start", since, "--style", "compact", "--predicate",
+                   'process == "usernoted" AND eventMessage CONTAINS "momentsphotomemory"']
+        result = run(command, check=False, capture=True, timeout=300, errors="replace")
+        counts = {role: 0 for role in ROLES}
+        kept = []
+        for line in result.stdout.splitlines():
+            # Only the one-line events of the lab users (not a push's payload).
+            match = re.match(r"\S+ \S+ \S+\s+usernoted\[(\d+):", line)
+            role = roles_by_pid.get(int(match.group(1))) if match else None
+            if role is None:
+                continue
+            kept.append(f"{role}: {line}\n")
+            if "Received push from topic" in line:
+                counts[role] += 1
+        (folder / "pushes.log").write_text("".join(kept) + result.stderr)
+        return counts
 
     def collect_stuck(self, role: str, folder: Path) -> str | None:
         """Where the app's main thread was when it stopped answering for 3 s
@@ -1123,6 +1192,18 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
             if stuck:
                 report.notes.append(f"{role}: the app's main thread stopped answering for over 3 s; where it "
                                     f"was is in {stuck}")
+        try:
+            counts = lab.collect_pushes(out, since)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            report.notes.append(f"the pushes could not be read: {error}")
+        else:
+            report.notes.append("Pushes that reached each test user during the run (pushes.log): "
+                                + ", ".join(f"{role} {counts[role]}" for role in ROLES))
+            for role in ROLES:
+                if not counts[role]:
+                    report.notes.append(f"{role}: no push came, so that Mac only fetches the other Mac's "
+                                        "changes at its next launch. A test user's first push came about "
+                                        "20 minutes after its app registered (12-06).")
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
     (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
@@ -1134,7 +1215,7 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
             except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 (out / f"{role}-app.log").write_text(f"log collection failed: {error}\n")
             try:
-                lab.collect_system_log(role, out, since)
+                lab.collect_system_log(role, out, since, devices[role].pids)
             except (OSError, ValueError) as error:
                 (out / f"{role}-system.log").write_text(f"log collection failed: {error}\n")
     redactor.folder(out)
@@ -1154,7 +1235,8 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     devices = {role: Device(role, lab.mailbox(role), poll=poll) for role in ROLES}
     for role, device in devices.items():
         device.gone = lambda role=role: lab.app_gone(role)
-    scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll)
+    scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
+                        first_push_wait=getattr(args, "first_push_wait", 1500.0))
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)
@@ -1206,6 +1288,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--repo", type=Path, default=REPO)
         p.add_argument("--team", default=None)
         p.add_argument("--wait", type=float, default=300.0, help="seconds each step waits for the other side")
+        p.add_argument("--first-push-wait", type=float, default=1500.0,
+                       help="seconds the first memory of each side may take (it comes by push; a test user's first "
+                            "push can take ~20 minutes)")
         p.add_argument("--no-build", action="store_true")
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
         p.set_defaults(func=func)

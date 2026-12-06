@@ -30,8 +30,14 @@ def trimmed(values):
     return keep, len(values) - len(keep)
 
 
+def defaults(*args, stdin=None):
+    """Runs defaults, never for longer than a minute (12-06: a first version
+    sat in this step for 23 minutes)."""
+    return subprocess.run(['defaults', *args], capture_output=True, timeout=60, input=stdin)
+
+
 def export(domain):
-    done = subprocess.run(['defaults', 'export', domain, '-'], capture_output=True)
+    done = defaults('export', domain, '-')
     if done.returncode != 0 or not done.stdout:
         return None
     return done.stdout
@@ -41,25 +47,24 @@ def main(argv):
     domain = argv[1] if len(argv) > 1 else DOMAIN
     raw = export(domain)
     if raw is None:
-        print(f'{domain}: no saved settings')
+        print(f'{domain}: no saved settings', flush=True)
         return 0
     values = plistlib.loads(raw)
     keep, gone = trimmed(values)
-    print(f'{domain}: {len(values)} keys, {len(raw) / 1e6:.2f} MB; {gone} window-size keys to drop')
+    print(f'{domain}: {len(values)} keys, {len(raw) / 1e6:.2f} MB; {gone} window-size keys to drop', flush=True)
     if not gone:
         return 0
-    with tempfile.NamedTemporaryFile(suffix='.plist') as f:
-        f.write(plistlib.dumps(keep, fmt=plistlib.FMT_BINARY))
-        f.flush()
-        subprocess.run(['defaults', 'import', domain, f.name], check=True)
-    after = export(domain) or b''
-    left = [k for k in (plistlib.loads(after) if after else {}) if window_key(k)]
-    # If import merged instead of replacing, delete the keys one by one.
-    for key in left:
-        subprocess.run(['defaults', 'delete', domain, key], capture_output=True)
+    # Delete the whole domain in one call, then put the other keys back:
+    # one key at a time rewrites the whole oversized file each time.
+    defaults('delete', domain)
+    if keep:
+        with tempfile.NamedTemporaryFile(suffix='.plist') as f:
+            f.write(plistlib.dumps(keep, fmt=plistlib.FMT_BINARY))
+            f.flush()
+            defaults('import', domain, f.name).check_returncode()
     after = export(domain) or b''
     count = len(plistlib.loads(after)) if after else 0
-    print(f'{domain}: now {count} keys, {len(after) / 1e6:.2f} MB')
+    print(f'{domain}: now {count} keys, {len(after) / 1e6:.2f} MB', flush=True)
     return 0
 
 

@@ -71,8 +71,10 @@ public final class SyncCoordinator {
     public var pushOnly: ((SyncRecord) -> Bool)?
 
     /// The trips the saved settings share, for the time before the first
-    /// scope after launch.
-    private lazy var savedScope: SharingScope = state.loadSettings().scope
+    /// scope after launch and while catching up after a restore (no scope is
+    /// worked out then). The settings are the account's, one folder above
+    /// the engine's own.
+    private lazy var savedScope: SharingScope = state.loadAccountSettings().scope
 
     public init(accounts: SyncAccountMap, state: SyncStateStore, database: SyncDatabaseScope, local: SyncLocalStore) {
         self.accounts = accounts
@@ -158,13 +160,14 @@ public final class SyncCoordinator {
 
     /// `record` with the fields only the photo's owner decides as
     /// `reference` (the zone's copy) has them, unless this Mac may change
-    /// them. Anything that is not the other person's photo passes as it is.
-    private func ownersChoices(_ record: SyncRecord, keptFrom reference: SyncRecord?) -> SyncRecord {
+    /// them (`followingItsTrip`: the photo may follow its trip here).
+    /// Anything that is not the other person's photo passes as it is.
+    private func ownersChoices(_ record: SyncRecord, keptFrom reference: SyncRecord?, followingItsTrip: Bool = true) -> SyncRecord {
         guard record.type == .mediaItem, let reference,
               accounts.role(of: reference.fields["ownerAccountID"]?.stringValue) != .me else { return record }
         var kept = record
         for name in Self.ownerOnlyMediaFields where kept.fields[name] != reference.fields[name] {
-            if name == "tripID", followsItsTrip(from: reference) { continue }
+            if name == "tripID", followingItsTrip, followsItsTrip(from: reference) { continue }
             kept.fields[name] = reference.fields[name]
         }
         return kept
@@ -208,6 +211,17 @@ public final class SyncCoordinator {
             right.fields[name] = nil
         }
         return left.digest == right.digest
+    }
+
+    /// Whether `a` was changed after `b`, by their change times alone. Some
+    /// edits keep a record's time (a day taken out of a chapter keeps when
+    /// its row was added), so two copies with the same time can't be put in
+    /// order: neither counts as later.
+    private static func changedLater(_ a: SyncRecord, than b: SyncRecord) -> Bool {
+        guard let aStamp = a.stamp else { return false }
+        guard let bStamp = b.stamp else { return true }
+        // `<` only: some macOS 27.2 seeds lack Date.>= (see scripts/check_date_operators.py).
+        return bStamp < aStamp
     }
 
     /// Trips in the shared zone are the owner's: the partner's Mac never
@@ -989,10 +1003,14 @@ public final class SyncCoordinator {
     }
 
     /// The three-way merge, with the fields only the photo's owner decides
-    /// taken from the server unless this Mac may change them.
+    /// taken from the server unless this Mac may change them. A restored
+    /// copy merged while catching up after a restore follows no trip of its
+    /// own: where the other person's photo is, and whether it is deleted,
+    /// is as the zone has it (the backup's copy may predate their move).
     private func merged(base: SyncRecord?, local mine: SyncRecord, server: SyncRecord) -> SyncMergeResult {
         var result = SyncMerger.merge(base: base, local: mine, server: server)
-        let kept = ownersChoices(result.merged, keptFrom: server)
+        let restored = base == nil && state.isCatchingUpAfterRestore
+        let kept = ownersChoices(result.merged, keptFrom: server, followingItsTrip: !restored)
         if kept != result.merged {
             result.merged = Self.sameApartFromStamp(kept, server) ? server : kept
             result.needsUpload = Self.comparable(result.merged).digest != Self.comparable(server).digest
@@ -1071,14 +1089,16 @@ public final class SyncCoordinator {
         // After a restore from a backup this device knows no server
         // versions yet, and its copy of a record is the backup's. Most often
         // the zone's copy is newer, made from this one: it replaces it, and
-        // nothing is kept as an earlier version. When this copy is the newer
-        // one (an edit still waiting to be sent when the backup was made),
-        // it is merged like an edit made here: its words win and the zone's
-        // are kept, instead of the zone's copy simply replacing it.
+        // nothing is kept as an earlier version. When this copy changed later
+        // (an edit still waiting to be sent when the backup was made), it is
+        // merged like an edit made here: its words win and the zone's are
+        // kept, instead of the zone's copy simply replacing it. With the same
+        // change time the zone's copy wins: an edit that keeps the time (a
+        // day taken out of a chapter) may be the other person's, made since.
         if base == nil, state.isCatchingUpAfterRestore, pending.pending(key) == nil,
            let mine = local.record(for: key), accounts.canEdit(mine), pushOnly?(mine) ?? true,
            Self.comparable(mine).digest != Self.comparable(server).digest,
-           SyncMerger.wins(Self.comparable(mine), over: Self.comparable(server)) {
+           Self.changedLater(mine, than: server) {
             pending.enqueueSave(key)
         }
         // Edited here but not queued yet (reconcile runs a moment after

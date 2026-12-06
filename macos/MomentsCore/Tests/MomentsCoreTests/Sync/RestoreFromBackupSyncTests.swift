@@ -137,6 +137,18 @@ final class SyncStateRestoreTests: XCTestCase {
         XCTAssertEqual(try contents(engineFolder), ["bases"])
     }
 
+    /// The engine's own store reads the sharing settings from the account
+    /// folder above it, where the app keeps them; its own folder has none.
+    func testTheEnginesStoreReadsTheAccountsSettings() throws {
+        let (folder, settings) = try account(SyncFixtures.ownerAccount, role: .owner)
+        let engine = try SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: folder, role: .owner))
+        XCTAssertEqual(engine.loadAccountSettings(), settings)
+        XCTAssertEqual(engine.loadSettings(), SyncStateStore.Settings(), "nothing of the settings is in the engine's folder")
+        XCTAssertEqual(try SyncStateStore(folder: folder).loadAccountSettings(), settings)
+        let notAnAccount = try SyncStateStore(folder: root.appendingPathComponent("owner", isDirectory: true))
+        XCTAssertEqual(notAnAccount.loadAccountSettings(), SyncStateStore.Settings(), "a role folder outside an account reads its own")
+    }
+
     /// A `Sync` folder that is there but cannot be listed stops the restore:
     /// the old progress must never stay beside the restored library.
     func testASyncFolderThatCannotBeReadStopsTheRestore() throws {
@@ -921,6 +933,182 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertNil(photo(again, "h1"))
         XCTAssertFalse(zoneHas(.mediaItem, "h1"))
         XCTAssertTrue(again.coordinator.pending.isEmpty)
+    }
+
+    // MARK: Copies with the same change time
+
+    /// Taking a day out of a chapter, or putting it back, keeps the row's
+    /// time (when it was added). After his backup she turns three rows of
+    /// two chapters the other way and he turns the fourth: after his
+    /// restore every row is as the zone has it, on both Macs, however the
+    /// two copies' contents happen to sort.
+    func testChapterRowsTurnedAfterHisBackupStayAsTheZoneHasThem() throws {
+        func row(_ group: String, _ media: String, excluded: Bool) -> SyncRecord {
+            var record: SyncRecord = SyncFixtures.groupItem(group: group, media: media)
+            record["excluded"] = .bool(excluded)
+            return record
+        }
+        let rows: [SyncRecord] = [
+            row("g1", "m1", excluded: true), row("g1", "m2", excluded: false),
+            row("g2", "m1", excluded: false), row("g2", "m2", excluded: true)
+        ]
+        let (owner, partner) = try shareThenBackUp(ownerRecords: [
+            SyncFixtures.group("g1", name: "Synthetic chapter one"),
+            SyncFixtures.group("g2", name: "Synthetic chapter two")
+        ] + rows)
+        try partnerSyncs(partner.device)
+        let backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+
+        var turned: [SyncRecordKey: Bool] = [:]
+        for (index, original) in rows.enumerated() {
+            let device: SimulatedDevice = index == 3 ? owner.device : partner.device
+            var record: SyncRecord = try XCTUnwrap(device.local.record(for: original.key))
+            let excluded: Bool = record["excluded"] != .bool(true)
+            record["excluded"] = .bool(excluded)
+            device.edit(record)
+            turned[original.key] = excluded
+        }
+        try partnerSyncs(partner.device)
+        try ownerSyncs(owner.device)
+        try partnerSyncs(partner.device)
+
+        let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
+        try ownerSyncs(mac)
+        try ownerSyncs(mac)
+        try partnerSyncs(partner.device)
+        XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+        for (key, excluded) in turned {
+            let zone: SyncRecord? = server.record(type: .userGroupItem, recordName: SyncRecordName.make(type: .userGroupItem, id: key.id))
+            XCTAssertEqual(zone?["excluded"], .bool(excluded), "\(key.id) is not turned back in the zone")
+            XCTAssertEqual(partner.device.local.record(for: key)?["excluded"], .bool(excluded), "\(key.id) on her Mac")
+            XCTAssertEqual(mac.local.record(for: key)?["excluded"], .bool(excluded), "\(key.id) on his Mac")
+        }
+        XCTAssertTrue(mac.coordinator.pending.isEmpty)
+    }
+
+    // MARK: Her photo's trip
+
+    /// She moved her photo to his other shared trip while his Mac was
+    /// offline; his edit of the photo, made later offline, was still waiting
+    /// when he backed up. After his restore his edit goes out, and her photo
+    /// stays where she put it, even when his Mac sends before its first
+    /// reconcile (as the engine may).
+    func testHisWaitingEditDoesNotMoveHerPhotoBack() throws {
+        ownerTrips = ["t1", "t3"]
+        let (owner, partner) = try shareThenBackUp(ownerRecords: [SyncFixtures.trip("t3", name: "Second shared trip")])
+        partner.device.edit(SyncFixtures.media("h1", trip: "t1"))
+        try partnerSyncs(partner.device)
+        try ownerSyncs(owner.device)
+        try move(partner.device, "h1", to: "t3", at: 20)
+        try partnerSyncs(partner.device)
+        server.isReachable = false
+        try editLocation(owner.device, "h1", at: 30)
+        try ownerSyncs(owner.device)
+        let backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+
+        let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
+        server.isReachable = true
+        mac.driver.fetch()
+        mac.driver.send()
+        try ownerSyncs(mac)
+        try ownerSyncs(mac)
+        try partnerSyncs(partner.device)
+        try assertHerPhotoStaysInT3WithHisEdit(on: mac, partner.device)
+    }
+
+    /// The same, when his Mac sends while the zone is still coming down,
+    /// with her photo here and the trip she moved it to not yet: he had
+    /// deleted that trip offline before his backup (the delete never left
+    /// his Mac), and she renamed it since, so it comes down after her photo.
+    /// Her photo keeps the trip she chose, which comes back to his Mac with
+    /// her name.
+    func testHerPhotoKeepsItsTripWhenThatTripArrivesAfterIt() throws {
+        ownerTrips = ["t1", "t3"]
+        let (owner, partner) = try shareThenBackUp(ownerRecords: [SyncFixtures.trip("t3", name: "Second shared trip")])
+        partner.device.edit(SyncFixtures.media("h1", trip: "t1"))
+        try partnerSyncs(partner.device)
+        try ownerSyncs(owner.device)
+        try move(partner.device, "h1", to: "t3", at: 20)
+        try partnerSyncs(partner.device)
+        var renamed: SyncRecord = try XCTUnwrap(partner.device.local.record(for: SyncRecordKey(.trip, "t3")))
+        renamed["name"] = .string("Second trip, renamed by her")
+        renamed["updatedAt"] = .date(SyncFixtures.at(25))
+        partner.device.edit(renamed)
+        try partnerSyncs(partner.device)
+        server.isReachable = false
+        owner.device.delete(SyncRecordKey(.trip, "t3"))
+        try editLocation(owner.device, "h1", at: 30)
+        try ownerSyncs(owner.device)
+        let backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+        XCTAssertNil(backup[SyncRecordKey(.trip, "t3")])
+
+        let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
+        server.isReachable = true
+        let changes: [InMemorySyncServer.Change] = try XCTUnwrap(server.changes(since: 0)).changes
+        let herPhoto: Int = try XCTUnwrap(changes.firstIndex { (change: InMemorySyncServer.Change) -> Bool in saves(change, SyncRecordKey(.mediaItem, "h1")) })
+        let herTrip: Int = try XCTUnwrap(changes.firstIndex { (change: InMemorySyncServer.Change) -> Bool in saves(change, SyncRecordKey(.trip, "t3")) })
+        XCTAssertLessThan(herPhoto, herTrip)
+        mac.driver.fetch(limit: herPhoto + 1)
+        XCTAssertNil(mac.local.record(for: SyncRecordKey(.trip, "t3")), "her trip has not come down yet")
+        mac.driver.send()
+        try ownerSyncs(mac)
+        try ownerSyncs(mac)
+        try partnerSyncs(partner.device)
+        try assertHerPhotoStaysInT3WithHisEdit(on: mac, partner.device)
+        XCTAssertEqual(mac.local.record(for: SyncRecordKey(.trip, "t3"))?["name"], .string("Second trip, renamed by her"))
+        XCTAssertTrue(zoneHas(.trip, "t3"))
+    }
+
+    /// His Mac moved her photo by hand just before quitting, and her edit
+    /// of it arrives first after the relaunch, before any scope is worked
+    /// out. The trips his settings share (in the account's folder, above
+    /// the engine's) stand in for the scope: her photo's trip is still
+    /// shared, so the move is undone and never sent.
+    func testAHandMoveJustBeforeQuittingIsUndoneAtRelaunch() throws {
+        ownerTrips = ["t1", "t3"]
+        let (owner, partner) = try shareThenBackUp(ownerRecords: [SyncFixtures.trip("t3", name: "Second shared trip")])
+        partner.device.edit(SyncFixtures.media("h1", trip: "t1"))
+        try partnerSyncs(partner.device)
+        try ownerSyncs(owner.device)
+        try owner.device.coordinator.flush()
+        try move(owner.device, "h1", to: "t3", at: 40)
+        var edited: SyncRecord = try XCTUnwrap(photo(partner.device, "h1"))
+        edited["timeZoneIdentifier"] = .string("Etc/GMT-1")
+        edited["updatedAt"] = .date(SyncFixtures.at(50))
+        partner.device.edit(edited)
+        try partnerSyncs(partner.device)
+
+        let again: SimulatedDevice = try relaunched(owner.device, records: Array(owner.device.local.records.values))
+        again.driver.fetch()
+        again.driver.send()
+        XCTAssertEqual(photo(again, "h1")?["tripID"], .reference("t1"), "t1 is still here and shared")
+        XCTAssertEqual(photo(again, "h1")?["timeZoneIdentifier"], .string("Etc/GMT-1"), "her edit arrived")
+        let zone: SyncRecord? = server.record(type: .mediaItem, recordName: SyncRecordName.make(type: .mediaItem, id: "h1"))
+        XCTAssertEqual(zone?["tripID"], .reference("t1"))
+    }
+
+    private func saves(_ change: InMemorySyncServer.Change, _ key: SyncRecordKey) -> Bool {
+        guard case .saved(let record, _, _) = change else { return false }
+        return record.key == key
+    }
+
+    /// His edit of a photo's place while offline.
+    private func editLocation(_ device: SimulatedDevice, _ id: String, at seconds: Double) throws {
+        var edited: SyncRecord = try XCTUnwrap(photo(device, id))
+        edited["latitude"] = .double(48.5)
+        edited["updatedAt"] = .date(SyncFixtures.at(seconds))
+        device.edit(edited)
+    }
+
+    private func assertHerPhotoStaysInT3WithHisEdit(on mac: SimulatedDevice, _ partner: SimulatedDevice, line: UInt = #line) throws {
+        XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore, line: line)
+        let zone: SyncRecord = try XCTUnwrap(server.record(type: .mediaItem, recordName: SyncRecordName.make(type: .mediaItem, id: "h1")), line: line)
+        XCTAssertEqual(zone["tripID"], .reference("t3"), "the zone keeps her move", line: line)
+        XCTAssertEqual(zone["latitude"], .double(48.5), "his edit went out", line: line)
+        XCTAssertEqual(photo(partner, "h1")?["tripID"], .reference("t3"), "her Mac keeps her move", line: line)
+        XCTAssertEqual(photo(partner, "h1")?["latitude"], .double(48.5), line: line)
+        XCTAssertEqual(photo(mac, "h1")?["tripID"], .reference("t3"), line: line)
+        XCTAssertTrue(mac.coordinator.pending.isEmpty, line: line)
     }
 
     // MARK: Stopping partway

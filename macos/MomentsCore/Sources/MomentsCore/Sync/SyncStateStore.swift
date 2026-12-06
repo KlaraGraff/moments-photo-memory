@@ -318,6 +318,19 @@ public final class SyncStateStore {
         load(Settings.self, from: "settings.json") ?? Settings()
     }
 
+    /// The sharing settings of the account this store belongs to. They live
+    /// in the account folder; a store on one of its engine folders
+    /// (``engineFolder(accountFolder:role:)``), as the sync engine's is,
+    /// reads them there. Any other store reads its own (``loadSettings()``).
+    public func loadAccountSettings() -> Settings {
+        let account = folder.deletingLastPathComponent()
+        guard Role(rawValue: folder.lastPathComponent) != nil,
+              account.lastPathComponent.hasPrefix("account-") else { return loadSettings() }
+        guard let data = try? Data(contentsOf: account.appendingPathComponent(Self.settingsFileName)),
+              let settings = try? Self.decoder.decode(Settings.self, from: data) else { return Settings() }
+        return settings
+    }
+
     public func saveSettings(_ settings: Settings) throws {
         try save(settings, to: "settings.json")
     }

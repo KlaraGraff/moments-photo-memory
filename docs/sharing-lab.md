@@ -163,7 +163,6 @@ be waiting in that test user: switch to it once and look.
 A change from the other Mac arrives by push.
 `CKSyncEngine` fetches when a push comes, and at launch.
 In the 12-06 run, after the partner's memory reached iCloud, the owner's app asked the engine to fetch (`fetchChanges`, as the lab's `sync` and the Sync now button do) every few seconds for five minutes; each time the engine logged "no zone IDs needing to be fetched, not fetching changes" and asked iCloud nothing.
-Other Mac apps using `CKSyncEngine` report the same: a fetch asked for in between only fetches what a push announced.
 The engine registers for pushes by itself (each test user's `usernoted` logs "registered push … cloudkit: true" when the app starts syncing).
 In the first run that got that far (12-06), the partner's memory reached iCloud at once, but the first pushes reached the test users about 20 minutes later, after the run had given up.
 So the first memory each way may wait up to 25 minutes (`--first-push-wait`, in seconds), syncing every 30 seconds once past `--wait`; the other steps keep `--wait`.

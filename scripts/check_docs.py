@@ -90,10 +90,12 @@ GENERIC_NAMES = {'Info.plist'}
 REPO_ROOTS = {
     'macos', 'MomentsCore', 'Moments', 'Sources', 'Tests', 'MomentsTests',
     'MomentsUITests', 'MomentsCoreTests', 'workflows',
+    'MomentsPhone', 'MomentsPhoneTests', 'MomentsPhoneUITests',
 }
 # The reason must be on the same line, and not the placeholder itself.
 OVERRIDE = re.compile(r'^[ \t]*(?:Docs-not-needed|文档无需更新)[ \t]*[:：][ \t]*([^\s<].{2,}?)\s*$', re.I | re.M)
-TEST_ID = re.compile(r'^(MomentsUITests|MomentsTests|MomentsCoreTests)/(\w+)(?:/(\w+))?$')
+TEST_ID = re.compile(r'^(MomentsUITests|MomentsTests|MomentsCoreTests|MomentsPhoneTests|MomentsPhoneUITests)'
+                     r'/(\w+)(?:/(\w+))?$')
 TABLE_ROW = re.compile(r'^\|\s*`([^`]+)`\s*\|(.*)\|\s*$')
 
 

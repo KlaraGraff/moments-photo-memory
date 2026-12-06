@@ -3,10 +3,16 @@
 Macs while it is not (maple, 12-05: "如果本机连接不上了，就把测试都改到
 github 的云端上执行").
 
+UI tests (the window lane) also go to GitHub's Macs for two hours after a
+UI run on the Mac found its screen silent (locked or asleep,
+scripts/ui_screen_watch.py).
+
 Reachable means the newest finished heartbeat (mac-heartbeat.yml, a
-few-second job on the Mac every 15 minutes that downloads 256 KB from the
-host every job's "Set up job" uses) passed less than 40 minutes ago, and no
-heartbeat has waited for the Mac 20 minutes or more. A Mac busy with one of
+few-second job on the Mac that downloads 256 KB from the host every job's
+"Set up job" uses) passed less than 40 minutes ago, and no heartbeat has
+waited for the Mac 20 minutes or more. When the newest heartbeat is older
+(GitHub fires the 15-minute schedule rarely), the pick asks for one and
+waits up to 4 minutes for it. A Mac busy with one of
 this repository's own jobs counts as reachable either way.
 
   mac_pick.py pick --lane build|window   writes runs-on and self to $GITHUB_OUTPUT
@@ -14,9 +20,10 @@ this repository's own jobs counts as reachable either way.
       MAC_UI_RUNNER>, ALLOW_IMAGE=true|false)
   mac_pick.py rescue                     while the Mac is unreachable, cancels
       runs whose Mac job has waited 20 minutes and runs them again, so their
-      pick job sends them to GitHub's Macs
+      pick job sends them to GitHub's Macs; also runs again a UI run that a
+      silent screen stopped in the last hour
 
-Needs GH_TOKEN (actions: read; write for rescue) and GITHUB_REPOSITORY.
+Needs GH_TOKEN (actions: write, to ask for a heartbeat) and GITHUB_REPOSITORY.
 """
 import json, os, re, sys, time, urllib.request
 from datetime import datetime, timezone
@@ -24,9 +31,20 @@ from datetime import datetime, timezone
 RUNNER_PREFIX = 'OAMacBook-Pro-moments-photo-memory'
 LANE_LABEL = 'moments-photo-memory-mac-'
 HEARTBEAT = 'mac-heartbeat.yml'
-FRESH_MINUTES = 40
+FRESH_MINUTES = 15
 WAIT_MINUTES = 20
 HOSTED = '"macos-latest"'
+UI_WORKFLOW = 'ui-tests.yml'
+RESCUE = 'mac-rescue.yml'
+LANE_PAUSE_MINUTES = 60
+# Longer than any of our jobs should run on that lane (window jobs are kept
+# under about 30 minutes; native takes 15 to 35).
+RUN_LIMIT_MINUTES = {'build': 60, 'window': 50}
+LANE_STEP = {'build': 'Parallel lane was stuck', 'window': 'Window lane was stuck'}
+HEARTBEAT_REF = 'main'
+REFRESH_SECONDS = 240
+SCREEN_STEP = "Check that the Mac's screen answered UI tests"
+SCREEN_PAUSE_MINUTES = 120
 
 
 def labels(lane):
@@ -39,8 +57,9 @@ class GitHub:
         self.base = os.environ.get('GITHUB_API_URL', 'https://api.github.com')
         self.token = os.environ['GH_TOKEN']
 
-    def call(self, path, method='GET'):
-        req = urllib.request.Request(f'{self.base}/repos/{self.repo}/{path}', method=method, headers={
+    def call(self, path, method='GET', data=None):
+        req = urllib.request.Request(f'{self.base}/repos/{self.repo}/{path}', method=method,
+                                     data=None if data is None else json.dumps(data).encode(), headers={
             'Authorization': f'Bearer {self.token}', 'Accept': 'application/vnd.github+json'})
         with urllib.request.urlopen(req, timeout=30) as r:
             body = r.read()
@@ -49,8 +68,8 @@ class GitHub:
     def get(self, path):
         return self.call(path)
 
-    def post(self, path):
-        return self.call(path, 'POST')
+    def post(self, path, data=None):
+        return self.call(path, 'POST', data)
 
 
 def minutes_since(stamp, now):
@@ -66,38 +85,76 @@ def busy_with_our_job(hub):
     return False
 
 
-def mac_state(hub, now=None):
-    """(reachable, reason)."""
+def heartbeat_verdict(hub, now=None):
+    """(reachable, reason, stale): stale when only an old or missing
+    heartbeat stands in the way, so a fresh one could settle it."""
     now = now or datetime.now(timezone.utc)
     runs = hub.get(f'actions/workflows/{HEARTBEAT}/runs?per_page=20').get('workflow_runs', [])
     waiting = [r for r in runs if r['status'] != 'completed']
     finished = [r for r in runs if r['status'] == 'completed' and r.get('conclusion') not in ('cancelled', 'skipped')]
     longest = max((minutes_since(r['created_at'], now) for r in waiting), default=0)
-    problem = None
     if longest >= WAIT_MINUTES:
-        problem = f'a heartbeat has waited {longest:.0f} minutes for the Mac'
-    elif not finished:
-        problem = 'no finished heartbeat yet'
-    else:
-        last = finished[0]
-        age = minutes_since(last['updated_at'], now)
-        if last['conclusion'] != 'success':
-            problem = f"the newest heartbeat ended in {last['conclusion']} {age:.0f} minutes ago"
-        elif age > FRESH_MINUTES:
-            problem = f'the newest heartbeat finished {age:.0f} minutes ago'
+        return False, f'a heartbeat has waited {longest:.0f} minutes for the Mac', False
+    if not finished:
+        return False, 'no finished heartbeat yet', True
+    last = finished[0]
+    age = minutes_since(last['updated_at'], now)
+    if age > FRESH_MINUTES:
+        return False, f'the newest heartbeat finished {age:.0f} minutes ago', True
+    if last['conclusion'] != 'success':
+        return False, f"the newest heartbeat ended in {last['conclusion']} {age:.0f} minutes ago", False
+    steps = [s for j in hub.get(f"actions/runs/{last['id']}/jobs").get('jobs', [])
+             for s in j.get('steps', []) if s['name'] == 'Fast enough for jobs']
+    if not steps or steps[0].get('conclusion') != 'success':
+        return False, f'the newest heartbeat, {age:.0f} minutes ago, downloaded too slowly', False
+    return True, f'its heartbeat passed {age:.0f} minutes ago', False
+
+
+def mac_state(hub, now=None, sleep=time.sleep, refresh=True):
+    """(reachable, reason). GitHub runs scheduled heartbeats rarely (12-05:
+    none in five hours), so an old or missing heartbeat is settled by asking
+    for one now and waiting up to REFRESH_SECONDS for it."""
+    up, reason, stale = heartbeat_verdict(hub, now)
+    if not up and stale and refresh:
+        runs = hub.get(f'actions/workflows/{HEARTBEAT}/runs?per_page=5').get('workflow_runs', [])
+        if not any(r['status'] != 'completed' for r in runs):
+            hub.post(f'actions/workflows/{HEARTBEAT}/dispatches', {'ref': HEARTBEAT_REF})
+        for _ in range(REFRESH_SECONDS // 10):
+            sleep(10)
+            up, reason, stale = heartbeat_verdict(hub)
+            if up or not stale:
+                break
         else:
-            steps = [s for j in hub.get(f"actions/runs/{last['id']}/jobs").get('jobs', [])
-                     for s in j.get('steps', []) if s['name'] == 'Fast enough for jobs']
-            if not steps or steps[0].get('conclusion') != 'success':
-                problem = f'the newest heartbeat, {age:.0f} minutes ago, downloaded too slowly'
-            else:
-                return True, f'its heartbeat passed {age:.0f} minutes ago'
+            reason = f'a fresh heartbeat did not finish within {REFRESH_SECONDS // 60} minutes ({reason})'
+    if up:
+        return True, reason
     if busy_with_our_job(hub):
-        return True, f'one of our jobs is running there ({problem})'
-    return False, problem
+        return True, f'one of our jobs is running there ({reason})'
+    return False, reason
 
 
-def pick(lane, env, hub, out):
+def screen_silent(hub, now=None):
+    """A reason when the newest UI job on the Mac found its screen silent
+    (locked or asleep, scripts/ui_screen_watch.py) less than two hours ago;
+    else None. After two hours UI tests try the Mac again."""
+    now = now or datetime.now(timezone.utc)
+    newest = None
+    for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=10').get('workflow_runs', []):
+        for job in hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []):
+            if not (job.get('runner_name') or '').startswith(RUNNER_PREFIX) or not job.get('completed_at'):
+                continue
+            for step in job.get('steps', []):
+                if step['name'] == SCREEN_STEP and step.get('conclusion') in ('success', 'failure'):
+                    if newest is None or job['completed_at'] > newest[0]:
+                        newest = (job['completed_at'], step['conclusion'])
+    if newest and newest[1] == 'failure':
+        age = minutes_since(newest[0], now)
+        if age < SCREEN_PAUSE_MINUTES:
+            return f"the Mac's screen did not answer UI tests {age:.0f} minutes ago"
+    return None
+
+
+def pick(lane, env, hub, out, sleep=time.sleep):
     def choose(runs_on, self_, reason):
         where = "the owner's Mac" if self_ else runs_on.strip('"')
         print(f'PICK {where}: {reason}')
@@ -123,43 +180,128 @@ def pick(lane, env, hub, out):
     if switch == 'hosted':
         return choose(HOSTED, False, 'maple set the switch to "hosted"')
     try:
-        up, reason = mac_state(hub)
+        up, reason = mac_state(hub, sleep=sleep)
+        if up:
+            stuck = stuck_lanes(open_jobs(hub)).get(lane)
+            problem = (f'its {lane} lane has taken none of our jobs for {stuck[0]:.0f} minutes' if stuck
+                       else lane_paused(hub, lane) or (screen_silent(hub) if lane == 'window' else None))
+            if problem:
+                up, reason = False, problem
     except Exception as e:  # an unreadable API never strands a job
         up, reason = False, f'the heartbeat could not be read ({e})'
     return choose(labels(lane), True, reason) if up else choose(HOSTED, False, reason)
 
 
-def stuck_runs(hub, now=None):
-    """Runs (not heartbeats) with a Mac job that has waited WAIT_MINUTES."""
-    now = now or datetime.now(timezone.utc)
-    found = []
+def lane_of_job(job):
+    """The Mac lane a job asks for, or None (a GitHub Mac or Linux)."""
+    for label in job.get('labels', []):
+        if label == LANE_LABEL + 'build':
+            return 'build'
+        if label in (LANE_LABEL + 'window', 'moments-photo-memory-mac'):
+            return 'window'
+    return None
+
+
+def lane_of_runner(name):
+    if not (name or '').startswith(RUNNER_PREFIX):
+        return None
+    return 'build' if name.startswith(RUNNER_PREFIX + '-build') else 'window'
+
+
+def open_jobs(hub):
+    """(run, job) for every job of this repository's queued and running runs."""
+    pairs = []
     for status in ('queued', 'in_progress'):
         for run in hub.get(f'actions/runs?status={status}&per_page=50').get('workflow_runs', []):
-            if run.get('path', '').endswith(HEARTBEAT) or run.get('run_attempt', 1) >= 3:
-                continue
             for job in hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []):
-                if (job['status'] == 'queued' and any(l.startswith(LANE_LABEL) for l in job.get('labels', []))
-                        and minutes_since(job['created_at'], now) >= WAIT_MINUTES):
-                    found.append(run)
-                    break
+                pairs.append((run, job))
+    return pairs
+
+
+def stuck_lanes(pairs, now=None):
+    """{lane: (minutes, runs)} for each Mac lane that has taken none of our
+    jobs while one waited WAIT_MINUTES, and runs none of ours that started in
+    the last RUN_LIMIT_MINUTES (a job waiting in the Mac's guard counts as
+    running). So its runner is gone (the Mac off or asleep, its account
+    logged out, the runner stopped) or hangs on one job."""
+    now = now or datetime.now(timezone.utc)
+    # A lane is busy while one of our jobs runs on it, but not one that has
+    # run far longer than a job there should (12-06: a UI job ran over an hour
+    # on a screen that did not answer while 13 waited behind it).
+    busy = {lane_of_runner(job.get('runner_name')) for _, job in pairs
+            if job['status'] == 'in_progress' and job.get('started_at')
+            and minutes_since(job['started_at'], now) < RUN_LIMIT_MINUTES.get(lane_of_runner(job.get('runner_name')), 0)}
+    stuck = {}
+    for run, job in pairs:
+        lane = lane_of_job(job)
+        if job['status'] != 'queued' or not lane or lane in busy:
+            continue
+        waited = minutes_since(job['created_at'], now)
+        if waited >= WAIT_MINUTES:
+            longest, runs = stuck.get(lane, (0, []))
+            if all(r['id'] != run['id'] for r in runs):
+                runs.append(run)
+            stuck[lane] = (max(longest, waited), runs)
+    return stuck
+
+
+def lane_paused(hub, lane, now=None):
+    """A reason when a rescue moved jobs off this lane in the last hour."""
+    now = now or datetime.now(timezone.utc)
+    for run in hub.get(f'actions/workflows/{RESCUE}/runs?status=completed&per_page=10').get('workflow_runs', []):
+        age = minutes_since(run['updated_at'], now)
+        if age >= LANE_PAUSE_MINUTES:
+            break
+        for job in hub.get(f"actions/runs/{run['id']}/jobs").get('jobs', []):
+            if any(st['name'] == LANE_STEP[lane] and st.get('conclusion') == 'success' for st in job.get('steps', [])):
+                return f'jobs were moved off its {lane} lane {age:.0f} minutes ago'
+    return None
+
+
+def silent_screen_runs(hub, now=None):
+    """The newest UI run per branch and event, finished in the last hour,
+    whose Mac job stopped because the screen was silent."""
+    now = now or datetime.now(timezone.utc)
+    found, seen = [], set()
+    for run in hub.get(f'actions/workflows/{UI_WORKFLOW}/runs?per_page=20').get('workflow_runs', []):
+        key = (run.get('event'), run.get('head_branch'))
+        if key in seen:
+            continue
+        seen.add(key)
+        if (run['status'] != 'completed' or run.get('conclusion') != 'failure' or run.get('run_attempt', 1) >= 3
+                or minutes_since(run['updated_at'], now) > 60):
+            continue
+        jobs = hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', [])
+        if any(st['name'] == SCREEN_STEP and st.get('conclusion') == 'failure' for j in jobs for st in j.get('steps', [])):
+            found.append(run)
     return found
 
 
-def rescue(hub, sleep=time.sleep):
-    up, reason = mac_state(hub)
-    print(f"The owner's Mac is {'reachable' if up else 'unreachable'}: {reason}")
-    if up:
-        return 0
-    for run in stuck_runs(hub):
-        print(f"Moving run {run['id']} ({run['name']}, {run.get('head_branch')}) to GitHub's Macs")
-        hub.post(f"actions/runs/{run['id']}/cancel")
-        for _ in range(36):
-            sleep(5)
-            if hub.get(f"actions/runs/{run['id']}")['status'] == 'completed':
-                hub.post(f"actions/runs/{run['id']}/rerun")
-                break
-        else:
-            print(f"::warning::Run {run['id']} did not finish cancelling; the next rescue tries again")
+def rescue(hub, sleep=time.sleep, out=None):
+    """Moves runs off a stuck lane, and runs again UI runs a silent screen
+    stopped. Needs no heartbeat: it only looks at our own waiting jobs."""
+    for run in silent_screen_runs(hub):
+        print(f"Running UI run {run['id']} ({run.get('head_branch')}) again on GitHub's Macs: the Mac's screen was silent")
+        hub.post(f"actions/runs/{run['id']}/rerun")
+    stuck = stuck_lanes(open_jobs(hub))
+    if not stuck:
+        print("No Mac lane is stuck.")
+    for lane, (waited, runs) in stuck.items():
+        print(f"The owner's Mac took none of our jobs on its {lane} lane for {waited:.0f} minutes")
+        if out:
+            out.write(f'stuck_{lane}=true\n')
+        for run in runs:
+            if run.get('path', '').endswith(HEARTBEAT) or run.get('run_attempt', 1) >= 3:
+                continue
+            print(f"Moving run {run['id']} ({run['name']}, {run.get('head_branch')}) to GitHub's Macs")
+            hub.post(f"actions/runs/{run['id']}/cancel")
+            for _ in range(36):
+                sleep(5)
+                if hub.get(f"actions/runs/{run['id']}")['status'] == 'completed':
+                    hub.post(f"actions/runs/{run['id']}/rerun")
+                    break
+            else:
+                print(f"::warning::Run {run['id']} did not finish cancelling; the next rescue tries again")
     return 0
 
 
@@ -169,7 +311,8 @@ def main(argv):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
             return pick(argv[3], os.environ, hub, out)
     if argv[1:] == ['rescue']:
-        return rescue(hub)
+        with open(os.environ.get('GITHUB_OUTPUT', os.devnull), 'a') as out:
+            return rescue(hub, out=out)
     print(__doc__)
     return 2
 

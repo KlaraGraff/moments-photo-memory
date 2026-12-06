@@ -21,6 +21,18 @@ enum ChapterCoverStore {
         defaults.set(book.encoded(), forKey: key)
     }
 
+    @MainActor private static var lastPicked: (stored: String, picked: [String: String])?
+
+    /// The picked covers by chapter id, decoded once for each version of
+    /// the book, so a page built often reads them cheaply.
+    @MainActor static func picked(defaults: any DecisionStore = TripAssignmentLocks.store) -> [String: String] {
+        let stored: String = defaults.string(forKey: key) ?? ""
+        if let lastPicked, lastPicked.stored == stored { return lastPicked.picked }
+        let picked: [String: String] = ChapterCoverBook.decode(stored).picks.mapValues(\.itemID)
+        lastPicked = (stored, picked)
+        return picked
+    }
+
     /// Each chapter's cover by chapter id: the one chosen by hand while it
     /// is still in its chapter, else the one picked. The card and the
     /// opened chapter both show this one.
@@ -211,7 +223,9 @@ final class ChapterCoverRunner {
     /// asking. `chosen` are the covers chosen by hand, by chapter id;
     /// `ourPhotos` the photos "me" and the sweetheart are in (`ourPhotos(index:relations:)`);
     /// `askAI` is false while an import is still bringing photos in, so the
-    /// one question is asked about the whole chapter.
+    /// one question is asked about the whole chapter. `shelfIsComplete`
+    /// says every kind of chapter has been built: only then are chapters
+    /// missing for a month forgotten.
     func run(
         chapters: [TimelineTrip],
         chosen: [String: String],
@@ -219,7 +233,8 @@ final class ChapterCoverRunner {
         memories: [CollectionMemory],
         ourPhotos: (mine: Set<String>, theirs: Set<String>) = ([], []),
         context: ModelContext?,
-        askAI: Bool
+        askAI: Bool,
+        shelfIsComplete: Bool = false
     ) async {
         pass &+= 1
         let current: Int = pass
@@ -264,9 +279,10 @@ final class ChapterCoverRunner {
                 guard !stopped(), var latest = self.book else { break }
                 let list: [String] = CoverRanking.shortlist(looked, looks: looks)
                 if latest.record(shortlist: list, for: trip.id, photoIDs: ids) == nil {
-                    // Nothing to look at: the usual first photo stays, and
-                    // the chapter is not read again until its photos change.
-                    latest.picks[trip.id] = nil
+                    // Nothing to look at (no stills, or no thumbnail could
+                    // be read): an earlier pick and whether the AI was asked
+                    // stay as they are; the chapter is looked at again on a
+                    // later launch, or in this one once its photos change.
                     nothingToLook[trip.id] = ChapterCoverBook.digest(of: ids)
                 } else {
                     nothingToLook[trip.id] = nil
@@ -282,7 +298,7 @@ final class ChapterCoverRunner {
 
             if handID == nil, let asking = asker, let pick = self.book?.picks[trip.id],
                self.book?.needsAI(trip.id, setup: asking.setup) == true {
-                let reply: Answer? = await answer(from: asking, about: trip, pick: pick, images: images, itemByID: itemByID, memories: memories)
+                let reply: Answer? = await answer(from: asking, about: trip, pick: pick, photoIDs: Set(ids), images: images, itemByID: itemByID, memories: memories)
                 if reply == .later || reply == .refused { asker = nil }
                 guard !stopped() else { break }
             }
@@ -291,7 +307,8 @@ final class ChapterCoverRunner {
             if let cover = handID ?? self.book?.picks[trip.id]?.itemID {
                 shownCovers.insert(cover)
                 if self.book?.focus[cover] == nil, let item = itemByID[cover] {
-                    let image: CGImage? = images[cover] ?? (await tools.thumbnail(item))
+                    var image: CGImage? = images[cover]
+                    if image == nil { image = await tools.thumbnail(item) }
                     if let image {
                         let focus = tools.focus
                         let found: CoverFocus? = await Task.detached(priority: .utility, operation: { focus(image) }).value
@@ -302,9 +319,10 @@ final class ChapterCoverRunner {
             }
             save(now: false)
         }
-        // Chapters missing for a month are forgotten; a shelf still being
-        // built forgets nothing (`ChapterCoverBook.prune`).
-        if !stopped(), !live.isEmpty, var latest = book, latest.prune(keeping: Set(live.map(\.id)), covers: shownCovers, today: today) {
+        // Chapters missing for a month are forgotten, and only by a pass
+        // that saw the whole shelf (`ChapterCoverBook.prune`).
+        if shelfIsComplete, !stopped(), !live.isEmpty, var latest = book,
+           latest.prune(keeping: Set(live.map(\.id)), covers: shownCovers, today: today) {
             book = latest
         }
     }
@@ -318,8 +336,9 @@ final class ChapterCoverRunner {
         case refused
         /// Could not be reached: asked again on a later pass.
         case later
-        /// The short list's thumbnails could not all be read here: nothing
-        /// was sent, asked again on a later pass.
+        /// The short list's thumbnails could not all be read here (or
+        /// fewer than two of its photos are left): nothing was sent, asked
+        /// again on a later pass.
         case notSent
     }
 
@@ -331,6 +350,7 @@ final class ChapterCoverRunner {
         from asker: ChapterCoverAI.Asker,
         about trip: TimelineTrip,
         pick: ChapterCoverBook.Pick,
+        photoIDs: Set<String>,
         images: [String: CGImage],
         itemByID: [String: MediaItem],
         memories: [CollectionMemory]
@@ -341,7 +361,7 @@ final class ChapterCoverRunner {
             task = running
         } else {
             task = Task { () -> Answer? in
-                let reply: Answer? = await self.ask(asker, about: trip, pick: pick, images: images, itemByID: itemByID, memories: memories)
+                let reply: Answer? = await self.ask(asker, about: trip, pick: pick, photoIDs: photoIDs, images: images, itemByID: itemByID, memories: memories)
                 switch reply {
                 case .chose(let id)?:
                     self.book?.recordAI(choice: id, for: chapterID)
@@ -361,26 +381,30 @@ final class ChapterCoverRunner {
 
     /// Asks the AI to choose from the chapter's short list: its thumbnails
     /// (from this pass, or read again) and the words written on the chapter.
+    /// The whole list or nothing: photos that left the chapter are left
+    /// out, and one that is still in it but cannot be read here sends
+    /// nothing.
     private func ask(
         _ asker: ChapterCoverAI.Asker,
         about trip: TimelineTrip,
         pick: ChapterCoverBook.Pick,
+        photoIDs: Set<String>,
         images: [String: CGImage],
         itemByID: [String: MediaItem],
         memories: [CollectionMemory]
     ) async -> Answer? {
-        var listed: [String] = []
+        let listed: [String] = pick.shortlist.filter { (id: String) -> Bool in photoIDs.contains(id) && itemByID[id] != nil }
+        guard listed.count > 1 else { return .notSent }
         var shown: [CGImage] = []
-        for id in pick.shortlist {
+        for id in listed {
             var image: CGImage? = images[id]
             if image == nil, let item = itemByID[id] { image = await tools.thumbnail(item) }
-            guard let image else { continue }
-            listed.append(id)
+            guard let image else { return .notSent }
             shown.append(image)
         }
-        guard listed.count > 1 else { return .notSent }
+        let pictures: [CGImage] = shown
         let jpegs: [Data] = await Task.detached(priority: .utility) { () -> [Data] in
-            shown.compactMap { (image: CGImage) -> Data? in ChapterCoverLooks.jpeg(image) }
+            pictures.compactMap { (image: CGImage) -> Data? in ChapterCoverLooks.jpeg(image) }
         }.value
         guard jpegs.count == listed.count else { return .notSent }
         let number: [String: Int] = Dictionary(uniqueKeysWithValues: listed.enumerated().map { ($0.element, $0.offset + 1) })

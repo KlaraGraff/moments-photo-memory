@@ -69,8 +69,11 @@ struct TripsScreen: View {
     @State private var coverStore = TripAssignmentLocks.store.string(forKey: TripCoverChoice.defaultsKey) ?? ""
     /// Covers the device (or the person's AI) picked for chapters nobody
     /// chose one for, by chapter id (`ChapterCoverRunner`).
-    @State private var pickedCovers: [String: String] = ChapterCoverStore.book().picks.mapValues(\.itemID)
-    @State private var coverRunner = ChapterCoverRunner(tools: ChapterCoverRunner.Tools { (item: MediaItem) async -> CGImage? in
+    @State private var pickedCovers: [String: String] = ChapterCoverStore.picked()
+    /// One picker for the library, kept while this page comes and goes, so
+    /// a question on its way to the AI is waited for, not sent again, when
+    /// the page comes back.
+    @MainActor private static let coverRunner = ChapterCoverRunner(tools: ChapterCoverRunner.Tools { (item: MediaItem) async -> CGImage? in
         await ThumbnailCache.shared.lookImage(for: ThumbnailSource(item: item), width: ChapterCoverRunner.lookWidth, height: ChapterCoverRunner.lookHeight)
     })
     @Environment(ImportController.self) private var folderImport: ImportController?
@@ -544,7 +547,7 @@ struct TripsScreen: View {
             case KnownPlaceStore.key: placeBook = KnownPlaceStore.book()
             case FrequentPlaceStore.key: frequentBook = FrequentPlaceStore.book()
             case ChapterJudgeStore.key: judgeBook = ChapterJudgeStore.book()
-            case ChapterCoverStore.key: pickedCovers = ChapterCoverStore.book().picks.mapValues(\.itemID)
+            case ChapterCoverStore.key: pickedCovers = ChapterCoverStore.picked()
             default: break
             }
         }
@@ -608,7 +611,16 @@ struct TripsScreen: View {
         hasher.combine(coverStore)
         hasher.combine(isImporting)
         hasher.combine(documentKey != 0)
+        hasher.combine(shelfIsComplete)
         return hasher.finalize()
+    }
+
+    /// Every kind of chapter has been built for the photos shown: the
+    /// document, and the long stays and frequent places found in it.
+    private var shelfIsComplete: Bool {
+        guard documentKey != 0, let found = LongStayFinder.cached(key: staysKey) else { return false }
+        if found.stays.isEmpty && found.frequentPlaceIDs.isEmpty { return true }
+        return Self.lastPlaceChapters?.key == placeChaptersKey
     }
 
     /// Picks the covers of chapters nobody chose one for, after the page
@@ -620,14 +632,15 @@ struct TripsScreen: View {
         guard !Task.isCancelled else { return }
         let index: PeopleFaceIndex = await store.peopleIndex()
         guard !Task.isCancelled else { return }
-        await coverRunner.run(
+        await Self.coverRunner.run(
             chapters: allChapters,
             chosen: TripCoverChoice.decode(coverStore),
             itemByID: itemByID,
             memories: memories,
             ourPhotos: ChapterCoverRunner.ourPhotos(index: index, relations: store.relations),
             context: modelContext,
-            askAI: !isImporting
+            askAI: !isImporting,
+            shelfIsComplete: shelfIsComplete
         )
     }
 

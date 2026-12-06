@@ -150,9 +150,10 @@ final class ChapterCoverTests: XCTestCase {
     /// The day the stub runner thinks it is.
     private var today = 100
 
-    private func runner(ai: AIRecord?, thumbnails: Bool = true) -> ChapterCoverRunner {
+    /// `readable` says which photos' thumbnails can be read.
+    private func runner(ai: AIRecord?, readable: @escaping (String) -> Bool = { (_: String) -> Bool in true }) -> ChapterCoverRunner {
         var tools = ChapterCoverRunner.Tools { (item: MediaItem) async -> CGImage? in
-            guard thumbnails else { return nil }
+            guard readable(item.id) else { return nil }
             let width: Int = 100 + ChapterCoverTests.number(item.id)
             let context = CGContext(
                 data: nil, width: width, height: 75, bitsPerComponent: 8, bytesPerRow: 0,
@@ -328,15 +329,19 @@ final class ChapterCoverTests: XCTestCase {
         let pick = try XCTUnwrap(book().picks[trip.id])
         XCTAssertTrue(pick.askedAI)
         // At launch, before the chapters are built, or with only some of them.
-        await runner.run(chapters: [], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
-        await runner.run(chapters: [other], chosen: [:], itemByID: otherItems, memories: [], context: nil, askAI: false)
+        await runner.run(chapters: [], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true, shelfIsComplete: true)
+        await runner.run(chapters: [other], chosen: [:], itemByID: otherItems, memories: [], context: nil, askAI: false, shelfIsComplete: true)
         XCTAssertEqual(book().picks[trip.id], pick)
         XCTAssertNotNil(book().focus[pick.itemID])
         await runner.run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
         XCTAssertEqual(ai.prompts.count, 1, "never asked twice about the same chapter")
-        // Gone for a month: forgotten.
-        today += ChapterCoverBook.keepDays
+        // A month away, then a first pass over a shelf still being built:
+        // nothing is forgotten.
+        today += ChapterCoverBook.keepDays + 5
         await runner.run(chapters: [other], chosen: [:], itemByID: otherItems, memories: [], context: nil, askAI: false)
+        XCTAssertEqual(book().picks[trip.id]?.askedAI, true)
+        // Gone from the whole shelf for a month: forgotten.
+        await runner.run(chapters: [other], chosen: [:], itemByID: otherItems, memories: [], context: nil, askAI: false, shelfIsComplete: true)
         XCTAssertNil(book().picks[trip.id])
         XCTAssertNil(book().focus[pick.itemID])
         XCTAssertNotNil(book().picks[other.id])
@@ -350,7 +355,12 @@ final class ChapterCoverTests: XCTestCase {
         let first = Task { () -> Void in
             await runner.run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
         }
-        while ai.prompts.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        var tries = 0
+        while ai.prompts.isEmpty {
+            tries += 1
+            guard tries < 300 else { return XCTFail("the AI was never asked") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
         // The chapters changed while the AI was thinking: the pass restarts.
         first.cancel()
         await runner.run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
@@ -374,9 +384,30 @@ final class ChapterCoverTests: XCTestCase {
         let (trip, items) = try chapter()
         let ai = AIRecord()
         await runner(ai: ai).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: false)
-        await runner(ai: ai, thumbnails: false).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
+        await runner(ai: ai, readable: { (_: String) -> Bool in false }).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
         XCTAssertTrue(ai.prompts.isEmpty)
         XCTAssertEqual(book().picks[trip.id]?.askedAI, false)
+        // One short-listed photo that cannot be read here: the whole list or nothing.
+        await runner(ai: ai, readable: { (id: String) -> Bool in id != "p13" }).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
+        XCTAssertTrue(ai.prompts.isEmpty)
+        XCTAssertEqual(book().picks[trip.id]?.askedAI, false)
+    }
+
+    func testNewPhotosThatCannotBeReadKeepThePickAndTheAsking() async throws {
+        let (trip, items) = try chapter(wide: 15)
+        let ai = AIRecord()
+        await runner(ai: ai).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
+        let pick = try XCTUnwrap(book().picks[trip.id])
+        XCTAssertTrue(pick.askedAI)
+        // Photos come in while no thumbnail can be read (a drive is away).
+        let (grown, grownItems) = try chapter(wide: 20)
+        await runner(ai: ai, readable: { (_: String) -> Bool in false }).run(chapters: [grown], chosen: [:], itemByID: grownItems, memories: [], context: nil, askAI: true)
+        XCTAssertEqual(book().picks[trip.id]?.itemID, pick.itemID)
+        XCTAssertEqual(book().picks[trip.id]?.askedAI, true)
+        // Readable again on a later launch: picked again, not asked again.
+        await runner(ai: ai).run(chapters: [grown], chosen: [:], itemByID: grownItems, memories: [], context: nil, askAI: true)
+        XCTAssertEqual(ai.prompts.count, 1)
+        XCTAssertEqual(book().picks[trip.id]?.askedAI, true)
     }
 
     func testTheRequestCarriesTheThumbnailsAndNoKeyInTheBody() throws {

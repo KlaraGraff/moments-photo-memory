@@ -44,7 +44,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Hand corrections | one undoable correction each | `macos/Sources/Moments/Corrections/CorrectionUndo.swift` |
 | Trip and chapter edits | on a context of their own, off the main thread | `macos/Sources/Moments/Timeline/TripEditWorker.swift`, `TripEdits.swift` |
 | Pages and navigation | the sidebar's destinations and the back button's stops | `macos/Sources/Moments/SelectionModel.swift`, the window in `macos/Sources/Moments/Views.swift` |
-| Look: colours, fields, cards, sheets, screen titles, waiting, confirmations | the Paper design layer | `macos/Sources/Moments/Design/Paper.swift`; principles in `docs/ui-quality-principles.md` |
+| Look: colours, type, corners, spacing, fields, cards, sheets, banners, empty states, status lines, waiting, confirmations | the Paper design layer | `macos/Sources/Moments/Design/Paper.swift`; the spec in `docs/design/ui.md` |
 | Motion | the eight tempos, shared with the iPhone app, through `Motion`; the rules in `docs/design/motion.md` | `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift`, `Motion` in `Paper.swift` |
 | User-visible text | String Catalogs with English, German and Chinese; add with the script; names, glossary and punctuation in the copy guide | `macos/Sources/Moments/Resources/Localizable.xcstrings`, `scripts/add_translations.py`, `docs/design/copy.md` |
 | Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
@@ -55,7 +55,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 
 | To change | Open |
 |---|---|
-| A colour, field, card, sheet shell, screen title or confirmation | `macos/Sources/Moments/Design/Paper.swift` |
+| A colour, type or corner tier, field, card, sheet shell, banner, empty state or confirmation | `macos/Sources/Moments/Design/Paper.swift`, then `docs/design/ui.md` (a new look goes to the owner first) |
 | How long or how springy something moves | `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift` and the tables in `docs/design/motion.md` |
 | A page in the sidebar | `macos/Sources/Moments/SelectionModel.swift` and `macos/Sources/Moments/Views.swift` |
 | The Library page, its grid, filters or search | `macos/Sources/Moments/Library/` (`LibraryView.swift`, `LibraryFilterBar.swift`, `LibrarySearchIndex.swift`) |
@@ -85,8 +85,8 @@ gets a row here (checked).
 <!-- checks: scripts/check_* -->
 | Check | Stops | Runs in |
 |---|---|---|
-| `scripts/check_docs.py` | a current document naming a path, file or test that is gone; a CI table, a table here or a motion table in `docs/design/motion.md` that no longer matches the code; code a document describes changing without that document | `guard.yml`, every PR and `main` |
-| `scripts/check_design.py` | new hard-coded colours, font sizes and animations; bypassing the shared spinner, text field, sheet shell, alerts and shadows; logging, saving, image decoding, whole-table photo queries, `MomentsCore` imports and shared-with-iPhone files going around the shared paths above; catalog entries without German or Chinese, words and marks the glossary in `docs/design/copy.md` rules out, half-width punctuation or missing spaces in Chinese. Older cases are listed in `scripts/design_baseline.json` and may only go down | `guard.yml`, every PR and `main` |
+| `scripts/check_docs.py` | a current document naming a path, file or test that is gone; a CI table, a table here, a motion table in `docs/design/motion.md` or a table in `docs/design/ui.md` that no longer matches the code; code a document describes changing without that document | `guard.yml`, every PR and `main` |
+| `scripts/check_design.py` | new hard-coded colours, font sizes and animations; text styles, corners and spacing off the tiers in `docs/design/ui.md`, white surfaces and outlines; bypassing the shared spinner, text field, sheet shell, empty state, alerts and shadows; logging, saving, image decoding, whole-table photo queries, `MomentsCore` imports and shared-with-iPhone files going around the shared paths above; catalog entries without German or Chinese, words and marks the glossary in `docs/design/copy.md` rules out, half-width punctuation or missing spaces in Chinese. Older cases are listed in `scripts/design_baseline.json` and may only go down | `guard.yml`, every PR and `main` |
 | `scripts/check_privacy.py` | a file outside the source allowlist, real paths, credentials, embedded media, a changed pinned binary | `linux.yml` |
 | `scripts/check_date_operators.sh` | `>=` or `<=` between two `Date`s in source (it runs `scripts/check_date_operators.py` on the type-checked syntax tree) | `linux.yml` for the package, `macos.yml` for the app |
 | `scripts/check_date_operators.py` | the same, called by the shell script above | as above |
@@ -117,7 +117,7 @@ sharing lab (`docs/sharing-lab.md`) drive the app.
 | `macos/Sources/Moments/Backup` | The automatic daily backup, restoring a library, and Settings' backup rows |
 | `macos/Sources/Moments/Corrections` | Hand corrections to dates, places and people, each undoable |
 | `macos/Sources/Moments/Decisions` | Choices the person made about their library, kept in the store |
-| `macos/Sources/Moments/Design` | The shared look (`Paper.swift`: palette, motion, fields, cards, sheets, screen titles, waiting, confirmations, ink reveal), date comparison helpers, the title bar's double click |
+| `macos/Sources/Moments/Design` | The shared look (`Paper.swift`: palette, type and corner tiers, motion, fields, cards, sheets, banners, empty states, status lines, waiting, confirmations, ink reveal), date comparison helpers, the title bar's double click |
 | `macos/Sources/Moments/Diagnostics` | The one logger and the save guard |
 | `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |
 | `macos/Sources/Moments/Footprints` | City-level place names for the footprint counts |

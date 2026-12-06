@@ -303,6 +303,19 @@ enum PageProbe {
     /// Application Support.
     static func makeImportController() -> ImportController {
         let arguments: [String] = ProcessInfo.processInfo.arguments
+        if let hold = importHoldFile(arguments) {
+            return ImportController(makeImporter: { () -> FolderImporter in
+                let reads = ImportReadCount()
+                return FolderImporter(readMetadata: { (url: URL) async throws -> ImportedMediaMetadata in
+                    if await reads.next() > ImportReadCount.heldAfter {
+                        while FileManager.default.fileExists(atPath: hold) {
+                            try await Task.sleep(for: .milliseconds(50))
+                        }
+                    }
+                    return try await MediaMetadataReader().read(url: url)
+                })
+            })
+        }
         guard arguments.contains("-MomentsUITestPageProbeImportFolder"),
               arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") else {
             return ImportController()
@@ -313,6 +326,17 @@ enum PageProbe {
         return ImportController(makeImporter: { () -> FolderImporter in
             FolderImporter(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
         })
+    }
+
+    /// UI tests: `-MomentsUITestImportHoldFile <path>` holds each folder
+    /// import after its first `ImportReadCount.heldAfter` files for as long
+    /// as that file exists, so a test can pick another folder while a big
+    /// one is surely still reading, however fast the Mac.
+    private static func importHoldFile(_ arguments: [String]) -> String? {
+        guard arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory"),
+              let index = arguments.firstIndex(of: "-MomentsUITestImportHoldFile"),
+              index + 1 < arguments.count, arguments[index + 1].hasPrefix("/") else { return nil }
+        return arguments[index + 1]
     }
 
     /// The app's Apple Photos import controller. With a stress library it
@@ -1694,4 +1718,15 @@ final class ProbeNewPhotosSource: PhotosAssetSource, @unchecked Sendable {
     }
 }
 
+/// Files one folder import has read so far (`-MomentsUITestImportHoldFile`).
+private actor ImportReadCount {
+    /// Folders up to this size are never held.
+    static let heldAfter = 500
+    private var count = 0
+
+    func next() -> Int {
+        count += 1
+        return count
+    }
+}
 #endif

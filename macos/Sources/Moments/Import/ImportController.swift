@@ -78,6 +78,8 @@ final class ImportController {
     @ObservationIgnored private var importTask: Task<ImportSummary, Error>?
     /// The running import's entry: progress from any other is dropped.
     @ObservationIgnored private var runningEntryID: Int?
+    /// Cancel came before the running import's task was made.
+    @ObservationIgnored private var cancelBeforeStart: Int?
     @ObservationIgnored private var summaryHideTask: Task<Void, Never>?
     /// Since the line last started: how the last import ended, whether any
     /// ended on its own, whether a moved folder was found again.
@@ -185,7 +187,13 @@ final class ImportController {
     /// Stops the running import. Nothing of it is in Moments yet; Resume on
     /// its line goes on from the files it read. The ones waiting go on.
     func cancel() {
-        importTask?.cancel()
+        if let importTask {
+            importTask.cancel()
+        } else {
+            // Cancel shows as soon as the line starts, a moment before the
+            // first import's task does.
+            cancelBeforeStart = line.running?.id
+        }
     }
 
     /// Runs a stopped import again, reading only what it had not read.
@@ -217,13 +225,12 @@ final class ImportController {
     }
 
     /// Starts the line when `entry` is the first of it; one already
-    /// running picks the new ones up itself.
+    /// running picks the new ones up itself. The line hands out a first
+    /// entry only when nothing runs, and a running loop moves from one
+    /// import to the next without letting go of the main actor, so no loop
+    /// is driving an import here.
     private func run(_ entry: Line.Entry?) {
         guard let entry else { return }
-        guard lineTask == nil else {
-            assertionFailure("an import started beside the running line")
-            return
-        }
         summaryHideTask?.cancel()
         showsSummary = false
         // The summary goes from under the pointer without telling it.
@@ -282,6 +289,8 @@ final class ImportController {
             }
         }
         importTask = task
+        if cancelBeforeStart == id { task.cancel() }
+        cancelBeforeStart = nil
         let result = await task.result
         importTask = nil
         runningEntryID = nil

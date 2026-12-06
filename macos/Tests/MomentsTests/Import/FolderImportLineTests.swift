@@ -121,6 +121,76 @@ final class FolderImportLineTests: XCTestCase {
         XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 1, "closing the summary took photos away")
     }
 
+    func testCancelRightAfterPickingStopsThatFolder() async throws {
+        let folder: URL = try makeFolder(named: "synthetic-early", photos: 2, firstMarker: 71)
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller: ImportController = try makeController(container, gate: nil)
+
+        // Before the import's own task has started.
+        controller.start(folder: folder)
+        controller.cancel()
+        try await wait(controller) { (controller: ImportController) -> Bool in !controller.isRunning }
+
+        XCTAssertEqual(controller.line.stopped.map(\.entry.name), ["synthetic-early"])
+        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 0)
+        XCTAssertEqual(controller.finishedImportCount, 0, "a line with only a stopped import counts as finished")
+        XCTAssertEqual(controller.state, .cancelled)
+    }
+
+    func testAFolderDroppedDuringAnImportWaitsItsTurn() async throws {
+        let slow: URL = try makeFolder(named: "synthetic-slow", photos: 3, firstMarker: 81)
+        let dropped: URL = try makeFolder(named: "synthetic-dropped", photos: 1, firstMarker: 91)
+        let gate = ReadGate(holding: "synthetic-slow")
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller: ImportController = try makeController(container, gate: gate)
+
+        controller.start(folder: slow)
+        try await waitUntilReading(controller)
+        controller.importDropped([dropped])
+        // The same folder asked for again while it runs is one import.
+        controller.start(folder: slow)
+
+        XCTAssertEqual(controller.line.running?.name, "synthetic-slow")
+        XCTAssertEqual(controller.line.waiting.map(\.name), ["synthetic-dropped"])
+        await gate.open()
+        try await wait(controller) { (controller: ImportController) -> Bool in !controller.isRunning }
+        XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 4)
+        XCTAssertEqual(controller.finishedImportCount, 1, "one line, counted once")
+    }
+
+    func testANewPickWhileTheSummaryShowsStartsAFreshLine() async throws {
+        let first: URL = try makeFolder(named: "synthetic-first", photos: 1, firstMarker: 101)
+        let second: URL = try makeFolder(named: "synthetic-second", photos: 1, firstMarker: 111)
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller: ImportController = try makeController(container, gate: nil)
+        controller.start(folder: first)
+        try await wait(controller) { (controller: ImportController) -> Bool in !controller.isRunning }
+        XCTAssertTrue(controller.showsSummary)
+        controller.summaryIsHovered = true
+
+        controller.start(folder: second)
+
+        XCTAssertFalse(controller.showsSummary)
+        XCTAssertFalse(controller.summaryIsHovered, "a summary taken from under the pointer keeps it as hovered")
+        XCTAssertEqual(controller.line.imported, [])
+        try await wait(controller) { (controller: ImportController) -> Bool in !controller.isRunning }
+        XCTAssertEqual(controller.line.imported.map(\.entry.name), ["synthetic-second"], "the summary counts the last line only")
+        XCTAssertEqual(controller.finishedImportCount, 2)
+    }
+
+    func testAFailureCountsAsAnImportThatEnded() async throws {
+        let empty: URL = try makeFolder(named: "synthetic-nothing", photos: 0, firstMarker: 0)
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller: ImportController = try makeController(container, gate: nil)
+
+        controller.start(folder: empty)
+        try await wait(controller) { (controller: ImportController) -> Bool in !controller.isRunning }
+
+        XCTAssertEqual(controller.finishedImportCount, 1)
+        XCTAssertFalse(controller.showsSummary, "no summary without an import that came in")
+        guard case .failed = controller.state else { return XCTFail("Expected a failure, got \(controller.state)") }
+    }
+
     // MARK: - Helpers
 
     /// A folder of `photos` synthetic JPEGs, named after the folder.

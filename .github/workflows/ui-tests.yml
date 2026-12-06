@@ -270,21 +270,24 @@ jobs:
         if: steps.fixtures.outputs.cache-hit == 'true'
         run: find "$RUNNER_TEMP/synthetic-trip-folder" -type f -exec touch {} +
       # The folders the import line test picks one after another while the
-      # first still imports (MomentsImportUITests): 40, 2,000 and 500
+      # first still imports (MomentsImportUITests): 40, 1,500 and 500
       # synthetic photos, each folder at its own size so no two files are the
-      # same. Only for runs that include that test (the second part of the
-      # whole suite, or a manual run naming it); the core list does not.
+      # same, named like the folders in the review's picture. Only for runs
+      # that include that test (the second part of the whole suite, or a
+      # manual run naming the test or the bare class); the core list does
+      # not. A partial match from an older script would be rebuilt anyway,
+      # so there are no restore keys.
       - name: Restore the import line folders
         id: line-folders
         if: >-
           (needs.plan.outputs.mode == 'full' && matrix.part != '1')
-          || (needs.plan.outputs.mode == 'only' && contains(inputs.only_testing, 'MomentsImportUITests'))
+          || (needs.plan.outputs.mode == 'only'
+          && (contains(inputs.only_testing, 'testAFolderPickedDuringAnImportWaitsItsTurn')
+          || contains(format('{0} ', inputs.only_testing), 'MomentsImportUITests ')))
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-2000-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
-          restore-keys: |
-            ui-import-line-${{ runner.os }}-${{ runner.arch }}-
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
       - name: Make the import line folders
         if: steps.line-folders.outcome == 'success' && steps.line-folders.outputs.cache-hit != 'true'
         run: |
@@ -292,8 +295,8 @@ jobs:
           rm -rf "$root"
           start=$(date +%s)
           swift scripts/make_synthetic_photo_folder.swift "$root/small" 40 800 600
-          swift scripts/make_synthetic_photo_folder.swift "$root/big" 2000 640 480
-          swift scripts/make_synthetic_photo_folder.swift "$root/mid" 500 720 540
+          swift scripts/make_synthetic_photo_folder.swift "$root/Camera 2024" 1500 640 480
+          swift scripts/make_synthetic_photo_folder.swift "$root/Weekend" 500 720 540
           echo "made the import line folders in $(( $(date +%s) - start )) s"
           du -sh "$root"/*
       - name: Save the import line folders
@@ -301,7 +304,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/import-line
-          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-2000-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
+          key: ui-import-line-${{ runner.os }}-${{ runner.arch }}-40-1500-500-${{ hashFiles('scripts/make_synthetic_photo_folder.swift') }}
       - name: Clear old hang stacks
         run: rm -f /tmp/moments-stuck-auto-*.log 2>/dev/null || true
       - name: Run UI smoke suite and import check

@@ -82,7 +82,8 @@ final class MomentsImportUITests: XCTestCase {
     /// is waiting, nothing is stopped on the way, and in the end every photo
     /// of all three folders is in, with one line saying how many came in.
     /// Before, picking the second folder stopped the first, and none of its
-    /// photos came in. In Chinese, to set beside the agreed picture.
+    /// photos came in. In Chinese, to set beside the agreed picture, whose
+    /// folders were "相机 2024" and "周末".
     func testAFolderPickedDuringAnImportWaitsItsTurn() throws {
         // Made by ui-tests.yml with scripts/make_synthetic_photo_folder.swift.
         guard let root = ProcessInfo.processInfo.environment["MOMENTS_UI_IMPORT_LINE_FOLDERS"],
@@ -91,24 +92,32 @@ final class MomentsImportUITests: XCTestCase {
         }
         let folders = URL(fileURLWithPath: root, isDirectory: true)
         let small: URL = folders.appendingPathComponent("small", isDirectory: true)
-        let big: URL = folders.appendingPathComponent("big", isDirectory: true)
-        let mid: URL = folders.appendingPathComponent("mid", isDirectory: true)
+        let big: URL = folders.appendingPathComponent("Camera 2024", isDirectory: true)
+        let mid: URL = folders.appendingPathComponent("Weekend", isDirectory: true)
         let smallCount: Int = try photoFileCount(in: small)
         let bigCount: Int = try photoFileCount(in: big)
         let midCount: Int = try photoFileCount(in: mid)
-        XCTAssertGreaterThanOrEqual(bigCount, 1_500, "The big folder is too small to still be importing when the second one is picked")
+        // The app holds an import after its first 500 files while the hold
+        // file exists (DEBUG only), so the second folder is surely picked
+        // while the first still reads, however fast the Mac.
+        XCTAssertGreaterThan(bigCount, 500, "The big folder is too small to be held while the second one is picked")
+        XCTAssertLessThanOrEqual(max(smallCount, midCount), 500, "A small folder would be held too")
 
         let storeDirectory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("moments-ui-import-line-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: storeDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: storeDirectory) }
-        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans")
+        let hold = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-ui-import-hold-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: hold) }
+        let app = launch(storeDirectory: storeDirectory, language: "zh-Hans", extra: ["-MomentsUITestImportHoldFile", hold.path])
 
         try importFolder(small, in: app, screenshotPrefix: "import-line-01")
-        XCTAssertEqual(photoCount(in: app), smallCount, "The small folder did not come in whole")
+        XCTAssertEqual(waitForPhotoCount(smallCount, in: app), smallCount, "The small folder did not come in whole")
 
         let probe = element(in: app, identifier: "import.finished")
         let before: String = probe.label
+        XCTAssertTrue(FileManager.default.createFile(atPath: hold.path, contents: Data()), "Could not make the hold file")
         XCTAssertTrue(openImportPanel(big, in: app), "The folder panel did not open for the big folder")
         XCTAssertTrue(
             element(in: app, identifier: "import.progress.indicator").waitForExistence(timeout: timeout),
@@ -117,12 +126,13 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertTrue(openImportPanel(mid, in: app), "The folder panel did not open for the second folder")
         // Picked while the big folder imports: it waits, nothing stops.
         XCTAssertTrue(
-            element(in: app, identifier: "import.waiting").waitForExistence(timeout: 5),
-            "The line does not say a folder is waiting; the big folder may have ended before the second was picked (\(probe.label))"
+            element(in: app, identifier: "import.waiting").waitForExistence(timeout: timeout),
+            "The line does not say a folder is waiting (\(probe.label))"
         )
         XCTAssertTrue(element(in: app, identifier: "import.cancel").exists, "The running import has no Cancel")
         XCTAssertFalse(element(in: app, identifier: "import.stopped").exists, "Picking a second folder stopped the first")
         capture(app, named: "import-line-02-waiting-evidence")
+        try FileManager.default.removeItem(at: hold)
 
         let finished = NSPredicate(format: "label != %@", before)
         XCTAssertEqual(
@@ -134,7 +144,21 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertFalse(element(in: app, identifier: "import.stopped").exists, "An import was stopped on the way")
         XCTAssertFalse(element(in: app, identifier: "import.failed").exists, "An import failed on the way")
         capture(app, named: "import-line-03-summary-evidence")
-        XCTAssertEqual(photoCount(in: app), smallCount + bigCount + midCount, "Not every photo of the three folders came in")
+        let expected: Int = smallCount + bigCount + midCount
+        XCTAssertEqual(waitForPhotoCount(expected, in: app), expected, "Not every photo of the three folders came in")
+    }
+
+    /// The Library's count once it reaches `expected`, or what it shows after
+    /// `seconds`: the Library takes in a big save in slices, a moment after
+    /// the import ends.
+    private func waitForPhotoCount(_ expected: Int, in app: XCUIApplication, seconds: TimeInterval = 30) -> Int {
+        let deadline = Date().addingTimeInterval(seconds)
+        var count: Int = photoCount(in: app)
+        while count != expected && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.5)
+            count = photoCount(in: app)
+        }
+        return count
     }
 
     /// The photos the synthetic folder holds.
@@ -178,13 +202,13 @@ final class MomentsImportUITests: XCTestCase {
         if close.exists { close.click() } else { app.typeKey(.escape, modifierFlags: []) }
     }
 
-    private func launch(storeDirectory: URL, language: String? = nil) -> XCUIApplication {
+    private func launch(storeDirectory: URL, language: String? = nil, extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITestStoreDirectory", storeDirectory.path,
             "-ApplePersistenceIgnoreState", "YES",
             "-NSQuitAlwaysKeepsWindows", "NO"
-        ]
+        ] + extra
         if let language {
             app.launchArguments += ["-AppleLanguages", "(\(language))", "-AppleLocale", language]
         }

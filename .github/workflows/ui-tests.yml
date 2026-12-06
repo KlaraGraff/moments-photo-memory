@@ -413,6 +413,10 @@ jobs:
           fi
           log="$RUNNER_TEMP/ui-test-output.log"
           : > "$log"
+          # The owner's Mac does not always empty the runner's temp folder
+          # between jobs: a result bundle left there stopped xcodebuild at once
+          # (exit 64), and a marker left there read as a silent session (12-06).
+          rm -rf "$RUNNER_TEMP/MomentsUITests.xcresult" "$RUNNER_TEMP/screen-silent"
           # On the owner's Mac the first keystroke or click of a run often
           # waits 30 s and fails ("Timed out while synthesizing event",
           # "...setting keyboard modifier flags"), while every later test
@@ -694,6 +698,7 @@ jobs:
           TEST_RUNNER_MOMENTS_PAGE_APP_ARGS: ${{ inputs.app_arguments }}
           FOLDER_IMPORT_COUNT: ${{ inputs.folder_import_count }}
         run: |
+          rm -rf "$RUNNER_TEMP/PageProbe.xcresult"  # left from an earlier job on the owner's Mac (12-06)
           if [ "$FOLDER_IMPORT_COUNT" != "0" ] && [ -d "$RUNNER_TEMP/synthetic-photo-folder" ]; then
             export TEST_RUNNER_MOMENTS_PAGE_IMPORT_FOLDER="$RUNNER_TEMP/synthetic-photo-folder"
             echo "CACHE probe photos: $(ls "$RUNNER_TEMP/synthetic-photo-folder" | wc -l | tr -d ' ') files"
@@ -830,6 +835,7 @@ jobs:
           status=0
           for language in zh-Hans en; do
             echo "TOUR-LANGUAGE $language"
+            rm -rf "$RUNNER_TEMP/tour-$language.xcresult"
             # The variable reaches the tests without its TEST_RUNNER_ prefix.
             TEST_RUNNER_MOMENTS_TOUR_LANGUAGE="$language" xcodebuild \
               -project macos/Moments.xcodeproj \

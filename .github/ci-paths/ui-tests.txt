@@ -21,6 +21,7 @@ scripts/ui_core_tests.txt
 scripts/check_ui_core_tests.py
 scripts/mac_pick.py
 scripts/ui_screen_watch.py
+scripts/mac_session_state.py
 scripts/already_passed.py
 .github/workflows/ui-tests.yml
 .github/actions/**

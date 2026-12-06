@@ -395,13 +395,17 @@ final class LibraryStore {
     /// The live photo with this id, never one a batch has removed even
     /// while `itemsByID` still holds it; safe to read.
     func liveItem(id: String) -> MediaItem? {
-        removedSinceRebuild.contains(id) ? nil : itemsByID[id]
+        !removedSinceRebuild.isEmpty && removedSinceRebuild.contains(id) ? nil : itemsByID[id]
     }
 
     /// True for a photo that a batch removed and the lists still name.
     func isRemovedPendingRebuild(_ id: String) -> Bool {
-        removedSinceRebuild.contains(id)
+        // Asked for every photo in a pass: the set is almost always empty.
+        !removedSinceRebuild.isEmpty && removedSinceRebuild.contains(id)
     }
+
+    /// The photos a batch removed that the lists still name.
+    var removedPendingRebuildIDs: Set<String> { removedSinceRebuild }
 
     /// The main context holds an edit not saved yet: its models show it and
     /// the photo replica (which holds saved values) does not, yet.

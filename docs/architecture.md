@@ -48,7 +48,8 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Motion | the eight tempos, shared with the iPhone app, through `Motion`; the rules in `docs/design/motion.md` | `macos/MomentsCore/Sources/MomentsCore/Design/MotionTempo.swift`, `Motion` in `Paper.swift` |
 | User-visible text | String Catalogs with English, German and Chinese; add with the script; names, glossary and punctuation in the copy guide | `macos/Sources/Moments/Resources/Localizable.xcstrings`, `scripts/add_translations.py`, `docs/design/copy.md` |
 | Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
-| Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the Production schema generated from the package | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py` |
+| Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the CloudKit schema generated from the package, beside what Production holds | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py`, `macos/Config/CloudKitSchema.deployed.ckdb` |
+| Old and new app versions in one zone | the sync format, the zone's device list and when a device writes a newer format or stops | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift`, `SyncDeviceRegistry.swift` |
 | App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh` |
 
 ## Where iPhone code goes
@@ -90,7 +91,8 @@ code goes:
 | Importing | `macos/Sources/Moments/Import/` (folders) and `macos/Sources/Moments/Import/Photos/` (Apple Photos) |
 | Settings | `macos/Sources/Moments/Settings/SettingsView.swift` (one page) and the section's own file |
 | A stored field | `macos/Sources/Moments/Models.swift`: a new schema version, a migration stage and a test that opens the previous version's store (see Data compatibility in `AGENTS.md`) |
-| A field that is shared with the partner | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift`, then regenerate `macos/Config/CloudKitSchema.ckdb` |
+| A field that is shared with the partner | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift`, then regenerate `macos/Config/CloudKitSchema.ckdb` (deployed to Production with the owner's go-ahead before a build that writes it ships) |
+| What a synced field means, or who may write it | raise the sync format in `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift` (see Data compatibility in `AGENTS.md`) |
 | A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese; the words to use in `docs/design/copy.md` |
 | A file the iPhone app will share | `macos/ios-shared-sources.txt` |
 | A UI test that every PR runs | `scripts/ui_core_tests.txt` |
@@ -144,7 +146,7 @@ sharing lab (`docs/sharing-lab.md`) drive the app.
 | `macos/Sources/Moments/Diagnostics` | The one logger and the save guard |
 | `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |
 | `macos/Sources/Moments/Footprints` | City-level place names for the footprint counts |
-| `macos/Sources/Moments/Import` | Folder import, metadata reading, organizing photos into trips after an import, duplicates, screenshots and screen images, filling in place names |
+| `macos/Sources/Moments/Import` | Folder import (one folder at a time, the rest waiting their turn) and its status rows, metadata reading, organizing photos into trips after an import, duplicates, screenshots and screen images, filling in place names |
 | `macos/Sources/Moments/Import/Photos` | Importing from Apple Photos, image loads from Photos, catching up with Photos' changes, the import status rows |
 | `macos/Sources/Moments/Library` | The Library page (grid, filters, search, selection, keyboard), the large viewer, the shared photo lists (`LibraryStore`), the read-only photo replica, thumbnails and decoding, deletion and Recently Deleted, comments under memories |
 | `macos/Sources/Moments/Map` | The large map, the small map growing into it, where the map reads its photos |
@@ -168,7 +170,7 @@ sharing lab (`docs/sharing-lab.md`) drive the app.
 | `macos/MomentsCore/Sources/MomentsCore/Collections` | Grouping related media, screenshots and screen images |
 | `macos/MomentsCore/Sources/MomentsCore/Design` | The eight motion tempos and timings shared by the Mac and iPhone apps, removal motion, the viewer's zoom path |
 | `macos/MomentsCore/Sources/MomentsCore/Diagnostics` | The diagnostics journal, report and upload, the save guard's core, sync diagnostics |
-| `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, Apple Photos' change history, progress throttling, duplicates across sources |
+| `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, the line of folder imports (`FolderImportQueue`: waiting, stopped, failed), Apple Photos' change history, progress throttling, duplicates across sources |
 | `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
 | `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |
 | `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |

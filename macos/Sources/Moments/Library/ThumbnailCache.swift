@@ -205,12 +205,33 @@ final class ThumbnailCache {
         return image
     }
 
+    /// A thumbnail to look at rather than show (the cover picker): from the
+    /// disk cache when it is there, otherwise read the way a cell's is,
+    /// from images already on this Mac (never iCloud). Neither kept in
+    /// memory nor written to disk, so a pass over many photos pushes no
+    /// cell's thumbnail out. Nil when no real picture could be read.
+    func lookImage(for source: ThumbnailSource, width: Int, height: Int) async -> CGImage? {
+        let photoKit = source.photosLocalIdentifier != nil && photos?.authorizationStatus.canRead == true ? photos : nil
+        let diskURL = directory?.appending(path: "\(Self.fileName(for: source.id))-\(width)x\(height).jpg")
+        let work = Task.detached(priority: .utility) { () async -> (image: CGImage, isFinal: Bool)? in
+            await Self.load(source: source, photos: photoKit, diskURL: diskURL, width: width, height: height, writes: false)
+        }
+        let result = await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+        guard let result, result.isFinal else { return nil }
+        return result.image
+    }
+
     nonisolated private static func load(
         source: ThumbnailSource,
         photos: (any PhotosAssetSource)?,
         diskURL: URL?,
         width: Int,
-        height: Int
+        height: Int,
+        writes: Bool = true
     ) async -> (image: CGImage, isFinal: Bool)? {
         if let diskURL, let cached = decodedImage(at: diskURL) { return (cached, true) }
         // A cell that scrolled away before the work started needs nothing.
@@ -233,12 +254,12 @@ final class ThumbnailCache {
             made = decodedImage(data: data, maxPixelSize: max(width, height))
         }
         if let made {
-            if let diskURL { writeJPEG(made, to: diskURL) }
+            if writes, let diskURL { writeJPEG(made, to: diskURL) }
             return (made, true)
         }
         guard let generated = DeterministicThumbnailRenderer.image(id: source.id, width: width, height: height) else { return nil }
         // Demo items have nothing else to show; real photos try again next time.
-        if !source.hasOriginal, let diskURL { writeJPEG(generated, to: diskURL) }
+        if writes, !source.hasOriginal, let diskURL { writeJPEG(generated, to: diskURL) }
         return (generated, !source.hasOriginal)
     }
 

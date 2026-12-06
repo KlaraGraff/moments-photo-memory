@@ -14,7 +14,7 @@ struct SharedTripJoinOffer: View {
                 .foregroundStyle(Paper.accent)
                 .accessibilityHidden(true)
             Text(String(localized: "You took \(count) photos these days too"))
-                .font(.footnote)
+                .font(.caption)
                 .foregroundStyle(Paper.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
@@ -28,7 +28,7 @@ struct SharedTripJoinOffer: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Paper.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("trips.join.\(tripID)")
     }

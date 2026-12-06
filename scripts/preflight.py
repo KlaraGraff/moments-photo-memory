@@ -474,6 +474,9 @@ def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "
     that is not an image on this machine (an HTML sample, a link) is listed
     by path beside the shot instead. Returns the report's lines."""
     rows = check_mockups.pairs(ROOT) if rows is None else rows
+    # The tour run here is the Mac's; iPhone lists' stops are the iPhone
+    # tour's, so their shots are compared where that tour runs.
+    rows = [row for row in rows if not row.get("phone")]
     if not rows:
         return []
     folder = out / "shots" / language

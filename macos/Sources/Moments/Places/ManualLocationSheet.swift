@@ -14,7 +14,7 @@ struct ManualLocationPin: View {
         VStack(spacing: 0) {
             Circle()
                 .strokeBorder(color, lineWidth: max(1.5, size * 0.16))
-                .background(Circle().fill(Color.white))
+                .background(Circle().fill(Paper.printPaper))
                 .frame(width: size * 0.72, height: size * 0.72)
             Rectangle()
                 .fill(color)
@@ -142,8 +142,8 @@ struct ManualLocationSheet: View {
                 .frame(width: 240)
                 map
                     .frame(minWidth: 320, maxWidth: .infinity, minHeight: 260, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Paper.rule, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous).stroke(Paper.rule, lineWidth: 1))
             }
         } footer: {
             Button(String(localized: "Cancel")) { close() }
@@ -168,14 +168,14 @@ struct ManualLocationSheet: View {
             ForEach(shown, id: \.id) { item in
                 ThumbnailView(item: item, width: 80, height: 80)
                     .frame(width: 40, height: 40)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
             }
             if items.count > shown.count {
                 Text(verbatim: "+\(items.count - shown.count)")
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(Paper.muted)
                     .frame(width: 40, height: 40)
-                    .background(Paper.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
             }
         }
         .accessibilityElement(children: .ignore)
@@ -193,12 +193,7 @@ struct ManualLocationSheet: View {
             case .idle:
                 EmptyView()
             case .loading:
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(String(localized: "Searching…"))
-                }
-                .font(.caption)
-                .foregroundStyle(Paper.muted)
+                WaitingIndicator(explanation: String(localized: "Searching…"))
             case .results(let results):
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(results.enumerated()), id: \.element.id) { index, result in
@@ -233,7 +228,7 @@ struct ManualLocationSheet: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isChosen ? Paper.well : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(isChosen ? Paper.well : Color.clear, in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -263,7 +258,7 @@ struct ManualLocationSheet: View {
         HStack(spacing: 8) {
             ThumbnailView(item: suggestion.item, width: 64, height: 64)
                 .frame(width: 32, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
                 Text(Self.intervalText(suggestion.interval))
                     .font(.callout)

@@ -882,17 +882,46 @@ private final class InputClock {
 }
 
 /// A fake Photos library whose new photos arrive as change events.
-private final class AutoPhotosSource: PhotosAssetSource {
-    var assets: [PhotosAssetDescriptor]
-    var identifierFetchDelayNanoseconds: UInt64 = 0
-    var allFetchDelayNanoseconds: UInt64 = 0
+///
+/// The test changes it while the controller reads it from other threads
+/// (a scope check runs off the main actor), so every value is behind one
+/// lock: an unguarded array read while the test appended to it crashed
+/// with "Index out of range".
+private final class AutoPhotosSource: PhotosAssetSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedAssets: [PhotosAssetDescriptor]
+    private var storedIdentifierFetchDelay: UInt64 = 0
+    private var storedAllFetchDelay: UInt64 = 0
+    private var storedStatus: PhotosAuthorizationStatus = .authorized
+    private var storedEmptyAlbums: [String] = []
+    private var storedAdjusted: Set<String> = []
+    private var storedModifiedAt: Date?
     private var changeHandler: (@Sendable (PhotosChangeEvent) -> Void)?
 
     init(assets: [PhotosAssetDescriptor]) {
-        self.assets = assets
+        storedAssets = assets
     }
 
-    var status: PhotosAuthorizationStatus = .authorized
+    var assets: [PhotosAssetDescriptor] {
+        get { lock.withLock { storedAssets } }
+        set { lock.withLock { storedAssets = newValue } }
+    }
+
+    var identifierFetchDelayNanoseconds: UInt64 {
+        get { lock.withLock { storedIdentifierFetchDelay } }
+        set { lock.withLock { storedIdentifierFetchDelay = newValue } }
+    }
+
+    var allFetchDelayNanoseconds: UInt64 {
+        get { lock.withLock { storedAllFetchDelay } }
+        set { lock.withLock { storedAllFetchDelay = newValue } }
+    }
+
+    var status: PhotosAuthorizationStatus {
+        get { lock.withLock { storedStatus } }
+        set { lock.withLock { storedStatus = newValue } }
+    }
+
     var authorizationStatus: PhotosAuthorizationStatus { status }
 
     func requestAuthorization() async -> PhotosAuthorizationStatus { status }
@@ -900,13 +929,15 @@ private final class AutoPhotosSource: PhotosAssetSource {
     func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] {
         switch selection {
         case .all:
-            if allFetchDelayNanoseconds > 0 {
-                try await Task.sleep(nanoseconds: allFetchDelayNanoseconds)
+            let delay = allFetchDelayNanoseconds
+            if delay > 0 {
+                try await Task.sleep(nanoseconds: delay)
             }
             return assets
         case .identifiers(let ids):
-            if identifierFetchDelayNanoseconds > 0 {
-                try await Task.sleep(nanoseconds: identifierFetchDelayNanoseconds)
+            let delay = identifierFetchDelayNanoseconds
+            if delay > 0 {
+                try await Task.sleep(nanoseconds: delay)
             }
             let wanted = Set(ids)
             return assets.filter { wanted.contains($0.localIdentifier) }
@@ -920,6 +951,7 @@ private final class AutoPhotosSource: PhotosAssetSource {
 
     /// Answers at once, so only counting and importing are slowed down.
     func filterLocalIdentifiers(_ identifiers: [String], in selection: PhotosImportSelection) async throws -> [String] {
+        let assets = self.assets
         let inScope: [PhotosAssetDescriptor]
         if case .dateRange(let start, let end) = selection {
             inScope = assets.filter { (asset: PhotosAssetDescriptor) -> Bool in
@@ -934,12 +966,13 @@ private final class AutoPhotosSource: PhotosAssetSource {
     }
 
     func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
-        changeHandler = handler
+        lock.withLock { changeHandler = handler }
         return AutoSyntheticObservation()
     }
 
     func emit(_ event: PhotosChangeEvent) {
-        changeHandler?(event)
+        let handler = lock.withLock { changeHandler }
+        handler?(event)
     }
 
     func thumbnailData(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? {
@@ -947,7 +980,10 @@ private final class AutoPhotosSource: PhotosAssetSource {
     }
 
     /// Albums with nothing in them yet.
-    var emptyAlbums: [String] = []
+    var emptyAlbums: [String] {
+        get { lock.withLock { storedEmptyAlbums } }
+        set { lock.withLock { storedEmptyAlbums = newValue } }
+    }
 
     /// The albums the photos are in.
     func fetchAlbums() async throws -> [PhotosAlbumDescriptor] {
@@ -956,11 +992,20 @@ private final class AutoPhotosSource: PhotosAssetSource {
     }
 
     /// Assets edited in Photos, and when Photos last updated any asset.
-    var adjusted: Set<String> = []
-    var modifiedAt: Date?
+    var adjusted: Set<String> {
+        get { lock.withLock { storedAdjusted } }
+        set { lock.withLock { storedAdjusted = newValue } }
+    }
+
+    var modifiedAt: Date? {
+        get { lock.withLock { storedModifiedAt } }
+        set { lock.withLock { storedModifiedAt = newValue } }
+    }
 
     func assetFacts(for identifiers: [String]) async throws -> [PhotosAssetFacts] {
         let wanted = Set(identifiers)
+        let adjusted = self.adjusted
+        let modifiedAt = self.modifiedAt
         return assets.filter { (asset: PhotosAssetDescriptor) -> Bool in wanted.contains(asset.localIdentifier) }.map { (asset: PhotosAssetDescriptor) -> PhotosAssetFacts in
             PhotosAssetFacts(
                 localIdentifier: asset.localIdentifier,

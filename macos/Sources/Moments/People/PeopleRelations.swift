@@ -309,7 +309,11 @@ struct PersonRelationMenu: View {
                 .foregroundStyle(Paper.muted)
         }
         .font(.caption)
-        .paperChip()
+        // Lower than paperChip: the chip sits on the name's baseline in the
+        // person's header, and a taller one pushes the name down.
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .background(Paper.well, in: Capsule())
         .contentShape(Capsule())
     }
 

@@ -302,6 +302,30 @@ struct TimelineDay: Identifiable, Sendable {
     }
 }
 
+extension TimelineDay {
+    /// The day with only the photos in `ids`, or `nil` when none are.
+    func passing(_ ids: Set<String>) -> TimelineDay? {
+        var kept: [TimelineEvent] = []
+        var hasPhotos = false
+        for event in events {
+            switch event {
+            case let .place(place):
+                let items: [TimelineItemSnapshot] = place.items.filter { ids.contains($0.id) }
+                guard !items.isEmpty else { continue }
+                hasPhotos = true
+                kept.append(.place(TimelinePlace(id: place.id, date: place.date, name: place.name, cityName: place.cityName, items: items)))
+            case .travel:
+                kept.append(event)
+            }
+        }
+        guard hasPhotos else { return nil }
+        // A journey shows only between places that are left.
+        while case .some(.travel) = kept.first { kept.removeFirst() }
+        while case .some(.travel) = kept.last { kept.removeLast() }
+        return TimelineDay(id: id, date: date, events: kept, memoryKey: memoryKey)
+    }
+}
+
 enum TimelineEvent: Identifiable, Sendable {
     case place(TimelinePlace)
     case travel(TimelineTravel)

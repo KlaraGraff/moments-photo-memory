@@ -98,6 +98,16 @@ class AlreadyPassed(unittest.TestCase):
             self.assertNotIn('\n    paths:', text)
             self.assertIn('\n  merge_group:', text)
 
+    def test_a_draft_run_never_passes(self):
+        # A draft's run would otherwise end green and count as an earlier
+        # pass, so the Mac jobs would skip once the PR is ready.
+        import yaml
+        for workflow in ('ui-tests.yml', 'macos.yml'):
+            jobs = yaml.safe_load((ROOT / '.github' / 'workflows' / workflow).read_text())['jobs']
+            self.assertIn('pull_request.draft', jobs['passed']['if'])
+            first = jobs['plan' if workflow == 'ui-tests.yml' else 'pick']
+            self.assertIn('pull_request.draft', first['if'])
+
 
 if __name__ == '__main__':
     unittest.main()

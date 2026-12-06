@@ -464,14 +464,16 @@ jobs:
           echo "CACHE momentscore: $([ "$CORE_HIT" = true ] && echo "hit ($CORE_KEY)" || { [ -n "$CORE_KEY" ] && echo "partial ($CORE_KEY)" || echo miss; })"
 
   # The check the merge queue requires (OA-Creation's ruleset on main): it
-  # always reports, also when the jobs above were skipped (a draft, a change
+  # always reports, also when the jobs above were skipped (a change
   # that touches none of .github/ci-paths/macos.txt, or one that already
   # passed), and fails when any of them failed or was cancelled. Its name is
   # what the ruleset lists, so keep it.
   passed:
     name: Mac checks passed
     needs: [pick, native]
-    if: always()
+    # Not on a draft: a draft's run must not count as an earlier pass
+    # (scripts/already_passed.py reads successful pull_request runs).
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}

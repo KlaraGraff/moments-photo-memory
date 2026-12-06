@@ -222,9 +222,9 @@ struct MomentsApp: App {
             // The sharing lab starts at launch, not when the window appears.
             // In a test user's background session macOS sometimes restores
             // the app with no window at all (it then also counts the app as
-            // idle), and the lab needs none: on 12-06 both runs waited three
-            // minutes for an app that never opened its window. The window's
-            // own call later finds both already done.
+            // idle), and the lab needs none: runs waited three minutes for
+            // an app that never opened its window. The window's own call
+            // later finds both already done.
             if SharingLab.isEnabled {
                 let sharing = SharingController()
                 _sharing = State(initialValue: sharing)

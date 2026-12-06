@@ -604,9 +604,10 @@ class Scenario:
 
 
 def run(cmd: list[str], *, check: bool = True, capture: bool = False, timeout: float | None = None,
-        input_text: str | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
+        input_text: str | None = None, env: dict | None = None,
+        errors: str | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=check, text=True, capture_output=capture, timeout=timeout,
-                          input=input_text, env=env)
+                          input=input_text, env=env, errors=errors)
 
 
 # What each test user may do in its own folder (and what it creates there):
@@ -871,11 +872,12 @@ class Lab:
             if raw.exists():
                 raw.unlink()
 
-    def collect_system_log(self, role: str, folder: Path, minutes: int) -> None:
-        """What macOS logged for the lab's app in that test user over the
-        last minutes, read by this user: the test user may not read the
-        system log, and an app that never started listening cannot save its
-        own. Into `folder` as `<role>-system.log`."""
+    def collect_system_log(self, role: str, folder: Path, since: str) -> None:
+        """What macOS logged for the lab's app in that test user since
+        `since` (local time, "YYYY-MM-DD HH:MM:SS"), read by this user: the
+        test user may not read the system log, and an app that never started
+        listening cannot save its own. Into `folder` as `<role>-system.log`.
+        Reading it needs an administrator; otherwise the file says why."""
         user = self.user(role)
         target = folder / f"{role}-system.log"
         if not re.fullmatch(r"[A-Za-z0-9._-]+", user):
@@ -885,27 +887,31 @@ class Lab:
             home = pwd.getpwnam(user).pw_dir
         except KeyError:
             home = f"/Users/{user}"
-        command = ["/usr/bin/log", "show", "--last", f"{max(minutes, 1)}m", "--style", "compact",
+        command = ["/usr/bin/log", "show", "--start", since, "--info", "--style", "compact",
                    "--predicate", f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"']
         try:
-            result = run(command, check=False, capture=True, timeout=300)
+            result = run(command, check=False, capture=True, timeout=300, errors="replace")
             target.write_text(result.stdout + result.stderr)
+        except subprocess.TimeoutExpired as error:
+            partial = error.stdout or ""
+            if isinstance(partial, bytes):
+                partial = partial.decode(errors="replace")
+            target.write_text(partial + f"\nlog show stopped after {error.timeout:.0f} s\n")
         except (OSError, subprocess.SubprocessError) as error:
             target.write_text(f"log show failed: {error}\n")
 
     def collect_stuck(self, role: str, folder: Path) -> str | None:
         """Where the app's main thread was when it stopped answering for 3 s
         (the app writes it, see StuckWatchdog), into `folder` as
-        `<role>-stuck.log`. Returns the name, or None when it never stuck."""
+        `<role>-stuck.log`. Returns the name, or None when it never stuck.
+        The shared folder's copy goes once it is in `folder`."""
         raw = self.mailbox(role) / "logs" / "stuck.log"
         if not raw.exists():
             return None
-        try:
-            target = folder / f"{role}-stuck.log"
-            shutil.copyfile(raw, target)
-            return target.name
-        finally:
-            raw.unlink()
+        target = folder / f"{role}-stuck.log"
+        shutil.copyfile(raw, target)
+        raw.unlink()
+        return target.name
 
     def stop(self, role: str) -> None:
         self.ask(role, "quit", timeout=60)
@@ -1097,6 +1103,9 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
     `results_copy` when set."""
     out = lab.root / "results" / report.run_id
     out.mkdir(parents=True, exist_ok=True)
+    # The system log from a minute before the run, so the launch is in it
+    # however long the other collections take.
+    since = (_dt.datetime.fromisoformat(report.started) - _dt.timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S")
     if log_minutes is not None:
         for role in ROLES:
             try:
@@ -1124,7 +1133,10 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
                 lab.collect_logs(role, out, log_minutes, devices[role])
             except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 (out / f"{role}-app.log").write_text(f"log collection failed: {error}\n")
-            lab.collect_system_log(role, out, log_minutes)
+            try:
+                lab.collect_system_log(role, out, since)
+            except (OSError, ValueError) as error:
+                (out / f"{role}-system.log").write_text(f"log collection failed: {error}\n")
     redactor.folder(out)
     copy_to = lab.config.get("results_copy")
     if copy_to:

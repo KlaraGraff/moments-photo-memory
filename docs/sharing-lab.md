@@ -138,7 +138,8 @@ Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 users and apps ready), `report.json`, `transcript.json` (every command and
 answer), each app's log, what macOS logged for each test user's Moments
 (`<role>-system.log`, read by the user that runs the lab, since a test user
-may not read the system log), where an app's main thread was if it stopped
+may not read the system log; that needs an administrator, otherwise the file
+says why), where an app's main thread was if it stopped
 answering for 3 seconds (`<role>-stuck.log`, named in the summary's notes),
 and Moments' crash, hang and spin reports of the
 run from each test user (`<role>-crash-<name>`; only that user's helper can
@@ -155,6 +156,10 @@ power with its lid open.
 The lab starts when the app launches, not when its window appears: in a
 test user's background session macOS sometimes restores Moments with no
 window at all (`<role>-system.log` then shows "has no restoredWindow").
+The lab needs no window, but what only the window starts (Apple Photos
+catch-up, import and photo-stack setup) then does not run; none of the
+scenario's steps uses it. `<role>-stuck.log` holds at most the first three
+stalls, and a slow launch in the background session can be one of them.
 If a run still stops at the first line because an app never started
 listening, read `<role>-system.log` and `<role>-stuck.log`; a prompt may also
 be waiting in that test user: switch to it once and look.

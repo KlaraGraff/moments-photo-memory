@@ -451,7 +451,7 @@ class FakeLab:
         (folder / f'{role}-stuck.log').write_text(f'stuck 1: the main thread has not answered for 4.0 s ({account})\n')
         return f'{role}-stuck.log'
 
-    def collect_system_log(self, role, folder, minutes):
+    def collect_system_log(self, role, folder, since):
         self._step('collect_system_log', role)
         (folder / f'{role}-system.log').write_text('Moments[4242] restoring windows\n')
 
@@ -705,7 +705,25 @@ class DeviceTests(unittest.TestCase):
                 device.wait_hello(timeout=180)
             self.assertIn('quit before it started listening', str(caught.exception))
             # Two looks, 10 s apart, not three minutes.
+            self.assertGreaterEqual(now[0], 20)
             self.assertLessEqual(now[0], 21)
+
+    def test_an_app_seen_gone_once_gets_more_time(self):
+        with tempfile.TemporaryDirectory() as temp:
+            now = [0.0]
+            looks = iter([True, False, True, True])
+
+            def sleep(seconds):
+                now[0] += seconds
+            device = lab.Device('owner', Path(temp), poll=1, clock=lambda: now[0], sleep=sleep)
+            device.gone = lambda: next(looks)
+            device.reset()
+            with self.assertRaises(lab.LabError) as caught:
+                device.wait_hello(timeout=180)
+            self.assertIn('quit before it started listening', str(caught.exception))
+            # Gone, back, gone, gone: it stops at the fourth look.
+            self.assertGreaterEqual(now[0], 40)
+            self.assertLessEqual(now[0], 41)
 
     def test_a_running_app_gets_the_whole_wait(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -928,6 +946,18 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(list(logs.glob('crash-*')), [])
         self.assertEqual(self.asked, [('partner', 'crashes', '30')])
 
+    def test_a_failed_system_log_read_still_redacts_and_copies_the_results(self):
+        report = lab.Report(run_id='20261206-010739', started='2026-12-06T01:07:39')
+        fake = FakeLab(self.lab.root / 'fake')
+
+        def broken(role, folder, since):
+            raise OSError('disk full')
+        fake.collect_system_log = broken
+        devices = {role: lab.Device(role, fake.mailbox(role)) for role in lab.ROLES}
+        out = lab.write_results(fake, report, devices, lab.Redactor('partner@example.invalid'), log_minutes=5)
+        self.assertIn('disk full', (out / 'owner-system.log').read_text())
+        self.assertNotIn('partner@example.invalid', (out / 'partner-app.log').read_text().lower())
+
     def test_the_stall_log_leaves_the_shared_folder_for_the_results(self):
         folder = self.lab.root / 'results'
         folder.mkdir()
@@ -945,17 +975,18 @@ class HelperTests(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             commands.append(cmd)
+            self.assertEqual(kwargs.get('errors'), 'replace')
             return subprocess.CompletedProcess(cmd, 0, stdout='Moments[4242] restoring windows\n', stderr='')
         saved = lab.run
         lab.run = fake_run
         try:
-            self.lab.collect_system_log('owner', folder, 9)
+            self.lab.collect_system_log('owner', folder, '2026-12-06 01:06:39')
             self.lab.config['partner']['user'] = 'lab"partner'
-            self.lab.collect_system_log('partner', folder, 9)
+            self.lab.collect_system_log('partner', folder, '2026-12-06 01:06:39')
         finally:
             lab.run = saved
         [command] = commands
-        self.assertEqual(command[:5], ['/usr/bin/log', 'show', '--last', '9m', '--style'])
+        self.assertEqual(command[:5], ['/usr/bin/log', 'show', '--start', '2026-12-06 01:06:39', '--info'])
         # Only that test user's copy of Moments (its home comes from the
         # user database, here the usual place for a user it does not know).
         self.assertTrue(command[-1].startswith('processImagePath BEGINSWITH "/'), command[-1])

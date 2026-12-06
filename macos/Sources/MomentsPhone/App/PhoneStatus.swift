@@ -15,12 +15,13 @@ final class PhoneStatus {
     enum Connection: Equatable {
         /// iCloud has not said who is signed in, or no one is: the library
         /// (or the welcome, signed out) shows, nothing syncs, and the
-        /// question is asked again when the network or the account changes.
+        /// question is asked again when the network or the account changes
+        /// or the app comes back to the front.
         case unknown
         /// iCloud names an account the library here does not belong to
-        /// (it answered late, after the library opened on the last account
-        /// seen): the library shows but nothing syncs, and the next launch
-        /// moves it aside.
+        /// (it answered late, after the library opened as it was): the
+        /// library shows but nothing syncs, and a launch that hears iCloud
+        /// in time moves it aside.
         case otherAccount
         /// Sharing is connected and says how things stand.
         case connected

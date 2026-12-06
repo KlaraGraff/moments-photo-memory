@@ -32,6 +32,9 @@ final class PhoneSession {
     private var lookUp: @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
     /// A question to iCloud is out.
     private(set) var isAsking = false
+    /// Something asked again while a question was out, whose answer may
+    /// predate it (a sign-in in Settings): ask once more after that answer.
+    private var asksOnceMore = false
 
     #if DEBUG
     private init(container: ModelContainer, store: LibraryStore, notes: PhotoNoteService, status: PhoneStatus, sharing: SharingController?, demo: DemoSeeder.SharedChapters?) {
@@ -133,8 +136,7 @@ final class PhoneSession {
         isAsking = true
         Task { @MainActor [weak self] in
             let check: PhoneAccount.Check = await lookup.value
-            self?.isAsking = false
-            self?.settle(check)
+            self?.answered(check)
         }
         accountObserver = NotificationCenter.default.addObserver(forName: .CKAccountChanged, object: nil, queue: .main) { [weak self] (_: Notification) in
             Task { @MainActor in self?.askAgain() }
@@ -147,19 +149,31 @@ final class PhoneSession {
     /// front, where a sign-in made in Settings meanwhile may not have
     /// reached it as `CKAccountChanged`.
     func askAgain() {
-        guard sharing != nil, status.connection != .connected, !isAsking else { return }
+        guard sharing != nil, status.connection != .connected else { return }
+        guard !isAsking else {
+            asksOnceMore = true
+            return
+        }
         isAsking = true
         let ask: @MainActor () async -> PhoneAccount.Check = self.lookUp
         Task { @MainActor [weak self] in
             let check: PhoneAccount.Check = await ask()
-            self?.isAsking = false
-            self?.settle(check)
+            self?.answered(check)
+        }
+    }
+
+    private func answered(_ check: PhoneAccount.Check) {
+        isAsking = false
+        settle(check)
+        if asksOnceMore {
+            asksOnceMore = false
+            askAgain()
         }
     }
 
     /// Sharing connects once and stays: when the account changes later, the
-    /// sync engine stops on its own, and the next launch moves the library
-    /// aside. Signed out, it waits for a sign-in (the account changing asks
+    /// sync engine stops on its own, and a launch that hears iCloud in time
+    /// moves the library aside. Signed out, it waits for a sign-in (the account changing asks
     /// again), so the welcome gives way to the library without a relaunch.
     func settle(_ check: PhoneAccount.Check) {
         guard let sharing, let library, status.connection != .connected else { return }
@@ -187,8 +201,8 @@ final class PhoneSession {
                 MomentsLog.notice(.sharing, "phone-library-of-another-account")
             }
         case .signedOut:
-            // Another account's library waits for the next launch either
-            // way; signed out, the welcome shows.
+            // Another account's library stays aside from sync either way
+            // until a launch moves it; signed out, the welcome shows.
             if status.connection == .otherAccount { status.connection = .unknown }
         case .unknown:
             break

@@ -92,7 +92,13 @@ struct PhoneLibrary {
                     // The old owner's mark goes back beside what is left, so
                     // the next launch moves that aside too instead of a new
                     // library taking it as its own.
-                    if let previousOwner { try? mark(owner: previousOwner) }
+                    if let previousOwner {
+                        do {
+                            try mark(owner: previousOwner)
+                        } catch {
+                            MomentsLog.error(.backup, "phone-library-owner-not-restored", error: error)
+                        }
+                    }
                     throw error
                 }
                 moved = backup

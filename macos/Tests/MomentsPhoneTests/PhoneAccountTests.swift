@@ -89,6 +89,9 @@ final class PhoneAccountTests: XCTestCase {
         let session: PhoneSession = try await PhoneSession.openOwn(library: library, defaults: defaults, lookUp: slow)
         XCTAssertEqual(library.owner, "account-b", "the answer came within the longer wait")
         XCTAssertEqual(try session.container.mainContext.fetchCount(FetchDescriptor<Trip>()), 0)
+        let settled: Bool = await waitUntil { !session.isAsking }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(session.status.connection, .connected)
     }
 
     func testAskingAgainFindsASignInMadeMeanwhile() async throws {
@@ -112,7 +115,7 @@ final class PhoneAccountTests: XCTestCase {
         let session: PhoneSession = try await PhoneSession.openOwn(library: library, defaults: defaults, lookUp: { .unknown })
         let settled: Bool = await waitUntil { !session.isAsking }
         XCTAssertTrue(settled)
-        XCTAssertEqual(try session.container.mainContext.fetchCount(FetchDescriptor<Trip>()), 1, "opened on the last account seen")
+        XCTAssertEqual(try session.container.mainContext.fetchCount(FetchDescriptor<Trip>()), 1, "opened as it was")
         XCTAssertEqual(session.status.connection, .unknown)
         XCTAssertEqual(session.status.entry, .app)
 
@@ -120,7 +123,7 @@ final class PhoneAccountTests: XCTestCase {
         XCTAssertEqual(session.status.connection, .otherAccount)
         XCTAssertEqual(session.sharing?.phase, .checking, "sharing never connected")
         XCTAssertEqual(session.status.entry, .app)
-        XCTAssertEqual(library.owner, "account-a", "it moves aside at the next launch, never under the open store")
+        XCTAssertEqual(library.owner, "account-a", "it moves aside at a launch that hears iCloud in time, never under the open store")
         XCTAssertEqual(LibraryOwnership.decide(owner: library.owner, account: "account-b"), .moveAside(newOwner: "account-b"))
 
         session.settle(.signedIn("account-a"))

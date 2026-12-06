@@ -505,9 +505,14 @@ final class MomentsUITests: XCTestCase {
 
     /// Whether an element or one of its texts shows these words: a SwiftUI
     /// text keeps them in its value as often as in its label.
+    /// A line made one element (`.combine`) can carry its words as its label,
+    /// title or value, depending on the system; one with Try Again keeps them
+    /// in a text inside it.
     private func says(_ element: XCUIElement, _ words: String) -> Bool {
-        let shows = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", words, words)
-        return element.label.contains(words) || element.descendants(matching: .staticText).matching(shows).firstMatch.exists
+        let value: String = element.value as? String ?? ""
+        if element.label.contains(words) || element.title.contains(words) || value.contains(words) { return true }
+        let shows = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@ OR title CONTAINS %@", words, words, words)
+        return element.descendants(matching: .any).matching(shows).firstMatch.exists
     }
 
     /// The viewer at the smallest window size: photo, column and header must not overlap.

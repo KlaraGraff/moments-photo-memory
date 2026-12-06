@@ -136,6 +136,8 @@ Stacks/PhotoStackAnalysis.swift
 Stacks/PhotoStackModel.swift
 
 # Timeline
+Timeline/ChapterCoverLooks.swift
+Timeline/ChapterCoverPicking.swift
 Timeline/Chapters.swift
 Timeline/ChaptersPhotoSource.swift
 Timeline/EventSuggestions.swift

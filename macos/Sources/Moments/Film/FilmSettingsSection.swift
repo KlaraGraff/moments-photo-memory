@@ -58,6 +58,8 @@ struct FilmSettingsSection: View {
                     .accessibilityIdentifier("settings.film.import")
                 }
             }
+            // A container, so the buttons in it keep their own identifiers.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings.film.relay")
         )
     }
@@ -96,6 +98,8 @@ struct FilmSettingsSection: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
             }
+            // A container, so the buttons in it keep their own identifiers.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings.film.relay")
             .task { await studio.refresh() }
         )

@@ -447,6 +447,8 @@ struct FilmScriptSheet: View {
             .accessibilityIdentifier("film.script.delete")
         }
         .padding(.vertical, 4)
+        // A row of its own, so its × and subtitles keep their identifiers.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("film.script.shot")
     }
 

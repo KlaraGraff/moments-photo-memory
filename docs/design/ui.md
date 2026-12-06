@@ -45,7 +45,7 @@
 <!-- end ui -->
 
 - **白色（`.white`）**只用在压在照片或强调色上的字和图标；不当底色。
-- **出错和成功**用 `PaperStatus`：出错是强调色的警示三角 + 墨色字，成功是鼠尾草绿加勾（maple 12-05 定）。不用系统的红、绿。等待中的状态用 `WaitingIndicator`。
+- **出错和成功**用 `PaperStatus`：出错是强调色的警示三角 + 墨色字，成功是鼠尾草绿加勾（maple 12-05 定）。出了错但不用你做什么、软件过一会儿自己再试的（断网、请求太快、服务商那边出错），用浅棕的钟 + 墨色字（`.waiting`，12-05 审查第 6 条）。不用系统的红、绿。等待中的状态用 `WaitingIndicator`。
 - 用 Core Graphics 画的东西（回忆册 PDF、明信片）用 `Paper.cgColor(_:opacity:)` 取同一组颜色，不另写色值。
 - 浅一点的同色用 `.opacity(…)`：选中的底用强调色 0.07–0.10，压在照片上的细描边用阴影色 0.06–0.12，更淡的字用 `Paper.muted`（不要再调透明度）。
 
@@ -123,7 +123,7 @@
 | 空页面 | `PaperEmptyState` | 淡棕图标、衬线标题、一句说明、需要时带按钮。不用系统的 `ContentUnavailableView` |
 | 等待 | `WaitingIndicator` | 0.4 秒内不显示，之后是居中的小圆底转圈，2 秒后说明在等什么（动效规范）。带进度的用进度条 `ProgressView(value:)` |
 | 一行字里的等待 | `WaitingLine`（在 `Design/WaitingLine.swift`） | 设置行、状态行这种一行高的地方：0.4 秒内不显示，之后是小转圈加一句淡棕色的话。浮在页面上的等待仍用 `WaitingIndicator` |
-| 出错、成功的一行 | `PaperStatus(.problem, …)` / `PaperStatus(.done, …)` | 见第 3 节 |
+| 出错、成功的一行 | `PaperStatus(.problem, …)` / `PaperStatus(.done, …)` / `PaperStatus(.waiting, …)` | 见第 3 节：要你动手是三角，会自己再试是钟 |
 | 一闪而过的确认 | `TransientCheckmark` | 小勾轻弹一下，2.5 秒后自己消失 |
 | AI 写出来的字 | `InkRevealText` | 墨水落纸，只播一次 |
 | 人脸头像 | `FaceCropView`（在 `People/PeopleScreen.swift`） | 同一个人在所有地方用同一张脸 |

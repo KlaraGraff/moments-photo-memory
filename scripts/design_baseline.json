@@ -11,7 +11,6 @@
   "catalog-languages": {},
   "color-literal": {
    "macos/Sources/Moments/Export/MemoryBookPDF.swift": 6,
-   "macos/Sources/Moments/Library/PaperPlaneMark.swift": 2,
    "macos/Sources/Moments/Postcards/PostcardRenderer.swift": 2,
    "macos/Sources/Moments/Postcards/PostcardSheet.swift": 2,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
@@ -22,8 +21,6 @@
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Export/MemoryBookSheet.swift": 3,
    "macos/Sources/Moments/Import/FolderImportViews.swift": 2,
-   "macos/Sources/Moments/Library/DateFilterPicker.swift": 1,
-   "macos/Sources/Moments/Library/LibraryClues.swift": 1,
    "macos/Sources/Moments/Library/LibraryView.swift": 5,
    "macos/Sources/Moments/Library/PhotoViewer.swift": 5,
    "macos/Sources/Moments/Library/RecentlyDeletedScreen.swift": 2,
@@ -59,10 +56,7 @@
   },
   "font-size": {
    "macos/Sources/Moments/Export/MemoryBookPDF.swift": 1,
-   "macos/Sources/Moments/Library/LibraryClues.swift": 6,
-   "macos/Sources/Moments/Library/LibraryGridInteraction.swift": 1,
    "macos/Sources/Moments/Library/LibraryView.swift": 4,
-   "macos/Sources/Moments/Library/PhotoInfoPanel.swift": 1,
    "macos/Sources/Moments/People/PeopleRelations.swift": 1,
    "macos/Sources/Moments/Places/KnownPlacesViews.swift": 3,
    "macos/Sources/Moments/Postcards/PostcardRenderer.swift": 2,
@@ -88,13 +82,14 @@
    "macos/Sources/Moments/Diagnostics/SaveProblems.swift": 1
   },
   "outline": {
-   "macos/Sources/Moments/Library/LibraryClues.swift": 1,
    "macos/Sources/Moments/Library/LibraryView.swift": 1,
    "macos/Sources/Moments/Places/KnownPlacesViews.swift": 2
   },
   "palette": {
    "macos/Sources/Moments/Views.swift": 1
   },
+  "phone-copy": {},
+  "phone-data": {},
   "raw-spinner": {
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Export/MemoryArchiveSheet.swift": 1,
@@ -136,13 +131,8 @@
   },
   "spacing-scale": {
    "macos/Sources/Moments/Corrections/CorrectionUndo.swift": 1,
-   "macos/Sources/Moments/Library/DeletionViews.swift": 1,
-   "macos/Sources/Moments/Library/LibraryClues.swift": 2,
-   "macos/Sources/Moments/Library/LibraryFilterBar.swift": 1,
    "macos/Sources/Moments/Library/LibraryView.swift": 8,
-   "macos/Sources/Moments/Library/PhotoInfoPanel.swift": 1,
    "macos/Sources/Moments/Library/PhotoViewer.swift": 2,
-   "macos/Sources/Moments/Library/RecentlyDeletedScreen.swift": 1,
    "macos/Sources/Moments/Map/MapScreen.swift": 3,
    "macos/Sources/Moments/People/PeopleRelations.swift": 1,
    "macos/Sources/Moments/Places/KnownPlacesViews.swift": 3,
@@ -163,8 +153,8 @@
    "macos/Sources/Moments/Timeline/SharedTripJoinOffer.swift": 1,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 5
   },
+  "ui-alert": {},
   "white-surface": {
-   "macos/Sources/Moments/Library/DateFilterPicker.swift": 1,
    "macos/Sources/Moments/Library/LibraryView.swift": 1,
    "macos/Sources/Moments/Map/MapScreen.swift": 3,
    "macos/Sources/Moments/Places/ManualLocationSheet.swift": 1

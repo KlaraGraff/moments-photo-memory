@@ -164,6 +164,20 @@ class CheckDocsTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("testFoo", messages[0])
 
+    def test_iphone_tests_and_folders_are_checked_too(self):
+        self.repo.write(
+            "macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift",
+            "final class ChaptersTourUITests: XCTestCase {\n    func testTour() {}\n}\n",
+        )
+        self.repo.write("docs/notes.md", (
+            "# Notes\n\n`MomentsPhoneUITests/ChaptersTourUITests/testTour`, "
+            "`MomentsPhoneUITests/ChaptersTourUITests/testGone`, `MomentsPhone/Gone`.\n"
+        ))
+        messages = self.messages()
+        self.assertEqual(len(messages), 2, messages)
+        self.assertTrue(any("testGone" in m for m in messages))
+        self.assertTrue(any("MomentsPhone/Gone" in m for m in messages))
+
     def test_archived_documents_are_not_checked(self):
         self.repo.write("docs/archive/old.md", "# Old\n\n`scripts/gone.py`\n")
         self.assertEqual(self.messages(), [])

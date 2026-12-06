@@ -44,6 +44,9 @@ final class HistoryTokenProbeTests: XCTestCase {
             note("pred > count=\((try? reader.fetchHistory(after).count).map(String.init) ?? "threw") (want 1)")
             var atOrAfter = HistoryDescriptor<DefaultHistoryTransaction>()
             atOrAfter.predicate = #Predicate<DefaultHistoryTransaction> { (transaction: DefaultHistoryTransaction) -> Bool in transaction.token >= token }
+            var same = HistoryDescriptor<DefaultHistoryTransaction>()
+            same.predicate = #Predicate<DefaultHistoryTransaction> { (transaction: DefaultHistoryTransaction) -> Bool in transaction.token == token }
+            note("pred == count=\((try? reader.fetchHistory(same).count).map(String.init) ?? "threw") (want 1)")
             note("pred >= count=\((try? reader.fetchHistory(atOrAfter).count).map(String.init) ?? "threw") (want 2)")
             let all: [DefaultHistoryTransaction] = try reader.fetchHistory(HistoryDescriptor<DefaultHistoryTransaction>())
             let equal: Int = all.filter { (transaction: DefaultHistoryTransaction) -> Bool in transaction.token == token }.count
@@ -60,7 +63,9 @@ final class HistoryTokenProbeTests: XCTestCase {
             let gone: String
             do { gone = "count=\(try late.fetchHistory(after).count)" } catch { gone = "threw" }
             let left: [DefaultHistoryTransaction] = try late.fetchHistory(HistoryDescriptor<DefaultHistoryTransaction>())
-            note("deleted: pred > \(gone); left=\(left.count) mem== \(left.filter { (transaction: DefaultHistoryTransaction) -> Bool in transaction.token == token }.count)")
+            let goneSame: String
+            do { goneSame = "count=\(try late.fetchHistory(same).count)" } catch { goneSame = "threw" }
+            note("deleted: pred == \(goneSame); pred > \(gone); left=\(left.count) mem== \(left.filter { (transaction: DefaultHistoryTransaction) -> Bool in transaction.token == token }.count)")
             withExtendedLifetime((first, next, third)) {}
         }
         for (key, count) in tally.sorted(by: { (a: (key: String, value: Int), b: (key: String, value: Int)) -> Bool in a.key < b.key }) {

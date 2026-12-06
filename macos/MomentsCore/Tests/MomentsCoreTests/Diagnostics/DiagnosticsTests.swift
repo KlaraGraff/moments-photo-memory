@@ -42,8 +42,8 @@ final class DiagnosticsTests: XCTestCase {
         """#.utf8)
         let failure = AIFailure.http(status: 401, body: body)
         let event = DiagnosticEvent.aiConnectionTestFailed(failure, site: "AISettingsView.swift:189", date: Date(timeIntervalSince1970: 1_790_000_000))
-        XCTAssertEqual(event.said, #"Incorrect API key provided: … See "logs" at …"#)
-        XCTAssertEqual(event.line, #"ai connection-test-failed site=AISettingsView.swift:189 error=AI/401 said="Incorrect API key provided: … See \"logs\" at …""#)
+        XCTAssertEqual(event.said, #"Incorrect API key provided: … See "…" at …"#)
+        XCTAssertEqual(event.line, #"ai connection-test-failed site=AISettingsView.swift:189 error=AI/401 said="Incorrect API key provided: … See \"…\" at …""#)
         // The system log gets the code only, and so does any other event of an error.
         XCTAssertEqual(event.codeLine, "ai connection-test-failed site=AISettingsView.swift:189 error=AI/401")
         XCTAssertNil(DiagnosticEvent(.ai, "organize-failed", error: failure).said)

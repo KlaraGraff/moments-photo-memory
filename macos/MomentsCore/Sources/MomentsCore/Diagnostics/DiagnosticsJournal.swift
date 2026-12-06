@@ -21,9 +21,8 @@ public enum LogCategory: String, CaseIterable, Sendable {
 /// a count. Never a memory, a place, a coordinate, a path or a name: there
 /// is no field for them, and every field is cut down to safe characters.
 /// The one field of words is `said`, only on the event of a failed AI
-/// connection test, whose question is a fixed sample: the plain words of
-/// what the service said (`AIFailure.diagnosticWords`), never a key, path,
-/// address or ID.
+/// connection test, whose question is a fixed sample: the plain words and
+/// small numbers of what the service said (`AIFailure.diagnosticWords`).
 public struct DiagnosticEvent: Equatable, Sendable {
     public var date: Date
     public var category: LogCategory

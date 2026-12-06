@@ -305,12 +305,10 @@ extension AIFailure: CustomNSError {
 extension AIFailure {
     /// What the service said, for the diagnostics file: the words under
     /// "Details", keeping only plain words and small numbers
-    /// (`ServiceErrorWords.plainWords`), so a key or part of one, a path,
-    /// an address, an account ID or a host name never goes. A model's own
-    /// words never go either: a refusal is left out, and an answer in the
-    /// wrong form keeps only why it can't be used. The system's network
-    /// errors add nothing to their code and can name the host: left out.
-    /// `nil` when nothing is left.
+    /// (`ServiceErrorWords.plainWords`). A model's own words never go: a
+    /// refusal is left out, and an answer in the wrong form keeps only why
+    /// it can't be used. The system's network errors add nothing to their
+    /// code and can name the host: left out. `nil` when nothing is left.
     ///
     /// Only for a question that carried nothing of the person's (the
     /// connection test's fixed sample): a service can quote back what it was
@@ -467,16 +465,27 @@ struct ServiceErrorWords: Equatable {
         return line.count <= 300 ? line : String(line.prefix(299)) + "…"
     }
 
-    /// Only the plain words and small numbers of `text`; anything else
-    /// becomes "…". A word is letters only (any script, joined by `-`, `_`
-    /// or an apostrophe, not mixed up and down like a key), a number has at
-    /// most six digits (with a decimal part, a currency sign, `%` or a unit
-    /// such as `s`). So a key or part of one, a path, an address, an ID, a
-    /// model or host name never stays. A path goes whole, up to the next
-    /// double quote, since a folder's name can hold spaces. `nil` when no
+    /// Only the plain words and small numbers of `text`, everything else
+    /// "…": a word is letters only (any script, joined by `-`, `_` or an
+    /// apostrophe, not mixed up and down like a key), a number has at most
+    /// six digits (with a decimal part, a currency sign, `%` or a unit such
+    /// as `s`). So anything mixing letters with digits, dots, `@`, `/` or
+    /// `*` goes: a key or a masked part of one, an email or IP address, a
+    /// dotted host name, an ID, most model names. An absolute path goes
+    /// whole (up to the next double quote, since a folder's name can hold
+    /// spaces), and so do anything in quotes or backticks, the value after
+    /// `=`, the number after "user", "account" or "id", and control and
+    /// format characters (which could turn the text around). What stays
+    /// can still be a plain word a service writes out, such as an account's
+    /// name: the person sees the whole file before it is sent. `nil` when no
     /// word is left.
     static func plainWords(_ text: String) -> String? {
-        let pathless = text.replacingOccurrences(of: pathPattern, with: "…", options: .regularExpression)
+        var text = String(String.UnicodeScalarView(text.unicodeScalars.filter {
+            $0.properties.generalCategory != .control && $0.properties.generalCategory != .format
+        }))
+        for (pattern, replacement) in hiddenSpans {
+            text = text.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+        }
         var kept = ""
         var word = ""
         var anyWord = false
@@ -492,7 +501,7 @@ struct ServiceErrorWords: Equatable {
             }
             word = ""
         }
-        for character in pathless {
+        for character in text {
             if character.isWhitespace || wordBreaks.contains(character) {
                 endWord()
                 kept.append(character)
@@ -510,8 +519,23 @@ struct ServiceErrorWords: Equatable {
         return joined.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
-    /// Where a path starts: `file://`, `~/`, `/folder/`, `C:\`, `D:/`, `\\server`.
-    static let pathPattern = #"(?:file://|~/|(?<![\w:/.\-])/[A-Za-z0-9._\-]+/|\b[A-Za-z]:[\\/]|\\\\[A-Za-z0-9])[^"“”]*"#
+    /// What goes whole before the words are read: a path (`file://`, `~/`,
+    /// `/folder/`, `C:\`, `D:/`, `\\server`) up to the next double quote;
+    /// what is in quotes or backticks (an apostrophe inside a word is not a
+    /// quote); the value after `=`; the number after "user", "account",
+    /// "id" or 用户, 账号, 账户.
+    static let hiddenSpans: [(pattern: String, replacement: String)] = [
+        (#"(?:file://|~/|(?<![\w:/.\-])/[A-Za-z0-9._\-]+/|\b[A-Za-z]:[\\/]|\\\\[A-Za-z0-9])[^"“”]*"#, "…"),
+        (#"(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])"#, "'…'"),
+        (#"(?<![\p{L}\p{N}])‘[^’]*’(?![\p{L}\p{N}])"#, "‘…’"),
+        (#""[^"]*""#, "\"…\""),
+        ("“[^”]*”", "“…”"),
+        ("「[^」]*」", "「…」"),
+        ("`[^`]*`", "`…`"),
+        (#"=[^\s,;)\]}&]*"#, "=…"),
+        (#"(?i)\b(user|uid|account|id)([\s:=#]+)\d+"#, "$1$2…"),
+        (#"(用户|账号|账户)(\s*)\d+"#, "$1$2…"),
+    ]
     static let wordBreaks: Set<Character> = [
         ",", ";", "!", "?", "(", ")", "[", "]", "{", "}", "<", ">", "\"", "“", "”", "|", "=", "&",
         "（", "）", "，", "。", "：", "；", "！", "？", "、", "「", "」", "【", "】", "《", "》",
@@ -521,7 +545,8 @@ struct ServiceErrorWords: Equatable {
         var word = Substring(raw)
         while let last = word.last, ".:'‘’".contains(last) { word = word.dropLast() }
         while let first = word.first, "'‘’".contains(first) { word = word.dropFirst() }
-        guard !word.isEmpty, word.count <= 40 else { return false }
+        // A long run of Chinese is a sentence; a long Latin one may be a key.
+        guard !word.isEmpty, word.count <= 40 || !word.contains(where: \.isASCII) else { return false }
         let text = String(word)
         if text.range(of: #"^[$＄¥€£]?\d{1,6}(?:[.,]\d{1,6})?(?:%|s|ms|m|h|k|rpm|tpm|rpd)?$"#, options: .regularExpression) != nil {
             return true

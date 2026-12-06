@@ -11,9 +11,9 @@ import os
 /// no way to log a memory, a place name, a coordinate, a path or a person's
 /// name, and an error's message (which can hold a path) is never logged.
 /// The one exception is a failed AI connection test (`aiConnectionTestFailed`):
-/// its question is a fixed sample, so the plain words of what the service
-/// said are kept in the journal for the diagnostics file (never a key, path,
-/// address or ID); the system log still gets only the code.
+/// its question is a fixed sample, so the plain words and small numbers of
+/// what the service said (`AIFailure.diagnosticWords`) are kept in the
+/// journal for the diagnostics file; the system log still gets only the code.
 enum MomentsLog {
     /// The registered bundle identifier; final, see AGENTS.md (CI).
     static let subsystem = "com.momentsphotomemory.Moments"
@@ -39,10 +39,10 @@ enum MomentsLog {
     }
 
     /// Logs a failed connection test (Settings → AI): its code, and for the
-    /// diagnostics file what the service said, as "Details" shows it. Only
-    /// this test keeps the words: its question is a fixed sample, while a
-    /// question with a memory in it can come back quoted in the service's
-    /// error, so organizing logs the code only (`error`).
+    /// diagnostics file the plain words of what the service said under
+    /// "Details". Only this test keeps words: its question is a fixed
+    /// sample, while a question with a memory in it can come back quoted in
+    /// the service's error, so organizing logs the code only (`error`).
     static func aiConnectionTestFailed(_ failure: AIFailure, file: StaticString = #fileID, line: UInt = #line) {
         let event = DiagnosticEvent.aiConnectionTestFailed(failure, site: DiagnosticSanitizer.site(file: "\(file)", line: line))
         record(event, level: .error)

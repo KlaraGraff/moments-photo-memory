@@ -300,6 +300,19 @@ final class AIFailureTests: XCTestCase {
         let certificate = AIFailure.network(code: -1202, description: "The certificate for this server is invalid. You might be connecting to a server that is pretending to be “relay.example.dev”.")
         XCTAssertNil(certificate.diagnosticWords())
 
+        // Quoted names, values after "=", account numbers, control characters.
+        let quoted = AIFailure(.cannotConnect, status: 502, detail: "Host 'synthetic-mac-mini' not found, see `relay-box` or “home server”")
+        XCTAssertEqual(quoted.diagnosticWords(), "Host '…' not found, see `…` or “…”")
+        let budget = AIFailure(.quotaUsedUp, status: 400, detail: "Budget has been exceeded! User=synthetic Current cost: 1.2, Max budget: 1.0")
+        XCTAssertEqual(budget.diagnosticWords(), "Budget has been exceeded! User=… Current cost: 1.2, Max budget: 1.0")
+        let numbers = AIFailure(.quotaUsedUp, status: 403, detail: "Request for user 123456 refused (account: 42); 用户 77 额度不足")
+        XCTAssertEqual(numbers.diagnosticWords(), "Request for user … refused (account: …); 用户 … 额度不足")
+        let controls = AIFailure(.badRequest, status: 400, detail: "Bad \u{202E} request \u{1B}[x")
+        XCTAssertEqual(controls.diagnosticWords(), "Bad request [x")
+        // A long sentence in Chinese is one run of letters, and stays.
+        let long = "您的账户余额不足请先充值后再试如有疑问请联系管理员或者查看帮助文档了解更多关于额度和计费的说明"
+        XCTAssertEqual(AIFailure(.noBalance, status: 402, detail: long).diagnosticWords(), long)
+
         // A path goes whole: spaces, apostrophes and brackets in folder names.
         let path = AIFailure(.other, detail: "Couldn't write /Volumes/Synthetic/Anna's Drive/My Library (2)/ZZSECRET.log")
         XCTAssertEqual(path.diagnosticWords(), "Couldn't write …")

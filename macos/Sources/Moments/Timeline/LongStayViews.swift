@@ -17,7 +17,7 @@ struct LongStayCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovering = false
 
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous) }
     private var trip: TimelineTrip { stay.trip }
 
     var body: some View {
@@ -34,7 +34,7 @@ struct LongStayCard: View {
                 outings
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
         .padding(.vertical, 16)
         .frame(maxWidth: 880, alignment: .leading)
         .background(Paper.raised, in: shape)
@@ -61,7 +61,7 @@ struct LongStayCard: View {
             VStack(alignment: .leading, spacing: 7) {
                 dates
                 Text(TripText.name(trip))
-                    .font(.system(size: 22, weight: .medium, design: .serif))
+                    .font(PaperType.title)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -74,12 +74,12 @@ struct LongStayCard: View {
                     .accessibilityIdentifier("trips.card.name.\(stay.id)")
                 if !trip.cityNames.isEmpty {
                     Text(trip.cityNames.joined(separator: " → "))
-                        .font(.subheadline)
+                        .font(.callout)
                         .foregroundStyle(Paper.ink)
                         .lineLimit(2)
                 }
                 Text(TripText.counts(trip))
-                    .font(.footnote.monospacedDigit())
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
                 CompanionFaces(entries: companions)
@@ -105,7 +105,7 @@ struct LongStayCard: View {
                 Text(TripText.dateLine(span: span, trip: trip))
             }
         }
-        .font(.footnote)
+        .font(.caption)
         .foregroundStyle(Paper.muted)
         .lineLimit(1)
         .minimumScaleFactor(0.85)
@@ -158,7 +158,7 @@ private struct LongStayOutingRow: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(Paper.well.opacity(0.7), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(Paper.well.opacity(0.7), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
         .contentShape(Rectangle())
         .onTapGesture(perform: onOpen)
     }
@@ -187,7 +187,7 @@ struct LongStayOutingLine: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .frame(maxWidth: 640, alignment: .leading)
-            .background(Paper.well.opacity(0.7), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Paper.well.opacity(0.7), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -216,8 +216,7 @@ private struct LongStayAskBar: View {
         .font(.callout)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Paper.rule))
+        .paperCard(padding: 0)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("trips.stay.ask")
     }
@@ -277,7 +276,7 @@ struct LongStayWeeksChart: View {
                 .lineLimit(2)
         }
         .padding(14)
-        .background(Paper.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
@@ -313,7 +312,7 @@ struct FrequentPlaceCard: View {
     @State private var isRenaming = false
     @State private var typed = ""
 
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 8, style: .continuous) }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous) }
     private var trip: TimelineTrip { place.trip }
     private var shownLabel: String { label ?? String(localized: "Frequent place") }
 
@@ -326,7 +325,7 @@ struct FrequentPlaceCard: View {
             }
             visits
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 20)
         .padding(.vertical, 16)
         .frame(maxWidth: 880, alignment: .leading)
         .background(Paper.raised, in: shape)
@@ -353,7 +352,7 @@ struct FrequentPlaceCard: View {
             VStack(alignment: .leading, spacing: 7) {
                 kindLine
                 Text(TripText.name(trip))
-                    .font(.system(size: 22, weight: .medium, design: .serif))
+                    .font(PaperType.title)
                     .foregroundStyle(Paper.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -366,12 +365,12 @@ struct FrequentPlaceCard: View {
                     .accessibilityIdentifier("trips.card.name.\(place.id)")
                 if let kilometres = place.distanceKilometres {
                     Text(String(localized: "About \(kilometres) km from home"))
-                        .font(.subheadline)
+                        .font(.callout)
                         .foregroundStyle(Paper.ink)
                         .lineLimit(1)
                 }
                 Text(TripText.counts(trip))
-                    .font(.footnote.monospacedDigit())
+                    .font(.caption.monospacedDigit())
                     .foregroundStyle(Paper.muted)
                     .lineLimit(1)
                 CompanionFaces(entries: companions)
@@ -405,7 +404,7 @@ struct FrequentPlaceCard: View {
                 VStack(alignment: .leading, spacing: 10) {
                     PaperFormLabel(String(localized: "What do you call this place?"))
                     TextField(String(localized: "Frequent place"), text: $typed)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.paper)
                         .frame(width: 220)
                         .onSubmit(save)
                         .accessibilityIdentifier("trips.often.name")
@@ -422,7 +421,7 @@ struct FrequentPlaceCard: View {
             Text(verbatim: "·")
             Text(LongStayText.frequentLine(place, locale: locale))
         }
-        .font(.footnote)
+        .font(.caption)
         .foregroundStyle(Paper.muted)
         .lineLimit(1)
         .minimumScaleFactor(0.85)
@@ -461,7 +460,7 @@ struct FrequentPlaceCard: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(Paper.well.opacity(0.7), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(Paper.well.opacity(0.7), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                 .contentShape(Rectangle())
                 .onTapGesture { onOpenVisit(visit.id) }
             }
@@ -524,7 +523,7 @@ struct FrequentVisitsStrip: View {
                 .lineLimit(2)
         }
         .padding(14)
-        .background(Paper.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

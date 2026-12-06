@@ -431,7 +431,13 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         let handlers = Array(changeHandlers.values)
         let previous = observedFetchResult
         lock.unlock()
-        guard let previous, let details = changeInstance.changeDetails(for: previous) else { return }
+        guard let previous else { return }
+        guard let details = changeInstance.changeDetails(for: previous) else {
+            // No photo came, went or changed; something else did, such as
+            // which photos an album holds.
+            for handler in handlers { handler(PhotosChangeEvent()) }
+            return
+        }
         let event = PhotosChangeEvent(
             insertedLocalIdentifiers: details.insertedObjects.map(\.localIdentifier),
             changedLocalIdentifiers: details.changedObjects.map(\.localIdentifier),

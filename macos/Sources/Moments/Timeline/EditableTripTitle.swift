@@ -9,7 +9,7 @@ struct EditableTripTitle: View {
     @Environment(\.modelContext) private var modelContext
     let tripID: String
     let title: String
-    var font: Font = .system(size: 21, weight: .medium, design: .serif)
+    var font: Font = PaperType.title
     /// A single click; it waits until the click cannot become a double-click,
     /// so starting a rename never runs it.
     var onClick: (() -> Void)? = nil

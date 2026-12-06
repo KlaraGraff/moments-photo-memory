@@ -48,6 +48,25 @@ public enum PhotosLibraryChanges {
         return edited.sorted()
     }
 
+    /// Photos already in the library that were added to the chosen albums
+    /// since Moments last looked: members now that were not members then,
+    /// that the library does not hold and never removed. The first look
+    /// (`seenBefore` nil) only remembers the members, so photos removed from
+    /// Moments before it kept a list of them do not come back.
+    public static func addedToAlbums(
+        members: [String],
+        seenBefore: Set<String>?,
+        known: Set<String>,
+        removedInMoments: Set<String>
+    ) -> [String] {
+        guard let seenBefore else { return [] }
+        return Set(members)
+            .subtracting(seenBefore)
+            .subtracting(known)
+            .subtracting(removedInMoments)
+            .sorted()
+    }
+
     /// The new assets still to offer for import: the ones already waiting and
     /// the ones just added, without those removed since or already imported.
     public static func pending(

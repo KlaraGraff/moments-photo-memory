@@ -284,5 +284,23 @@ class LanePick(unittest.TestCase):
         self.assertIn('mac-window', self.pick(hub, 'window'))
 
 
+class ApiBudget(unittest.TestCase):
+    def test_reads_only_mac_workflow_runs_old_enough_to_matter(self):
+        linux = run(5, path='.github/workflows/linux.yml')
+        young = dict(run(6), run_started_at=ago(10))
+        old = dict(run(7), run_started_at=ago(40))
+        busy = dict(run(8, status='in_progress'), run_started_at=ago(1))
+        hub = FakeHub(runs=[linux, young, old, busy], jobs={5: [mac_job()], 6: [mac_job()], 7: [mac_job()], 8: [mac_job()]})
+        self.assertEqual([r['id'] for r, _ in mp.open_jobs(hub)], [7, 8])
+
+    def test_a_rescue_scans_at_most_every_five_minutes(self):
+        hub = FakeHub()
+        hub.rescues = [dict(id=60, run_started_at=ago(3)), dict(id=59, run_started_at=ago(9))]
+        self.assertAlmostEqual(mp.rescued_lately(hub, own_id=61), 3, places=0)
+        self.assertIsNone(mp.rescued_lately(hub, own_id=60))
+        hub.rescues = [dict(id=60, run_started_at=ago(6))]
+        self.assertIsNone(mp.rescued_lately(hub, own_id=61))
+
+
 if __name__ == '__main__':
     unittest.main()

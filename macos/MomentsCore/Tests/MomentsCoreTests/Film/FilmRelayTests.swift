@@ -194,3 +194,71 @@ final class FilmRelayTests: XCTestCase {
         }
     }
 }
+
+/// The in-memory relay the UI tests use answers like the real one.
+final class FilmRelayStandInTests: XCTestCase {
+    private struct Key: FilmRelaySigner {
+        let deviceID: String
+        func signature(for message: Data) throws -> Data { Data() }
+    }
+
+    func testAPartnersFilmWaitsForTheOwnerAndShowsOnlyPreparing() async throws {
+        let relay = FilmRelayStandIn()
+        relay.outputs[.script] = ["script.json": Data("{}".utf8)]
+        let ownerJoin = try await FilmRelayClient(base: relay.address, signer: nil, transport: relay.transport)
+            .join(code: relay.invite(owner: true).code, deviceName: "his Mac", publicKey: Data(count: 32))
+        let owner = FilmRelayClient(base: relay.address, signer: Key(deviceID: ownerJoin.deviceID), transport: relay.transport)
+        let partnerInvite = try await owner.makeInvite()
+        let partnerJoin = try await FilmRelayClient(base: partnerInvite.relay, signer: nil, transport: relay.transport)
+            .join(code: partnerInvite.code, deviceName: "her Mac", publicKey: Data(count: 32))
+        XCTAssertFalse(partnerJoin.isOwner)
+        let partner = FilmRelayClient(base: relay.address, signer: Key(deviceID: partnerJoin.deviceID), transport: relay.transport)
+
+        let created = try await partner.createJob(.init(kind: .script))
+        let uploaded = try await partner.uploadPackage(job: created.id, package: Data([1]))
+        XCTAssertEqual(uploaded.status, .preparing)
+        let seenByOwner = try await owner.jobs()
+        XCTAssertEqual(seenByOwner.first?.status, .waiting)
+        XCTAssertEqual(seenByOwner.first?.by, "partner")
+        do {
+            _ = try await partner.confirm(job: created.id)
+            XCTFail("only the owner confirms")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 403, code: "owner-only"))
+        }
+        _ = try await owner.confirm(job: created.id)
+        var job = try await partner.job(created.id)
+        for _ in 0..<5 where job.status != .done { job = try await partner.job(created.id) }
+        XCTAssertEqual(job.status, .done)
+        XCTAssertEqual(job.outputs, ["script.json"])
+        let script = try await partner.output(job: job.id, name: "script.json")
+        XCTAssertEqual(script, Data("{}".utf8))
+        try await owner.removeDevice(partnerJoin.deviceID)
+        do {
+            _ = try await partner.status()
+            XCTFail("a removed device is unknown")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 401, code: "unknown-device"))
+        }
+    }
+
+    func testADrawJobWaitsForTheClearerPhotoItAskedFor() async throws {
+        let relay = FilmRelayStandIn()
+        relay.requestDuringDraw = "p003.jpg"
+        relay.outputs[.draw] = ["film.mp4": Data([0]), "poster.jpg": Data([1])]
+        let device = relay.addDevice(name: "Mac", owner: true)
+        let client = FilmRelayClient(base: relay.address, signer: Key(deviceID: device.id), transport: relay.transport)
+        let job = try await client.createJob(.init(kind: .draw))
+        _ = try await client.uploadPackage(job: job.id, package: Data([1]))
+        var seen = try await client.job(job.id)
+        for _ in 0..<3 where seen.requests.isEmpty { seen = try await client.job(job.id) }
+        XCTAssertEqual(seen.requests.map(\.name), ["p003.jpg"])
+        let stuck = try await client.job(job.id)
+        XCTAssertEqual(stuck.step, seen.step, "waits for the photo")
+        try await client.uploadFile(job: job.id, name: "p003.jpg", data: Data([2]))
+        for _ in 0..<10 where seen.status != .done { seen = try await client.job(job.id) }
+        XCTAssertEqual(seen.status, .done)
+        XCTAssertEqual(seen.outputs, ["film.mp4", "poster.jpg"])
+        XCTAssertEqual(relay.answeredFiles(of: job.id), ["p003.jpg"])
+    }
+}

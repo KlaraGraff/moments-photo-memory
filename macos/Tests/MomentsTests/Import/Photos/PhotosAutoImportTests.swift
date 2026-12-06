@@ -439,8 +439,8 @@ final class PhotosAutoImportTests: XCTestCase {
     }
 
     /// The count of photos no longer in Photos is worked out off the main
-    /// thread. It still lands after an import that found a marked photo
-    /// again, and a notice closed before shows again at the next deletion.
+    /// thread. It still lands after an import, and a notice closed before
+    /// shows again at the next deletion once the count went down.
     func testTheMissingCountFollowsAnImportThatFindsAPhotoAgain() async throws {
         let defaults = try makeDefaults()
         let kept = [asset("synthetic-count-back"), asset("synthetic-count-other", offset: 60)]
@@ -459,7 +459,12 @@ final class PhotosAutoImportTests: XCTestCase {
         controller.dismissMissingNotice()
         XCTAssertFalse(controller.showsMissingNotice)
 
-        // Back in Photos and imported again by hand.
+        // Found again (as the launch comparison does), then an import: the
+        // count after it, no longer waited for, still lands.
+        let context = ModelContext(container)
+        let marked = try XCTUnwrap(item("synthetic-count-back", in: context))
+        marked.photosAssetMissing = false
+        try context.save()
         source.assets = kept
         controller.start(selection: .all)
         try await wait(controller) { $0.state == .finished }

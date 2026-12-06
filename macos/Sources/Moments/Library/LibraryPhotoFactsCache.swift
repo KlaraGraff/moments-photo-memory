@@ -2,6 +2,38 @@ import Foundation
 import SwiftData
 import QuartzCore
 
+/// The facts `LibraryPhotoFactsCache.facts` returns, not put together yet:
+/// the store's two lists and the cache's facts as they were at the end of a
+/// read (the facts shared, not copied), so a background task can put the
+/// two lists of 50,000 entries together instead of the main thread. Holds no
+/// model. While one is held, the cache's next change copies its facts once,
+/// so a holder lets go of it as soon as it has put the lists together.
+struct LibraryPhotoFactsSnapshot: Sendable {
+    let regularIDs: [String]
+    let screenshotIDs: [String]
+    fileprivate let known: [String: LibraryPhotoFacts]
+    /// Photos a batch removed that the store's lists still name: left out.
+    fileprivate let removed: Set<String>
+
+    /// Each listed photo's facts, in the lists' order; a photo with none
+    /// (not live when it was to be read) is left out.
+    func facts() -> (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]) {
+        (
+            regular: Self.facts(of: regularIDs, known: known, removed: removed),
+            screenshots: Self.facts(of: screenshotIDs, known: known, removed: removed)
+        )
+    }
+
+    private static func facts(of ids: [String], known: [String: LibraryPhotoFacts], removed: Set<String>) -> [LibraryPhotoFacts] {
+        var result: [LibraryPhotoFacts] = []
+        result.reserveCapacity(ids.count)
+        for id in ids where removed.isEmpty || !removed.contains(id) {
+            if let facts: LibraryPhotoFacts = known[id] { result.append(facts) }
+        }
+        return result
+    }
+}
+
 /// Each photo's `LibraryPhotoFacts`, kept across regroups so a regroup reads
 /// only the photos that changed since the last one.
 ///
@@ -22,6 +54,10 @@ final class LibraryPhotoFactsCache {
 
     private var storeID: ObjectIdentifier?
     private var byID: [String: LibraryPhotoFacts] = [:]
+    /// Moves whenever facts are dropped. A read checks it once it is done:
+    /// another caller may have dropped, while the read waited between two
+    /// slices, facts the read had already passed.
+    private var dropGeneration = 0
     private var editMark: LibraryStore.PhotoEditMark?
     private var memoryStamps: [String: Int] = [:]
     private var overrideStamps: [String: Int] = [:]
@@ -50,10 +86,12 @@ final class LibraryPhotoFactsCache {
     var afterEachYield: (() -> Void)?
     #endif
 
-    /// Forgets everything; the next call reads every photo.
+    /// Forgets everything; the next call reads every photo. Called by
+    /// `forgetStale` (which then reads the places again) and by tests.
     func reset() {
         storeID = nil
         byID = [:]
+        dropGeneration &+= 1
         editMark = nil
         memoryStamps = [:]
         overrideStamps = [:]
@@ -77,30 +115,66 @@ final class LibraryPhotoFactsCache {
         overrides: [PlaceOverride],
         favoritesMatter: Bool
     ) async -> (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts])? {
+        await factsSnapshot(store: store, memories: memories, overrides: overrides, favoritesMatter: favoritesMatter)?.facts()
+    }
+
+    /// `facts`, read the same way, without putting the two lists together:
+    /// for a background task to put them together (the Library's regroup
+    /// pass), which on a 50,000-photo library spares the main thread a copy
+    /// of every photo's facts in each pass. The lists are the store's when
+    /// the read ends, less the photos a batch removed meanwhile; a photo
+    /// added during the read is in the next one.
+    func factsSnapshot(
+        store: LibraryStore,
+        memories: [Memory],
+        overrides: [PlaceOverride],
+        favoritesMatter: Bool
+    ) async -> LibraryPhotoFactsSnapshot? {
         forgetStale(store: store, memories: memories, overrides: overrides, favoritesMatter: favoritesMatter)
+        var drops: Int = dropGeneration
+        guard await readMissing(store.regularIDs, store: store),
+              await readMissing(store.screenshotIDs, store: store) else { return nil }
+        // Facts another caller dropped while this read waited are read again
+        // (only those: the rest are kept).
+        while drops != dropGeneration {
+            drops = dropGeneration
+            guard await readMissing(store.regularIDs, store: store),
+                  await readMissing(store.screenshotIDs, store: store) else { return nil }
+        }
         let regularIDs: [String] = store.regularIDs
         let screenshotIDs: [String] = store.screenshotIDs
-        guard let regularFacts = await read(regularIDs, store: store),
-              let screenshotFacts = await read(screenshotIDs, store: store) else { return nil }
         // Photos that left the library (deleted for good) are dropped now and
         // then, not on every regroup.
         let live: Int = regularIDs.count + screenshotIDs.count
         if byID.count > live + max(1_000, live / 4) {
             var kept: [String: LibraryPhotoFacts] = [:]
             kept.reserveCapacity(live)
-            for facts in regularFacts { kept[facts.id] = facts }
-            for facts in screenshotFacts { kept[facts.id] = facts }
+            for ids in [regularIDs, screenshotIDs] {
+                for id in ids {
+                    if let facts: LibraryPhotoFacts = byID[id] { kept[id] = facts }
+                }
+            }
             byID = kept
+            dropGeneration &+= 1
         }
-        return (regularFacts, screenshotFacts)
+        return LibraryPhotoFactsSnapshot(
+            regularIDs: regularIDs,
+            screenshotIDs: screenshotIDs,
+            known: byID,
+            removed: store.removedPendingRebuildIDs
+        )
     }
 
-    /// Drops the facts that may no longer be true, so `read` reads them again.
+    /// Drops the facts that may no longer be true, so `readMissing` reads
+    /// them again.
     private func forgetStale(store: LibraryStore, memories: [Memory], overrides: [PlaceOverride], favoritesMatter: Bool) {
         #if DEBUG
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("photo facts: forget stale", since: probeStarted) }
         #endif
+        // Nothing here adds facts, so fewer of them means some were dropped.
+        let keptBefore: Int = byID.count
+        defer { if byID.count < keptBefore { dropGeneration &+= 1 } }
         let id = ObjectIdentifier(store)
         let zone: String = TimeZone.current.identifier
         if storeID != id || timeZoneID != zone {
@@ -203,9 +277,10 @@ final class LibraryPhotoFactsCache {
         return result
     }
 
-    private func read(_ ids: [String], store: LibraryStore) async -> [LibraryPhotoFacts]? {
-        var result: [LibraryPhotoFacts] = []
-        result.reserveCapacity(ids.count)
+    /// Reads the photos in `ids` the cache has no facts for, a slice at a
+    /// time (see `facts`). A kept photo is only looked up, never copied.
+    /// False when the task was cancelled; what it read stays.
+    private func readMissing(_ ids: [String], store: LibraryStore) async -> Bool {
         var readInSlice = 0
         let replica: PhotoReplica = store.photoReplica
         // Asked again after each yield: an edit may have been made meanwhile.
@@ -221,22 +296,18 @@ final class LibraryPhotoFactsCache {
         var waitedForFirstRead = false
         for photoID in ids {
             if store.isRemovedPendingRebuild(photoID) { continue }
-            if let known = byID[photoID] {
-                result.append(known)
-                continue
-            }
+            if byID.index(forKey: photoID) != nil { continue }
             if !waitedForFirstRead {
                 waitedForFirstRead = true
                 await MainThreadTurns.waitForBudget()
                 #if DEBUG
                 sliceStarted = CACurrentMediaTime()
                 #endif
-                if Task.isCancelled { return nil }
+                if Task.isCancelled { return false }
                 fromRecords = replica.answersRecords && !store.hasUnsavedEdits
                 if store.isRemovedPendingRebuild(photoID) { continue }
             }
-            guard let facts = factsOf(photoID, store: store, fromRecords: fromRecords) else { continue }
-            result.append(facts)
+            guard factsOf(photoID, store: store, fromRecords: fromRecords) != nil else { continue }
             readInSlice += 1
             // Ends the slice when the pass's shared budget is used up (asked
             // every 32 rows), or at `sliceSize` rows at the most.
@@ -250,11 +321,11 @@ final class LibraryPhotoFactsCache {
                 afterEachYield?()
                 sliceStarted = CACurrentMediaTime()
                 #endif
-                if Task.isCancelled { return nil }
+                if Task.isCancelled { return false }
                 fromRecords = replica.answersRecords && !store.hasUnsavedEdits
             }
         }
-        return result
+        return true
     }
 
     /// One photo's facts: the ones kept, else read from its record when

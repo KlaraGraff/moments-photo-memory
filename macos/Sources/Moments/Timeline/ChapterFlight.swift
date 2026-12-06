@@ -500,7 +500,7 @@ struct ChapterCover<DateLine: View>: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(name)
-                    .font(PaperMetrics.screenTitleFont)
+                    .font(PaperType.hero)
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)

@@ -2934,7 +2934,7 @@ private struct TripDetailView: View {
         if let span = TripText.dateSpan(trip, locale: locale) {
             let heading = HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(span)
-                    .font(onCover ? .callout.weight(.medium) : .system(size: 21, weight: .medium, design: .serif))
+                    .font(onCover ? .callout.weight(.medium) : PaperType.title)
                     .foregroundStyle(onCover ? Color.white.opacity(0.92) : Paper.ink)
                 if target != nil, !isReceived {
                     Image(systemName: "calendar")

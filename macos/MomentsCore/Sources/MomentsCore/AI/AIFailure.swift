@@ -507,8 +507,9 @@ struct ServiceErrorWords: Equatable {
                 kept.append(character)
                 continue
             }
-            // "请60秒后再试": Chinese and digits are separate words.
-            if let last = word.last, isNonASCIILetter(last) && isASCIIDigit(character) || isASCIIDigit(last) && isNonASCIILetter(character) {
+            // "您的API密钥无效", "请60秒后再试": Chinese and Latin letters or
+            // digits are separate words.
+            if let last = word.last, last.isASCII != character.isASCII, isLetterOrDigit(last), isLetterOrDigit(character) {
                 endWord()
             }
             word.append(character)
@@ -519,21 +520,28 @@ struct ServiceErrorWords: Equatable {
         return joined.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
-    /// What goes whole before the words are read: a path (`file://`, `~/`,
-    /// `/folder/`, `C:\`, `D:/`, `\\server`) up to the next double quote;
-    /// what is in quotes or backticks (an apostrophe inside a word is not a
-    /// quote); the value after `=`; the number after "user", "account",
-    /// "id" or 用户, 账号, 账户.
+    /// What goes whole before the words are read: a path on a disk
+    /// (`/Users/`, `/Volumes/`, `~/`, `file://`, `C:\`, `D:/`, `\\server`…) up
+    /// to the next double quote; what is in quotes or backticks (an
+    /// apostrophe inside a word is not a quote: 'Anna's Mac' goes whole);
+    /// the value after `=`; the number after a word such as "user",
+    /// "user_id", "account" or "org", or after 用户, 账号, 账户.
     static let hiddenSpans: [(pattern: String, replacement: String)] = [
-        (#"(?:file://|~/|(?<![\w:/.\-])/[A-Za-z0-9._\-]+/|\b[A-Za-z]:[\\/]|\\\\[A-Za-z0-9])[^"“”]*"#, "…"),
-        (#"(?<![\p{L}\p{N}])'[^']*'(?![\p{L}\p{N}])"#, "'…'"),
-        (#"(?<![\p{L}\p{N}])‘[^’]*’(?![\p{L}\p{N}])"#, "‘…’"),
+        (
+            #"(?:file://|~/|(?<![\w.\-])/(?:Users|Volumes|private|var|tmp|Library|System|Applications|home|root|mnt|media|opt|etc|srv|data|run|net|Network|cores|usr)/|\b[A-Za-z]:[\\/]|\\\\[A-Za-z0-9])[^"“”]*"#,
+            "…"
+        ),
+        (#"(?<![\p{L}\p{N}])'(?:[^']|'(?=\p{L}))*'(?![\p{L}\p{N}])"#, "'…'"),
+        (#"(?<![\p{L}\p{N}])‘(?:[^’]|’(?=\p{L}))*’(?![\p{L}\p{N}])"#, "‘…’"),
         (#""[^"]*""#, "\"…\""),
         ("“[^”]*”", "“…”"),
+        ("„[^“”]*[“”]", "„…“"),
+        ("«[^»]*»", "«…»"),
         ("「[^」]*」", "「…」"),
+        ("『[^』]*』", "『…』"),
         ("`[^`]*`", "`…`"),
-        (#"=[^\s,;)\]}&]*"#, "=…"),
-        (#"(?i)\b(user|uid|account|id)([\s:=#]+)\d+"#, "$1$2…"),
+        (#"=\s*[^\s,;)\]}&]*"#, "=…"),
+        (#"(?i)\b(\w*(?:id|user|account|org|tenant))([\s:=#]+)\d+"#, "$1$2…"),
         (#"(用户|账号|账户)(\s*)\d+"#, "$1$2…"),
     ]
     static let wordBreaks: Set<Character> = [
@@ -562,12 +570,8 @@ struct ServiceErrorWords: Equatable {
         return turns <= 2
     }
 
-    private static func isNonASCIILetter(_ character: Character) -> Bool {
-        !character.isASCII && character.isLetter
-    }
-
-    private static func isASCIIDigit(_ character: Character) -> Bool {
-        character.isASCII && character.isNumber
+    private static func isLetterOrDigit(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber
     }
 
     /// A web page's title, or its text without tags.

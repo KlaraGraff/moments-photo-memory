@@ -303,21 +303,30 @@ final class AIFailureTests: XCTestCase {
         // Quoted names, values after "=", account numbers, control characters.
         let quoted = AIFailure(.cannotConnect, status: 502, detail: "Host 'synthetic-mac-mini' not found, see `relay-box` or “home server”")
         XCTAssertEqual(quoted.diagnosticWords(), "Host '…' not found, see `…` or “…”")
-        let budget = AIFailure(.quotaUsedUp, status: 400, detail: "Budget has been exceeded! User=synthetic Current cost: 1.2, Max budget: 1.0")
-        XCTAssertEqual(budget.diagnosticWords(), "Budget has been exceeded! User=… Current cost: 1.2, Max budget: 1.0")
-        let numbers = AIFailure(.quotaUsedUp, status: 403, detail: "Request for user 123456 refused (account: 42); 用户 77 额度不足")
-        XCTAssertEqual(numbers.diagnosticWords(), "Request for user … refused (account: …); 用户 … 额度不足")
-        let controls = AIFailure(.badRequest, status: 400, detail: "Bad \u{202E} request \u{1B}[x")
-        XCTAssertEqual(controls.diagnosticWords(), "Bad request [x")
-        // A long sentence in Chinese is one run of letters, and stays.
+        let apostrophes = AIFailure(.cannotConnect, status: 502, detail: "Host 'Synthetic's Mac' or ‘Synthetic’s MacBook Pro’ not found, and it isn't 'up'")
+        XCTAssertEqual(apostrophes.diagnosticWords(), "Host '…' or ‘…’ not found, and it isn't '…'")
+        let budget = AIFailure(.quotaUsedUp, status: 400, detail: "Budget has been exceeded! User=synthetic Current cost: 1.2, Max budget: 1.0, key_alias = Synthetic")
+        XCTAssertEqual(budget.diagnosticWords(), "Budget has been exceeded! User=… Current cost: 1.2, Max budget: 1.0, key_alias =…")
+        let numbers = AIFailure(.quotaUsedUp, status: 403, detail: "Request for user 123456 refused (account: 42, user_id: 4242, userId 4243, org 4245); 用户 77 额度不足")
+        XCTAssertEqual(numbers.diagnosticWords(), "Request for user … refused (account: …, user_id: …, userId …, org …); 用户 … 额度不足")
+        let controls = AIFailure(.badRequest, status: 400, detail: "Bad \u{202E} request \u{1B}[x \u{200B}here")
+        XCTAssertEqual(controls.diagnosticWords(), "Bad request [x here")
+        // A long sentence in Chinese is a run of letters and stays, Latin words in it too.
         let long = "您的账户余额不足请先充值后再试如有疑问请联系管理员或者查看帮助文档了解更多关于额度和计费的说明"
         XCTAssertEqual(AIFailure(.noBalance, status: 402, detail: long).diagnosticWords(), long)
+        let mixed = "您的API密钥无效请到控制台重新生成一个新的密钥然后在设置里粘贴进去再试一次如果还是不行请联系我们"
+        XCTAssertEqual(AIFailure(.badKey, status: 401, detail: mixed).diagnosticWords(), mixed)
+        // An address's path is not a disk's: the words after it stay.
+        let route = AIFailure(.addressNotFound, status: 404, detail: "Invalid URL (POST /v1/chat/completions). Please check your base URL.")
+        XCTAssertEqual(route.diagnosticWords(), "Invalid URL (POST …). Please check your base URL.")
 
         // A path goes whole: spaces, apostrophes and brackets in folder names.
         let path = AIFailure(.other, detail: "Couldn't write /Volumes/Synthetic/Anna's Drive/My Library (2)/ZZSECRET.log")
         XCTAssertEqual(path.diagnosticWords(), "Couldn't write …")
         let windows = AIFailure(.other, detail: #"Couldn't open "C:\Synthetic\ZZSECRET.txt" or D:/Synthetic Files/x or \\nas\share\x"#)
         XCTAssertEqual(windows.diagnosticWords(), #"Couldn't open "…" or …"#)
+        let linux = AIFailure(.other, detail: "Couldn't read /mnt/Synthetic Disk/ZZSECRET or ~/Synthetic Notes/x")
+        XCTAssertEqual(linux.diagnosticWords(), "Couldn't read …")
 
         // A model's own words never go.
         XCTAssertNil(AIFailure(.refused, status: 200, detail: "I can't help with that").diagnosticWords())

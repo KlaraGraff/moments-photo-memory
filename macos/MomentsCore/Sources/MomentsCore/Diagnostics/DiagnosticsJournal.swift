@@ -72,8 +72,9 @@ public struct DiagnosticEvent: Equatable, Sendable {
     }
 
     /// "saving save-failed site=TripEdits.swift:358 error=NSCocoaErrorDomain/134030 id=1A2B3C4D count=2";
-    /// a failed connection test's line ends with what the service said, its
-    /// quotes escaped: `said="Incorrect API key provided: sk-•••."`.
+    /// a failed connection test's line ends with the plain words of what the
+    /// service said, its quotes escaped:
+    /// `said="Incorrect API key provided: … You can find your API key at …"`.
     public var line: String {
         guard let said else { return codeLine }
         let quoted = said.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")

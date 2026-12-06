@@ -135,7 +135,6 @@ Stacks/PhotoStackAnalysis.swift
 Stacks/PhotoStackModel.swift
 
 # Timeline
-Timeline/ChapterJudging.swift
 Timeline/Chapters.swift
 Timeline/ChaptersPhotoSource.swift
 Timeline/EventSuggestions.swift

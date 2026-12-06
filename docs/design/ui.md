@@ -4,7 +4,7 @@
 
 网页原型时期的《UI 质感准则》已并进这里，原文在 `docs/archive/ui-quality-principles.md`。
 
-所有数值都在 `macos/Sources/Moments/Design/Paper.swift`，这份文档写它们是什么、用在哪、怎么选。`scripts/check_design.py` 在每个 PR 和 `main` 上（`guard.yml`，约 1 秒）检查 App 代码有没有绕开它们（第 9 节）。
+所有数值都在 `macos/Sources/Moments/Design/Paper.swift`，这份文档写它们是什么、用在哪、怎么选。第 3、4、5、9 节的表和第 6 节的档位由 `scripts/check_docs.py` 对着代码查，对不上 PR 就报红；改了 `Paper.swift` 而没改这份文档也报红（确实不用改，在 PR 描述里写一行 `Docs-not-needed: <原因>`）。`scripts/check_design.py` 在每个 PR 和 `main` 上（`guard.yml`，约 1 秒）检查 App 代码有没有绕开它们（第 9 节）。
 
 ## 1. 谁定
 
@@ -14,7 +14,7 @@
 
 ## 2. 气质：暖纸
 
-- 照片是纸，控件是玻璃。整个 App 像一叠暖色的纸：底色是米色，没有纯黑、没有纯白，只有浅色模式。
+- 照片是纸，控件是玻璃。整个 App 像一叠暖色的纸：底色是米色，没有纯黑、没有纯白。Mac 只有浅色模式；iPhone 浅色深色都有（深色是「夜里的纸」，见第 11 节）。
 - **层次靠深浅和柔和的暖色阴影，不靠线。** 每一层和它下面那层只差 1–3% 的亮度；卡片、提示条不描边。细线（`Paper.line`）只用作分隔线。
 - **衬线字只给标题和人写的话**（回忆、留言），其余都是系统字。
 - 强调色（赤陶）只有一个，用在主按钮、选中、链接和需要注意的地方；出错也用它，配警示三角（第 3 节）。
@@ -25,6 +25,7 @@
 
 都在 `enum Paper` 里。用名字，不写数值；不要在别的文件里给 `Paper` 加颜色或起别名。
 
+<!-- ui: colours -->
 | 名字 | 色值 | 用在哪 |
 |---|---|---|
 | `Paper.canvas` | #FBF1EA | 窗口底色（`Paper.content` 是同一个） |
@@ -41,6 +42,7 @@
 | `Paper.positive` | #5D7A4F | 成功、已加入、已同步：鼠尾草绿，唯一的成功色 |
 | `Paper.partner` | #8A5A8C | 对方：头像、对方写的字 |
 | `Paper.printPaper` | #FEFEFD | 冲印照片的白边，唯一接近白的面 |
+<!-- end ui -->
 
 - **白色（`.white`）**只用在压在照片或强调色上的字和图标；不当底色。
 - **出错和成功**用 `PaperStatus`：出错是强调色的警示三角 + 墨色字，成功是鼠尾草绿加勾（maple 12-05 定）。不用系统的红、绿。等待中的状态用 `WaitingIndicator`。
@@ -50,6 +52,7 @@
 
 衬线标题只有三档（加一个纪念日专用），都在 `enum PaperType` 里，粗细一律 medium：
 
+<!-- ui: type -->
 | 名字 | 字号 | 用在哪 |
 |---|---|---|
 | `PaperType.hero` | 30 | 一页只出现一次的大标题：首次打开的欢迎语 |
@@ -58,6 +61,7 @@
 | `PaperType.numeral` | 44 | 只给纪念日卡上的大日期数字 |
 | `PaperType.memory` | 正文 13 衬线 | 照片下面写的回忆 |
 | `PaperType.comment` | 说明 12 衬线 | 留言；卡片上引用的一小句回忆 |
+<!-- end ui -->
 
 其余的字用系统文字档，会跟着系统的字号设置走：
 
@@ -76,6 +80,7 @@
 
 六档，都在 `enum PaperRadius` 里，转角一律用苹果的连续曲线：`RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous)` 或 `.rect(cornerRadius:)`。
 
+<!-- ui: corners -->
 | 名字 | 圆角 | 用在哪 |
 |---|---|---|
 | `PaperRadius.mark` | 4 | 小标记、徽章、很小的预览 |
@@ -84,6 +89,7 @@
 | `PaperRadius.group` | 10 | 成组的行（`paperWell`）、「时刻」顶上的抬头条 |
 | `PaperRadius.card` | 12 | 卡片（`paperCard`）、提示条（`PaperBanner`） |
 | `PaperRadius.panel` | 14 | 浮在地图上的面板（`paperFloatingPanel`） |
+<!-- end ui -->
 
 圆的东西（小标签、筛选、头像）用 `Capsule` 或 `Circle`。
 
@@ -132,8 +138,9 @@
 
 ## 9. 检查
 
-`scripts/check_design.py` 在 App 代码里（`Design/` 文件夹外）拦这些新写法，报错用中文说该改成什么：
+`scripts/check_design.py` 在 Mac 和 iPhone 的 App 代码里（各自的 `Design/` 文件夹外；颜色三条连 iPhone 的 `Design/` 也管，颜色只在 `Paper.swift` 里定义）拦这些新写法，报错用中文说该改成什么：
 
+<!-- ui: rules -->
 | 规则 | 拦什么 | 改成 |
 |---|---|---|
 | `color-literal` | 写死的颜色数值 | `Paper` 里有名字的颜色 |
@@ -152,7 +159,9 @@
 | `rounded-field` | 系统圆角输入框 | `.textFieldStyle(.paper)` |
 | `raw-spinner` | 裸的转圈 `ProgressView()` | `WaitingIndicator` |
 | `ns-alert` | `NSAlert` | `.alert`、`.confirmationDialog` |
+| `ui-alert` | iPhone 上的 `UIAlertController` | `.alert`、`.confirmationDialog` |
 | `animation-literal` | 自带时长或曲线的动画 | `Motion` 的八档 |
+<!-- end ui -->
 
 - 规则之前就有的旧写法记在 `scripts/design_baseline.json`，按规则和文件记数，只许减少不许增加；改到那个文件时顺手改掉，再跑 `python3 scripts/check_design.py --update` 收紧名单。`--list <规则>` 列出某条规则的所有旧问题。
 - 一行确实要例外（画进 PDF 的字号、看不见的占位按钮），在行尾或上一行单独写 `// design-allow: <规则> <原因>`。
@@ -162,3 +171,15 @@
 ## 10. 还没统一的旧界面
 
 名单上的旧写法（`--list` 看具体位置）由后面的线程按页面目录分批改成本规范的样子，每个 PR 附改前改后截图；照这份规范改的不用再逐个问 maple。规范定下时（12-05）的对比图在项目文件 `design/ui-spec-2026-12-05/`。
+
+## 11. iPhone
+
+iPhone 版（macos/Sources/MomentsPhone/）用的是同一套规范：同一个 `Paper`、同样的叫法、同样的动画八档、同样的检查。这一节只写 iPhone 和 Mac 不一样的地方。（下面没加反引号的路径是还没建好的文件夹，建好的线程顺手加上，让 `scripts/check_docs.py` 开始查它们。）具体数值由做 iPhone 设计底座的线程照定稿的手机样稿填进来（`Paper.swift` 和 MomentsPhone/Design/）；填之前，规范没写到的样子照第 1 节先问 maple。
+
+- **颜色成对。** `Paper` 里每个颜色一个浅色值、一个深色值，深色取自定稿样稿的「夜里的纸」。Mac 锁定浅色，看到的永远是浅色那个值。颜色仍然只在 `Paper.swift` 里定义：iPhone 的 `Design/` 也不另加颜色。
+- **字号跟随系统设置。** iPhone 上用系统文字档和 `PaperType`，跟着「设置 › 显示与亮度 › 文字大小」变大变小，不写死字号。iPhone 用哪几档：待设计底座线程按样稿定；定之前 `text-style` 规则按 Mac 的四档管 iPhone，定了由那个线程把规则和第 4 节一起改。
+- **iPhone 特有的共用件**（玻璃按钮、底栏、底部弹出的面板、手机的间距）都放 macos/Sources/MomentsPhone/Design/，页面只用它们。改这个文件夹要同时改这一节；建这个文件夹的线程同时在 `scripts/check_docs.py` 的 `COUPLINGS` 里把它和 `docs/design/ui.md` 绑上，之后改了文件夹没改这一节会报红。iPhone 的弹窗用 `PhoneSheet`（在 MomentsPhone/Design/）或 `PaperSheet`，`check_design.py` 的 `sheet-shell` 两个都认。
+- **页面只管排版和手势**：页面文件里不读写数据库、iCloud、相册，不写业务规则，不定颜色数值，给人看的字都在字串表里（`check_design.py` 的 `phone-data`、`phone-copy` 和上面第 9 节的规则拦）。放哪见 `docs/architecture.md` 的「Where iPhone code goes」。
+- **巡检**：iPhone 每个页面一个巡检文件，在 macos/Tests/MomentsPhoneUITests/，文件名以页面文件夹名开头、带 `Tour`（比如 `<页面>TourUITests.swift`），各文件的组号不重复。新页面、弹窗、菜单、空状态、新的跳转页（`navigationDestination`）要加一站（`scripts/check_tour.py` 查）。
+- **定稿清单**：maple 定过的手机样稿记在 `docs/design/approved/iphone-<页面>.md`，巡检站写 iPhone 巡检里的站号，iPhone 巡检还没有这一站就写「— 原因」（`scripts/check_mockups.py` 查）。
+- **旧问题名单不收 iPhone 代码**：iPhone 代码从第一行起就干净，`--update` 遇到 iPhone 文件里的违规会拒绝记名单。

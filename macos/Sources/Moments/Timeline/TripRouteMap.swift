@@ -27,8 +27,8 @@ struct TripRouteMap: View {
             if showsRoute { drawRoute(&context, points: points) }
             drawStamps(&context, points: points, size: size)
         }
-        .background(Paper.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
         .accessibilityElement()
         .accessibilityLabel(Text(stops.map(\.name).filter { !$0.isEmpty }.joined(separator: " → ")))
     }
@@ -187,7 +187,7 @@ struct TripRouteMap: View {
             guard labelled.contains(index), index < stops.count, !stops[index].name.isEmpty else { continue }
             let label = context.resolve(
                 Text(stops[index].name)
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .font(.system(.caption, design: .rounded, weight: .medium))
                     .foregroundColor(Paper.ink)
             )
             let measured = label.measure(in: CGSize(width: size.width - 8, height: 20))

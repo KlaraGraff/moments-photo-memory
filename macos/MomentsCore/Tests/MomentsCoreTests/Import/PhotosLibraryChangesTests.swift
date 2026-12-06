@@ -11,6 +11,15 @@ final class PhotosLibraryChangesTests: XCTestCase {
         XCTAssertEqual(net.deleted, ["synthetic-old"])
     }
 
+    func testEditedLeavesOutNewAndRemovedAssets() {
+        let edited = PhotosLibraryChanges.edited([
+            PhotosChangeBatch(inserted: ["synthetic-new"], updated: ["synthetic-cropped", "synthetic-new"]),
+            PhotosChangeBatch(updated: ["synthetic-moved", "synthetic-gone"]),
+            PhotosChangeBatch(updated: ["synthetic-cropped"], deleted: ["synthetic-gone"])
+        ])
+        XCTAssertEqual(edited, ["synthetic-cropped", "synthetic-moved"])
+    }
+
     func testPendingKeepsWaitingAssetsAndSkipsImportedOrRemovedOnes() {
         let pending = PhotosLibraryChanges.pending(
             waiting: ["synthetic-waiting", "synthetic-gone"],

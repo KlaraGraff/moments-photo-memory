@@ -1027,6 +1027,36 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(organizer.asked.count, 3)
     }
 
+    func testAPauseTheServiceAsksForAfterTheSetupWorksStands() async throws {
+        let context = try makeContext()
+        let first = try photo("a", memory: "Synthetic memory A", in: context)
+        let second = try photo("b", memory: "Synthetic memory B", minutes: 5, in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let service = try startedService(organizer, context: context)
+        let a = try XCTUnwrap(service.organize("Synthetic memory A", for: first, context: context))
+        await waitUntilDone(a, service)
+        let b = try XCTUnwrap(service.organize("Synthetic memory B", for: second, context: context))
+        await waitUntilDone(b, service)
+
+        // The setup is found working again while A is read; A gets through,
+        // then B meets a service asking for two minutes.
+        organizer.outcome = .success(NoteOrganizerResult())
+        let calls = Seen<Int>()
+        let body = Data(#"{"error":{"message":"Rate limit reached.","type":"requests","code":"rate_limit_exceeded"}}"#.utf8)
+        organizer.during = {
+            calls.value = (calls.value ?? 0) + 1
+            if calls.value == 1 { service.setupWorks() }
+            if calls.value == 2 { throw AIFailure.http(status: 429, headers: ["Retry-After": "120"], body: body) }
+        }
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(a.status, .nothingFound)
+        XCTAssertEqual(b.status, .waiting)
+        XCTAssertEqual(service.gate, .closed(forNetwork: false))
+        XCTAssertEqual(service.reopensAfter, 120, "Not sent again at once")
+        XCTAssertEqual(organizer.asked.count, 4)
+    }
+
     func testWithNothingKeptALaunchAsksForNoModel() async throws {
         let context = try makeContext()
         let calls = Seen<Int>()

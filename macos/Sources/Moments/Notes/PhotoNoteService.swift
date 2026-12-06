@@ -696,6 +696,10 @@ final class PhotoNoteService {
                 quiet(note, context: context)
                 continue
             }
+            // Sent on the gate as it is now: a reopen during an earlier
+            // answer is honoured, and this answer's pause stands.
+            reopenedDuringRound = false
+            resetDuringRound = false
             running[noteID] = item.id
             let outcome = await run(note, item: item, context: context, organizers: asked)
             switch outcome {

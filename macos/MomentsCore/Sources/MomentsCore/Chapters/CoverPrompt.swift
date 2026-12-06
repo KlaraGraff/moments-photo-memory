@@ -88,11 +88,13 @@ public struct CoverPrompt: Equatable, Sendable {
         return lines
     }
 
-    /// The JSON schema of the answer.
+    /// The JSON schema of the answer. Structured outputs take no number
+    /// bounds (a request carrying them is turned down), so the range is in
+    /// the description and `parse` checks it.
     public var responseSchema: [String: Any] {
         [
             "type": "object",
-            "properties": ["photo": ["type": "integer", "minimum": 1, "maximum": count]],
+            "properties": ["photo": ["type": "integer", "description": "The number of the chosen photo, from 1 to \(count)."]],
             "required": ["photo"],
             "additionalProperties": false,
         ]

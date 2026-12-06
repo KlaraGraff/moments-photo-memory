@@ -137,6 +137,8 @@ final class ChapterCoverTests: XCTestCase {
         var imageCounts: [Int] = []
         var answer = "{\"photo\": 2}"
         var failure: ChapterCoverAI.Failure?
+        /// How long the stub takes to answer.
+        var delay: Duration = .zero
     }
 
     /// The photo's number in its id ("p7" is 7): the stub thumbnails carry
@@ -145,8 +147,12 @@ final class ChapterCoverTests: XCTestCase {
         Int(id.drop { !$0.isNumber }) ?? 0
     }
 
-    private func runner(ai: AIRecord?) -> ChapterCoverRunner {
+    /// The day the stub runner thinks it is.
+    private var today = 100
+
+    private func runner(ai: AIRecord?, thumbnails: Bool = true) -> ChapterCoverRunner {
         var tools = ChapterCoverRunner.Tools { (item: MediaItem) async -> CGImage? in
+            guard thumbnails else { return nil }
             let width: Int = 100 + ChapterCoverTests.number(item.id)
             let context = CGContext(
                 data: nil, width: width, height: 75, bitsPerComponent: 8, bytesPerRow: 0,
@@ -160,11 +166,13 @@ final class ChapterCoverTests: XCTestCase {
             CoverLook(aesthetics: Double(image.width - 100) / 20, isUtility: false, sharpness: 500)
         }
         tools.focus = { (_: CGImage) -> CoverFocus? in CoverFocus(x: 0.25, y: 0.75) }
+        tools.today = { [unowned self] () -> Int in self.today }
         tools.asker = {
             guard let ai else { return nil }
             return ChapterCoverAI.Asker(setup: "stub") { (prompt: CoverPrompt, jpegs: [Data]) async throws -> String in
                 ai.prompts.append(prompt)
                 ai.imageCounts.append(jpegs.count)
+                if ai.delay > .zero { try? await Task.sleep(for: ai.delay) }
                 if let failure = ai.failure { throw failure }
                 return ai.answer
             }
@@ -187,11 +195,13 @@ final class ChapterCoverTests: XCTestCase {
             let memories: [TimelineMemorySnippet] = memory.map { [TimelineMemorySnippet(id: "m-\(id)", text: $0, authorRaw: "local-me")] } ?? []
             snapshots.append(TimelineItemSnapshot(id: id, kindRaw: kind.rawValue, tripID: id, memories: memories, dayKey: "2001-02-03"))
         }
+        // Photos of another chapter get ids of their own ("trip-b-p0").
+        let prefix: String = id == "trip-a" ? "" : "\(id)-"
         for index in 0..<wide {
-            add("p\(index)", width: 4_000, height: 3_000, memory: index == 1 ? "We swam here at dawn" : nil)
+            add("\(prefix)p\(index)", width: 4_000, height: 3_000, memory: index == 1 ? "We swam here at dawn" : nil)
         }
-        add("t40", width: 3_000, height: 4_000)
-        add("v41", width: 1_920, height: 1_080, kind: .video)
+        add("\(prefix)t40", width: 3_000, height: 4_000)
+        add("\(prefix)v41", width: 1_920, height: 1_080, kind: .video)
         let place = TimelinePlace(id: "\(id)-place", date: nil, name: nil, cityName: nil, items: snapshots)
         let day = TimelineDay(id: "\(id)-day", date: nil, events: [.place(place)], memoryKey: "2001-02-03")
         return (TimelineTrip(id: id, name: "", days: [day], startDate: nil), items)
@@ -235,7 +245,23 @@ final class ChapterCoverTests: XCTestCase {
         XCTAssertNil(book().picks[trip.id])
         XCTAssertTrue(ai.prompts.isEmpty)
         XCTAssertNotNil(book().focus["p0"], "the hand-chosen cover is still cropped around what stands out")
-        XCTAssertEqual(ChapterCoverStore.covers(chosen: [trip.id: "p0"], picked: ["trip-a": "p9", "other": "x"]), [trip.id: "p0", "other": "x"])
+        XCTAssertEqual(
+            ChapterCoverStore.covers(chosen: [trip.id: "p0"], picked: [trip.id: "p9", "other": "x"], chapters: [trip]),
+            [trip.id: "p0", "other": "x"]
+        )
+    }
+
+    func testAHandChosenCoverThatLeftItsChapterGivesWayToThePick() async throws {
+        let (trip, items) = try chapter()
+        let ai = AIRecord()
+        await runner(ai: ai).run(chapters: [trip], chosen: [trip.id: "elsewhere"], itemByID: items, memories: [], context: nil, askAI: true)
+        let picked: String = try XCTUnwrap(book().picks[trip.id]?.itemID)
+        XCTAssertEqual(ai.prompts.count, 1)
+        // The card and the opened chapter show the pick, not the first photo.
+        XCTAssertEqual(
+            ChapterCoverStore.covers(chosen: [trip.id: "elsewhere"], picked: book().picks.mapValues(\.itemID), chapters: [trip]),
+            [trip.id: picked]
+        )
     }
 
     func testWhileImportingOnlyTheDevicePicks() async throws {
@@ -293,14 +319,64 @@ final class ChapterCoverTests: XCTestCase {
         XCTAssertEqual(ai.prompts.count, 1)
     }
 
-    func testChaptersThatAreGoneAreForgotten() async throws {
+    func testAShelfStillBeingBuiltForgetsNothingAndGoneChaptersGoAfterAMonth() async throws {
         let (trip, items) = try chapter()
-        let runner = runner(ai: nil)
+        let (other, otherItems) = try chapter(id: "trip-b", wide: 3)
+        let ai = AIRecord()
+        let runner = runner(ai: ai)
         await runner.run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
-        XCTAssertNotNil(book().picks[trip.id])
+        let pick = try XCTUnwrap(book().picks[trip.id])
+        XCTAssertTrue(pick.askedAI)
+        // At launch, before the chapters are built, or with only some of them.
         await runner.run(chapters: [], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
-        XCTAssertTrue(book().picks.isEmpty)
-        XCTAssertTrue(book().focus.isEmpty)
+        await runner.run(chapters: [other], chosen: [:], itemByID: otherItems, memories: [], context: nil, askAI: false)
+        XCTAssertEqual(book().picks[trip.id], pick)
+        XCTAssertNotNil(book().focus[pick.itemID])
+        await runner.run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
+        XCTAssertEqual(ai.prompts.count, 1, "never asked twice about the same chapter")
+        // Gone for a month: forgotten.
+        today += ChapterCoverBook.keepDays
+        await runner.run(chapters: [other], chosen: [:], itemByID: otherItems, memories: [], context: nil, askAI: false)
+        XCTAssertNil(book().picks[trip.id])
+        XCTAssertNil(book().focus[pick.itemID])
+        XCTAssertNotNil(book().picks[other.id])
+    }
+
+    func testAQuestionCutShortIsKeptAndNotSentAgain() async throws {
+        let (trip, items) = try chapter()
+        let ai = AIRecord()
+        ai.delay = .milliseconds(300)
+        let runner = runner(ai: ai)
+        let first = Task { () -> Void in
+            await runner.run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
+        }
+        while ai.prompts.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        // The chapters changed while the AI was thinking: the pass restarts.
+        first.cancel()
+        await runner.run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
+        await first.value
+        XCTAssertEqual(ai.prompts.count, 1)
+        XCTAssertEqual(book().picks[trip.id]?.askedAI, true)
+        XCTAssertEqual(book().picks[trip.id]?.byAI, true)
+    }
+
+    func testAnUnreachableAIIsNotAskedAboutTheNextChapterInTheSamePass() async throws {
+        let (trip, items) = try chapter()
+        let (other, otherItems) = try chapter(id: "trip-b", wide: 3)
+        let ai = AIRecord()
+        ai.failure = .later
+        await runner(ai: ai).run(chapters: [trip, other], chosen: [:], itemByID: items.merging(otherItems) { $1 }, memories: [], context: nil, askAI: true)
+        XCTAssertEqual(ai.prompts.count, 1)
+        XCTAssertNotNil(book().picks[other.id], "the device still picks")
+    }
+
+    func testThumbnailsThatCannotBeReadSendNothingAndMarkNothing() async throws {
+        let (trip, items) = try chapter()
+        let ai = AIRecord()
+        await runner(ai: ai).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: false)
+        await runner(ai: ai, thumbnails: false).run(chapters: [trip], chosen: [:], itemByID: items, memories: [], context: nil, askAI: true)
+        XCTAssertTrue(ai.prompts.isEmpty)
+        XCTAssertEqual(book().picks[trip.id]?.askedAI, false)
     }
 
     func testTheRequestCarriesTheThumbnailsAndNoKeyInTheBody() throws {
@@ -315,6 +391,10 @@ final class ChapterCoverTests: XCTestCase {
         let other = CloudModelCall(isAnthropic: false, apiKey: "k", model: "vision-model", url: URL(string: "https://example.invalid/v1/chat/completions")!)
         let openAI = try ChapterCoverAI.request(prompt, jpegs: jpegs, call: other)
         XCTAssertEqual(openAI.value(forHTTPHeaderField: "Authorization"), "Bearer k")
+        // A new key is a new setup; the key itself is never in it.
+        let renewed = CloudModelCall(isAnthropic: true, apiKey: "new-key", model: ClaudeModel.haiku.rawValue, url: ClaudeOrganizer.endpoint)
+        XCTAssertNotEqual(ChapterCoverAI.setup(of: anthropic), ChapterCoverAI.setup(of: renewed))
+        XCTAssertFalse(ChapterCoverAI.setup(of: anthropic).contains("secret"))
         XCTAssertEqual(ChapterCoverAI.failure(.http(400, "")), .refused)
         XCTAssertEqual(ChapterCoverAI.failure(.http(429, "")), .later)
         XCTAssertEqual(ChapterCoverAI.failure(.unavailable("offline")), .later)

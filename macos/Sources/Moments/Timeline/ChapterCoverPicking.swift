@@ -1,7 +1,7 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 import MomentsCore
-import Observation
 import SwiftData
 
 // MARK: - Storage
@@ -21,11 +21,20 @@ enum ChapterCoverStore {
         defaults.set(book.encoded(), forKey: key)
     }
 
-    /// Each chapter's cover by chapter id: the one chosen by hand, else the
-    /// one picked. A cover that has left its chapter is dropped where the
-    /// covers are shown (`TripShelfView`).
-    static func covers(chosen: [String: String], picked: [String: String]) -> [String: String] {
-        picked.merging(chosen) { (_: String, hand: String) -> String in hand }
+    /// Each chapter's cover by chapter id: the one chosen by hand while it
+    /// is still in its chapter, else the one picked. The card and the
+    /// opened chapter both show this one.
+    static func covers(chosen: [String: String], picked: [String: String], chapters: [TimelineTrip]) -> [String: String] {
+        guard !chosen.isEmpty else { return picked }
+        var covers: [String: String] = picked
+        for chapter in chapters {
+            guard let hand = chosen[chapter.id] else { continue }
+            // A hand choice that has left its chapter gives way to the pick.
+            if chapter.orderedItems.contains(where: { (item: TimelineItemSnapshot) -> Bool in item.id == hand }) {
+                covers[chapter.id] = hand
+            }
+        }
+        return covers
     }
 }
 
@@ -54,10 +63,17 @@ enum ChapterCoverAI {
     static func asker(settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> Asker? {
         guard settings.enabled, settings.engine == .cloud,
               let call = CloudModelCall.make(settings: settings, apiKey: apiKey) else { return nil }
-        let setup: String = ChapterCoverBook.digest(of: [call.isAnthropic ? "anthropic" : "openai", call.url.absoluteString, call.model])
-        return Asker(setup: setup) { (prompt: CoverPrompt, jpegs: [Data]) async throws -> String in
+        return Asker(setup: setup(of: call)) { (prompt: CoverPrompt, jpegs: [Data]) async throws -> String in
             try await send(prompt, jpegs: jpegs, call: call)
         }
+    }
+
+    /// Tells setups apart, so a new key, model or address is asked again
+    /// after an old one was refused. Holds a one-way hash of the key, never
+    /// the key.
+    static func setup(of call: CloudModelCall) -> String {
+        let key: String = SHA256.hash(data: Data(call.apiKey.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return ChapterCoverBook.digest(of: [call.isAnthropic ? "anthropic" : "openai", call.url.absoluteString, call.model, key])
     }
 
     /// The request for `call`, carrying the prompt and the thumbnails.
@@ -117,7 +133,6 @@ enum ChapterCoverAI {
 /// thread within the shared turn budget; thumbnails and Vision work off it.
 /// Shared by the Mac and the iPhone: each passes its own thumbnails.
 @MainActor
-@Observable
 final class ChapterCoverRunner {
     /// Thumbnails are read at the size of the cards' prints, so the disk
     /// cache often has them already.
@@ -134,12 +149,14 @@ final class ChapterCoverRunner {
     /// What the runner reads and writes through; tests pass their own.
     struct Tools {
         /// A photo's thumbnail from images already on the device, at about
-        /// `lookWidth` × `lookHeight`; never downloaded.
-        var thumbnail: (MediaItem) async -> CGImage?
+        /// `lookWidth` × `lookHeight`; never downloaded. Called on the main
+        /// actor, where the photo's model may be read.
+        var thumbnail: @MainActor (MediaItem) async -> CGImage?
         var decisions: any DecisionStore = TripAssignmentLocks.store
         var look: @Sendable (CGImage) -> CoverLook = { (image: CGImage) -> CoverLook in ChapterCoverLooks.look(at: image) }
         var focus: @Sendable (CGImage) -> CoverFocus? = { (image: CGImage) -> CoverFocus? in ChapterCoverLooks.focus(of: image) }
         var asker: () -> ChapterCoverAI.Asker? = { ChapterCoverAI.asker() }
+        var today: () -> Int = { ChapterCoverBook.day(of: Date()) }
     }
 
     private let tools: Tools
@@ -147,13 +164,23 @@ final class ChapterCoverRunner {
     private var pass = 0
     /// The book every pass works on, in memory, so a pass cut short (the
     /// chapters changed) and the next one never write over each other.
-    private var book: ChapterCoverBook?
-    /// What was last written, to notice a book changed elsewhere (a
-    /// restored backup) and to save only what changed.
+    private var book: ChapterCoverBook? {
+        didSet { changed = true }
+    }
+    /// The book differs from what was last written.
+    private var changed = false
+    /// What was last written or read, to notice a book changed elsewhere (a
+    /// restored backup).
     private var saved: ChapterCoverBook?
     private var lastSave: ContinuousClock.Instant?
-    /// Chapters whose question to the AI is on its way.
-    private var asking: Set<String> = []
+    /// Questions to the AI on their way, by chapter id. Not tied to a pass:
+    /// a pass cut short leaves its question to finish and be kept, so the
+    /// photos are sent once.
+    private var asks: [String: Task<Answer?, Never>] = [:]
+    /// Chapters with nothing to look at (no stills, or no thumbnail to be
+    /// read), by chapter id, with their photos' digest: not read again
+    /// until their photos change.
+    private var nothingToLook: [String: String] = [:]
 
     init(tools: Tools) {
         self.tools = tools
@@ -170,9 +197,11 @@ final class ChapterCoverRunner {
     /// most every two seconds, so a first pass over many chapters redraws
     /// the cards now and then rather than after every chapter.
     private func save(now: Bool) {
-        guard let book, book != saved else { return }
+        guard changed, let book else { return }
         let clock = ContinuousClock()
         if !now, let lastSave, clock.now - lastSave < .seconds(2) { return }
+        changed = false
+        guard book != saved else { return }
         ChapterCoverStore.save(book, defaults: tools.decisions)
         saved = book
         lastSave = clock.now
@@ -198,20 +227,25 @@ final class ChapterCoverRunner {
         if book == nil || stored != saved {
             book = stored
             saved = stored
+            changed = false
         }
         defer { save(now: true) }
         let live: [TimelineTrip] = chapters.filter { (trip: TimelineTrip) -> Bool in !trip.isUnsorted && !trip.orderedItems.isEmpty }
         let favorites: Set<String> = context.map(Self.favoriteIDs) ?? []
-        let asker: ChapterCoverAI.Asker? = askAI ? tools.asker() : nil
+        // After the AI could not be reached, the rest waits for a later pass.
+        var asker: ChapterCoverAI.Asker? = askAI ? tools.asker() : nil
+        let today: Int = tools.today()
         func stopped() -> Bool { Task.isCancelled || pass != current }
 
         var shownCovers: Set<String> = []
         for trip in live {
+            if MainThreadTurns.mustWait { await MainThreadTurns.waitForBudget() }
             guard !stopped(), var book else { break }
             let ids: [String] = trip.orderedItems.map(\.id)
             let handID: String? = chosen[trip.id].flatMap { (id: String) -> String? in ids.contains(id) ? id : nil }
             var images: [String: CGImage] = [:]
-            if book.needsPick(trip.id, photoIDs: ids, chosenByHand: handID != nil) {
+            if book.needsPick(trip.id, photoIDs: ids, chosenByHand: handID != nil),
+               nothingToLook[trip.id] != ChapterCoverBook.digest(of: ids) {
                 let photos: [CoverPhoto] = await Self.photos(of: trip, itemByID: itemByID, mine: ourPhotos.mine, theirs: ourPhotos.theirs, favorites: favorites)
                 guard !stopped() else { break }
                 let looked: [CoverPhoto] = CoverRanking.toLookAt(photos)
@@ -230,33 +264,26 @@ final class ChapterCoverRunner {
                 guard !stopped(), var latest = self.book else { break }
                 let list: [String] = CoverRanking.shortlist(looked, looks: looks)
                 if latest.record(shortlist: list, for: trip.id, photoIDs: ids) == nil {
-                    // Nothing to look at (no stills, no thumbnails): the
-                    // usual first photo stays, and nothing is remembered.
+                    // Nothing to look at: the usual first photo stays, and
+                    // the chapter is not read again until its photos change.
                     latest.picks[trip.id] = nil
+                    nothingToLook[trip.id] = ChapterCoverBook.digest(of: ids)
+                } else {
+                    nothingToLook[trip.id] = nil
                 }
+                latest.markSeen(trip.id, day: today)
                 self.book = latest
-            } else if handID == nil {
-                book.settle(trip.id, photoIDs: ids)
+            } else if handID == nil, book.settle(trip.id, photoIDs: ids) {
+                book.markSeen(trip.id, day: today)
+                self.book = book
+            } else if book.markSeen(trip.id, day: today) {
                 self.book = book
             }
 
-            if handID == nil, let asker, !asking.contains(trip.id),
-               let pick = self.book?.picks[trip.id], self.book?.needsAI(trip.id, setup: asker.setup) == true {
-                asking.insert(trip.id)
-                let answer: Answer? = await ask(asker, about: trip, pick: pick, images: images, itemByID: itemByID, memories: memories)
-                asking.remove(trip.id)
-                // Kept even when this pass was cut short meanwhile: the AI
-                // is asked once.
-                switch answer {
-                case .chose(let id)?:
-                    self.book?.recordAI(choice: id, for: trip.id)
-                    save(now: true)
-                case .refused?:
-                    self.book?.refusedSetup = asker.setup
-                    save(now: true)
-                case .later?, nil:
-                    break
-                }
+            if handID == nil, let asking = asker, let pick = self.book?.picks[trip.id],
+               self.book?.needsAI(trip.id, setup: asking.setup) == true {
+                let reply: Answer? = await answer(from: asking, about: trip, pick: pick, images: images, itemByID: itemByID, memories: memories)
+                if reply == .later || reply == .refused { asker = nil }
                 guard !stopped() else { break }
             }
 
@@ -275,16 +302,61 @@ final class ChapterCoverRunner {
             }
             save(now: false)
         }
-        // A pass that saw every chapter forgets the ones that are gone.
-        if !stopped() {
-            book?.prune(keeping: Set(live.map(\.id)), covers: shownCovers)
+        // Chapters missing for a month are forgotten; a shelf still being
+        // built forgets nothing (`ChapterCoverBook.prune`).
+        if !stopped(), !live.isEmpty, var latest = book, latest.prune(keeping: Set(live.map(\.id)), covers: shownCovers, today: today) {
+            book = latest
         }
     }
 
-    private enum Answer {
+    enum Answer: Equatable {
+        /// The AI answered: the photo it chose, nil when it named none of
+        /// the list. Not asked about the chapter again.
         case chose(String?)
+        /// The setup turned the request down: not asked again until it
+        /// changes.
         case refused
+        /// Could not be reached: asked again on a later pass.
         case later
+        /// The short list's thumbnails could not all be read here: nothing
+        /// was sent, asked again on a later pass.
+        case notSent
+    }
+
+    /// The AI's answer about one chapter, recorded in the book. The
+    /// question goes out once: one already on its way is waited for, not
+    /// sent again, and it is kept even when the pass that sent it is cut
+    /// short.
+    private func answer(
+        from asker: ChapterCoverAI.Asker,
+        about trip: TimelineTrip,
+        pick: ChapterCoverBook.Pick,
+        images: [String: CGImage],
+        itemByID: [String: MediaItem],
+        memories: [CollectionMemory]
+    ) async -> Answer? {
+        let chapterID: String = trip.id
+        let task: Task<Answer?, Never>
+        if let running = asks[chapterID] {
+            task = running
+        } else {
+            task = Task { () -> Answer? in
+                let reply: Answer? = await self.ask(asker, about: trip, pick: pick, images: images, itemByID: itemByID, memories: memories)
+                switch reply {
+                case .chose(let id)?:
+                    self.book?.recordAI(choice: id, for: chapterID)
+                case .refused?:
+                    self.book?.refusedSetup = asker.setup
+                case .later?, .notSent?, nil:
+                    break
+                }
+                self.save(now: true)
+                self.asks[chapterID] = nil
+                return reply
+            }
+            asks[chapterID] = task
+        }
+        return await task.value
     }
 
     /// Asks the AI to choose from the chapter's short list: its thumbnails
@@ -300,18 +372,17 @@ final class ChapterCoverRunner {
         var listed: [String] = []
         var shown: [CGImage] = []
         for id in pick.shortlist {
-            guard !Task.isCancelled else { return nil }
             var image: CGImage? = images[id]
             if image == nil, let item = itemByID[id] { image = await tools.thumbnail(item) }
             guard let image else { continue }
             listed.append(id)
             shown.append(image)
         }
-        guard listed.count > 1 else { return .chose(nil) }
+        guard listed.count > 1 else { return .notSent }
         let jpegs: [Data] = await Task.detached(priority: .utility) { () -> [Data] in
             shown.compactMap { (image: CGImage) -> Data? in ChapterCoverLooks.jpeg(image) }
         }.value
-        guard jpegs.count == listed.count else { return .later }
+        guard jpegs.count == listed.count else { return .notSent }
         let number: [String: Int] = Dictionary(uniqueKeysWithValues: listed.enumerated().map { ($0.element, $0.offset + 1) })
         let words: [CoverPrompt.Memory] = Self.words(on: trip, memories: memories).map { (entry: (text: String, photoID: String?)) -> CoverPrompt.Memory in
             CoverPrompt.Memory(text: entry.text, photo: entry.photoID.flatMap { number[$0] })

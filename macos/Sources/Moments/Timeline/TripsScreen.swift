@@ -419,11 +419,12 @@ struct TripsScreen: View {
                 )
                 .transition(reduceMotion ? ChapterMotion.fade : ChapterMotion.page)
             } else {
+                let chapters: [TimelineTrip] = allChapters
                 TripShelfView(
-                    trips: allChapters,
+                    trips: chapters,
                     target: targetLookup,
                     itemByID: itemByID,
-                    covers: ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers),
+                    covers: ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: chapters),
                     memories: memories,
                     joinOffers: joinOffers,
                     returnTripID: returnTripID,
@@ -606,13 +607,15 @@ struct TripsScreen: View {
         }
         hasher.combine(coverStore)
         hasher.combine(isImporting)
+        hasher.combine(documentKey != 0)
         return hasher.finalize()
     }
 
     /// Picks the covers of chapters nobody chose one for, after the page
-    /// has settled (see `ChapterCoverRunner`).
+    /// has settled (see `ChapterCoverRunner`). Waits for the first build:
+    /// until then there are no chapters to pick for.
     private func pickCovers() async {
-        guard ChapterCoverRunner.isOn, !items.isEmpty else { return }
+        guard ChapterCoverRunner.isOn, !items.isEmpty, documentKey != 0 else { return }
         try? await Task.sleep(for: .seconds(2))
         guard !Task.isCancelled else { return }
         let index: PeopleFaceIndex = await store.peopleIndex()

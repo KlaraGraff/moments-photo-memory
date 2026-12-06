@@ -210,14 +210,19 @@ public struct ChapterCoverBook: Codable, Equatable, Sendable {
         /// The AI was asked about this chapter, whatever it answered. It is
         /// asked once.
         public var askedAI: Bool
+        /// The day (`ChapterCoverBook.day(of:)`) the chapter was last on
+        /// the shelf: a chapter missing for a while is forgotten, one that
+        /// is only missing while the shelf is still being built is not.
+        public var seen: Int?
 
-        public init(itemID: String, shortlist: [String], photoCount: Int, digest: String, byAI: Bool = false, askedAI: Bool = false) {
+        public init(itemID: String, shortlist: [String], photoCount: Int, digest: String, byAI: Bool = false, askedAI: Bool = false, seen: Int? = nil) {
             self.itemID = itemID
             self.shortlist = shortlist
             self.photoCount = photoCount
             self.digest = digest
             self.byAI = byAI
             self.askedAI = askedAI
+            self.seen = seen
         }
     }
 
@@ -284,11 +289,14 @@ public struct ChapterCoverBook: Codable, Equatable, Sendable {
 
     /// Notes the chapter's photos without looking again, after some were
     /// taken out, so photos that come in later are still seen as new.
-    public mutating func settle(_ chapterID: String, photoIDs: [String]) {
-        guard var pick = picks[chapterID], pick.photoCount != photoIDs.count || pick.digest != Self.digest(of: photoIDs) else { return }
+    /// Returns whether anything changed.
+    @discardableResult
+    public mutating func settle(_ chapterID: String, photoIDs: [String]) -> Bool {
+        guard var pick = picks[chapterID], pick.photoCount != photoIDs.count else { return false }
         pick.photoCount = photoIDs.count
         pick.digest = Self.digest(of: photoIDs)
         picks[chapterID] = pick
+        return true
     }
 
     /// Records what the device found and returns the cover: its first
@@ -304,7 +312,8 @@ public struct ChapterCoverBook: Codable, Equatable, Sendable {
             shortlist: shortlist,
             photoCount: photoIDs.count,
             digest: Self.digest(of: photoIDs),
-            askedAI: previous?.askedAI ?? false
+            askedAI: previous?.askedAI ?? false,
+            seen: previous?.seen
         )
         if let previous, previous.byAI, shortlist.contains(previous.itemID) {
             pick.itemID = previous.itemID
@@ -334,10 +343,38 @@ public struct ChapterCoverBook: Codable, Equatable, Sendable {
         picks[chapterID] = pick
     }
 
-    /// Drops the chapters that are gone, and the crop of photos that are
-    /// no longer anyone's cover.
-    public mutating func prune(keeping chapterIDs: Set<String>, covers: Set<String>) {
-        picks = picks.filter { chapterIDs.contains($0.key) }
-        focus = focus.filter { covers.contains($0.key) }
+    /// Days since 2001, the unit of `Pick.seen`.
+    public static func day(of date: Date) -> Int {
+        Int((date.timeIntervalSinceReferenceDate / 86_400).rounded(.down))
+    }
+
+    /// Notes that the chapter is on the shelf today. Returns whether that
+    /// changed anything (once a day at most).
+    @discardableResult
+    public mutating func markSeen(_ chapterID: String, day: Int) -> Bool {
+        guard var pick = picks[chapterID], pick.seen != day else { return false }
+        pick.seen = day
+        picks[chapterID] = pick
+        return true
+    }
+
+    /// How long a chapter missing from the shelf keeps its pick, and with it
+    /// the note that the AI was asked about it.
+    public static let keepDays = 30
+
+    /// Forgets the chapters not on the shelf (`chapterIDs`) and not seen
+    /// for `keepDays`, and the crop of photos that are no longer the cover
+    /// of anything kept or shown (`covers`). A shelf still being built, or
+    /// a chapter that comes back within the month, loses nothing. Returns
+    /// whether anything was dropped.
+    @discardableResult
+    public mutating func prune(keeping chapterIDs: Set<String>, covers: Set<String>, today: Int) -> Bool {
+        let before: (picks: Int, focus: Int) = (picks.count, focus.count)
+        picks = picks.filter { (entry: (key: String, value: Pick)) -> Bool in
+            chapterIDs.contains(entry.key) || (entry.value.seen ?? today) > today - Self.keepDays
+        }
+        let kept: Set<String> = covers.union(picks.values.map(\.itemID))
+        focus = focus.filter { kept.contains($0.key) }
+        return picks.count != before.picks || focus.count != before.focus
     }
 }

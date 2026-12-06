@@ -196,11 +196,40 @@ final class CoverPickTests: XCTestCase {
         book.focus["x"] = CoverFocus(x: 0.5, y: 0.5)
         book.refusedSetup = "setup"
         XCTAssertEqual(ChapterCoverBook.decode(book.encoded()), book)
-        book.prune(keeping: ["kept"], covers: ["a"])
+        book.markSeen("kept", day: 100)
+        book.markSeen("gone", day: 100)
+        XCTAssertTrue(book.prune(keeping: ["kept"], covers: ["a"], today: 100 + ChapterCoverBook.keepDays))
         XCTAssertEqual(Array(book.picks.keys), ["kept"])
         XCTAssertEqual(Array(book.focus.keys), ["a"])
         XCTAssertEqual(ChapterCoverBook.decode("not json"), ChapterCoverBook())
         XCTAssertEqual(ChapterCoverBook.decode(nil), ChapterCoverBook())
+    }
+
+    func testAChapterMissingFromAShelfStillBeingBuiltKeepsItsPick() {
+        var book = ChapterCoverBook()
+        book.record(shortlist: ["a", "b"], for: "trip", photoIDs: ["a", "b"])
+        XCTAssertTrue(book.markSeen("trip", day: 100))
+        XCTAssertFalse(book.markSeen("trip", day: 100), "once a day")
+        book.recordAI(choice: "b", for: "trip")
+        book.focus["b"] = CoverFocus(x: 0.4, y: 0.4)
+        // The shelf is empty or half built: the pick, the note that the AI
+        // was asked and its cover's crop all stay.
+        XCTAssertFalse(book.prune(keeping: [], covers: [], today: 101))
+        XCTAssertEqual(book.picks["trip"]?.itemID, "b")
+        XCTAssertEqual(book.picks["trip"]?.askedAI, true)
+        XCTAssertNotNil(book.focus["b"])
+        XCTAssertFalse(book.needsAI("trip", setup: "model"))
+        // Re-picking keeps the day it was seen.
+        book.record(shortlist: ["b", "c"], for: "trip", photoIDs: ["a", "b", "c"])
+        XCTAssertEqual(book.picks["trip"]?.seen, 100)
+    }
+
+    func testOnlyACountChangeIsSettled() {
+        var book = ChapterCoverBook()
+        book.record(shortlist: ["a", "b"], for: "trip", photoIDs: ["a", "b", "c"])
+        XCTAssertFalse(book.settle("trip", photoIDs: ["a", "b", "c"]))
+        XCTAssertTrue(book.settle("trip", photoIDs: ["a", "b"]))
+        XCTAssertEqual(book.picks["trip"]?.photoCount, 2)
     }
 
     func testFocusStaysInsideThePicture() {
@@ -262,6 +291,10 @@ final class CoverPickTests: XCTestCase {
         XCTAssertEqual(content.compactMap { $0["text"] as? String }.filter { $0.hasPrefix("Photo ") }, ["Photo 1:", "Photo 2:"])
         let output = try XCTUnwrap(anthropic["output_config"] as? [String: Any])
         XCTAssertEqual(output["effort"] as? String, "low")
+        // Structured outputs turn down number bounds in the schema.
+        let schemaText = String(decoding: try JSONSerialization.data(withJSONObject: prompt.responseSchema), as: UTF8.self)
+        XCTAssertFalse(schemaText.contains("minimum"))
+        XCTAssertFalse(schemaText.contains("maximum"))
         XCTAssertNil(anthropic["fallbacks"])
         XCTAssertNotNil(try? JSONSerialization.data(withJSONObject: anthropic))
 

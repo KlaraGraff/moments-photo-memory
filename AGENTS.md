@@ -56,12 +56,12 @@ Moments is a private app for two people to organize photos, places and shared me
 - Open the PR as a **draft** while iterating: drafts get only the fast Linux checks. Mark it ready once Linux is green and your own checks have run; that starts the Mac checks, once per push (see CI).
 - **Right after opening a PR, subscribe to its activity (`subscribe_pr_activity`) and end the turn.** CI results, reviews and merge conflicts wake the thread. Never sleep, poll, or schedule a "check CI every few minutes" routine. A scheduled check-in is only for something time-based that no event announces; space such check-ins further apart each time and stop after a few with no change.
 - Tell the owner about a PR at most twice: when it is up, and when it needs them. Fixes in between go on the checklist.
-- A PR that has no checks yet, or whose checks are skipped, is not green. Never claim a check passed when it was skipped.
+- A PR that has no checks yet, or whose checks are skipped, is not green. Never claim a check passed when it was skipped. The one exception is a Mac job skipped because the same change already passed (its run summary says "Mac checks skipped" and names the run; see CI): that earlier pass counts.
 
 ## Merging
 
 - The author thread squash-merges its own PR once every check is green on the head commit and its self-test passed, then tells the owner. Use the PR title with its number as the commit title.
-- Before merging confirm that every workflow whose `paths` list matches the PR's files (see CI) finished successfully on the head commit **after** the PR was marked ready, and that `main`'s latest batch is not red (the `batch-checks` status on `main`'s commits). A workflow whose paths the PR does not touch never starts and is not waited for; one that started and skipped its job is not green.
+- Before merging confirm that every workflow whose `paths` list matches the PR's files (see CI) finished successfully on the head commit **after** the PR was marked ready, and that `main`'s latest batch is not red (the `batch-checks` status on `main`'s commits). A workflow whose paths the PR does not touch never starts and is not waited for; one that started and skipped its job is not green, unless its summary says the same change already passed (see CI).
 - PRs that wait for the owner: anything that is a product decision (see Who decides) and any release step.
 - **Docs-only small edits** (this file, comments, notes): run the privacy and whitespace checks locally, then push straight to `main`; no PR. The lists in `docs/design/approved/` are the exception: they change only through a PR (see UI).
 - Red CI: first check whether `main` is red too (its latest batch, see CI). If so, fix `main` in its own small PR instead of working around it. Otherwise the author reads the log, fixes and pushes until green.

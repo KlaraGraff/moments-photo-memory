@@ -69,13 +69,8 @@ struct KnownPlacesSettingsSection: View {
         Section {
             if named.isEmpty {
                 if found == nil {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text(String(localized: "Looking for the places you spend your time at…"))
-                            .foregroundStyle(Paper.muted)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("settings.places.loading")
+                    WaitingIndicator(explanation: String(localized: "Looking for the places you spend your time at…"))
+                        .accessibilityIdentifier("settings.places.loading")
                 } else if !hasLocatedPhotos {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(String(localized: "No photo locations yet"))
@@ -296,51 +291,46 @@ private struct AddPlaceSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(String(localized: "Add a place"))
-                .font(.system(size: 20, weight: .medium, design: .serif))
-                .foregroundStyle(Paper.ink)
-            TextField("", text: $query, prompt: Text(String(localized: "Search cities in your photos")))
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("settings.places.add.search")
-            List(shown, selection: $chosen) { city in
-                HStack {
-                    Text(city.name)
-                    Spacer()
-                    Text(String(localized: "\(city.photos) photos"))
-                        .monospacedDigit()
-                        .foregroundStyle(Paper.muted)
+        PaperSheet(String(localized: "Add a place")) {
+            VStack(alignment: .leading, spacing: 14) {
+                TextField("", text: $query, prompt: Text(String(localized: "Search cities in your photos")))
+                    .textFieldStyle(.paper)
+                    .accessibilityIdentifier("settings.places.add.search")
+                List(shown, selection: $chosen) { city in
+                    HStack {
+                        Text(city.name)
+                        Spacer()
+                        Text(String(localized: "\(city.photos) photos"))
+                            .monospacedDigit()
+                            .foregroundStyle(Paper.muted)
+                    }
+                    .tag(city.id)
                 }
-                .tag(city.id)
-            }
-            .frame(minHeight: 200)
-            .overlay {
-                if cities.isEmpty {
-                    Text(String(localized: "No named places in your photos yet."))
-                        .foregroundStyle(Paper.muted)
+                .frame(minHeight: 200)
+                .overlay {
+                    if cities.isEmpty {
+                        Text(String(localized: "No named places in your photos yet."))
+                            .foregroundStyle(Paper.muted)
+                    }
                 }
-            }
-            Picker(String(localized: "This place is"), selection: $role) {
-                ForEach(PlaceRole.chosen, id: \.self) { Text($0.label).tag($0) }
-            }
-            .accessibilityIdentifier("settings.places.add.role")
-            HStack {
-                Spacer()
-                Button(String(localized: "Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(String(localized: "Add")) {
-                    guard let city = cities.first(where: { $0.id == chosen }) else { return }
-                    onAdd(KnownPlace(name: city.name, role: role, centre: city.centre, addedAt: .now))
-                    dismiss()
+                Picker(String(localized: "This place is"), selection: $role) {
+                    ForEach(PlaceRole.chosen, id: \.self) { Text($0.label).tag($0) }
                 }
-                .keyboardShortcut(.defaultAction)
-                .disabled(chosen == nil)
-                .accessibilityIdentifier("settings.places.add.done")
+                .accessibilityIdentifier("settings.places.add.role")
             }
+        } footer: {
+            Button(String(localized: "Cancel")) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button(String(localized: "Add")) {
+                guard let city = cities.first(where: { $0.id == chosen }) else { return }
+                onAdd(KnownPlace(name: city.name, role: role, centre: city.centre, addedAt: .now))
+                dismiss()
+            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(chosen == nil)
+            .accessibilityIdentifier("settings.places.add.done")
         }
-        .padding(PaperMetrics.sheetInset)
         .frame(width: 420, height: 440)
-        .background(Paper.canvas)
         .onAppear(perform: load)
     }
 
@@ -385,15 +375,10 @@ struct PlaceConfirmSheet: View {
     private var confirmedCount: Int { places.filter { role(of: $0) != nil }.count }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(String(localized: "Are these the places you spend your time at?"))
-                    .font(.system(size: 20, weight: .medium, design: .serif))
-                    .foregroundStyle(Paper.ink)
-                Text(String(localized: "Once you confirm, photos taken there are not counted as trips. You can change this in Settings."))
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        PaperSheet(
+            String(localized: "Are these the places you spend your time at?"),
+            subtitle: String(localized: "Once you confirm, photos taken there are not counted as trips. You can change this in Settings.")
+        ) {
             ScrollView {
                 VStack(spacing: 10) {
                     ForEach(places) { place in
@@ -421,27 +406,24 @@ struct PlaceConfirmSheet: View {
                             .labelsHidden()
                             .accessibilityIdentifier("places.confirm.role")
                         }
-                        .padding(12)
-                        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 10))
+                        .paperCard(padding: 12)
                     }
                 }
+                // Room for the cards' soft shadows inside the scroll view.
+                .padding(4)
             }
             .frame(maxHeight: 380)
-            HStack {
-                Spacer()
-                Button(String(localized: "Later")) { onLater() }
-                    .keyboardShortcut(.cancelAction)
-                    .accessibilityIdentifier("places.confirm.later")
-                Button(confirmedCount == 0 ? String(localized: "Done") : String(localized: "Confirm \(confirmedCount) places")) {
-                    onConfirm(places.map { ($0, role(of: $0)) })
-                }
-                .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("places.confirm.done")
+        } footer: {
+            Button(String(localized: "Later")) { onLater() }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("places.confirm.later")
+            Button(confirmedCount == 0 ? String(localized: "Done") : String(localized: "Confirm \(confirmedCount) places")) {
+                onConfirm(places.map { ($0, role(of: $0)) })
             }
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("places.confirm.done")
         }
-        .padding(PaperMetrics.sheetInset)
         .frame(width: 560)
-        .background(Paper.canvas)
     }
 }
 
@@ -458,39 +440,18 @@ struct NewPlaceBanner: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "mappin.and.ellipse")
-                .foregroundStyle(Paper.accent)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "You've been in \(place.name) for \(String(localized: "\(weeks) weeks")). Is it a new work site?"))
-                    .foregroundStyle(Paper.ink)
-                Text(String(localized: "If it is, these weeks stay daily life and are not one long trip."))
-                    .font(.callout)
-                    .foregroundStyle(Paper.muted)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
+        PaperBanner(
+            symbol: "mappin.and.ellipse",
+            title: String(localized: "You've been in \(place.name) for \(String(localized: "\(weeks) weeks")). Is it a new work site?"),
+            detail: String(localized: "If it is, these weeks stay daily life and are not one long trip.")
+        ) {
             Button(String(localized: "Work site"), action: onWork)
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("places.banner.work")
             Button(String(localized: "It was a trip"), action: onTrip)
                 .accessibilityIdentifier("places.banner.trip")
-            Button(action: onLater) {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Paper.muted)
-            }
-            .buttonStyle(.plain)
-            .help(String(localized: "Ask me later"))
-            .accessibilityLabel(String(localized: "Ask me later"))
-            .accessibilityIdentifier("places.banner.later")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Paper.line))
-        .accessibilityElement(children: .contain)
+        .closable(String(localized: "Ask me later"), action: onLater)
         .accessibilityIdentifier("places.banner")
     }
 }
@@ -525,73 +486,66 @@ struct NotTripSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(String(localized: "“\(tripName)” is not a trip"))
-                    .font(.system(size: 20, weight: .medium, design: .serif))
-                    .foregroundStyle(Paper.ink)
-                Text(String(localized: "\(summary). Where should they go?"))
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            VStack(spacing: 8) {
-                option(isOn: !isCustom, title: String(localized: "Daily life"), detail: String(localized: "The photos stay in Moments, with no chapter of their own")) {
-                    isCustom = false
-                }
-                .accessibilityIdentifier("trips.nottrip.daily")
-                VStack(alignment: .leading, spacing: 8) {
-                    option(isOn: isCustom, title: String(localized: "It is…"), detail: String(localized: "Keeps the chapter, as the kind you write, not as a trip")) {
-                        isCustom = true
-                        labelFocused = true
+        PaperSheet(
+            String(localized: "“\(tripName)” is not a trip"),
+            subtitle: String(localized: "\(summary). Where should they go?")
+        ) {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(spacing: 8) {
+                    option(isOn: !isCustom, title: String(localized: "Daily life"), detail: String(localized: "The photos stay in Moments, with no chapter of their own")) {
+                        isCustom = false
                     }
-                    .accessibilityIdentifier("trips.nottrip.custom")
-                    if isCustom {
-                        TextField("", text: $label, prompt: Text(String(localized: "Business trip, Site visit, Training…")))
-                            .textFieldStyle(.roundedBorder)
-                            .focused($labelFocused)
-                            .padding(.leading, 30)
-                            .accessibilityLabel(String(localized: "Kind of chapter"))
-                            .accessibilityIdentifier("trips.nottrip.label")
-                        HStack(spacing: 6) {
-                            Text(usedTypes.isEmpty ? String(localized: "For example:") : String(localized: "Used before:"))
+                    .accessibilityIdentifier("trips.nottrip.daily")
+                    VStack(alignment: .leading, spacing: 8) {
+                        option(isOn: isCustom, title: String(localized: "It is…"), detail: String(localized: "Keeps the chapter, as the kind you write, not as a trip")) {
+                            isCustom = true
+                            labelFocused = true
+                        }
+                        .accessibilityIdentifier("trips.nottrip.custom")
+                        if isCustom {
+                            TextField("", text: $label, prompt: Text(String(localized: "Business trip, Site visit, Training…")))
+                                .textFieldStyle(.paper)
+                                .focused($labelFocused)
+                                .padding(.leading, 32)
+                                .accessibilityLabel(String(localized: "Kind of chapter"))
+                                .accessibilityIdentifier("trips.nottrip.label")
+                            HStack(spacing: 6) {
+                                Text(usedTypes.isEmpty ? String(localized: "For example:") : String(localized: "Used before:"))
+                                    .font(.caption)
+                                    .foregroundStyle(Paper.muted)
+                                FlowChips(suggestions.map { name in
+                                    FlowChips.Chip(id: name, label: name, symbol: "tag", isOn: typed == name) { label = name }
+                                })
+                            }
+                            .padding(.leading, 32)
+                        }
+                    }
+                }
+                if let placeName {
+                    Toggle(isOn: $remember) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(localized: "From now on, visits to \(placeName) (within \(Int(TripSegmenter().awayRadiusMeters / 1_000)) km) are no trip"))
+                            Text(String(localized: "Listed in Settings › Your places, where you can remove it."))
                                 .font(.caption)
                                 .foregroundStyle(Paper.muted)
-                            FlowChips(suggestions.map { name in
-                                FlowChips.Chip(id: name, label: name, symbol: "tag", isOn: typed == name) { label = name }
-                            })
                         }
-                        .padding(.leading, 30)
                     }
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("trips.nottrip.remember")
                 }
             }
-            if let placeName {
-                Toggle(isOn: $remember) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "From now on, visits to \(placeName) (within \(Int(TripSegmenter().awayRadiusMeters / 1_000)) km) are no trip"))
-                        Text(String(localized: "Listed in Settings › Your places, where you can remove it."))
-                            .font(.caption)
-                            .foregroundStyle(Paper.muted)
-                    }
-                }
-                .toggleStyle(.checkbox)
-                .accessibilityIdentifier("trips.nottrip.remember")
+        } footer: {
+            Button(String(localized: "Cancel")) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button(isCustom && !typed.isEmpty ? String(localized: "Make it “\(typed)”") : String(localized: "Make it daily life")) {
+                onDone(isCustom ? .custom(typed) : .dailyLife, placeName != nil && remember)
+                dismiss()
             }
-            HStack {
-                Spacer()
-                Button(String(localized: "Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(isCustom && !typed.isEmpty ? String(localized: "Make it “\(typed)”") : String(localized: "Make it daily life")) {
-                    onDone(isCustom ? .custom(typed) : .dailyLife, placeName != nil && remember)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(isCustom && typed.isEmpty)
-                .accessibilityIdentifier("trips.nottrip.done")
-            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(isCustom && typed.isEmpty)
+            .accessibilityIdentifier("trips.nottrip.done")
         }
-        .padding(PaperMetrics.sheetInset)
         .frame(width: 460)
-        .background(Paper.canvas)
     }
 
     private func option(isOn: Bool, title: String, detail: String, action: @escaping () -> Void) -> some View {
@@ -607,10 +561,9 @@ struct NotTripSheet: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Paper.raised, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(isOn ? Paper.accent : Paper.line, lineWidth: isOn ? 1.5 : 1))
-            .contentShape(RoundedRectangle(cornerRadius: 9))
+            .padding(.vertical, 10)
+            .paperCard(cornerRadius: PaperRadius.group, padding: 0, selected: isOn)
+            .contentShape(RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? [.isSelected] : [])

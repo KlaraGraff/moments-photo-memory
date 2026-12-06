@@ -1145,7 +1145,7 @@ struct FaceCropView: View {
             if let image {
                 Image(nsImage: image).resizable().scaledToFill()
             } else {
-                Color.gray.opacity(0.18)
+                Paper.well
             }
         }
         .frame(width: size, height: size)

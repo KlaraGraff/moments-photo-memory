@@ -710,6 +710,109 @@ final class PhotosAutoImportTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(item("synthetic-edit-off", in: ModelContext(container))).captureDate, date)
     }
 
+    func testAnOlderPhotoPutIntoAChosenAlbumComesIn() async throws {
+        let defaults = try makeDefaults()
+        let album = "synthetic-album-\(UUID().uuidString)"
+        let source = AutoPhotosSource(assets: [
+            asset("synthetic-album-member", albums: [album]),
+            asset("synthetic-album-older", offset: -30 * 86_400)
+        ])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .albums([album]))
+        try await wait(controller) { $0.state == .finished }
+        // The album as it is after the import.
+        try await wait(controller) { $0.albumChecks == 1 }
+
+        // In Photos, an older photo is put into the album: no photo was
+        // added to the library, only the album changed.
+        source.assets = [
+            asset("synthetic-album-member", albums: [album]),
+            asset("synthetic-album-older", offset: -30 * 86_400, albums: [album])
+        ]
+        source.emit(PhotosChangeEvent())
+        try await wait(controller) { $0.isAutomaticImport && $0.state == .finished }
+        XCTAssertEqual(controller.summary?.importedCount, 1)
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        let identifiers = Set(items.compactMap { (item: MediaItem) -> String? in item.photosLocalIdentifier })
+        XCTAssertEqual(identifiers, ["synthetic-album-member", "synthetic-album-older"])
+    }
+
+    /// A new album chosen while still empty: photos put into it later come
+    /// in, although the first import found nothing.
+    func testAnOlderPhotoPutIntoAnEmptyChosenAlbumComesIn() async throws {
+        let defaults = try makeDefaults()
+        let album = "synthetic-album-\(UUID().uuidString)"
+        let source = AutoPhotosSource(assets: [asset("synthetic-album-empty-older", offset: -30 * 86_400)])
+        source.emptyAlbums = [album]
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .albums([album]))
+        try await wait(controller) { $0.state != .importing }
+        try await wait(controller) { $0.albumChecks == 1 }
+
+        source.emptyAlbums = []
+        source.assets = [asset("synthetic-album-empty-older", offset: -30 * 86_400, albums: [album])]
+        source.emit(PhotosChangeEvent())
+        try await wait(controller) { $0.isAutomaticImport && $0.state == .finished }
+        XCTAssertEqual(controller.summary?.importedCount, 1)
+    }
+
+    /// Quit right after choosing an empty album: photos put into it while
+    /// Moments was closed still come in at the next launch.
+    func testAnEmptyChosenAlbumFilledWhileClosedIsOfferedAtLaunch() async throws {
+        let defaults = try makeDefaults()
+        let album = "synthetic-album-\(UUID().uuidString)"
+        let source = AutoPhotosSource(assets: [asset("synthetic-album-closed-older", offset: -30 * 86_400)])
+        source.emptyAlbums = [album]
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .albums([album]))
+        try await wait(controller) { $0.state != .importing }
+        try await waitUntil { PhotosAlbumMembers.seen(for: [album]) != nil }
+
+        source.emptyAlbums = []
+        source.assets = [asset("synthetic-album-closed-older", offset: -30 * 86_400, albums: [album])]
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        relaunched.addsNewPhotosAutomatically = false
+        await relaunched.requestAccess()
+        await relaunched.catchUpAtLaunch()
+        try await wait(relaunched) { $0.pendingNewAssetIdentifiers == ["synthetic-album-closed-older"] }
+    }
+
+    func testAPhotoPutIntoAnAlbumIsOfferedAgainAfterARelaunch() async throws {
+        let defaults = try makeDefaults()
+        let album = "synthetic-album-\(UUID().uuidString)"
+        let source = AutoPhotosSource(assets: [
+            asset("synthetic-album-again-member", albums: [album]),
+            asset("synthetic-album-again-older", offset: -30 * 86_400)
+        ])
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .albums([album]))
+        try await wait(controller) { $0.state == .finished }
+        try await wait(controller) { $0.albumChecks == 1 }
+        // Turned off: the photo put into the album waits for a click.
+        controller.addsNewPhotosAutomatically = false
+        source.assets = [
+            asset("synthetic-album-again-member", albums: [album]),
+            asset("synthetic-album-again-older", offset: -30 * 86_400, albums: [album])
+        ]
+        source.emit(PhotosChangeEvent())
+        try await wait(controller) { $0.pendingNewAssetIdentifiers == ["synthetic-album-again-older"] }
+        // Photos changes again while it waits: the albums are looked at
+        // again, and it is still not taken as seen.
+        let looks = controller.albumChecks
+        source.emit(PhotosChangeEvent())
+        try await wait(controller) { $0.albumChecks > looks }
+
+        // Quit without importing: next time it is offered again.
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.requestAccess()
+        await relaunched.catchUpAtLaunch()
+        try await wait(relaunched) { $0.pendingNewAssetIdentifiers == ["synthetic-album-again-older"] }
+    }
+
     // MARK: - Helpers
 
     /// Waits until the Photos changes sent so far have been followed.
@@ -779,17 +882,46 @@ private final class InputClock {
 }
 
 /// A fake Photos library whose new photos arrive as change events.
-private final class AutoPhotosSource: PhotosAssetSource {
-    var assets: [PhotosAssetDescriptor]
-    var identifierFetchDelayNanoseconds: UInt64 = 0
-    var allFetchDelayNanoseconds: UInt64 = 0
+///
+/// The test changes it while the controller reads it from other threads
+/// (a scope check runs off the main actor), so every value is behind one
+/// lock: an unguarded array read while the test appended to it crashed
+/// with "Index out of range".
+private final class AutoPhotosSource: PhotosAssetSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedAssets: [PhotosAssetDescriptor]
+    private var storedIdentifierFetchDelay: UInt64 = 0
+    private var storedAllFetchDelay: UInt64 = 0
+    private var storedStatus: PhotosAuthorizationStatus = .authorized
+    private var storedEmptyAlbums: [String] = []
+    private var storedAdjusted: Set<String> = []
+    private var storedModifiedAt: Date?
     private var changeHandler: (@Sendable (PhotosChangeEvent) -> Void)?
 
     init(assets: [PhotosAssetDescriptor]) {
-        self.assets = assets
+        storedAssets = assets
     }
 
-    var status: PhotosAuthorizationStatus = .authorized
+    var assets: [PhotosAssetDescriptor] {
+        get { lock.withLock { storedAssets } }
+        set { lock.withLock { storedAssets = newValue } }
+    }
+
+    var identifierFetchDelayNanoseconds: UInt64 {
+        get { lock.withLock { storedIdentifierFetchDelay } }
+        set { lock.withLock { storedIdentifierFetchDelay = newValue } }
+    }
+
+    var allFetchDelayNanoseconds: UInt64 {
+        get { lock.withLock { storedAllFetchDelay } }
+        set { lock.withLock { storedAllFetchDelay = newValue } }
+    }
+
+    var status: PhotosAuthorizationStatus {
+        get { lock.withLock { storedStatus } }
+        set { lock.withLock { storedStatus = newValue } }
+    }
+
     var authorizationStatus: PhotosAuthorizationStatus { status }
 
     func requestAuthorization() async -> PhotosAuthorizationStatus { status }
@@ -797,13 +929,15 @@ private final class AutoPhotosSource: PhotosAssetSource {
     func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] {
         switch selection {
         case .all:
-            if allFetchDelayNanoseconds > 0 {
-                try await Task.sleep(nanoseconds: allFetchDelayNanoseconds)
+            let delay = allFetchDelayNanoseconds
+            if delay > 0 {
+                try await Task.sleep(nanoseconds: delay)
             }
             return assets
         case .identifiers(let ids):
-            if identifierFetchDelayNanoseconds > 0 {
-                try await Task.sleep(nanoseconds: identifierFetchDelayNanoseconds)
+            let delay = identifierFetchDelayNanoseconds
+            if delay > 0 {
+                try await Task.sleep(nanoseconds: delay)
             }
             let wanted = Set(ids)
             return assets.filter { wanted.contains($0.localIdentifier) }
@@ -817,6 +951,7 @@ private final class AutoPhotosSource: PhotosAssetSource {
 
     /// Answers at once, so only counting and importing are slowed down.
     func filterLocalIdentifiers(_ identifiers: [String], in selection: PhotosImportSelection) async throws -> [String] {
+        let assets = self.assets
         let inScope: [PhotosAssetDescriptor]
         if case .dateRange(let start, let end) = selection {
             inScope = assets.filter { (asset: PhotosAssetDescriptor) -> Bool in
@@ -831,24 +966,46 @@ private final class AutoPhotosSource: PhotosAssetSource {
     }
 
     func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
-        changeHandler = handler
+        lock.withLock { changeHandler = handler }
         return AutoSyntheticObservation()
     }
 
     func emit(_ event: PhotosChangeEvent) {
-        changeHandler?(event)
+        let handler = lock.withLock { changeHandler }
+        handler?(event)
     }
 
     func thumbnailData(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? {
         nil
     }
 
+    /// Albums with nothing in them yet.
+    var emptyAlbums: [String] {
+        get { lock.withLock { storedEmptyAlbums } }
+        set { lock.withLock { storedEmptyAlbums = newValue } }
+    }
+
+    /// The albums the photos are in.
+    func fetchAlbums() async throws -> [PhotosAlbumDescriptor] {
+        let identifiers = Set(assets.flatMap { (asset: PhotosAssetDescriptor) -> [String] in asset.albumIdentifiers }).union(emptyAlbums)
+        return identifiers.sorted().map { (identifier: String) -> PhotosAlbumDescriptor in PhotosAlbumDescriptor(localIdentifier: identifier, title: identifier) }
+    }
+
     /// Assets edited in Photos, and when Photos last updated any asset.
-    var adjusted: Set<String> = []
-    var modifiedAt: Date?
+    var adjusted: Set<String> {
+        get { lock.withLock { storedAdjusted } }
+        set { lock.withLock { storedAdjusted = newValue } }
+    }
+
+    var modifiedAt: Date? {
+        get { lock.withLock { storedModifiedAt } }
+        set { lock.withLock { storedModifiedAt = newValue } }
+    }
 
     func assetFacts(for identifiers: [String]) async throws -> [PhotosAssetFacts] {
         let wanted = Set(identifiers)
+        let adjusted = self.adjusted
+        let modifiedAt = self.modifiedAt
         return assets.filter { (asset: PhotosAssetDescriptor) -> Bool in wanted.contains(asset.localIdentifier) }.map { (asset: PhotosAssetDescriptor) -> PhotosAssetFacts in
             PhotosAssetFacts(
                 localIdentifier: asset.localIdentifier,

@@ -196,6 +196,15 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(watched['ui'].run_id, 7, 'a pull request run of the core list is not the whole suite')
         self.assertIsNone(watched['tour'].run_id, 'no tour ran on this commit yet')
 
+    def test_the_daily_check_is_not_the_mac_check(self):
+        # main's daily check on macOS 15 skips the Release build and the
+        # translations, so preflight starts the full Mac check instead.
+        daily = dict(run(9, 'macos.yml', created='2026-12-05T13:00:00Z'), display_title='Daily check on macos-15: macOS')
+        github = FakeGitHub(runs=[daily], jobs={9: [job('Pick the Mac'), job('native')]})
+        report = preflight.Report('c' * 40, 'main', echo=False)
+        watched = {w.key: w for w in preflight.collect_remote(report, github, options(no_tour=True), {})}
+        self.assertIsNone(watched['macos'].run_id)
+
     def test_an_earlier_tour_on_the_same_commit_is_read_again(self):
         runs = [run(8, 'ui-tests.yml')]
         github = FakeGitHub(runs=runs, jobs={8: [job(preflight.TOUR_JOB)]})

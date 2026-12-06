@@ -387,7 +387,8 @@ final class OwnZoneScopeTests: XCTestCase {
                 } else {
                     XCTAssertTrue(name.hasPrefix(SyncWireNames.ownPrefix))
                     let plain: [String] = type.spec.fields.filter { (field: SyncFieldSpec) -> Bool in field.kind != .asset }.map(\.name)
-                    XCTAssertEqual(encrypted, Set(plain).union([SyncSchema.idField]), "\(name): every field but assets")
+                    let wireOnly: Set<String> = [SyncSchema.idField, SyncSchema.formatField]
+                    XCTAssertEqual(encrypted, Set(plain).union(wireOnly), "\(name): every field but assets")
                 }
             }
         }

@@ -46,10 +46,11 @@ public enum SyncWireNames {
     /// The fields CloudKit encrypts on the device for `type` in `space`
     /// (`CKRecord.encryptedValues`, `ENCRYPTED` types in the schema). In the
     /// own zones that is every field except assets, which CloudKit encrypts
-    /// anyway, plus the Moments ID; in the shared zone none.
+    /// anyway, plus the wire-only Moments ID and sync format; in the shared
+    /// zone none.
     public static func encryptedFields(_ type: SyncRecordType, in space: SyncSpace) -> Set<String> {
         guard space != .shared, type.spaces.contains(space) else { return [] }
-        var names: Set<String> = [SyncSchema.idField]
+        var names: Set<String> = [SyncSchema.idField, SyncSchema.formatField]
         for field in type.spec.fields where field.kind != .asset {
             names.insert(field.name)
         }

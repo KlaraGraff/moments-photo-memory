@@ -85,7 +85,7 @@ gets a row here (checked).
 <!-- checks: scripts/check_* -->
 | Check | Stops | Runs in |
 |---|---|---|
-| `scripts/check_docs.py` | a current document naming a path, file or test that is gone; a CI table, a table here or a motion table in `docs/design/motion.md` that no longer matches the code; code a document describes changing without that document | `guard.yml`, every PR and `main` |
+| `scripts/check_docs.py` | a current document naming a path, file or test that is gone; a CI table, a table here, a motion table in `docs/design/motion.md` or a table in `docs/design/ui.md` that no longer matches the code; code a document describes changing without that document | `guard.yml`, every PR and `main` |
 | `scripts/check_design.py` | new hard-coded colours, font sizes and animations; text styles, corners and spacing off the tiers in `docs/design/ui.md`, white surfaces and outlines; bypassing the shared spinner, text field, sheet shell, empty state, alerts and shadows; logging, saving, image decoding, whole-table photo queries, `MomentsCore` imports and shared-with-iPhone files going around the shared paths above; catalog entries without German or Chinese, words and marks the glossary in `docs/design/copy.md` rules out, half-width punctuation or missing spaces in Chinese. Older cases are listed in `scripts/design_baseline.json` and may only go down | `guard.yml`, every PR and `main` |
 | `scripts/check_privacy.py` | a file outside the source allowlist, real paths, credentials, embedded media, a changed pinned binary | `linux.yml` |
 | `scripts/check_date_operators.sh` | `>=` or `<=` between two `Date`s in source (it runs `scripts/check_date_operators.py` on the type-checked syntax tree) | `linux.yml` for the package, `macos.yml` for the app |

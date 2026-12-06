@@ -68,10 +68,13 @@ code goes:
 | Pages | layout and gestures only | Mac: the rest of `macos/Sources/Moments`; iPhone: macos/Sources/MomentsPhone/, one folder per page | each app's UI tests and release tour |
 
 - Can it be pure logic? Into the package. Does it touch the store or the system? Into the shared layer (list the file). Is it only layout? A page.
-- An iPhone page reads what it shows from the shared layer and never opens the store, iCloud or Photos itself; when the shared layer lacks something, extend it, so the Mac gets it too. Wiring the data and sync in lives in the iPhone app's App folder (and its Debug folder for the debug-only self-check page). `scripts/check_design.py` stops a page that imports SwiftData, CloudKit or Photos, or uses a model context, `@Query`, a fetch descriptor or a CloudKit or Photos object (`phone-data`), and shown text the String Catalog does not have (`phone-copy`), besides every look rule that holds for the Mac.
+- An iPhone page reads what it shows from the shared layer and never opens the store, iCloud or Photos itself; when the shared layer lacks something, extend it, so the Mac gets it too.
+  Wiring the data and sync in lives in the iPhone app's App folder (and its Debug folder for the debug-only self-check page).
+  `scripts/check_design.py` stops a page that imports SwiftData, CloudKit or Photos, or uses a model context, `@Query`, a fetch descriptor or a CloudKit or Photos object (`phone-data`), and shown text the String Catalog does not have (`phone-copy`), besides every look rule that holds for the Mac.
 - Colours are defined only in `Paper.swift`, as light and dark pairs; the iPhone's shared components (glass controls, tab bar, bottom panels) live in the iPhone app's Design folder, and changing them updates the iPhone section of `docs/design/ui.md`.
 - Strings: one catalog for both apps, `macos/Sources/Moments/Resources/Localizable.xcstrings`; reuse the Mac's entries where the words fit.
-- Each iPhone page has its own folder, its own tests and its own release-tour file (in macos/Tests/MomentsPhoneUITests/, with `Tour` in the name; `scripts/check_tour.py`), and its approved list `docs/design/approved/iphone-<page>.md`. A page thread changes only those; the App and Design folders, the shared layer and the package's sync folder have owner threads (`AGENTS.md`, Threads and work split).
+- Each iPhone page has its own folder, its own tests and its own release-tour file (in macos/Tests/MomentsPhoneUITests/, with `Tour` in the name; `scripts/check_tour.py`), and its approved list `docs/design/approved/iphone-<page>.md`.
+  A page thread changes only those; the App and Design folders, the shared layer and the package's sync folder have owner threads (`AGENTS.md`, Threads and work split).
 
 (Paths without backticks above are folders that are not built yet; the thread that creates one puts its backticks back so `scripts/check_docs.py` checks it.)
 

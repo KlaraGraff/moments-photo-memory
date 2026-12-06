@@ -6,5 +6,5 @@ maple 2026-12-05 整体审查第 13 条「按推荐」：清晰图取不到时�
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
 |---|---|---|---|---|---|---|
-| viewer-original.needs-network | 大图 · 原图在 iCloud、这台 Mac 没联网 | 图上「磁盘未连接」那个位置、同一个样式，一行「要联网才能从 iCloud 取原图」，后面「再试一次」；视频也一样 | 2026-12-05 | /mnt/project-files/review-2026-12-05/images/13-viewer-map-days.png | — 巡检的演示照片没有原图，拍不到这个状态 | `MomentsUITests/MomentsUITests/testViewerSaysWhyTheOriginalDidNotComeAndTriesAgain` |
+| viewer-original.needs-network | 大图 · 原图在 iCloud、这台 Mac 没联网 | 图上「磁盘未连接」那个位置、同一个样式，一行「要联网才能从 iCloud 取原图」，后面「再试一次」；视频也一样 | 2026-12-05 | /mnt/project-files/review-2026-12-05/images/13-viewer-map-days.png | — 巡检的演示照片既不在文件夹里也不在「照片」App 里，出不了这一行；界面测试用测试开关造出来并截图 | `MomentsUITests/MomentsUITests/testViewerSaysWhyTheOriginalDidNotComeAndTriesAgain` |
 | viewer-original.no-photos-access | 大图 · 没给「照片」App 权限 | 同一个位置、同一个样式，一行「没有「照片」App 的权限」，后面「再试一次」；视频也一样 | 2026-12-05 | /mnt/project-files/review-2026-12-05/images/13-viewer-map-days.png | — 同上 | `MomentsUITests/MomentsUITests/testViewerSaysWhyTheOriginalDidNotComeAndTriesAgain` |

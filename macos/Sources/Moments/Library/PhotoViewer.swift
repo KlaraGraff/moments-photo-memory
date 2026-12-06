@@ -988,6 +988,13 @@ struct PhotoViewer: View {
             player = AVPlayer(url: resolved.url)
             return
         }
+        #if DEBUG
+        // The test library's made-up Photos videos: PhotoKit is never asked.
+        if let identifier = item.photosLocalIdentifier, StressLibrary.isSynthetic(identifier) {
+            originalProblem = problem(for: item)
+            return
+        }
+        #endif
         // Videos from the Photos library play through PhotoKit. A video in a
         // folder whose file isn't there says why: its disk isn't connected or
         // the file is gone.

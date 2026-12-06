@@ -382,7 +382,7 @@ struct LibraryFilterChips: View {
                     .font(.caption2.weight(.bold))
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(LibraryPalette.accent, in: Capsule())
         }

@@ -8,6 +8,9 @@ import QuartzCore
 private enum LibraryScrollTarget {
     static func section(_ id: String) -> String { "section:\(id)" }
     static func item(_ id: String) -> String { "item:\(id)" }
+    /// A strip as tall as the toolbar, just above a section's heading:
+    /// scrolled to the top, it leaves the heading below the toolbar.
+    static func sectionTop(_ id: String) -> String { "sectionTop:\(id)" }
 }
 
 #if DEBUG
@@ -796,6 +799,12 @@ struct LibraryView: View {
                 .libraryMarqueeSelection(state: state, selection: selection)
             }
             .scrollIndicators(.visible)
+            // `scrollTo(_:anchor: .top)` lines a view up with the top of the
+            // scroll view, which is behind the see-through toolbar on macOS:
+            // the toolbar's height is kept so a heading can be put below it.
+            .onScrollGeometryChange(for: CGFloat.self, of: { geometry in geometry.contentInsets.top }) { _, inset in
+                if state.gridTopInset != inset { state.gridTopInset = inset }
+            }
             // The scroll view opens at the section that was at the top when
             // the user left, in its first layout. Scrolling there after
             // onAppear showed the top first and then jumped.
@@ -835,7 +844,18 @@ struct LibraryView: View {
                 // After the new sections are laid out.
                 DispatchQueue.main.async {
                     proxy.scrollTo(target, anchor: .top)
-                    state.scopeReturnScrollTarget = nil
+                    let sectionPrefix: String = LibraryScrollTarget.section("")
+                    guard target.hasPrefix(sectionPrefix) else {
+                        state.scopeReturnScrollTarget = nil
+                        return
+                    }
+                    // The heading is laid out now; the strip above it goes
+                    // to the top, so the heading shows below the toolbar
+                    // instead of behind it.
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(LibraryScrollTarget.sectionTop(String(target.dropFirst(sectionPrefix.count))), anchor: .top)
+                        state.scopeReturnScrollTarget = nil
+                    }
                 }
             }
             .onChange(of: selection.shouldRevealSelectionInLibrary) { _, shouldReveal in
@@ -1896,6 +1916,16 @@ private struct LibrarySectionView: View {
             CollectionMemoryLines(memories: memories)
         }
         .padding(.bottom, 12)
+        // Above the heading, as tall as the toolbar: where the way back
+        // from a person's or a place's photos scrolls to.
+        .background(alignment: .top) {
+            Color.clear
+                .frame(height: max(state.gridTopInset, 1))
+                .alignmentGuide(.top) { dimensions in dimensions[.bottom] }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .id(LibraryScrollTarget.sectionTop(section.id))
+        }
         .id(LibraryScrollTarget.section(section.id))
         #if DEBUG
         .modifier(ResizeProbeGridWidth(columns: columnCount))

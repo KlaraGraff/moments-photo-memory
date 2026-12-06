@@ -808,6 +808,8 @@ final class MomentsUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         capture(app, named: "scope-back-02-returned-evidence")
         XCTAssertTrue(returned.isHittable, "All photos did not come back at the section that was at the top (top is now \(topSection.value ?? "nil"))")
+        // Still that section, so the next way back returns there too.
+        XCTAssertEqual(topSection.value as? String, leftAt, "Coming back moved where all photos were left")
 
         // Command-[ goes back too, as on Chapters and the Map.
         let placeAgain: XCUIElement? = places.allElementsBoundByIndex.first { (place: XCUIElement) -> Bool in place.isHittable }

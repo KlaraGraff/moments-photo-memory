@@ -28,6 +28,8 @@ enum RecentlyDeleted {
             item.updatedAt = now
             item.updatedBy = accountID
         }
+        // Deleted by hand now: restoring it in Photos never brings it back.
+        PhotosDeletedWithPhotos.remove(moving.compactMap(\.photosLocalIdentifier))
         if !moving.isEmpty { context.saveOrReport() }
         return moving.map(\.id)
     }
@@ -43,6 +45,8 @@ enum RecentlyDeleted {
             item.updatedAt = now
             item.updatedBy = accountID
         }
+        // Brought back by hand: Photos no longer decides about it.
+        PhotosDeletedWithPhotos.remove(back.compactMap(\.photosLocalIdentifier))
         if !back.isEmpty { context.saveOrReport() }
         return back.map(\.id)
     }
@@ -129,6 +133,8 @@ enum RecentlyDeleted {
         }
         context.saveOrReport()
         PhotosRemovedInMoments.add(removedAssets)
+        // Gone for good: a restore in Photos no longer brings them back.
+        PhotosDeletedWithPhotos.remove(removedAssets)
         // The thumbnail cache is the Mac app's; the iPhone app will clear
         // its own previews here once it keeps any.
         #if os(macOS)

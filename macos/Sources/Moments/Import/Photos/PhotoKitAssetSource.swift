@@ -349,7 +349,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
             batches.append(PhotosChangeBatch(
                 inserted: details.insertedLocalIdentifiers.sorted(),
                 updated: details.updatedLocalIdentifiers.sorted(),
-                deleted: details.deletedLocalIdentifiers.sorted()
+                deleted: Self.deletedForGood(Array(details.deletedLocalIdentifiers)).sorted()
             ))
             lastToken = change.changeToken
         }
@@ -377,6 +377,21 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         return result
     }
 
+    /// A photo hidden in Photos also leaves the observed fetch: only those
+    /// Photos no longer has at all count as deleted.
+    private static func deletedForGood(_ identifiers: [String]) -> [String] {
+        guard !identifiers.isEmpty else { return [] }
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
+        var stillThere = Set<String>()
+        for chunk in chunks(identifiers) {
+            PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: options).enumerateObjects { asset, _, _ in
+                stillThere.insert(asset.localIdentifier)
+            }
+        }
+        return identifiers.filter { !stillThere.contains($0) }
+    }
+
     private static func archive(_ token: PHPersistentChangeToken) -> Data? {
         try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
     }
@@ -395,7 +410,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         let event = PhotosChangeEvent(
             insertedLocalIdentifiers: details.insertedObjects.map(\.localIdentifier),
             changedLocalIdentifiers: details.changedObjects.map(\.localIdentifier),
-            deletedLocalIdentifiers: details.removedObjects.map(\.localIdentifier)
+            deletedLocalIdentifiers: Self.deletedForGood(details.removedObjects.map(\.localIdentifier))
         )
         lock.lock()
         observedFetchResult = details.fetchResultAfterChanges

@@ -49,7 +49,7 @@
   },
   "font-size": {
    "macos/Sources/Moments/Export/MemoryBookPDF.swift": 1,
-   "macos/Sources/Moments/Library/LibraryView.swift": 4,
+   "macos/Sources/Moments/Library/LibraryView.swift": 3,
    "macos/Sources/Moments/People/PeopleRelations.swift": 1,
    "macos/Sources/Moments/Places/KnownPlacesViews.swift": 3,
    "macos/Sources/Moments/Postcards/PostcardRenderer.swift": 2,

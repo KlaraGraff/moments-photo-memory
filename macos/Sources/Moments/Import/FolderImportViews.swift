@@ -49,8 +49,9 @@ struct MissingFolderRows: View {
 }
 
 /// Folders, photos and videos dragged from Finder onto the window are
-/// imported, as with Import Folder…. While something is dragged over the
-/// window, a frame says what letting go does.
+/// imported, as with Import Folder…; dropped while an import runs, they wait
+/// their turn behind it. While something is dragged over the window, a frame
+/// says what letting go does.
 struct ImportDropTarget: ViewModifier {
     @Environment(ImportController.self) private var controller
     @State private var isTargeted = false
@@ -59,11 +60,11 @@ struct ImportDropTarget: ViewModifier {
         content
             .dropDestination(for: URL.self) { urls, _ in
                 let files = urls.filter(\.isFileURL)
-                guard !files.isEmpty, !controller.isRunning else { return false }
+                guard !files.isEmpty else { return false }
                 controller.importDropped(files)
                 return true
             } isTargeted: { targeted in
-                isTargeted = targeted && !controller.isRunning
+                isTargeted = targeted
             }
             .overlay {
                 if isTargeted {

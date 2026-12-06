@@ -141,10 +141,13 @@ struct FolderImporter {
         // never read. Ones imported before stay as they are.
         let urls = urls.filter { !ScreenshotFileName.looksLikeScreenshot($0.lastPathComponent) }
         guard !urls.isEmpty else { throw FolderImportError.noSupportedMedia }
-        progress(ImportProgress(phase: .scanning, completed: urls.count, total: urls.count, message: String(localized: "Found media files")))
+        // Each line of the status bar names the folder: another may wait
+        // behind this one. Its files are found: reading them starts.
+        let name = folderURL.lastPathComponent
+        progress(ImportProgress(phase: .readingMetadata, completed: 0, total: urls.count, message: String(localized: "Reading dates and places in “\(name)”")))
 
         let folderKey = Self.folderKey(folderURL)
-        let metadata = try await readAll(urls, folderKey: folderKey, progress: progress)
+        let metadata = try await readAll(urls, folderKey: folderKey, name: name, progress: progress)
         guard !metadata.isEmpty else { throw FolderImportError.noSupportedMedia }
         let organizer = ImportOrganizer(
             configuration: configuration,
@@ -153,7 +156,7 @@ struct FolderImporter {
             geocodeDelay: geocodeDelay,
             timeZoneDelay: timeZoneDelay,
             geocodeProgress: { done, budget in
-                progress(ImportProgress(phase: .organizing, completed: done, total: budget, message: String(localized: "Looking up places")))
+                progress(ImportProgress(phase: .organizing, completed: done, total: budget, message: String(localized: "Looking up places in “\(name)”")))
             }
         )
         let resolvedMetadata = try await organizer.resolveCaptureDates(metadata)
@@ -209,10 +212,10 @@ struct FolderImporter {
             await geocodeCache.persist()
             if didUpdateSourceMappings { try context.save() }
             await resumeStore.remove(forFolder: folderKey)
-            return ImportSummary(importedCount: recovered.count, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [])
+            return ImportSummary(importedCount: recovered.count, skippedCount: skippedCount, tripCount: 0, placeCount: 0, collectionCount: 0, routeCount: 0, trips: [], flags: [], importedItemIDs: recovered.map(\.id))
         }
 
-        progress(ImportProgress(phase: .organizing, completed: 0, total: fresh.count, message: String(localized: "Organizing trips and places")))
+        progress(ImportProgress(phase: .organizing, completed: 0, total: fresh.count, message: String(localized: "Sorting “\(name)” into chapters")))
         let plan = try await organizer.organize(
             fresh,
             sourceFolderName: folderURL.lastPathComponent,
@@ -237,7 +240,7 @@ struct FolderImporter {
             )
         }
 
-        progress(ImportProgress(phase: .saving, completed: 0, total: fresh.count, message: String(localized: "Saving import")))
+        progress(ImportProgress(phase: .saving, completed: 0, total: fresh.count, message: String(localized: "Adding “\(name)” to Moments")))
         var tripModels: [String: Trip] = [:]
         for trip in plan.trips {
             let model = Trip(
@@ -306,7 +309,7 @@ struct FolderImporter {
             model.place = organized.placeID.flatMap { placeModels[$0] }
             model.importSourceIDsRaw = source.id
             context.insert(model)
-            progress(ImportProgress(phase: .saving, completed: index + 1, total: fresh.count, message: String(localized: "Saving import")))
+            progress(ImportProgress(phase: .saving, completed: index + 1, total: fresh.count, message: String(localized: "Adding “\(name)” to Moments")))
         }
         try context.save()
         // Saved: the next import of this folder starts afresh.
@@ -325,7 +328,8 @@ struct FolderImporter {
             routeCount: plan.routeCount,
             trips: summaries,
             flags: CrossSourceDuplicates.mergeFlags(plan.flags, duplicateFlags),
-            conflicts: plan.conflicts
+            conflicts: plan.conflicts,
+            importedItemIDs: plan.media.map(\.metadata.id) + recovered.map(\.id)
         )
     }
 
@@ -337,6 +341,7 @@ struct FolderImporter {
     private func readAll(
         _ urls: [URL],
         folderKey: String,
+        name: String,
         progress: @escaping @Sendable (ImportProgress) -> Void
     ) async throws -> [ImportedMediaMetadata] {
         let saved = await resumeStore.entries(forFolder: folderKey)
@@ -367,7 +372,7 @@ struct FolderImporter {
                     await resumeStore.append(pending, forFolder: folderKey)
                     pending.removeAll(keepingCapacity: true)
                 }
-                progress(ImportProgress(phase: .readingMetadata, completed: index + 1, total: urls.count, message: String(localized: "Reading metadata")))
+                progress(ImportProgress(phase: .readingMetadata, completed: index + 1, total: urls.count, message: String(localized: "Reading dates and places in “\(name)”")))
             }
         } catch {
             // Cancelled: keep this run's reads, so a resume skips them too.

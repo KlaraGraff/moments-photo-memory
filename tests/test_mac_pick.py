@@ -208,7 +208,7 @@ class Rescue(unittest.TestCase):
 
     def test_a_busy_lane_is_not_stuck(self):
         hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
-                      jobs={7: [mac_job(minutes=60, lane='window')],
+                      jobs={7: [mac_job(minutes=25, lane='window')],
                             8: [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, [])
@@ -237,6 +237,23 @@ class Rescue(unittest.TestCase):
         self.assertEqual(hub.posts, [])
 
 
+    def test_moves_runs_off_a_busy_lane_that_has_fallen_behind(self):
+        hub = FakeHub(runs=[run(7), run(9), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=45, lane='window')], 9: [mac_job(minutes=31, lane='window')],
+                            8: [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/9/cancel',
+                                     'actions/runs/7/rerun', 'actions/runs/9/rerun'])
+        self.assertEqual(out.getvalue(), '')
+
+    def test_never_moves_a_run_with_a_job_running_on_the_mac(self):
+        running = mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')
+        hub = FakeHub(runs=[run(8, status='in_progress')], jobs={8: [running, mac_job(minutes=90, lane='window')]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+
+
 class LanePick(unittest.TestCase):
     def pick(self, hub, lane):
         out = io.StringIO()
@@ -256,6 +273,44 @@ class LanePick(unittest.TestCase):
         self.assertIn('mac-build', self.pick(hub, 'build'))
         hub.rescues[0]['updated_at'] = ago(70)
         self.assertIn('mac-window', self.pick(hub, 'window'))
+
+
+    def test_a_lane_that_has_fallen_behind_sends_new_jobs_to_github(self):
+        running = mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')
+        hub = FakeHub([beat(1)], runs=[run(8, status='in_progress')], jobs={8: [running, mac_job(minutes=31, lane='window')]})
+        self.assertIn('macos-latest', self.pick(hub, 'window'))
+        self.assertIn('mac-build', self.pick(hub, 'build'))
+        hub.jobs[8][1] = mac_job(minutes=25, lane='window')
+        self.assertIn('mac-window', self.pick(hub, 'window'))
+
+
+class ApiBudget(unittest.TestCase):
+    def test_reads_only_mac_workflow_runs_old_enough_to_matter(self):
+        linux = run(5, path='.github/workflows/linux.yml')
+        young = dict(run(6), run_started_at=ago(10))
+        old = dict(run(7), run_started_at=ago(40))
+        busy = dict(run(8, status='in_progress'), run_started_at=ago(1))
+        hub = FakeHub(runs=[linux, young, old, busy], jobs={5: [mac_job()], 6: [mac_job()], 7: [mac_job()], 8: [mac_job()]})
+        self.assertEqual([r['id'] for r, _ in mp.open_jobs(hub)], [7, 8])
+
+    def test_a_rescue_scans_at_most_every_five_minutes(self):
+        hub = FakeHub()
+        hub.rescues = [dict(id=60, run_started_at=ago(3)), dict(id=59, run_started_at=ago(9))]
+        self.assertAlmostEqual(mp.rescued_lately(hub, own_id=61), 3, places=0)
+        self.assertIsNone(mp.rescued_lately(hub, own_id=60))
+        hub.rescues = [dict(id=60, run_started_at=ago(6))]
+        self.assertIsNone(mp.rescued_lately(hub, own_id=61))
+
+
+    def test_an_api_refusal_says_why_and_when_the_budget_returns(self):
+        import email.message, urllib.error
+        headers = email.message.Message()
+        headers['X-RateLimit-Remaining'] = '0'
+        headers['X-RateLimit-Reset'] = str(int(datetime(2026, 12, 6, 7, 47, tzinfo=timezone.utc).timestamp()))
+        e = urllib.error.HTTPError('u', 403, 'Forbidden', headers, io.BytesIO(b'{"message": "API rate limit exceeded"}'))
+        err = mp.ApiError(e)
+        self.assertTrue(err.out_of_budget)
+        self.assertEqual(str(err), 'HTTP 403 API rate limit exceeded until 07:47 UTC')
 
 
 if __name__ == '__main__':

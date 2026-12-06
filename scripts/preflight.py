@@ -359,8 +359,12 @@ def collect_remote(report: Report, github: GitHub, args, state: dict) -> list[Wa
 def _reuse_mac(github: GitHub, runs: list[dict]) -> int | None:
     """The newest macos.yml run on this commit whose jobs ran: a draft PR's
     run skips every job and still reads as passed, so a run counts only when
-    none of its jobs was skipped and they passed or are still running."""
-    candidates = sorted((r for r in runs if r.get("path", "").endswith("/macos.yml")), key=lambda r: r["created_at"], reverse=True)
+    none of its jobs was skipped and they passed or are still running. A
+    daily check's run (titled "Daily check on ...") leaves out the Release
+    build and the translations, so it never counts."""
+    candidates = sorted((r for r in runs if r.get("path", "").endswith("/macos.yml")
+                         and not (r.get("display_title") or "").startswith("Daily check")),
+                        key=lambda r: r["created_at"], reverse=True)
     for run in candidates[:5]:
         jobs = github.jobs(run["id"])
         if not jobs or any(job.get("conclusion") == "skipped" for job in jobs):

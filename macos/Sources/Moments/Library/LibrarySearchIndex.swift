@@ -327,9 +327,10 @@ enum LibrarySearchIndex {
         /// (on 50,000 photos, about 135 ms of it after an import added a
         /// place). Photos queued meanwhile stay ahead of them.
         func queueFullReadInBackground() async {
-            guard let store else { return }
+            // No hold on the store over the wait: a store let go meanwhile
+            // shows as nil after it.
+            guard let ids: [String] = store?.itemIDs else { return }
             let queuedBefore: Int = fullReadsQueued
-            let ids: [String] = store.itemIDs
             // Only the chunk map: a search or save that adds or removes
             // photos meanwhile copies that map, not the whole index.
             let chunks: [String: Int] = index.chunksByID
@@ -343,10 +344,11 @@ enum LibrarySearchIndex {
         }
 
         /// Queues a full read worked out by `fullReadOrder`: after the photos
-        /// already waiting, each photo once. Only the photos waiting are
-        /// gone over here, not every photo: the set is changed in place
-        /// (nothing else holds it) and the order filtered only when the two
-        /// overlap.
+        /// already waiting, each photo once. The set is changed in place
+        /// (nothing else holds it, and it was made with room for the photos
+        /// waiting), so only those are hashed into it. When some of them are
+        /// in the full read too, the order is filtered: one lookup per photo,
+        /// a few ms on 50,000, where `enqueue` took about 135.
         func installFullRead(_ full: FullRead) {
             fullReadRequested = false
             fullReadInProgress = true
@@ -388,7 +390,9 @@ enum LibrarySearchIndex {
         /// index, photos not in it after, each once.
         nonisolated static func fullReadOrder(_ ids: [String], chunks: [String: Int]) -> FullRead {
             var set: Set<String> = []
-            set.reserveCapacity(ids.count)
+            // Room for photos queued meanwhile too, so the merge on the main
+            // thread doesn't grow it and hash every photo again.
+            set.reserveCapacity(ids.count + max(1024, ids.count / 8))
             var byChunk: [Int: [String]] = [:]
             var notIndexed: [String] = []
             for id in ids where set.insert(id).inserted {

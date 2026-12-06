@@ -66,7 +66,7 @@ code goes:
 |---|---|---|---|
 | Package | pure logic with no Apple UI framework: chapters, places, people maths, sync rules, search, what each page shows when it can be worked out without the store, motion tempos | `macos/MomentsCore` | Linux on every PR, and the Mac |
 | Shared | code that needs the store, iCloud, Photos or Vision but is not a page: the data model, sync, import, memories and AI, `LibraryStore`, the photo replica, `TimelineDocument`, the design values in `Paper.swift` | the files of `macos/Sources/Moments` listed in `macos/ios-shared-sources.txt` (the one list both apps build from) | the Mac build and the iPhone build |
-| Pages | layout and gestures only | Mac: the rest of `macos/Sources/Moments`; iPhone: macos/Sources/MomentsPhone/, one folder per page | each app's UI tests and release tour |
+| Pages | layout and gestures only | Mac: the rest of `macos/Sources/Moments`; iPhone: `macos/Sources/MomentsPhone/`, one folder per page | each app's UI tests and release tour |
 
 - Can it be pure logic? Into the package. Does it touch the store or the system? Into the shared layer (list the file). Is it only layout? A page.
 - An iPhone page reads what it shows from the shared layer and never opens the store, iCloud or Photos itself; when the shared layer lacks something, extend it, so the Mac gets it too.

@@ -420,7 +420,7 @@ struct ThumbnailView: View {
         // and make fast scrolling heavier. The image sits in an overlay so a
         // wide or tall photo fills the frame it is given instead of growing
         // the cell around it.
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
             .fill(.quaternary)
             .overlay {
                 if let shown {
@@ -431,7 +431,7 @@ struct ThumbnailView: View {
             }
             .clipped()
             // Clipping hides the overflow but not its clicks.
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
             .task(id: "\(source.id)#\(ThumbnailCache.shared.editions.count(of: source.id))-\(width)x\(height)") {
                 if let cached = ThumbnailCache.shared.cachedImage(for: source.id, width: width, height: height) {
                     image = cached

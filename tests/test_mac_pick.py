@@ -286,6 +286,37 @@ class LanePick(unittest.TestCase):
         self.assertIn('mac-window', self.pick(hub, 'window'))
 
 
+class HostedQueue(unittest.TestCase):
+    def hosted_job(self, minutes):
+        return dict(mac_job(minutes=minutes), labels=['macos-latest'])
+
+    def busy_window(self):
+        return run(8, status='in_progress'), [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]
+
+    def test_a_lane_behind_stays_when_github_is_behind_too(self):
+        busy, jobs = self.busy_window()
+        hub = FakeHub([beat(1)], runs=[run(7), run(9), busy],
+                      jobs={7: [mac_job(minutes=45, lane='window')], 9: [self.hosted_job(50)], 8: jobs})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+        out = io.StringIO()
+        mp.pick('window', {}, hub, out, **NO_SLEEP)
+        self.assertIn('mac-window', out.getvalue())
+
+    def test_a_short_or_ancient_github_wait_does_not_hold_jobs_back(self):
+        for minutes in (10, 300):
+            busy, jobs = self.busy_window()
+            hub = FakeHub(runs=[run(7), run(9), busy],
+                          jobs={7: [mac_job(minutes=45, lane='window')], 9: [self.hosted_job(minutes)], 8: jobs})
+            mp.rescue(hub, sleep=lambda s: None)
+            self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
+
+    def test_a_dead_lane_moves_even_when_github_is_behind(self):
+        hub = FakeHub(runs=[run(7), run(9)], jobs={7: [mac_job(minutes=45, lane='window')], 9: [self.hosted_job(50)]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
+
+
 class ApiBudget(unittest.TestCase):
     def test_reads_only_mac_workflow_runs_old_enough_to_matter(self):
         linux = run(5, path='.github/workflows/linux.yml')

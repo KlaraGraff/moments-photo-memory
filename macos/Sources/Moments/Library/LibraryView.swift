@@ -556,10 +556,10 @@ struct LibraryView: View {
                 LibraryScopeHeading(scope: scope, photoCount: cachedVisibleCount)
             }
             ImportStatusView()
-                .padding(.horizontal, 34)
+                .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.vertical, 7)
             MissingFolderRows()
-                .padding(.horizontal, 34)
+                .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.bottom, 7)
             if !hasGrouped {
                 Spacer()
@@ -575,7 +575,7 @@ struct LibraryView: View {
         // Tests read the count here; people see it in the title bar.
         .background(alignment: .topLeading) {
             Text(String(cachedVisibleCount))
-                .font(.system(size: 1))
+                .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
                 .foregroundStyle(.clear)
                 .allowsHitTesting(false)
                 .accessibilityValue(String(cachedVisibleCount))
@@ -586,7 +586,7 @@ struct LibraryView: View {
         .background(alignment: .topTrailing) {
             // Never empty: an empty text has no accessibility element.
             Text(verbatim: "top")
-                .font(.system(size: 1))
+                .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
                 .foregroundStyle(.clear)
                 .allowsHitTesting(false)
                 .accessibilityValue(state.topSectionScrollID ?? "")
@@ -637,7 +637,7 @@ struct LibraryView: View {
                 }
                 .reportsLibraryGridColumns(to: state)
                 .scrollTargetLayout()
-                .padding(.horizontal, 34)
+                .padding(.horizontal, PaperMetrics.screenInset)
                 .padding(.vertical, 24)
                 .libraryMarqueeSelection(state: state, selection: selection)
             }
@@ -711,32 +711,31 @@ struct LibraryView: View {
 
     private var emptyState: some View {
         let isFiltered = criteria.isFiltered || selection.libraryScope != nil
-        return VStack(spacing: 13) {
-            ContentUnavailableView(
-                isFiltered ? String(localized: "No matching photos") : String(localized: "No photos yet"),
-                systemImage: isFiltered ? "magnifyingglass" : "photo.on.rectangle",
-                description: Text(
-                    !isFiltered ? String(localized: "Add a photo or import a folder to begin.")
-                        : hasChipFilters ? String(localized: "Try changing your filters.")
-                        : String(localized: "Try other words.")
-                )
-            )
+        return PaperEmptyState(
+            symbol: isFiltered ? "magnifyingglass" : "photo.on.rectangle",
+            title: isFiltered ? String(localized: "No matching photos") : String(localized: "No photos yet"),
+            message: !isFiltered ? String(localized: "Add a photo or import a folder to begin.")
+                : hasChipFilters ? String(localized: "Try changing your filters.")
+                : String(localized: "Try other words.")
+        ) {
             if !isFiltered {
-                Button {
-                    importController.chooseFolder()
-                } label: {
-                    Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
+                VStack(spacing: 12) {
+                    Button {
+                        importController.chooseFolder()
+                    } label: {
+                        Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(LibraryPalette.accent)
+                    .accessibilityIdentifier("library.importFolder")
+                    Button {
+                        NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
+                    } label: {
+                        Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("library.importPhotos")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(LibraryPalette.accent)
-                .accessibilityIdentifier("library.importFolder")
-                Button {
-                    NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
-                } label: {
-                    Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("library.importPhotos")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1582,7 +1581,7 @@ private struct FirstLaunchImportView: View {
     var body: some View {
         let running: ImportController.Line.Entry? = folders.line.running
         let photosImporting: Bool = photos.state == .importing
-        VStack(spacing: 18) {
+        VStack(spacing: 20) {
             if let sharing {
                 JoiningShareRow(sharing: sharing)
             }
@@ -1714,6 +1713,7 @@ private struct JoiningShareRow: View {
             .accessibilityIdentifier("library.joinShare.failed")
         } else if isWaiting {
             HStack(spacing: 8) {
+                // design-allow: raw-spinner 定稿样稿里的一行：转圈和说明并排，不是等待浮层
                 ProgressView().controlSize(.small)
                 Text(String(localized: "Joining the shared chapters. The photos appear here in a moment."))
                     .foregroundStyle(LibraryPalette.ink)
@@ -1762,7 +1762,7 @@ private struct LibrarySectionView: View {
         // How often SwiftUI asks for it, per probe phase.
         let _ = PageProbe.tally("body: library section")
         #endif
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 // Like a moment title in Photos: click selects the section's
                 // photos, and the menu goes to the trip or the map. A trip's
@@ -1774,7 +1774,7 @@ private struct LibrarySectionView: View {
                     } else {
                         Button { selectSection() } label: {
                             Text(section.title)
-                                .font(.system(size: 21, weight: .medium, design: .serif))
+                                .font(PaperType.title)
                                 .foregroundStyle(LibraryPalette.ink)
                         }
                         .buttonStyle(.plain)
@@ -1819,7 +1819,7 @@ private struct LibrarySectionView: View {
 
             CollectionMemoryLines(memories: memories)
         }
-        .padding(.bottom, 13)
+        .padding(.bottom, 12)
         .id(LibraryScrollTarget.section(section.id))
         #if DEBUG
         .modifier(ResizeProbeGridWidth(columns: columnCount))
@@ -1878,7 +1878,7 @@ private struct LibraryPhotoCell: View {
         // How often SwiftUI asks for it, per probe phase.
         let _ = PageProbe.tally("body: photo cell")
         #endif
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 10) {
             ZStack(alignment: .topLeading) {
                 Button {
                     click()
@@ -1887,8 +1887,8 @@ private struct LibraryPhotoCell: View {
                         ThumbnailView(item: item, width: 280, height: 280, probeToken: probeToken)
                             .aspectRatio(1, contentMode: .fit)
                             .viewerZoomSource(item.id)
-                            .stackedPaper(stackCount, isCompact: true, cornerRadius: 10)
-                            .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: 10) }
+                            .stackedPaper(stackCount, isCompact: true, cornerRadius: PaperRadius.photo)
+                            .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: PaperRadius.photo) }
                     } else {
                         ThumbnailView(item: item, width: 560, height: 420, probeToken: probeToken)
                             .aspectRatio(1.33, contentMode: .fit)
@@ -1898,12 +1898,13 @@ private struct LibraryPhotoCell: View {
                             // The mat casts it, not the photo: a shadow over the
                             // whole cell is redrawn offscreen while the grid scrolls.
                             .background(
-                                Color.white
+                                Paper.printPaper
                                     .shadow(.drop(color: Paper.shadow.opacity(0.08), radius: 1, y: 1))
                                     .shadow(.drop(color: Paper.shadow.opacity(0.10), radius: 8, y: 5))
                             )
                             .stackedPaper(stackCount, isCompact: false)
                             // Selected photos get an accent frame, like Photos.
+                            // design-allow: corner-radius 冲印的白边是直角
                             .overlay { LibraryPhotoSelectionFrame(itemID: item.id, cornerRadius: 0) }
                     }
                 }
@@ -2360,9 +2361,8 @@ struct MemoryEditor: View {
                     .padding(.horizontal, Self.cardInset.width)
                     .padding(.vertical, Self.cardInset.height)
                     .background {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
                             .fill(Paper.raised)
-                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Paper.line))
                             .shadow(color: Paper.shadow.opacity(0.18), radius: 8, y: 3)
                             .background { cardPlacement }
                     }

@@ -175,6 +175,7 @@ The lab needs no window, but what only the window starts (Apple Photos
 catch-up, import and photo-stack setup) then does not run; none of the
 scenario's steps uses it. `<role>-stuck.log` holds at most the first three
 stalls, and a slow launch in the background session can be one of them.
+The restore step's relaunch keeps the file; a stall after it replaces what was there.
 If a run still stops at the first line because an app never started
 listening, read `<role>-system.log` and `<role>-stuck.log`; a prompt may also
 be waiting in that test user: switch to it once and look.

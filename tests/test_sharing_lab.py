@@ -1420,6 +1420,16 @@ class HelperScriptTests(unittest.TestCase):
             time.sleep(0.05)
         return json.loads(path.read_text())
 
+    def beat_with(self, key, value):
+        """The first heartbeat that says key is value: the beat written
+        while a request ran may say what was true halfway through it."""
+        beat = self.beat()
+        deadline = time.monotonic() + 20
+        while beat.get(key) != value and time.monotonic() < deadline:
+            time.sleep(0.05)
+            beat = self.beat()
+        return beat
+
     def test_serve_launches_from_an_empty_library_saves_the_log_and_quits(self):
         library = self.home / 'Library/Application Support/Moments'
         library.mkdir(parents=True)
@@ -1455,18 +1465,25 @@ class HelperScriptTests(unittest.TestCase):
         library.mkdir(parents=True)
         (library / 'restore-pending.json').write_text('{"backupPath": "synthetic"}')
         (self.mark.parent / 'originals').mkdir()
+        stuck = self.shared / 'owner/logs/stuck.log'
+        stuck.write_text('stuck 1: the main thread has not answered for 3.4 s\n')
         before = (self.stub / 'calls').read_text().splitlines()
         self.assertEqual(self.ask('relaunch'), 'ok')
         # The library with its restore request, its settings and the
-        # seeded photos' files stay; the same copy starts again.
+        # seeded photos' files stay; the same copy starts again. A hang
+        # before the relaunch stays in the run's stuck log.
         self.assertTrue((library / 'restore-pending.json').exists())
         self.assertTrue((self.mark.parent / 'originals').exists())
+        self.assertIn('3.4 s', stuck.read_text())
         calls = (self.stub / 'calls').read_text().splitlines()[len(before):]
         self.assertTrue(calls[0].startswith('pkill -TERM'), calls)
         self.assertEqual(calls[-1], f"open -n -g {self.home}/Applications/Moments.app --args "
-                                    f"-MomentsSharingLab {self.shared}/owner")
+                                    f"-MomentsSharingLab {self.shared}/owner "
+                                    f"-MomentsUITestStuckLog {self.shared}/owner/logs/stuck.log")
         self.assertFalse(any(call.startswith('defaults') for call in calls), calls)
-        self.assertEqual(self.beat()['pid'], '4242')
+        self.assertEqual(self.beat_with('pid', '4242')['pid'], '4242')
+        self.assertEqual(self.ask('launch'), 'ok')
+        self.assertFalse(stuck.exists(), 'a new run starts without the last run\'s hangs')
 
     def test_serve_copies_only_recent_moments_crash_reports(self):
         self.mark.parent.mkdir(parents=True)

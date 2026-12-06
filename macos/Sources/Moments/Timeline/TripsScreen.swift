@@ -1056,7 +1056,7 @@ struct TripsScreen: View {
     private func coverItem(of trip: TimelineTrip) -> MediaItem? {
         guard !trip.isUnsorted else { return nil }
         // The card's front print: chosen by hand, else picked, else the first.
-        let covers: [String: String] = ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: chapters)
+        let covers: [String: String] = ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: [trip])
         return TripShelfView.coverItems(for: trip, chosen: covers, itemByID: itemByID).first
     }
 

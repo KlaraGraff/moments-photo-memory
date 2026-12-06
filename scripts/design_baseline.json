@@ -15,10 +15,6 @@
   "corner-radius": {
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Import/FolderImportViews.swift": 2,
-   "macos/Sources/Moments/Library/LibraryView.swift": 5,
-   "macos/Sources/Moments/Library/PhotoViewer.swift": 5,
-   "macos/Sources/Moments/Library/RecentlyDeletedScreen.swift": 2,
-   "macos/Sources/Moments/Library/ThumbnailCache.swift": 2,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
   },
   "corner-style": {
@@ -26,12 +22,10 @@
    "macos/Sources/Moments/Import/FolderImportViews.swift": 2
   },
   "empty-state": {
-   "macos/Sources/Moments/Library/LibraryView.swift": 1,
    "macos/Sources/Moments/MomentsApp.swift": 1,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
   },
   "font-size": {
-   "macos/Sources/Moments/Library/LibraryView.swift": 4,
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 1,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
   },
@@ -46,9 +40,7 @@
   "ios-shared": {},
   "log": {},
   "ns-alert": {},
-  "outline": {
-   "macos/Sources/Moments/Library/LibraryView.swift": 1
-  },
+  "outline": {},
   "palette": {
    "macos/Sources/Moments/Views.swift": 1
   },
@@ -58,7 +50,6 @@
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportStatusRows.swift": 1,
-   "macos/Sources/Moments/Library/LibraryView.swift": 1,
    "macos/Sources/Moments/Notes/AISettingsView.swift": 1,
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 2
   },
@@ -71,8 +62,6 @@
    "macos/Sources/Moments/Places/ManualLocationEditing.swift": 2
   },
   "spacing-scale": {
-   "macos/Sources/Moments/Library/LibraryView.swift": 8,
-   "macos/Sources/Moments/Library/PhotoViewer.swift": 2,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
   },
   "system-color": {
@@ -80,9 +69,7 @@
   },
   "text-style": {},
   "ui-alert": {},
-  "white-surface": {
-   "macos/Sources/Moments/Library/LibraryView.swift": 1
-  },
+  "white-surface": {},
   "whole-table-query": {
    "macos/Sources/Moments/Corrections/PhotoDateEditor.swift": 1,
    "macos/Sources/Moments/Library/RecentlyDeletedScreen.swift": 1

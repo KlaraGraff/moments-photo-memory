@@ -241,10 +241,10 @@ final class PeopleScanController {
         }.value
     }
 
-    nonisolated static func save(container: ModelContainer, results: [PeopleScanResult], scannedIDs: [String]) async throws {
+    nonisolated static func save(container: ModelContainer, results: [PeopleScanResult], scannedIDs: [String], failedIDs: [String] = []) async throws {
         try await Task.detached(priority: .utility) {
             let store = PeopleScanStore(modelContainer: container)
-            try await store.save(results: results, scannedIDs: scannedIDs, version: 1)
+            try await store.save(results: results, scannedIDs: scannedIDs, failedIDs: failedIDs, version: 1)
         }.value
     }
 
@@ -302,6 +302,7 @@ final class PeopleScanController {
                 let end = min(batch + 16, descriptors.count)
                 var batchResults: [PeopleScanResult] = []
                 var batchScannedIDs: [String] = []
+                var batchFailedIDs: [String] = []
                 for (offset, descriptor) in descriptors[batch..<end].enumerated() {
                     try Task.checkCancellation()
                     if let image = await PeopleImageLoader.load(descriptor, allowDownload: false) {
@@ -314,15 +315,21 @@ final class PeopleScanController {
                                 self.progress = PeopleScanDisplayProgress(completed: batchBase + scanProgress.completed, total: total, skippedUnavailable: skippedBeforeImage, isPaused: scanProgress.isPaused)
                             }
                         }
-                        batchResults.append(contentsOf: results)
-                        batchScannedIDs.append(descriptor.id)
+                        // No result: the pass was stopped before this photo.
+                        guard let result = results.first else { continue }
+                        batchResults.append(result)
+                        if result.failed {
+                            batchFailedIDs.append(descriptor.id)
+                        } else {
+                            batchScannedIDs.append(descriptor.id)
+                        }
                     } else {
                         skippedUnavailable += 1
                         progress = PeopleScanDisplayProgress(completed: completed + offset + 1, total: total, skippedUnavailable: skippedUnavailable, isPaused: false)
                     }
                 }
                 try Task.checkCancellation()
-                try await Self.save(container: container, results: batchResults, scannedIDs: batchScannedIDs)
+                try await Self.save(container: container, results: batchResults, scannedIDs: batchScannedIDs, failedIDs: batchFailedIDs)
                 completed += end - batch
                 progress = PeopleScanDisplayProgress(completed: completed, total: total, skippedUnavailable: skippedUnavailable, isPaused: false)
             }
@@ -919,18 +926,16 @@ actor PeopleScanStore {
 
     func hasWork(defaults: any DecisionStore = LibraryDecisions.shared) throws -> Bool {
         if defaults.integer(forKey: Self.groupingVersionKey) < Self.groupingVersion { return true }
-        var recordsDescriptor = FetchDescriptor<FaceScanRecord>()
-        recordsDescriptor.propertiesToFetch = [\.id]
-        let completedIDs = Set(try modelContext.fetch(recordsDescriptor).map(\.id))
+        let completedIDs = try completedScanIDs()
         var itemsDescriptor = FetchDescriptor<MediaItem>()
-        itemsDescriptor.propertiesToFetch = [\.id, \.kindRaw, \.isScreenshot]
+        itemsDescriptor.propertiesToFetch = [\.id, \.kindRaw, \.isScreenshot, \.ownerAccountID]
         let items = try modelContext.fetch(itemsDescriptor)
         // Screenshots are never scanned for faces and their faces never reach
         // the planner, so neither can ask for work: otherwise a screenshot with
         // an old pending face would start a scan on every visit for nothing.
         var screenshotIDs: Set<String> = []
         for item in items where item.isScreenshot { screenshotIDs.insert(item.id) }
-        let needsFaceScan = items.contains { $0.kind != .video && !$0.isScreenshot && !completedIDs.contains($0.id) }
+        let needsFaceScan = items.contains { Self.scansFaces(in: $0) && !completedIDs.contains($0.id) }
         var facesDescriptor = FetchDescriptor<FaceObservation>()
         facesDescriptor.propertiesToFetch = [\.mediaID, \.personID, \.clusterID, \.confirmed, \.assignmentSource]
         let faces = try modelContext.fetch(facesDescriptor).filter { !screenshotIDs.contains($0.mediaID) }
@@ -955,34 +960,71 @@ actor PeopleScanStore {
     }
 
     func pendingDescriptors() throws -> [PeopleMediaDescriptor] {
-        var recordsDescriptor = FetchDescriptor<FaceScanRecord>()
-        recordsDescriptor.propertiesToFetch = [\.id]
-        let records = try modelContext.fetch(recordsDescriptor)
-        let completedIDs = Set(records.map(\.id))
+        let completedIDs = try completedScanIDs()
         var itemsDescriptor = FetchDescriptor<MediaItem>()
-        itemsDescriptor.propertiesToFetch = [\.id, \.kindRaw, \.isScreenshot, \.originalBookmarkData, \.photosLocalIdentifier]
+        itemsDescriptor.propertiesToFetch = [\.id, \.kindRaw, \.isScreenshot, \.ownerAccountID, \.originalBookmarkData, \.photosLocalIdentifier]
         let items = try modelContext.fetch(itemsDescriptor)
         return items.compactMap { item in
-            // A screenshot's faces are game or cartoon faces, so it is never
-            // scanned; it also gets no scan record, which is harmless because
-            // `hasWork` leaves screenshots out of its pending count too.
-            guard item.kind != .video, !item.isScreenshot, !completedIDs.contains(item.id) else { return nil }
+            guard Self.scansFaces(in: item), !completedIDs.contains(item.id) else { return nil }
             return PeopleMediaDescriptor(item)
         }
     }
 
-    func save(results: [PeopleScanResult], scannedIDs: [String], version: Int) throws {
+    /// Photos whose faces this Mac looks for: not videos; not screenshots,
+    /// whose faces are game or cartoon faces (they get no scan record, and
+    /// `hasWork` leaves them out too); and not the partner's photos, which
+    /// come without the original or an Apple Photos reference, so there is
+    /// nothing on this Mac to scan and every pass would try them in vain.
+    static func scansFaces(in item: MediaItem) -> Bool {
+        item.kind != .video && !item.isScreenshot && AuthorNames.isLocal(item.ownerAccountID)
+    }
+
+    /// Photos recorded as scanned. A record with a negative version is a
+    /// photo whose scan failed that many times: it is still to be scanned.
+    private func completedScanIDs() throws -> Set<String> {
+        var recordsDescriptor = FetchDescriptor<FaceScanRecord>()
+        recordsDescriptor.propertiesToFetch = [\.id, \.version]
+        let records = try modelContext.fetch(recordsDescriptor)
+        return Set(records.filter { $0.version > 0 }.map(\.id))
+    }
+
+    func save(results: [PeopleScanResult], scannedIDs: [String], failedIDs: [String] = [], version: Int) throws {
         // A fresh context per call: a long-lived context would serve faces it
         // inserted earlier from its cache, hiding edits made on the main context.
         let modelContext = ModelContext(modelContainer)
+        // A photo whose scan failed is tried again (`ScanRetry`): its record
+        // keeps the failed tries as a negative version, and what a failed
+        // try found is kept only from its last try, which records it as
+        // scanned.
+        var tryAgain = Set<String>()
+        for mediaID in failedIDs {
+            let predicate = #Predicate<FaceScanRecord> { $0.id == mediaID }
+            let record: FaceScanRecord? = try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: predicate)).first
+            if let record, record.version > 0 { continue }
+            let earlierFailures: Int = record.map { (record: FaceScanRecord) -> Int in -record.version } ?? 0
+            let recorded: Int
+            if let failures = ScanRetry.failuresToKeep(after: earlierFailures) {
+                tryAgain.insert(mediaID)
+                recorded = -failures
+            } else {
+                recorded = version
+            }
+            if let record {
+                record.version = recorded
+                record.scannedAt = .now
+            } else {
+                modelContext.insert(FaceScanRecord(id: mediaID, scannedAt: .now, version: recorded))
+            }
+        }
+        let kept: [PeopleScanResult] = results.filter { (result: PeopleScanResult) -> Bool in !tryAgain.contains(result.mediaID) }
         var keys = Set<String>()
-        for mediaID in Set(results.map(\.mediaID)) {
+        for mediaID in Set(kept.map(\.mediaID)) {
             let predicate = #Predicate<FaceObservation> { $0.mediaID == mediaID }
             var descriptor = FetchDescriptor<FaceObservation>(predicate: predicate)
             descriptor.propertiesToFetch = [\.mediaID, \.rectX, \.rectY, \.rectWidth, \.rectHeight]
             keys.formUnion(try modelContext.fetch(descriptor).map { Self.key(mediaID: $0.mediaID, rect: ($0.rectX, $0.rectY, $0.rectWidth, $0.rectHeight)) })
         }
-        for result in results {
+        for result in kept {
             for draft in result.faces {
                 let key = Self.key(mediaID: result.mediaID, rect: draft.rect)
                 guard keys.insert(key).inserted else { continue }
@@ -1000,7 +1042,13 @@ actor PeopleScanStore {
         }
         for mediaID in scannedIDs {
             let predicate = #Predicate<FaceScanRecord> { $0.id == mediaID }
-            if try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: predicate)).isEmpty {
+            if let record = try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: predicate)).first {
+                // Read this time after failing before.
+                if record.version <= 0 {
+                    record.version = version
+                    record.scannedAt = .now
+                }
+            } else {
                 modelContext.insert(FaceScanRecord(id: mediaID, scannedAt: .now, version: version))
             }
         }

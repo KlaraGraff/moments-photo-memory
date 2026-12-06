@@ -83,22 +83,15 @@ struct FolderImportStatusRows: View {
     // MARK: - Done
 
     /// "Imported 6,500 photos: 6,000 from “Camera 2024”, 500 from
-    /// “Weekend”  View", with the sage tick of a thing done.
+    /// “Weekend”  View", as every line that says a thing is done.
     private var summaryRow: some View {
         let imported: [ImportController.Line.Imported] = controller.line.imported
         let count: Int = controller.line.importedCount
         return HStack(spacing: 10) {
-            Label {
-                Text(Self.summary(imported, count: count, alreadyThere: controller.line.alreadyThereCount))
-                    .monospacedDigit()
-                    .foregroundStyle(Paper.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            } icon: {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(Paper.positive)
-                    .accessibilityHidden(true)
-            }
+            PaperStatus(.done, Self.summary(imported, count: count, alreadyThere: controller.line.alreadyThereCount))
+                .monospacedDigit()
+                .lineLimit(1)
+                .truncationMode(.middle)
             if count > 0 {
                 Button("View") {
                     let names: [String] = imported.filter { $0.count > 0 }.map(\.entry.name)

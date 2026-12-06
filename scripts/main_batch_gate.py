@@ -171,8 +171,9 @@ def batch_result(runs, workflows=()):
     if not bad:
         daily = f' and {DAILY_LABEL}' if any(is_daily(r) for r in runs) else ''
         return 'success', f'{head}{daily} passed'
-    # A daily run's label already ends "on macos-15", which keeps even four
-    # failed runs within the 140 characters GitHub keeps.
+    # A daily run's label already ends "on macos-15", which keeps four runs
+    # that ended in failure within the 140 characters GitHub keeps (longer
+    # conclusions, such as timed_out, may lose the end of the last name).
     names = ', '.join(f"{run_label(r)} {r['conclusion']}" for r in bad)
     return 'failure', f'{head}: {names}'[:140]
 
@@ -273,7 +274,7 @@ def main(argv=None, hub=None):
             failed = True
         elif (result[0], result[1]) != (s['state'], s.get('description')):
             # The link goes to the first failed run, else the first run.
-            bad = [r for r in runs if r.get('conclusion') not in ('success', 'skipped')]
+            bad = [r for r in runs if r.get('status') == 'completed' and r.get('conclusion') not in ('success', 'skipped')]
             hub.status(c['sha'], *result, url=((bad or runs)[0]['html_url'] if runs else None))
             failed = result[0] != 'success'
         else:

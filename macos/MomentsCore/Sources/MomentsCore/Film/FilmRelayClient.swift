@@ -122,6 +122,11 @@ public struct FilmJob: Equatable, Sendable, Identifiable {
     /// Started without the owner's yes, because the partner's device is set
     /// to auto-confirm (owner only).
     public var autoConfirmed: Bool = false
+    /// Asked for by this device (false: the other person's, shared with it).
+    public var mine: Bool = true
+    /// A shared chapter's job: both people's Macs see it and fetch what it
+    /// makes; the relay deletes it once each side has.
+    public var share: Bool = false
 }
 
 public enum FilmRelayError: Error, Equatable, Sendable {
@@ -240,14 +245,18 @@ public struct FilmRelayClient: Sendable {
         public var note: String?
         public var model: String?
         public var chapter: String?
+        /// The chapter is shared: the other person's Mac gets the script and the film too.
+        public var share: Bool
 
-        public init(kind: FilmJob.Kind, title: String? = nil, style: String? = nil, note: String? = nil, model: String? = nil, chapter: String? = nil) {
+        public init(kind: FilmJob.Kind, title: String? = nil, style: String? = nil, note: String? = nil, model: String? = nil,
+                    chapter: String? = nil, share: Bool = false) {
             self.kind = kind
             self.title = title
             self.style = style
             self.note = note
             self.model = model
             self.chapter = chapter
+            self.share = share
         }
     }
 
@@ -258,6 +267,7 @@ public struct FilmRelayClient: Sendable {
         if let note = job.note { object["note"] = note }
         if let model = job.model { object["model"] = model }
         if let chapter = job.chapter { object["chapter"] = chapter }
+        object["share"] = job.share
         return try Self.job(try objectAnswer(try await send("POST", "/v1/jobs", body: try json(object))))
     }
 
@@ -297,7 +307,9 @@ public struct FilmRelayClient: Sendable {
         try await send("GET", "/v1/jobs/\(try Self.pathPart(id))/out/\(try Self.pathPart(name))")
     }
 
-    /// Removes the job and its files from the relay, once everything is collected.
+    /// Tells the relay this device has collected everything. A job that is
+    /// not shared goes at once; a shared one once each side has collected it
+    /// (or after seven days).
     public func deleteJob(_ id: String) async throws {
         _ = try await send("DELETE", "/v1/jobs/\(try Self.pathPart(id))")
     }
@@ -380,7 +392,9 @@ public struct FilmRelayClient: Sendable {
             title: object["title"] as? String,
             style: object["style"] as? String,
             chapter: object["chapter"] as? String,
-            autoConfirmed: object["autoConfirmed"] as? Bool ?? false
+            autoConfirmed: object["autoConfirmed"] as? Bool ?? false,
+            mine: object["mine"] as? Bool ?? true,
+            share: object["share"] as? Bool ?? false
         )
     }
 }

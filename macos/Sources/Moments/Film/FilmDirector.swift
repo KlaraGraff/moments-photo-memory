@@ -209,13 +209,15 @@ final class FilmDirector {
         let isOwner = self.isOwner
         let relations = PeopleRelationStore.relations()
         let knownPlaces = KnownPlaceStore.book()
+        let share = Self.isShared(chapterID: trip.id, container: container)
         do {
             let prepared = try await Task.detached(priority: .userInitiated) {
                 try FilmPackager.prepare(trip, title: title, kind: kind.rawValue, isRelayOwner: isOwner, character: character,
                                          container: container, relations: relations, knownPlaces: knownPlaces)
             }.value
             let package = try await FilmPackager.pack(prepared, extra: extra)
-            let made = try await client.createJob(.init(kind: kind, title: title, style: style, note: note, chapter: trip.id))
+            let made = try await client.createJob(.init(kind: kind, title: title, style: style, note: note,
+                                                        chapter: kind == .character ? nil : trip.id, share: share && kind != .character))
             do {
                 let job = try await client.uploadPackage(job: made.id, package: package.zip)
                 packed[job.id] = (prepared, package.plan)
@@ -272,9 +274,12 @@ final class FilmDirector {
                 await collect(job, chapterID: chapterID, client: client)
             case .failed?:
                 guard var record = records[chapterID] else { return }
-                record.failed = job.kind ?? record.jobKind ?? .script
+                // The other Mac's run: its own Mac offers to try again.
+                if !record.byPartner { record.failed = job.kind ?? record.jobKind ?? .script }
                 record.jobID = nil
                 keep(record)
+                jobs[chapterID] = nil
+                Self.markCollected(id)
                 try? await client.deleteJob(id)
             default:
                 break
@@ -282,9 +287,10 @@ final class FilmDirector {
         } catch FilmRelayError.refused(404, _) {
             // The relay no longer has it (deleted by hand, or long gone).
             guard var record = records[chapterID] else { return }
-            record.failed = record.jobKind ?? .script
+            if !record.byPartner { record.failed = record.jobKind ?? .script }
             record.jobID = nil
             keep(record)
+            jobs[chapterID] = nil
         } catch {
             // Offline or a passing problem: look again next time.
         }
@@ -373,6 +379,7 @@ final class FilmDirector {
             jobs[chapterID] = nil
             packed[job.id] = nil
             revision += 1
+            Self.markCollected(job.id)
             try? await client.deleteJob(job.id)
         } catch {
             MomentsLog.error(.trips, "film.collect", error: error)
@@ -414,11 +421,13 @@ final class FilmDirector {
     }
 
     func lookForPartnersFilms() async {
-        guard studio.link?.isOwner == true, let client = studio.client() else {
+        guard let client = studio.client() else {
             asks = [:]
             return
         }
         guard let all = try? await client.jobs() else { return }
+        adoptSharedRuns(all)
+        guard studio.link?.isOwner == true else { return }
         var waiting: [String: FilmJob] = [:]
         for job in all where job.by == "partner" {
             if job.status == .waiting, let chapter = job.chapter {
@@ -435,6 +444,57 @@ final class FilmDirector {
         }
         asks = waiting
         if all.contains(where: { $0.status == .queued }) { await studio.refresh() }
+    }
+
+    /// A shared chapter's run from the other Mac: this Mac follows it too,
+    /// so both see the progress, both can read the script, and both keep
+    /// the film. Only the Mac that started a run answers its requests for
+    /// clearer photos; a run of this Mac's own for the chapter comes first.
+    private func adoptSharedRuns(_ all: [FilmJob]) {
+        var adopted = false
+        for job in all.sorted(by: { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }) {
+            guard !job.mine, job.share, let chapter = job.chapter, let kind = job.kind, kind != .character,
+                  job.status != .waiting, job.status != .new, job.status != .failed,
+                  !Self.wasCollected(job.id) else { continue }
+            var record = records[chapter] ?? FilmChapterRecord(chapterID: chapter, title: job.title ?? "", style: job.style ?? FilmStyle.defaultID)
+            if let running = record.jobID, running != job.id, !record.byPartner { continue }
+            guard record.jobID != job.id else { continue }
+            if let title = job.title, !title.isEmpty { record.title = title }
+            if let style = job.style { record.style = style }
+            record.jobID = job.id
+            record.jobKind = kind
+            record.byPartner = true
+            record.failed = nil
+            record.scriptReady = false
+            keep(record)
+            adopted = true
+        }
+        if adopted { follow() }
+    }
+
+    /// Whether this chapter is shared between the two people, so its film is too.
+    static func isShared(chapterID: String, container: ModelContainer) -> Bool {
+        let context = ModelContext(container)
+        let sharing = SharingController.sharingOnThisMac(context: context)
+        if sharing.tripIDs.contains(chapterID) { return true }
+        let id = chapterID
+        guard let trip = try? context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first else { return false }
+        return TripRegrouping.isShared(trip, sharing: sharing)
+    }
+
+    /// Runs this Mac has collected; the relay keeps a shared one until the
+    /// other Mac has it too, so it must not be taken up again meanwhile.
+    private static let collectedKey = "film.collectedJobs"
+
+    static func markCollected(_ id: String) {
+        var seen = UserDefaults.standard.stringArray(forKey: collectedKey) ?? []
+        guard !seen.contains(id) else { return }
+        seen.append(id)
+        UserDefaults.standard.set(Array(seen.suffix(100)), forKey: collectedKey)
+    }
+
+    static func wasCollected(_ id: String) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: collectedKey) ?? []).contains(id)
     }
 
     /// The owner's yes, from the chapter's line or the notification.

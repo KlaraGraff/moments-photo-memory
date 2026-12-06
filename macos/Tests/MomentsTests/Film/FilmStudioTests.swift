@@ -123,4 +123,27 @@ final class FilmPartnerAskTests: XCTestCase {
         XCTAssertTrue(director.asks.isEmpty)
         XCTAssertEqual(relay.status(of: job.id), .running)
     }
+
+    func testASharedChaptersFilmFromThePartnerIsFollowedHereToo() async throws {
+        let (director, relay, partner) = try await setUp(autoConfirm: true)
+        relay.outputs[.script] = ["script.json": Data(FilmStandInSamples.script.utf8)]
+        let job = try await partner.createJob(.init(kind: .script, title: "Rain", style: "water", chapter: "c1", share: true))
+        _ = try await partner.uploadPackage(job: job.id, package: Data([1]))
+        await director.lookForPartnersFilms()
+        XCTAssertEqual(director.records["c1"]?.jobID, job.id)
+        XCTAssertEqual(director.records["c1"]?.byPartner, true)
+        for _ in 0..<10 where director.records["c1"]?.scriptReady != true { await director.check() }
+        XCTAssertEqual(director.records["c1"]?.scriptReady, true, "the partner's script reaches this Mac too")
+        XCTAssertNotNil(director.folder.script("c1"))
+        await director.lookForPartnersFilms()
+        XCTAssertNil(director.records["c1"]?.jobID, "a collected run is not taken up again")
+    }
+
+    func testAnUnsharedChaptersFilmStaysOnThePartnersMac() async throws {
+        let (director, _, partner) = try await setUp(autoConfirm: true)
+        let job = try await partner.createJob(.init(kind: .script, chapter: "c2"))
+        _ = try await partner.uploadPackage(job: job.id, package: Data([1]))
+        await director.lookForPartnersFilms()
+        XCTAssertNil(director.records["c2"])
+    }
 }

@@ -367,4 +367,40 @@ final class FilmRelayStandInTests: XCTestCase {
             XCTAssertEqual(error as? FilmRelayError, .refused(status: 409, code: "already-started"))
         }
     }
+
+    func testASharedFilmIsSeenAndCollectedOnBothMacs() async throws {
+        let relay = FilmRelayStandIn()
+        relay.outputs[.script] = ["script.json": Data("{}".utf8)]
+        let (owner, partner, _) = try await pair(relay, autoConfirm: true)
+        let shared = try await partner.createJob(.init(kind: .script, chapter: "c1", share: true))
+        let own = try await partner.createJob(.init(kind: .script, chapter: "c2"))
+        XCTAssertTrue(shared.mine)
+        XCTAssertTrue(shared.share)
+        let theirs = try await owner.jobs()
+        XCTAssertEqual(theirs.first { $0.id == shared.id }?.mine, false)
+
+        let ownersView = try await owner.createJob(.init(kind: .script, chapter: "c3", share: true))
+        let partnersList = try await partner.jobs()
+        XCTAssertEqual(Set(partnersList.map(\.id)), [shared.id, own.id, ownersView.id], "the partner sees the owner's shared job too")
+        let ownersUnshared = try await owner.createJob(.init(kind: .script, chapter: "c4"))
+        do {
+            _ = try await partner.job(ownersUnshared.id)
+            XCTFail("an unshared job stays the owner's")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 404, code: "no-such-job"))
+        }
+        do {
+            _ = try await partner.uploadPackage(job: ownersView.id, package: Data([1]))
+            XCTFail("only the Mac that asked uploads the package")
+        } catch {
+            XCTAssertEqual(error as? FilmRelayError, .refused(status: 403, code: "not-yours"))
+        }
+
+        try await partner.deleteJob(shared.id)
+        let stillThere = try await owner.job(shared.id)
+        XCTAssertEqual(stillThere.id, shared.id, "kept until the owner's Mac has it too")
+        try await owner.deleteJob(shared.id)
+        let after = try await owner.jobs()
+        XCTAssertFalse(after.contains { $0.id == shared.id })
+    }
 }

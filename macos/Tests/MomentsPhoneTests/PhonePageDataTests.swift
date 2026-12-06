@@ -74,8 +74,27 @@ final class PhonePageDataTests: XCTestCase {
         XCTAssertTrue(cards.allSatisfy { (card: ChapterCard) -> Bool in card.isShared && card.photoCount > 0 && !card.coverPhotoIDs.isEmpty })
         let own: Int = cards.reduce(0) { (sum: Int, card: ChapterCard) -> Int in sum + card.ownMemoryCount }
         let partner: Int = cards.reduce(0) { (sum: Int, card: ChapterCard) -> Int in sum + card.partnerMemoryCount }
-        XCTAssertEqual(own, demo.ownMemoryIDs.count)
+        // Every memory with words on a photo in a chapter: the seed's, and
+        // the one the sample data writes itself.
+        let written: [Memory] = try session.container.mainContext.fetch(FetchDescriptor<Memory>()).filter { (memory: Memory) -> Bool in
+            memory.mediaItem?.tripID != nil && !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        XCTAssertEqual(own, written.filter(\.isOwn).count)
+        XCTAssertEqual(partner, written.filter { (memory: Memory) -> Bool in !memory.isOwn }.count)
+        XCTAssertGreaterThanOrEqual(own, demo.ownMemoryIDs.count)
         XCTAssertEqual(partner, demo.partnerMemoryIDs.count)
+    }
+
+    func testUnsentMemoriesAreMarkedOnTheirPhotos() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .offline)
+        let built: Bool = await built(session)
+        XCTAssertTrue(built)
+        let lines: [TimelineMemorySnippet] = session.shelf.cards.flatMap { (card: ChapterCard) -> [TimelineItemSnapshot] in
+            session.shelf.chapter(id: card.id)?.orderedItems ?? []
+        }.flatMap(\.memories)
+        let marked: [TimelineMemorySnippet] = lines.filter { (line: TimelineMemorySnippet) -> Bool in session.status.unsentMemoryIDs.contains(line.memoryID) }
+        XCTAssertEqual(marked.count, DemoScenario.offline.unsentMemories)
+        XCTAssertTrue(marked.allSatisfy(\.isOwn))
     }
 
     func testTheShelfBuildsAgainWhenAChapterChanges() async throws {
@@ -115,7 +134,7 @@ final class PhonePageDataTests: XCTestCase {
         let photoID: String = try XCTUnwrap(session.shelf.photoID(ofMemory: memoryID))
         let chapterID: String = try XCTUnwrap(session.shelf.chapterID(containingPhoto: photoID))
         XCTAssertEqual(router.chaptersPath, [.chapter(chapterID), .photo(photoID, memoryID: memoryID)])
-        XCTAssertTrue(session.shelf.photo(id: photoID)?.memories.contains { (memory: TimelineMemorySnippet) -> Bool in memory.id == memoryID } ?? false)
+        XCTAssertTrue(session.shelf.photo(id: photoID)?.memories.contains { (memory: TimelineMemorySnippet) -> Bool in memory.memoryID == memoryID } ?? false)
     }
 
     func testLinksToAChapterAndAPhoto() async throws {

@@ -19,11 +19,11 @@ struct WritingPage: View {
             ForEach(photo?.memories ?? []) { (memory: TimelineMemorySnippet) in
                 VStack(alignment: .leading) {
                     Text(memory.text)
-                    if status.unsentMemoryIDs.contains(memory.id) {
+                    if status.unsentMemoryIDs.contains(memory.memoryID) {
                         Label("Not synced yet", systemImage: "icloud.slash")
                     }
                 }
-                .accessibilityIdentifier(memory.id == memoryID ? "writing.memory.opened" : "writing.memory")
+                .accessibilityIdentifier(memory.memoryID == memoryID ? "writing.memory.opened" : "writing.memory")
             }
             CommentsSection(photoID: photoID)
         }

@@ -19,6 +19,9 @@ struct AISettingsSections: View {
     @State private var fieldsEdited = false
     @State private var status: ConnectionStatus = .idle
     @State private var showsDetails = false
+    /// AI on or off and which model, as last checked, to tell a switch from
+    /// Settings opening.
+    @State private var seenSetup: String?
 
     private enum ConnectionStatus: Equatable {
         case idle
@@ -40,6 +43,8 @@ struct AISettingsSections: View {
         Section {
             Toggle(String(localized: "Organize memories with AI after you write"), isOn: $enabled)
                 .accessibilityIdentifier("settings.ai-enabled")
+                // Where "Go to Settings" under a memory leads.
+                .id(SettingsJump.ai)
                 // On one row, not the Section: a Form applies a Section's
                 // modifiers to each of its rows.
                 .onAppear {
@@ -61,10 +66,13 @@ struct AISettingsSections: View {
                 switch engine {
                 case .onDevice:
                     LabeledContent(String(localized: "Status")) {
-                        if let reason = AppleOnDeviceOrganizer.unavailableReason() {
-                            Text(reason).foregroundStyle(Paper.muted)
-                        } else {
-                            PaperStatus(.done, String(localized: "Ready"))
+                        VStack(alignment: .trailing, spacing: 2) {
+                            if let reason = AppleOnDeviceOrganizer.unavailableReason() {
+                                Text(reason).foregroundStyle(Paper.muted)
+                            } else {
+                                PaperStatus(.done, String(localized: "Ready"))
+                            }
+                            LastOrganizeFailureStatus()
                         }
                     }
                     .font(.callout)
@@ -139,7 +147,8 @@ struct AISettingsSections: View {
     private var statusView: some View {
         switch status {
         case .idle:
-            EmptyView()
+            // Nothing tested now: the last time words couldn't be organized.
+            LastOrganizeFailureStatus()
         case .incomplete:
             Text(String(localized: "Fill in the address, model name and API key.")).foregroundStyle(Paper.muted)
                 .accessibilityIdentifier("settings.ai-status")
@@ -167,11 +176,20 @@ struct AISettingsSections: View {
         guard keyEdited else { return }
         AIKeychain.setKey(apiKey, for: .openAICompatible)
         keyEdited = false
+        NotificationCenter.default.post(name: .aiKeySaved, object: nil)
     }
 
     private func checkConnection() async {
+        let setup = "\(enabled)|\(engineRaw)"
+        let switched = seenSetup.map { $0 != setup } ?? false
+        seenSetup = setup
         guard enabled, engine == .cloud else {
             status = .idle
+            // Switched to the on-device model, and it can run here: words
+            // kept from failed tries go to it.
+            if switched, enabled, engine == .onDevice, AppleOnDeviceOrganizer.unavailableReason() == nil {
+                NotificationCenter.default.post(name: .aiSetupWorks, object: nil)
+            }
             return
         }
         // Wait for typing or pasting to settle: a half-typed address must
@@ -195,6 +213,8 @@ struct AISettingsSections: View {
             guard !Task.isCancelled else { return }
             guard var failure else {
                 status = .connected
+                // Words kept from failed tries go now.
+                NotificationCenter.default.post(name: .aiSetupWorks, object: nil)
                 return
             }
             MomentsLog.aiConnectionTestFailed(failure)

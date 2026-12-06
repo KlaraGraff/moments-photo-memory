@@ -11,20 +11,35 @@ struct SettingsView: View {
     var hasStore = true
 
     var body: some View {
-        Form {
-            SharingSettingsSections(hasStore: hasStore)
-            if hasStore { KnownPlacesSettingsSection() }
-            AISettingsSections()
-            if hasStore { ChapterJudgeSettingsSection() }
-            if hasStore { BackupSettingsSection() }
-            AboutSettingsSection(hasStore: hasStore)
+        ScrollViewReader { proxy in
+            Form {
+                SharingSettingsSections(hasStore: hasStore)
+                if hasStore { KnownPlacesSettingsSection() }
+                AISettingsSections()
+                if hasStore { ChapterJudgeSettingsSection() }
+                if hasStore { BackupSettingsSection() }
+                AboutSettingsSection(hasStore: hasStore)
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(Paper.canvas)
+            .tint(Paper.accent)
+            .frame(width: SettingsLayout.width, height: SettingsLayout.height)
+            .accessibilityIdentifier("settings.page")
+            // A section asked for elsewhere ("Go to Settings" under a
+            // memory), when Settings opens or while it is open.
+            .onAppear { jump(proxy) }
+            .onReceive(NotificationCenter.default.publisher(for: SettingsJump.notification)) { _ in jump(proxy) }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Paper.canvas)
-        .tint(Paper.accent)
-        .frame(width: SettingsLayout.width, height: SettingsLayout.height)
-        .accessibilityIdentifier("settings.page")
+    }
+
+    private func jump(_ proxy: ScrollViewProxy) {
+        guard let section = SettingsJump.take() else { return }
+        Task { @MainActor in
+            // Once the page has laid out its rows.
+            try? await Task.sleep(for: .milliseconds(150))
+            proxy.scrollTo(section, anchor: .top)
+        }
     }
 }
 

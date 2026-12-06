@@ -1,7 +1,18 @@
 import Foundation
 import MomentsCore
+import Network
 import Observation
 import SwiftData
+
+extension Notification.Name {
+    /// Settings › AI found the setup working: a test of the custom model got
+    /// an answer, or the on-device model is ready after a change there.
+    /// Words kept from failed tries go now.
+    static let aiSetupWorks = Notification.Name("moments.ai.setupWorks")
+    /// Settings › AI saved a key: whatever shows which model is in use reads
+    /// it again.
+    static let aiKeySaved = Notification.Name("moments.ai.keySaved")
+}
 
 /// The AI pass over a memory. The words a person types under a photo are
 /// their memory the moment they type them (`MemoryEditor` saves them);
@@ -10,8 +21,15 @@ import SwiftData
 /// a model corrects this photo's place, describes the place, and puts what
 /// they said about the whole day or trip under that day or trip. All of it
 /// is written at once and marked AI where it shows, with an Undo. With AI
-/// turned off nothing happens; with no key, no network or no model the note
-/// is dropped again and nothing is shown.
+/// turned off nothing happens; with no model set up the note is dropped
+/// again and nothing is shown.
+///
+/// When a model is set up but gives no answer, the note is kept and tried
+/// again (12-05 review, item 5; `OrganizeRetry`): by itself while the
+/// trouble passes on its own (no network, the service's own trouble), and
+/// once the setup works while only the person can put it right (a key, a
+/// balance, a model). Each reason is told once, in a line under one memory
+/// (`reminders`), and Settings › AI shows when it last happened.
 @MainActor
 @Observable
 final class PhotoNoteService {
@@ -21,6 +39,59 @@ final class PhotoNoteService {
     /// The place name a note wrote on each photo, so the place line can mark
     /// it AI and undo it while it still shows that name.
     private(set) var placeFixes: [String: PlaceFix] = [:]
+    /// Kept notes whose memory says why the AI couldn't organize them, by
+    /// note: one for each reason. Other kept notes wait without a word.
+    private(set) var reminders: [String: Reminder] = [:]
+
+    struct Reminder: Equatable {
+        var mediaID: String
+        var failure: AIFailure
+    }
+
+    /// What one try at a note came to.
+    enum Outcome: Equatable {
+        case organized
+        /// No model is set up or can run here: nothing was sent.
+        case noModel
+        /// Stopped before any model answered.
+        case interrupted
+        case failed(AIFailure)
+    }
+
+    /// Whether kept notes may go now.
+    enum Gate: Equatable {
+        case open
+        /// Until the pause ends (`reopensAfter`) or, `forNetwork`, the
+        /// network comes back; and whenever the setup works, a new note gets
+        /// through or the app starts again.
+        case closed(forNetwork: Bool)
+    }
+
+    /// The last failure, for Settings › AI (`LastOrganizeFailure`), kept
+    /// with the AI settings.
+    nonisolated static let lastFailureKey = "moments.ai.lastOrganizeFailure"
+    /// Words written longer ago than this are not sent again by themselves.
+    nonisolated static let keepsTryingFor: TimeInterval = 30 * 86_400
+
+    /// Where Settings › AI reads the last failure.
+    private let defaults: UserDefaults
+    private let now: () -> Date
+    @ObservationIgnored private var context: ModelContext?
+    @ObservationIgnored private(set) var gate: Gate = .open
+    /// Seconds until the gate opens by itself, when a pause closed it.
+    @ObservationIgnored private(set) var reopensAfter: Double?
+    @ObservationIgnored private var reopening: Task<Void, Never>?
+    @ObservationIgnored private var round: Task<Void, Never>?
+    @ObservationIgnored private var roundAgain = false
+    @ObservationIgnored private var roundIncludesDeclined = false
+    /// Kept notes tried again in a row that met trouble that passes by itself.
+    @ObservationIgnored private(set) var streak = 0
+    /// Kept notes tried again in a row while only the person could put it right.
+    @ObservationIgnored private(set) var probes = 0
+    @ObservationIgnored private var lastTried: [String: Date] = [:]
+    @ObservationIgnored private var isOnline = true
+    @ObservationIgnored private var network: NWPathMonitor?
+    @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
     struct PlaceFix: Equatable {
         var noteID: String
@@ -33,8 +104,14 @@ final class PhotoNoteService {
 
     private let makeOrganizers: () -> [any NoteOrganizing]
 
-    init(makeOrganizers: @escaping () -> [any NoteOrganizing] = { NoteOrganizerFactory.organizers() }) {
+    init(
+        makeOrganizers: @escaping () -> [any NoteOrganizing] = { NoteOrganizerFactory.organizers() },
+        defaults: UserDefaults = AISettings.store,
+        now: @escaping () -> Date = { Date() }
+    ) {
         self.makeOrganizers = makeOrganizers
+        self.defaults = defaults
+        self.now = now
     }
 
     /// The part of a memory that is new since editing began: what was added
@@ -53,6 +130,7 @@ final class PhotoNoteService {
     /// Returns the note it keeps for them, or nil when there was nothing to do.
     @discardableResult
     func organize(_ words: String, for item: MediaItem, context: ModelContext) -> PhotoNote? {
+        forgetRewrittenWords(on: item, context: context)
         let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let organizers = makeOrganizers()
@@ -63,9 +141,20 @@ final class PhotoNoteService {
             context.delete(note)
             return nil
         }
-        running[note.id] = item.id
-        Task { await run(note, item: item, context: context, organizers: organizers) }
+        let noteID = note.id
+        running[noteID] = item.id
+        Task {
+            let outcome = await run(note, item: item, context: context, organizers: organizers)
+            settle(note, outcome, isRetry: false, context: context)
+            running[noteID] = nil
+        }
         return note
+    }
+
+    /// Why the AI couldn't organize words written under this photo, when
+    /// its memory is the one that says so.
+    func reminder(for item: MediaItem) -> AIFailure? {
+        reminders.values.first { $0.mediaID == item.id }?.failure
     }
 
     func isRunning(_ note: PhotoNote) -> Bool {
@@ -184,16 +273,18 @@ final class PhotoNoteService {
         }
     }
 
-    /// Expects the note to be marked running already; clears that mark when done.
-    private func run(_ note: PhotoNote, item: MediaItem, context: ModelContext, organizers: [any NoteOrganizing]) async {
-        // Read once: the note may be deleted below.
+    /// Asks each model in turn, the next when one isn't set up or can't be
+    /// reached. Expects the note to be marked running already.
+    private func run(_ note: PhotoNote, item: MediaItem, context: ModelContext, organizers: [any NoteOrganizing]) async -> Outcome {
+        // Read once: the note may be deleted later.
         let noteID = note.id
-        defer { running[noteID] = nil }
         note.status = .organizing
-        note.failureReason = nil
         context.saveOrReport()
 
         let request = NoteApplier.context(for: note, item: item)
+        // A model that was set up but gave no answer: the words wait for it.
+        var unanswered: AIFailure?
+        var interrupted = false
         for organizer in organizers {
             do {
                 let result = try await organizer.organize(request)
@@ -204,6 +295,7 @@ final class PhotoNoteService {
                 note.suggestions = suggestions
                 note.organizerLabel = organizer.label
                 note.status = suggestions.isEmpty ? .nothingFound : .ready
+                note.failure = nil
                 note.updatedAt = .now
                 // Written at once, nothing to confirm: the place line shows
                 // what it was corrected from, and stays editable by hand.
@@ -217,21 +309,310 @@ final class PhotoNoteService {
                     }
                 }
                 context.saveOrReport()
-                return
+                return .organized
             } catch {
-                guard let failure = try? AIFailure.reading(error), !Self.triesTheNextModel(after: failure) else { continue }
-                MomentsLog.error(.ai, "organize-failed", error: failure)
-                note.status = .failed
-                note.failure = failure
-                note.updatedAt = .now
-                context.saveOrReport()
-                return
+                guard let failure = try? AIFailure.reading(error) else {
+                    interrupted = true
+                    continue
+                }
+                guard Self.triesTheNextModel(after: failure) else { return .failed(failure) }
+                if unanswered == nil, failure.kind != .notSetUp, failure.kind != .unavailable {
+                    unanswered = failure
+                }
             }
         }
-        // No model could run: nothing will retry it and the words are
-        // already the memory, so the note is not kept as a dead copy.
+        if let unanswered { return .failed(unanswered) }
+        return interrupted ? .interrupted : .noModel
+    }
+
+    /// What a try leaves behind: the note organized, dropped, waiting
+    /// without a word, or saying why under its memory; and when kept notes
+    /// may go next. `isRetry` for a kept note tried again.
+    private func settle(_ note: PhotoNote, _ outcome: Outcome, isRetry: Bool, context: ModelContext) {
+        switch outcome {
+        case .organized:
+            reminders[note.id] = nil
+            lastTried[note.id] = nil
+            streak = 0
+            probes = 0
+            defaults.removeObject(forKey: Self.lastFailureKey)
+            // A new note got through: the words kept from before go too.
+            if !isRetry { reopen(resetting: true) }
+            return
+        case .noModel:
+            // Nothing to wait for, and the words are the memory already:
+            // no dead copy is kept.
+            drop(note, context: context)
+            return
+        case .interrupted:
+            note.status = reminders[note.id] == nil ? .waiting : .failed
+        case .failed(let failure):
+            MomentsLog.error(.ai, "organize-failed", error: failure)
+            defaults.set(LastOrganizeFailure(failure, at: now()).stored, forKey: Self.lastFailureKey)
+            lastTried[note.id] = now()
+            switch OrganizeRetry.plan(for: failure) {
+            case .later:
+                if isRetry { streak += 1 }
+                if streak >= OrganizeRetry.triesBeforeTelling {
+                    tell(note, failure)
+                    close(forNetwork: failure.kind == .offline, after: nil)
+                } else {
+                    keep(note, failure)
+                    // Offline as far as this Mac knows: the network coming
+                    // back says when. Otherwise a pause that grows.
+                    let waits = failure.kind != .offline || isOnline
+                    close(forNetwork: failure.kind == .offline, after: waits ? OrganizeRetry.pause(after: failure, tries: streak + 1) : nil)
+                }
+            case .hold:
+                if isRetry { probes += 1 }
+                tell(note, failure)
+                // No service at the address can be the network's doing too.
+                close(forNetwork: failure.kind == .cannotConnect, after: OrganizeRetry.probeDelay(after: probes))
+            case .declined:
+                tell(note, failure)
+            }
+        }
+        context.saveOrReport()
+    }
+
+    /// Waits without a word. A note that already says why keeps saying it.
+    private func keep(_ note: PhotoNote, _ failure: AIFailure) {
+        if reminders[note.id] == nil {
+            note.status = .waiting
+            note.failure = failure
+        } else {
+            note.status = .failed
+        }
+    }
+
+    /// Says why under this note's memory, unless another memory already
+    /// says the same: then it waits without a word.
+    private func tell(_ note: PhotoNote, _ failure: AIFailure) {
+        note.failure = failure
+        let toldElsewhere = reminders.contains { $0.key != note.id && $0.value.failure.kind == failure.kind }
+        if toldElsewhere {
+            note.status = .waiting
+            reminders[note.id] = nil
+        } else {
+            note.status = .failed
+            reminders[note.id] = Reminder(mediaID: note.mediaID, failure: failure)
+        }
+    }
+
+    private func drop(_ note: PhotoNote, context: ModelContext) {
+        reminders[note.id] = nil
+        lastTried[note.id] = nil
         context.delete(note)
         context.saveOrReport()
+    }
+
+    /// The words of a kept note that are no longer in the memory under its
+    /// photo (rewritten or deleted since) are no longer for the AI.
+    private func forgetRewrittenWords(on item: MediaItem, context: ModelContext) {
+        let mediaID = item.id
+        let waiting = PhotoNoteStatus.waiting.rawValue
+        let failed = PhotoNoteStatus.failed.rawValue
+        let descriptor = FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.mediaID == mediaID && ($0.statusRaw == waiting || $0.statusRaw == failed) })
+        guard let notes = try? context.fetch(descriptor) else { return }
+        for note in notes where AuthorNames.isLocal(note.authorAccountID) && running[note.id] == nil && !Self.isStillWritten(note.text, on: item) {
+            drop(note, context: context)
+        }
+    }
+
+    static func isStillWritten(_ words: String, on item: MediaItem) -> Bool {
+        guard let memory = item.ownMemory?.text else { return false }
+        return memory.contains(words)
+    }
+
+    // MARK: Trying again
+
+    /// Picks up where the last launch left off, once the store is open:
+    /// words a model was reading when the app quit wait again, each reason
+    /// is told once, and kept words are tried `firstRoundAfter` seconds
+    /// later. Then tries them again when the network comes back and when
+    /// Settings finds the setup working.
+    func start(context: ModelContext, watchingNetwork: Bool = true, firstRoundAfter seconds: Double? = 5) {
+        guard self.context == nil else { return }
+        self.context = context
+        let organizing = PhotoNoteStatus.organizing.rawValue
+        let failed = PhotoNoteStatus.failed.rawValue
+        let descriptor = FetchDescriptor<PhotoNote>(
+            predicate: #Predicate { $0.statusRaw == organizing || $0.statusRaw == failed },
+            sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        )
+        let since = now().addingTimeInterval(-Self.keepsTryingFor)
+        var changed = false
+        var told: Set<AIFailure.Kind> = []
+        for note in (try? context.fetch(descriptor)) ?? [] where AuthorNames.isLocal(note.authorAccountID) {
+            let failure = note.failure ?? AIFailure(.other)
+            // The newest note says why, once for each reason; words too old
+            // to be sent again by themselves say nothing.
+            if note.status == .failed, since < note.createdAt, told.insert(failure.kind).inserted {
+                reminders[note.id] = Reminder(mediaID: note.mediaID, failure: failure)
+            } else {
+                note.status = .waiting
+                changed = true
+            }
+        }
+        if changed { context.saveOrReport() }
+        observers.append(NotificationCenter.default.addObserver(forName: .aiSetupWorks, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.setupWorks() }
+        })
+        if watchingNetwork { watchNetwork() }
+        if let seconds {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                self?.tryKeptNotes()
+            }
+        }
+    }
+
+    /// Settings found the setup working: every kept note goes now, also
+    /// those the model declined.
+    func setupWorks() {
+        defaults.removeObject(forKey: Self.lastFailureKey)
+        reopen(resetting: true, includingDeclined: true)
+    }
+
+    /// The network came back: words kept for it go now.
+    func networkChanged(online: Bool) {
+        let cameBack = online && !isOnline
+        isOnline = online
+        guard cameBack, gate == .closed(forNetwork: true) else { return }
+        reopen(resetting: true)
+    }
+
+    /// The pause is over: kept notes go, the first one to see whether the
+    /// trouble has passed.
+    func pauseEnded() {
+        reopen(resetting: false)
+    }
+
+    /// Lets a test wait for the round of kept notes now under way.
+    func roundFinished() async {
+        while let round { await round.value }
+    }
+
+    private func watchNetwork() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            Task { @MainActor [weak self] in self?.networkChanged(online: online) }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.momentsphotomemory.Moments.notes-network"))
+        network = monitor
+    }
+
+    private func close(forNetwork: Bool, after seconds: Double?) {
+        gate = .closed(forNetwork: forNetwork)
+        reopening?.cancel()
+        reopening = nil
+        reopensAfter = seconds
+        guard let seconds else { return }
+        reopening = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.pauseEnded()
+        }
+    }
+
+    private func reopen(resetting: Bool, includingDeclined: Bool = false) {
+        reopening?.cancel()
+        reopening = nil
+        reopensAfter = nil
+        gate = .open
+        if resetting {
+            streak = 0
+            probes = 0
+        }
+        tryKeptNotes(includingDeclined: includingDeclined)
+    }
+
+    /// Tries the kept notes now, one round at a time; asked for again
+    /// during one, it runs once more.
+    func tryKeptNotes(includingDeclined: Bool = false) {
+        if includingDeclined { roundIncludesDeclined = true }
+        guard let context else { return }
+        guard round == nil else {
+            roundAgain = true
+            return
+        }
+        round = Task { [weak self] in
+            await self?.runRounds(context: context)
+        }
+    }
+
+    private func runRounds(context: ModelContext) async {
+        repeat {
+            roundAgain = false
+            let includingDeclined = roundIncludesDeclined
+            roundIncludesDeclined = false
+            await catchUp(context: context, includingDeclined: includingDeclined)
+        } while roundAgain
+        round = nil
+    }
+
+    /// Tries kept notes one at a time, the least recently tried first, each
+    /// once, until one fails (which closes the gate) or none is left.
+    private func catchUp(context: ModelContext, includingDeclined: Bool) async {
+        var tried: Set<String> = []
+        while gate == .open {
+            let organizers = makeOrganizers()
+            // AI is off: the words wait until it is on again.
+            guard !organizers.isEmpty else { return }
+            guard let (note, item) = nextKept(context: context, skipping: tried, includingDeclined: includingDeclined) else { return }
+            let noteID = note.id
+            tried.insert(noteID)
+            running[noteID] = item.id
+            let outcome = await run(note, item: item, context: context, organizers: organizers)
+            if outcome == .noModel {
+                // The setup changed while the words waited (a field half
+                // typed, a model gone): they go on waiting as they were.
+                note.status = reminders[noteID] == nil ? .waiting : .failed
+                context.saveOrReport()
+                running[noteID] = nil
+                return
+            }
+            settle(note, outcome, isRetry: true, context: context)
+            running[noteID] = nil
+        }
+    }
+
+    /// The next kept note to try and its photo. Notes whose photo is gone,
+    /// or whose words are no longer in its memory, are dropped on the way;
+    /// a photo in Recently Deleted keeps its note but is not sent.
+    private func nextKept(context: ModelContext, skipping tried: Set<String>, includingDeclined: Bool) -> (PhotoNote, MediaItem)? {
+        let waiting = PhotoNoteStatus.waiting.rawValue
+        let failed = PhotoNoteStatus.failed.rawValue
+        let descriptor = FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.statusRaw == waiting || $0.statusRaw == failed })
+        guard let notes = try? context.fetch(descriptor) else { return nil }
+        let since = now().addingTimeInterval(-Self.keepsTryingFor)
+        let candidates = notes
+            .filter { (note: PhotoNote) -> Bool in
+                guard AuthorNames.isLocal(note.authorAccountID), running[note.id] == nil, !tried.contains(note.id),
+                      since < note.createdAt else { return false }
+                return includingDeclined || note.failure?.kind != .refused
+            }
+            .sorted { (a: PhotoNote, b: PhotoNote) -> Bool in
+                let triedA = lastTried[a.id] ?? .distantPast
+                let triedB = lastTried[b.id] ?? .distantPast
+                if triedA != triedB { return triedA < triedB }
+                return a.createdAt < b.createdAt
+            }
+        for note in candidates {
+            let mediaID = note.mediaID
+            guard let item = try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID })).first else {
+                drop(note, context: context)
+                continue
+            }
+            guard item.deletedAt == nil else { continue }
+            guard Self.isStillWritten(note.text, on: item) else {
+                drop(note, context: context)
+                continue
+            }
+            return (note, item)
+        }
+        return nil
     }
 }
 

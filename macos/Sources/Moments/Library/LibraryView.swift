@@ -40,6 +40,54 @@ private enum LibraryBodyProbe {
 
 #endif
 
+/// Each trip's shown name by id (the first trip with an id wins, as before),
+/// and a key over every trip's id, name and own name, in id order.
+struct LibraryTripNames: Equatable {
+    let key: Int
+    let names: [String: String]
+
+    @MainActor
+    init(trips: [Trip]) {
+        var hasher = Hasher()
+        var names: [String: String] = [:]
+        names.reserveCapacity(trips.count)
+        for trip in trips {
+            hasher.combine(trip.id)
+            hasher.combine(trip.name)
+            hasher.combine(trip.overrideName)
+            if names[trip.id] == nil { names[trip.id] = trip.effectiveName }
+        }
+        key = hasher.finalize()
+        self.names = names
+    }
+
+    /// Every trip in id order, as `LibraryTripNamesWatcher`'s query holds them.
+    @MainActor
+    static func trips(in context: ModelContext) -> [Trip] {
+        (try? context.fetch(FetchDescriptor<Trip>(sortBy: [SortDescriptor(\Trip.id)]))) ?? []
+    }
+}
+
+/// Keeps `LibraryViewState.tripNames` in step with the trips, for the
+/// Library's grouping. It draws nothing. The trips are refreshed after many
+/// saves that change no name (an import's, a face scan's); reading them here
+/// rather than in the Library's body means such a refresh runs only this
+/// body, and the Library's only when a name really changed.
+struct LibraryTripNamesWatcher: View {
+    let state: LibraryViewState
+    @Query(sort: \Trip.id) private var trips: [Trip]
+
+    var body: some View {
+        let current = LibraryTripNames(trips: trips)
+        Color.clear
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+            .onChange(of: current, initial: true) { _, names in
+                if state.tripNames != names { state.tripNames = names }
+            }
+    }
+}
+
 /// What a finished regroup pass needs from the store's photos, put together
 /// with the pass off the main thread: the grid's models by id and by section
 /// (looked up in a `LibraryLiveItems` snapshot, no model property read) and
@@ -127,8 +175,6 @@ struct LibraryView: View {
     // store, which fetches them once for every page.
     private var regularItems: [MediaItem] { store.regularItems }
     private var screenshotItems: [MediaItem] { store.screenshotItems }
-    @Query(sort: \Trip.id)
-    private var allTrips: [Trip]
     private var allPlaces: [Place] { store.places }
     /// Memories and place overrides, fetched again when the store's
     /// `libraryRowsRevision` moved: a fetch also refreshes rows another
@@ -321,6 +367,14 @@ struct LibraryView: View {
         groupingKey(includingPhotos: true)
     }
 
+    /// The trips' shown names, as `LibraryTripNamesWatcher` keeps them; read
+    /// from the trips themselves only before its first read (the window's
+    /// first update), which then finds the same.
+    private var tripNames: LibraryTripNames {
+        if let names = state.tripNames { return names }
+        return LibraryTripNames(trips: LibraryTripNames.trips(in: modelContext))
+    }
+
     /// Without the photos, `groupingKey` minus `store.photoFaceRevision`:
     /// what decides whether a save that moved only some photos can be patched
     /// into the last regroup.
@@ -337,27 +391,21 @@ struct LibraryView: View {
         if includingPhotos { hasher.combine(store.photoFaceRevision) }
         // A place filter and a search read place names.
         if !query.isEmpty || !placeFilterID.isEmpty { hasher.combine(store.placeRevision) }
-        // A search also reads people's names and relations; a change of
-        // those alone regroups only then.
+        // A search also reads people's names and relations, and what was
+        // written anywhere (comments, notes, day, trip and place memories),
+        // which change without touching a photo; a change of those alone
+        // regroups only then. A person saved (renamed, hidden) moves
+        // `writtenTextRevision` too, so no person is read here: the body
+        // would then run again on every refresh of one.
         if !query.isEmpty {
-            for person in people {
-                hasher.combine(person.id)
-                hasher.combine(person.name)
-                hasher.combine(person.hidden)
-            }
             hasher.combine(store.relationRevision)
-            // And what was written anywhere: comments, notes, day, trip and
-            // place memories, which change without touching a photo.
             hasher.combine(store.writtenTextRevision)
             hasher.combine(store.groupSourcesRevision)
         }
-        // Trip names head sections; there are few, and keying on them (not
-        // on every trip save) lets moving a photo to a trip be patched in.
-        for trip in allTrips {
-            hasher.combine(trip.id)
-            hasher.combine(trip.name)
-            hasher.combine(trip.overrideName)
-        }
+        // Trip names head sections; keying on them (not on every trip save)
+        // lets moving a photo to a trip be patched in. Kept by
+        // `LibraryTripNamesWatcher`, not read from the trips here.
+        hasher.combine(tripNames.key)
         // Place overrides, and memories while the memory filter is on, as
         // the store's revisions of them (moved by every save that touched
         // one) instead of every row's fields read through its model on each
@@ -383,12 +431,6 @@ struct LibraryView: View {
         var filters = Hasher()
         combineFilters(into: &filters)
         filters.combine(selection.libraryScope?.itemIDs)
-        var trips = Hasher()
-        for trip in allTrips {
-            trips.combine(trip.id)
-            trips.combine(trip.name)
-            trips.combine(trip.overrideName)
-        }
         var records = Hasher()
         for record in stackRecords {
             records.combine(record.id)
@@ -405,7 +447,7 @@ struct LibraryView: View {
             ("written text", query.isEmpty ? -1 : written.finalize()),
             ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
             ("store.libraryRowsRevision", Self.regroupsOnMemories(memoryFilterRaw: memoryFilterRaw) ? store.libraryRowsRevision : -1),
-            ("trips", trips.finalize()),
+            ("trips", tripNames.key),
             ("stacks.generation", stacks.generation),
             ("stack records", records.finalize())
         ]
@@ -425,7 +467,7 @@ struct LibraryView: View {
             ("store.photoFaceRevision", store.photoFaceRevision),
             ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
             ("stacks.generation", stacks.generation),
-            ("trips query", allTrips.count),
+            ("trip names", tripNames.key),
             ("stack records query", stackRecords.count),
             ("collection memories query", collectionMemories.count),
             // A static counter, observed by nobody: every new grid moves it.
@@ -1061,9 +1103,7 @@ struct LibraryView: View {
         searchMatches: Set<String>?,
         stackIndex: PhotoStackIndex
     ) -> LibraryRegroupEngine.Input {
-        var tripNames: [String: String] = [:]
-        tripNames.reserveCapacity(allTrips.count)
-        for trip in allTrips where tripNames[trip.id] == nil { tripNames[trip.id] = trip.effectiveName }
+        let tripNames: [String: String] = self.tripNames.names
         return LibraryRegroupEngine.Input(
             items: facts.regular,
             screenshots: facts.screenshots,

@@ -999,7 +999,9 @@ public final class SyncCoordinator {
     /// Mac with what the zone took out meanwhile comes back, or is
     /// forgotten here (``wentWithTheZone(_:)``); what was deleted here
     /// while what it hangs off was here leaves the zone (``deletedHere``),
-    /// and the next reconcile decides the rest deleted here. The server
+    /// and the next reconcile decides the rest deleted here. What the
+    /// library still holds unsaved (a fetch whose save failed) is saved
+    /// first: no server version may be saved ahead of it. Then the server
     /// versions and the queue are saved before the library, and both before
     /// the catch-up is marked done, so a crash in between does it again.
     /// On the partner's Mac the share is then still to be confirmed
@@ -1012,6 +1014,10 @@ public final class SyncCoordinator {
         saveLibrary: () throws -> Void = {}
     ) throws -> Bool {
         guard state.isCatchingUpAfterRestore, zoneIsComplete else { return false }
+        // Changes from the zone the library could not save yet go first:
+        // the server versions saved below would otherwise be ahead of
+        // them, and a relaunch would read them as deleted or changed here.
+        try saveLibrary()
         let sharingSince: Date? = database == .privateDatabase ? state.loadAccountSettings().sharingSince : nil
         var lettingGo = Set<SyncRecordKey>()
         var theirTrips = Set<String>()

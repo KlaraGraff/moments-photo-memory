@@ -71,10 +71,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// started (a trip unshared meanwhile) leaves the queue to the newer.
     private var reconciles = 0
     /// The library holds changes from sync that could not be saved yet.
-    /// Until a save succeeds, no sync state that must not be ahead of the
-    /// library is saved (server versions, the queue, what the zone took
-    /// out, how far the engine got), so after a crash the engine fetches
-    /// those changes again instead of reading them as deleted here.
+    /// Until a save succeeds, nothing of the sync state that must not be
+    /// ahead of the library is saved (server versions, the queue, what came
+    /// back of what the zone took out, how far the engine got), so after a
+    /// crash the engine fetches those changes again instead of reading
+    /// them as deleted here.
     private var libraryOwesASave = false
     /// Holds sending back while iCloud storage is full, and the wake-up
     /// that tries again.
@@ -730,10 +731,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func saveLocal() {
         do {
-            // What the zone took out is on disk before the library goes
-            // without it (see `SyncCoordinator.saveWhatTheZoneTookOut()`).
-            libraryOwesASave = true
-            try coordinator.saveWhatTheZoneTookOut()
             try saveLibrary()
             try coordinator.flush()
         } catch {
@@ -741,10 +738,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    /// Saves the library; until a save succeeds, it owes one
+    /// Saves the library. What the zone took out goes on disk before the
+    /// library goes without it (see `SyncCoordinator.saveWhatTheZoneTookOut()`),
+    /// whichever pass saves it: after a failed save, the next one may come
+    /// from a reconcile. Until a save succeeds, the library owes one
     /// (``libraryOwesASave``).
     private func saveLibrary() throws {
         libraryOwesASave = true
+        try coordinator.saveWhatTheZoneTookOut()
         try store.save()
         libraryOwesASave = false
     }

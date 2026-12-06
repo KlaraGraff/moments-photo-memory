@@ -1071,8 +1071,14 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertTrue(mac.coordinator.zoneIsComplete)
         let records: [SyncRecord] = Array(mac.local.records.values)
         let keys: Set<SyncRecordKey> = scope(of: mac, records)
-        let failing: () throws -> Void = { throw CocoaError(.fileWriteOutOfSpace) }
+        // What the library owed (nothing) saves; the catch-up's own changes do not.
+        var saves = 0
+        let failing: () throws -> Void = {
+            saves += 1
+            if saves > 1 { throw CocoaError(.fileWriteOutOfSpace) }
+        }
         XCTAssertThrowsError(try mac.coordinator.finishCatchingUpAfterRestore(localRecords: records, sharedKeys: keys, saveLibrary: failing))
+        XCTAssertEqual(saves, 2)
         XCTAssertTrue(mac.coordinator.state.isCatchingUpAfterRestore)
         XCTAssertTrue(try SyncStateStore(folder: mac.folder).isCatchingUpAfterRestore, "not marked done on disk either")
 
@@ -1083,6 +1089,44 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertFalse(again.coordinator.state.isCatchingUpAfterRestore)
         XCTAssertNil(photo(again, "h1"))
         XCTAssertFalse(zoneHas(.mediaItem, "h1"))
+        XCTAssertTrue(again.coordinator.pending.isEmpty)
+    }
+
+    /// The fetch that brought the whole zone could not be saved (the app's
+    /// library save failed), and neither could the catch-up's end. Nothing
+    /// of the sync state goes ahead of the library: after a relaunch on the
+    /// library as it is on disk, what the other person changed since the
+    /// backup still comes, on his Mac and in the zone.
+    func testACatchUpWhoseFetchCouldNotBeSavedPutsNothingAheadOfTheLibrary() throws {
+        let (owner, partner) = try shareThenBackUp()
+        let backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+        write(partner.device, "her-after", on: "m2", "her words after the backup", at: 40)
+        try rename(partner.device, "t1", to: "Her new name", at: 45)
+        try partnerSyncs(partner.device)
+
+        let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
+        mac.driver.fetch()
+        XCTAssertTrue(mac.coordinator.zoneIsComplete)
+        XCTAssertEqual(mac.text(of: "her-after"), "her words after the backup")
+        // The app's save after the fetch failed: nothing was saved. Then the
+        // pass that ends the catch-up, whose saves fail too.
+        let records: [SyncRecord] = Array(mac.local.records.values)
+        let keys: Set<SyncRecordKey> = scope(of: mac, records)
+        let failing: () throws -> Void = { throw CocoaError(.fileWriteOutOfSpace) }
+        XCTAssertThrowsError(try mac.coordinator.finishCatchingUpAfterRestore(localRecords: records, sharedKeys: keys, saveLibrary: failing))
+        XCTAssertEqual(try SyncStateStore(folder: mac.folder).allBaseKeys(), [], "no server version on disk")
+
+        let again: SimulatedDevice = try relaunched(mac, records: Array(backup.values))
+        try ownerSyncs(again)
+        try ownerSyncs(again)
+        XCTAssertFalse(again.coordinator.state.isCatchingUpAfterRestore)
+        try partnerSyncs(partner.device)
+
+        XCTAssertEqual(again.text(of: "her-after"), "her words after the backup", "her words reach his Mac")
+        let tripName = SyncRecordKey(.trip, "t1")
+        XCTAssertEqual(again.local.record(for: tripName)?["name"], .string("Her new name"), "his Mac has her name for the trip")
+        XCTAssertEqual(server.record(type: .trip, recordName: SyncRecordName.make(type: .trip, id: "t1"))?["name"], .string("Her new name"), "the zone keeps it")
+        XCTAssertEqual(partner.device.local.record(for: tripName)?["name"], .string("Her new name"), "and so does her Mac")
         XCTAssertTrue(again.coordinator.pending.isEmpty)
     }
 
@@ -1656,8 +1700,14 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         mac.driver.fetch()
         XCTAssertTrue(mac.coordinator.zoneIsComplete)
         let onDisk: [SyncRecord] = Array(mac.local.records.values)
-        let failing: () throws -> Void = { throw CocoaError(.fileWriteOutOfSpace) }
+        // The fetch was saved; the catch-up's own changes are not.
+        var saves = 0
+        let failing: () throws -> Void = {
+            saves += 1
+            if saves > 1 { throw CocoaError(.fileWriteOutOfSpace) }
+        }
         XCTAssertThrowsError(try mac.coordinator.finishCatchingUpAfterRestore(localRecords: onDisk, sharedKeys: scope(of: mac, onDisk), saveLibrary: failing))
+        XCTAssertEqual(saves, 2)
         XCTAssertTrue(mac.coordinator.state.isCatchingUpAfterRestore)
 
         let again: SimulatedDevice = try relaunched(mac, records: onDisk)

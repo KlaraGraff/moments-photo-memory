@@ -507,9 +507,10 @@ struct ServiceErrorWords: Equatable {
                 kept.append(character)
                 continue
             }
-            // "您的API密钥无效", "请60秒后再试": Chinese and Latin letters or
-            // digits are separate words.
-            if let last = word.last, last.isASCII != character.isASCII, isLetterOrDigit(last), isLetterOrDigit(character) {
+            // "您的API密钥无效", "请60秒后再试", "余额不足.请充值": Chinese,
+            // Japanese or Korean, and Latin letters, digits or marks, are
+            // separate words ("José12" stays one word).
+            if let last = word.last, isUncasedLetter(last) && character.isASCII || last.isASCII && isUncasedLetter(character) {
                 endWord()
             }
             word.append(character)
@@ -552,7 +553,7 @@ struct ServiceErrorWords: Equatable {
     static func isPlainWord(_ raw: String) -> Bool {
         var word = Substring(raw)
         while let last = word.last, ".:'‘’".contains(last) { word = word.dropLast() }
-        while let first = word.first, "'‘’".contains(first) { word = word.dropFirst() }
+        while let first = word.first, ".:'‘’".contains(first) { word = word.dropFirst() }
         // A long run of Chinese is a sentence; a long Latin one may be a key.
         guard !word.isEmpty, word.count <= 40 || !word.contains(where: \.isASCII) else { return false }
         let text = String(word)
@@ -570,8 +571,9 @@ struct ServiceErrorWords: Equatable {
         return turns <= 2
     }
 
-    private static func isLetterOrDigit(_ character: Character) -> Bool {
-        character.isLetter || character.isNumber
+    /// A letter of a script without capitals, such as Chinese.
+    private static func isUncasedLetter(_ character: Character) -> Bool {
+        character.isLetter && !character.isCased
     }
 
     /// A web page's title, or its text without tags.

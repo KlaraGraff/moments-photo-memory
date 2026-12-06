@@ -316,6 +316,10 @@ final class AIFailureTests: XCTestCase {
         XCTAssertEqual(AIFailure(.noBalance, status: 402, detail: long).diagnosticWords(), long)
         let mixed = "您的API密钥无效请到控制台重新生成一个新的密钥然后在设置里粘贴进去再试一次如果还是不行请联系我们"
         XCTAssertEqual(AIFailure(.badKey, status: 401, detail: mixed).diagnosticWords(), mixed)
+        let joined = AIFailure(.noBalance, status: 402, detail: "Error: 余额不足.请充值后重试 剩余额度:＄0.000000")
+        XCTAssertEqual(joined.diagnosticWords(), "Error: 余额不足.请充值后重试 剩余额度:＄0.000000")
+        // Accented Latin letters are Latin: mixed with digits, the word goes.
+        XCTAssertEqual(AIFailure(.forbidden, status: 403, detail: "Denied for Zoë2024 and José123").diagnosticWords(), "Denied for … and …")
         // An address's path is not a disk's: the words after it stay.
         let route = AIFailure(.addressNotFound, status: 404, detail: "Invalid URL (POST /v1/chat/completions). Please check your base URL.")
         XCTAssertEqual(route.diagnosticWords(), "Invalid URL (POST …). Please check your base URL.")

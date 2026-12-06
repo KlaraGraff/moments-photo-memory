@@ -116,6 +116,8 @@ Sharing/SyncModelCoding.swift
 Sharing/SyncSaveFilter.swift
 
 # Timeline
+Timeline/ChapterCoverLooks.swift
+Timeline/ChapterCoverPicking.swift
 Timeline/Chapters.swift
 Timeline/EventSuggestions.swift
 Timeline/SharedTripJoining.swift

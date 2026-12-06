@@ -438,13 +438,13 @@ struct MapScreen: View {
                     if let cover {
                         ThumbnailView(item: cover, width: Int(side * 2), height: Int(side * 2))
                     } else {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Paper.well)
+                        RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous).fill(Paper.well)
                     }
                 }
                 .frame(width: side, height: side)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
                 .padding(2.5)
-                .background(isSelected ? Paper.accent : Color.white, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(isSelected ? Paper.accent : Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                 .overlay(alignment: .topTrailing) {
                     if photoCount > 1 {
                         Text(photoCount, format: .number)
@@ -462,12 +462,12 @@ struct MapScreen: View {
                     if isManual {
                         ManualLocationPin(size: 13)
                             .padding(3)
-                            .background(Color.white, in: Circle())
+                            .background(Paper.printPaper, in: Circle())
                             .offset(x: -6, y: 6)
                     }
                 }
                 MapPinPointer()
-                    .fill(isSelected ? Paper.accent : Color.white)
+                    .fill(isSelected ? Paper.accent : Paper.printPaper)
                     .frame(width: 12, height: 6)
             }
             .compositingGroup()
@@ -508,7 +508,7 @@ struct MapScreen: View {
             .padding(.vertical, 6)
             .background(Paper.raised.opacity(0.94), in: Capsule())
             .padding(.leading, 12)
-            .padding(.bottom, 34)
+            .padding(.bottom, 32)
             .allowsHitTesting(false)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("map.legend.manual")
@@ -589,7 +589,7 @@ struct MapScreen: View {
         }
         .fixedSize()
         .padding(8)
-        .paperFloatingPanel(cornerRadius: 10)
+        .paperFloatingPanel()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.toolbar")
     }
@@ -644,14 +644,12 @@ struct MapScreen: View {
 
             worldStat(value: statistics.formattedKilometres, title: "Kilometres")
             if world.isGeocoding {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel(Text("Looking up countries"))
+                WaitingIndicator(explanation: String(localized: "Looking up countries"))
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .paperFloatingPanel(cornerRadius: 10)
+        .padding(.vertical, 10)
+        .paperFloatingPanel()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.stats")
     }
@@ -671,7 +669,7 @@ struct MapScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Visited countries")
-                    .font(.system(.title3, design: .serif).weight(.medium))
+                    .font(PaperType.heading)
                     .foregroundStyle(Paper.ink)
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
@@ -740,7 +738,7 @@ struct MapScreen: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Visited cities")
-                    .font(.system(.title3, design: .serif).weight(.medium))
+                    .font(PaperType.heading)
                     .foregroundStyle(Paper.ink)
                     .padding(.horizontal, 16)
                     .padding(.top, 14)
@@ -896,13 +894,13 @@ struct MapScreen: View {
 
     /// No pins: none of the photos this map was opened for has a location.
     private var emptyState: some View {
-        ContentUnavailableView(
-            "No geotagged photos",
-            systemImage: "mappin.slash",
-            description: Text("Add a location to see places and routes.")
+        PaperEmptyState(
+            symbol: "mappin.slash",
+            title: String(localized: "No geotagged photos"),
+            message: String(localized: "Add a location to see places and routes.")
         )
         .frame(maxWidth: 320)
-        .padding(24)
+        .fixedSize(horizontal: false, vertical: true)
         .paperFloatingPanel()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .accessibilityIdentifier("map.empty")
@@ -913,7 +911,7 @@ struct MapScreen: View {
             .font(.callout)
             .foregroundStyle(Paper.accent)
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.vertical, 10)
             .background(Paper.raised, in: Capsule())
             .shadow(color: Paper.shadow.opacity(0.12), radius: 6, y: 2)
     }
@@ -923,13 +921,13 @@ struct MapScreen: View {
             ZStack(alignment: .bottomTrailing) {
                 ThumbnailView(item: item, width: 224, height: 150)
                     .frame(width: 112, height: 75)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
                 if item.kind == .video {
                     Image(systemName: "video.fill")
                         .font(.caption2)
                         .foregroundStyle(.white)
                         .padding(4)
-                        .shadow(radius: 2)
+                        .shadow(color: Paper.shadow.opacity(0.35), radius: 2)
                 }
             }
             .accessibilityElement(children: .ignore)

@@ -314,14 +314,34 @@ jobs:
                   continue
               for device in devices:
                   if device["name"].startswith("iPhone"):
-                      found.append(((int(match.group(1)), int(match.group(2))), device["name"], device["udid"]))
+                      kind = device.get("deviceTypeIdentifier") or device["name"]
+                      found.append(((int(match.group(1)), int(match.group(2))), device["name"], device["udid"], kind, runtime))
           found.sort(key=lambda entry: entry[0], reverse=True)
           if not found:
               sys.exit("no iPhone simulator with iOS 18 or later")
-          version, name, udid = found[0]
+          version, name, udid, kind, runtime = found[0]
           print(f"{name} iOS {version[0]}.{version[1]}", file=sys.stderr)
-          print(udid)
+          print(udid, runtime, kind)
           ')"
+          read -r udid runtime kind <<< "$udid"
+          # On the owner's Mac two parallel-lane jobs ran at once on the same
+          # simulator, and one ending shut it down under the other's tests
+          # (12-06). There each runner gets its own simulator, made fresh
+          # (one left by a killed job of this runner is removed first) and
+          # deleted in the step after.
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            own="Moments CI $RUNNER_NAME"
+            xcrun simctl list devices -j | OWN="$own" python3 -c '
+          import json, os, sys
+          for devices in json.load(sys.stdin)["devices"].values():
+              for device in devices:
+                  if device["name"] == os.environ["OWN"]:
+                      print(device["udid"])
+          ' | while read -r old; do xcrun simctl delete "$old" || true; done
+            udid="$(xcrun simctl create "$own" "$kind" "$runtime")"
+            echo "own simulator $own ($udid)"
+            echo "own_udid=$udid" >> "$GITHUB_OUTPUT"
+          fi
           # A package with several products names its all-in scheme
           # <name>-Package; with one product the scheme is the product.
           xcodebuild -list > "$RUNNER_TEMP/core-schemes.txt"
@@ -333,6 +353,13 @@ jobs:
           xcodebuild ${MAPLE_MAC_CORES:+-jobs "$MAPLE_MAC_CORES"} test -scheme "$scheme" -destination "id=$udid" \
             -derivedDataPath "$RUNNER_TEMP/core-ios-derived" CODE_SIGNING_ALLOWED=NO \
             | grep -E "^Test Suite '(All tests|MomentsCoreTests.xctest)'|Executed [0-9]+ test|error:|failed \(|\*\* TEST"
+      - name: Delete this job's simulator
+        if: always() && steps.core-ios-test.outputs.own_udid != ''
+        env:
+          OWN_UDID: ${{ steps.core-ios-test.outputs.own_udid }}
+        run: |
+          xcrun simctl shutdown "$OWN_UDID" 2>/dev/null || true
+          xcrun simctl delete "$OWN_UDID"
       - name: Save the MomentsCore iPhone build
         if: ${{ !cancelled() && steps.core-ios-test.outcome == 'success' && steps.core-ios-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         uses: actions/cache/save@v4.2.4

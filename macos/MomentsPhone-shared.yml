@@ -79,6 +79,8 @@ targets:
       - path: Sources/Moments/Sharing/SyncModelApplying.swift
       - path: Sources/Moments/Sharing/SyncModelCoding.swift
       - path: Sources/Moments/Sharing/SyncSaveFilter.swift
+      - path: Sources/Moments/Timeline/ChapterCoverLooks.swift
+      - path: Sources/Moments/Timeline/ChapterCoverPicking.swift
       - path: Sources/Moments/Timeline/Chapters.swift
       - path: Sources/Moments/Timeline/EventSuggestions.swift
       - path: Sources/Moments/Timeline/SharedTripJoining.swift

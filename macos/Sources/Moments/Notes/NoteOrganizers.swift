@@ -379,6 +379,32 @@ struct OpenAICompatibleOrganizer: NoteOrganizing {
     }
 }
 
+/// The cloud model set up in Settings › AI, ready to call: Anthropic's own
+/// API when the address is Anthropic's (or a key saved for it before the
+/// custom model), otherwise an OpenAI-compatible chat API. Nil when the
+/// key, the model name or the address is missing.
+struct CloudModelCall {
+    var isAnthropic: Bool
+    var apiKey: String
+    var model: String
+    var url: URL
+
+    static func make(settings: AISettings, apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> CloudModelCall? {
+        let model = settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if settings.provider == .claude {
+            guard let key = apiKey(.claude), !key.isEmpty else { return nil }
+            return CloudModelCall(isAnthropic: true, apiKey: key, model: model.isEmpty ? CloudProvider.claude.defaultModel : model, url: ClaudeOrganizer.endpoint)
+        }
+        guard let key = apiKey(.openAICompatible), !key.isEmpty else { return nil }
+        if NoteOrganizerFactory.isAnthropic(base) {
+            return CloudModelCall(isAnthropic: true, apiKey: key, model: model.isEmpty ? CloudProvider.claude.defaultModel : model, url: ClaudeOrganizer.endpoint)
+        }
+        guard !model.isEmpty, let url = OpenAICompatibleOrganizer.endpoint(from: base) else { return nil }
+        return CloudModelCall(isAnthropic: false, apiKey: key, model: model, url: url)
+    }
+}
+
 enum CloudHTTP {
     static func send(_ request: URLRequest, session: URLSession) async throws -> [String: Any] {
         let data: Data

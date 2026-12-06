@@ -274,6 +274,9 @@ final class LibraryPhotoFactsCache {
     private func readChangedPlaces(store: LibraryStore) -> Bool {
         guard !placeHashes.isEmpty else { return false }
         let hashes: [PersistentIdentifier: Int] = store.placeHashes
+        // A place fetched but not hashed yet (a save applied in slices
+        // while another one added it) has no hash to compare.
+        guard hashes.count == store.places.count else { return false }
         var changed: [(pid: PersistentIdentifier, place: Place, id: String)] = []
         var added = 0
         var newIDs: Set<String> = []

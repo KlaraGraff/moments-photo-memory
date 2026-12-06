@@ -751,9 +751,10 @@ final class LibraryStore {
     /// save can look up the few places it changed instead of the whole list.
     @ObservationIgnored private var placeByPID: [PersistentIdentifier: Place] = [:]
 
-    /// Each place's hash (its id, names, parent and position), by persistent
-    /// id, kept in step with `places`: a cache built from the places reads
-    /// again only those whose hash moved since it read them.
+    /// Each place's hash (`hash(of:)`: its id, names, parent, position and
+    /// `updatedAt`), by persistent id, kept in step with `places`: a cache
+    /// built from the places reads again only those whose hash moved since it
+    /// read them (`LibraryPhotoFactsCache.places`).
     var placeHashes: [PersistentIdentifier: Int] { placeHash }
 
     /// The place with this persistent id, from `places`.
@@ -3407,6 +3408,9 @@ final class LibraryStore {
         return hasher.finalize()
     }
 
+    /// Covers everything `LibraryPlaceFacts(place:)` reads (the photo facts
+    /// cache reads a place again only when this moves): a field added there
+    /// is added here.
     private static func hash(of place: Place) -> Int {
         var hasher = Hasher()
         hasher.combine(place.id)

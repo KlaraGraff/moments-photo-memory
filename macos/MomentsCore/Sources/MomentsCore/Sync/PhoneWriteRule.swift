@@ -13,8 +13,8 @@ import Foundation
 ///   place, a day or a chapter, favorites and personal place names. Never a
 ///   photo, chapter, place, tag, chapter row or preview, and never the other
 ///   person's words.
-/// - It sends such a record to a zone that already holds it (an edit), or,
-///   in the shared zone, when the zone holds what the sharing rules hang it
+/// - It sends such a record to a zone that already holds it as this
+///   person's (an edit), or, in the shared zone, when the zone holds what the sharing rules hang it
 ///   off, or will once this phone's queued saves are sent
 ///   (``maySend(_:in:)``): a memory on a shared photo, a comment on a
 ///   shared memory, a note about a shared chapter, day or place.
@@ -29,8 +29,9 @@ import Foundation
 ///   (``SyncCoordinator/reconcile(localRecords:)``,
 ///   ``SyncCoordinator/updateSharedKeys(_:)``), so a record missing on the
 ///   phone (still downloading, cleared to save space, restored from an old
-///   backup) stays in the zone, and it must never create or delete a zone. ``PhoneSyncWriter`` is the phone's only way in; the coordinator's
-///   own guard against the rest comes with the app wiring.
+///   backup) stays in the zone, and it must never create or delete a
+///   zone. ``PhoneSyncWriter`` is the phone's only way in; the
+///   coordinator's own guard against the rest comes with the app wiring.
 ///
 /// This is how sync tools keep a device that may hold only part of the data
 /// from destroying the rest: a device that only sends (Syncthing's
@@ -145,8 +146,10 @@ public struct PhoneWriteRule {
     /// record off, so the Mac that shares the chapter would put it there
     /// too (``SharingScopeResolver/includedKeys(scope:records:)``). What
     /// this phone has queued to save counts: it passed this rule, and goes
-    /// up no later (``SyncRecordType/uploadRank``). Only words count that
-    /// way: a photo or chapter is never the phone's to send.
+    /// up in the same pass (``SyncRecordType/uploadRank``; an earlier
+    /// version can go just before its place note, and the Macs link
+    /// versions by ID). Only words count that way: a photo or chapter is
+    /// never the phone's to send.
     private func restsOnSharedRecord(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
         func there(_ key: SyncRecordKey) -> Bool {
             if zoneCopy.isInZone(key) { return true }
@@ -223,6 +226,10 @@ extension SyncCoordinator: SyncZoneCopy {
 /// each fetch and at launch (``catchUp(localRecords:)``). It never calls
 /// ``SyncCoordinator/reconcile(localRecords:)`` or
 /// ``SyncCoordinator/updateSharedKeys(_:)``.
+///
+/// Not ready for the app yet: nothing in the app syncs through it until
+/// part 2 of S3 (the coordinator's phone guard) turns round every
+/// `testKnownGap…` test in `PhoneWriteRuleModelTests`.
 public final class PhoneSyncWriter {
     public let rule: PhoneWriteRule
     public let coordinator: SyncCoordinator
@@ -248,11 +255,13 @@ public final class PhoneSyncWriter {
     /// acted here. Parents go first, so words written together with what
     /// they rest on go up together.
     ///
-    /// Known gaps that part 2's coordinator guard closes (each pinned by a
-    /// model test): a deletion of words whose first save is on its way up
+    /// Known gaps that part 2 closes, each pinned by a `testKnownGap…`
+    /// model test: a deletion of words whose first save is on its way up
     /// is dropped; words queued before the Mac stops sharing what they rest
-    /// on still go up; a hand deletion of words on a photo the phone does
-    /// not hold is dropped.
+    /// on still go up, or, when the fetch comes first, are lost with the
+    /// photo; a hand deletion of words on a photo the phone does not hold
+    /// is dropped; an edit stamped before the zone's words (a clock behind)
+    /// is held back by ``catchUp(localRecords:)``.
     public func saved(_ saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) {
         inPass {
             for key in saved.sorted(by: PhoneWriteRule.wordsFirst) where !deleted.contains(key) {

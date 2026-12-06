@@ -432,6 +432,19 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         settle()
         XCTAssertEqual(hisMac.text(of: "mem1"), "newer words")
         XCTAssertEqual(herPhone.text(of: "mem1"), "newer words")
+        XCTAssertEqual(hisPhone.text(of: "mem1"), "his words", "known gap: the phone keeps the older words until part 2")
+    }
+
+    /// Written while sync was off, so the app never handed them over: the
+    /// first catch-up lets both out, the note before its earlier version.
+    func testCatchingUpLetsAPlaceNoteAndItsEarlierVersionOutInOnePass() {
+        hisPhone.local.write(PhoneRuleFixtures.placeNote("pl", placeKey: "synthetic spot"))
+        hisPhone.local.write(PhoneRuleFixtures.revision("plr", of: "pl", by: SyncAccountMap.localAlias))
+        hisPhone.writer!.catchUp(localRecords: Array(hisPhone.local.records.values))
+        XCTAssertEqual(hisPhone.coordinator.pending.count, 2)
+        settle()
+        XCTAssertTrue(herMac.has(.placeNote, "pl"))
+        XCTAssertTrue(herMac.has(.memoryRevision, "plr"))
     }
 
     // MARK: Known gaps
@@ -481,7 +494,8 @@ final class PhoneWriteRuleModelTests: XCTestCase {
     /// The phone checked the rule when it queued the memory, so it still
     /// sends it, and his Mac leaves his own words it did not place. Part 2
     /// checks the rule again when a batch leaves and fetches before it
-    /// sends; then these assertions turn round.
+    /// sends, and must keep held-back words when their photo leaves the
+    /// phone (next test); then these assertions turn round.
     func testKnownGapWordsQueuedBeforeHisMacStopsSharingTheChapterStillGoUp() {
         hisMac.sharedTrips = ["t1", "t2"]
         settle()
@@ -495,5 +509,49 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         settle()
         XCTAssertTrue(inZone(.memory, "late"), "known gap: it reached the shared zone after the chapter left it")
         XCTAssertTrue(herMac.has(.memory, "late"), "known gap")
+    }
+
+    /// The same, when the phone fetches before it sends, as the app will:
+    /// the photo leaves the phone, and SwiftData deletes the memory with it
+    /// (`MediaItem.memories` cascades; the model store does not, so the
+    /// test does it). That deletion came from sync, so it is never handed
+    /// over, and the queued save finds nothing to send: his words are
+    /// gone from every device. Part 2 keeps them; then this turns round.
+    func testKnownGapWordsQueuedOnAPhotoTheMacTakesOutAreLostWhenTheFetchComesFirst() {
+        hisMac.sharedTrips = ["t1", "t2"]
+        settle()
+        hisPhone.driver.server.isReachable = false
+        hisPhone.phoneSave(writing: [SyncFixtures.memory("late", media: "m2", text: "written while t2 was shared", at: 90)])
+        hisPhone.driver.server.isReachable = true
+        hisMac.sharedTrips = ["t1"]
+        hisMac.macSync()
+        hisPhone.driver.fetch()
+        XCTAssertFalse(hisPhone.has(.mediaItem, "m2"))
+        hisPhone.local.remove(SyncRecordKey(.memory, "late"))
+        settle()
+        XCTAssertFalse(hisPhone.has(.memory, "late"), "known gap: lost on the phone")
+        XCTAssertFalse(inZone(.memory, "late"), "known gap: never sent")
+        XCTAssertFalse(hisMac.has(.memory, "late"), "known gap: never reached his Mac")
+    }
+
+    /// His phone's clock runs behind his Mac's. An edit on the phone made
+    /// after it fetched his Mac's newer words, whose save the app never
+    /// handed over (killed first), carries an earlier stamp; catch-up takes
+    /// it for an older copy and holds it back, and the two stay apart.
+    /// Part 2 treats an older copy as a conflict: the zone's words win on
+    /// the phone and the phone's are kept as an earlier version.
+    func testKnownGapAPhoneEditStampedBeforeTheZonesWordsStaysOnThePhone() {
+        var newer: SyncRecord = hisMac.record(.memory, "mem1")!
+        newer["text"] = .string("mac words")
+        newer["updatedAt"] = .date(SyncFixtures.at(300))
+        hisMac.macEdit(newer)
+        settle()
+        var onPhone: SyncRecord = newer
+        onPhone["text"] = .string("phone words, written later")
+        onPhone["updatedAt"] = .date(SyncFixtures.at(290))
+        hisPhone.local.write(onPhone)
+        settle()
+        XCTAssertEqual(hisMac.text(of: "mem1"), "mac words", "known gap: the phone's later words never went out")
+        XCTAssertEqual(hisPhone.text(of: "mem1"), "phone words, written later", "known gap: the phone stays apart")
     }
 }

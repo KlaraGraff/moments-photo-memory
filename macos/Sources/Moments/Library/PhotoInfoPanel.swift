@@ -48,7 +48,7 @@ struct PhotoInfoPanel: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 20) {
                 dateSection
                     .entrance(0, active: entrance)
                 row(String(localized: "Place")) {
@@ -117,7 +117,7 @@ struct PhotoInfoPanel: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(item.effectiveCaptureDate.map { PhotoDateEditor.dayText($0, in: item.captureTimeZone) } ?? String(localized: "Add a date"))
-                        .font(.system(size: 20, weight: .medium, design: .serif))
+                        .font(PaperType.title)
                         .foregroundStyle(item.effectiveCaptureDate == nil ? LibraryPalette.muted : LibraryPalette.ink)
                     Image(systemName: "pencil")
                         .font(.caption)

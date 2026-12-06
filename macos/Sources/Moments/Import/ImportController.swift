@@ -8,6 +8,9 @@ import SwiftUI
 @MainActor
 @Observable
 final class ImportController {
+    /// How the folder imports ended, for tests and the page probe: importing
+    /// while one runs, then how the last one ended. The status rows read
+    /// `line` instead.
     enum State: Equatable {
         case idle
         case importing
@@ -16,38 +19,92 @@ final class ImportController {
         case failed(String)
     }
 
-    /// One folder import, or a few run one after another.
-    enum Job: Equatable {
+    /// One folder import, as the person asked for it.
+    enum Job: Hashable, Sendable {
         case folder(URL)
         /// Photos dropped on the window, all from one folder.
         case files(in: URL, [URL])
         /// An imported folder that moved, at its new place.
         case relocate(sourceID: String, URL)
+
+        /// The same folder asked for twice is one import, however its
+        /// address is written.
+        private var key: [String] {
+            switch self {
+            case .folder(let url): return ["folder", Self.path(url)]
+            case .files(let folder, let files): return ["files", Self.path(folder)] + files.map(Self.path).sorted()
+            case .relocate(let sourceID, let url): return ["relocate", sourceID, Self.path(url)]
+            }
+        }
+
+        static func == (lhs: Job, rhs: Job) -> Bool { lhs.key == rhs.key }
+
+        func hash(into hasher: inout Hasher) { hasher.combine(key) }
+
+        private static func path(_ url: URL) -> String { url.standardizedFileURL.path }
+
+        var folder: URL {
+            switch self {
+            case .folder(let url), .files(let url, _), .relocate(_, let url): return url
+            }
+        }
     }
 
+    typealias Line = FolderImportQueue<Job>
+
     private(set) var state: State = .idle
+    /// The running import's progress; once the line is done, how many
+    /// photos it brought in (`completed`).
     private(set) var progress = ImportProgress(phase: .scanning, completed: 0, total: 0, message: "")
-    private(set) var lastFolderURL: URL?
-    /// Folder imports that ran to the end since launch.
+    /// The imports asked for: the one running, the ones waiting, how the
+    /// ones before ended.
+    private(set) var line = Line()
+    /// "Imported N photos" shows, until it goes by itself or another
+    /// import starts.
+    private(set) var showsSummary = false
+    /// The pointer is over the summary: it stays until the pointer leaves.
+    var summaryIsHovered = false
+    /// Times the line of imports ended with an import that ran to its end
+    /// (photos in, or a problem to say), not only ones the person stopped.
     private(set) var finishedImportCount = 0
     /// Imported folders Moments can't find any more, without those whose
     /// note was closed.
     private(set) var missingFolders: [FolderLocations.Missing] = []
     @ObservationIgnored private var diskObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var diskCheck: Task<Void, Never>?
-    private var lastJobs: [Job] = []
-    private var task: Task<Void, Never>?
+    /// Runs the imports in the line, one after another.
+    @ObservationIgnored private var lineTask: Task<Void, Never>?
+    /// The running import; cancelling it stops only that one.
+    @ObservationIgnored private var importTask: Task<ImportSummary, Error>?
+    /// The running import's entry: progress from any other is dropped.
+    @ObservationIgnored private var runningEntryID: Int?
+    /// Cancel came before the running import's task was made.
+    @ObservationIgnored private var cancelBeforeStart: Int?
+    @ObservationIgnored private var summaryHideTask: Task<Void, Never>?
+    /// Since the line last started: how the last import ended, whether any
+    /// ended on its own, whether a moved folder was found again.
+    @ObservationIgnored private var lastOutcome: State = .idle
+    @ObservationIgnored private var endedOnItsOwn = false
+    @ObservationIgnored private var relocated = false
     private var modelContainer: ModelContainer?
     private let userDefaults: UserDefaults
     private let makeImporter: () -> FolderImporter
+    /// How long "Imported N photos" stays.
+    private let summaryShownFor: Duration
 
-    init(userDefaults: UserDefaults = .standard, makeImporter: @escaping () -> FolderImporter = { FolderImporter() }) {
+    init(
+        userDefaults: UserDefaults = .standard,
+        summaryShownFor: Duration = .seconds(10),
+        makeImporter: @escaping () -> FolderImporter = { FolderImporter() }
+    ) {
         self.userDefaults = userDefaults
+        self.summaryShownFor = summaryShownFor
         self.makeImporter = makeImporter
     }
 
-    var isRunning: Bool { state == .importing }
-    var canRetry: Bool { !lastJobs.isEmpty && !isRunning }
+    var isRunning: Bool { line.isRunning }
+    /// A stopped or failed import can run again.
+    var canRetry: Bool { !line.stopped.isEmpty || line.failed.contains { $0.entry != nil } }
 
     /// `startsBackgroundWork` false is for tests: no trip regrouping, place
     /// lookups or folder check of their own.
@@ -111,84 +168,221 @@ final class ImportController {
             }
         }
         guard !jobs.isEmpty else {
-            guard !isRunning else { return }
-            // Nothing to run again.
-            lastJobs = []
-            progress = ImportProgress(phase: .scanning, completed: 0, total: 0, message: "")
-            state = .failed(FolderImportError.noSupportedFiles.localizedDescription)
+            // Said in its own line, with nothing to run again.
+            let reason = FolderImportError.noSupportedFiles.localizedDescription
+            line.note(reason)
+            if !isRunning { state = .failed(reason) }
             return
         }
         start(jobs)
     }
 
+    /// Adds imports to the end of the line. One that is running already
+    /// goes on: the new ones wait their turn.
     func start(_ jobs: [Job]) {
-        guard let modelContainer, !jobs.isEmpty else { return }
-        task?.cancel()
-        PlaceNameBackfillScheduler.shared.beginImport()
-        lastJobs = jobs
-        lastFolderURL = jobs.last.map(Self.folder(of:))
+        guard modelContainer != nil, !jobs.isEmpty else { return }
+        run(line.add(jobs.map { ($0, $0.folder.lastPathComponent) }))
+    }
+
+    /// Stops the running import. Nothing of it is in Moments yet; Resume on
+    /// its line goes on from the files it read. The ones waiting go on.
+    func cancel() {
+        if let importTask {
+            importTask.cancel()
+        } else {
+            // Cancel shows as soon as the line starts, a moment before the
+            // first import's task does.
+            cancelBeforeStart = line.running?.id
+        }
+    }
+
+    /// Runs a stopped import again, reading only what it had not read.
+    func resume(_ stopped: Line.Stopped) {
+        run(line.resume(stopped.id))
+    }
+
+    /// Runs an import that could not be done again.
+    func retry(_ failed: Line.Failed) {
+        run(line.retry(failed.id))
+    }
+
+    /// Runs every stopped and failed import again.
+    func resume() {
+        run(line.resumeAll())
+    }
+
+    func dismiss(_ stopped: Line.Stopped) {
+        line.dismissStopped(stopped.id)
+    }
+
+    func dismiss(_ failed: Line.Failed) {
+        line.dismissFailed(failed.id)
+    }
+
+    /// The photos the last imports brought in.
+    var importedItemIDs: [String] {
+        line.imported.flatMap(\.itemIDs)
+    }
+
+    /// Starts the line when `entry` is the first of it; one already
+    /// running picks the new ones up itself. The line hands out a first
+    /// entry only when nothing runs, and a running loop moves from one
+    /// import to the next without letting go of the main actor, so no loop
+    /// is driving an import here.
+    private func run(_ entry: Line.Entry?) {
+        guard let entry else { return }
+        summaryHideTask?.cancel()
+        showsSummary = false
+        // The summary goes from under the pointer without telling it.
+        summaryIsHovered = false
+        lastOutcome = .idle
+        endedOnItsOwn = false
+        relocated = false
+        // Running from now on, before the first import's task gets going.
         state = .importing
-        progress = ImportProgress(phase: .scanning, completed: 0, total: 0, message: String(localized: "Scanning folder"))
-        let importer = makeImporter()
-        task = Task { [weak self] in
-            defer { PlaceNameBackfillScheduler.shared.endImport() }
-            do {
-                var imported = 0
-                let report: @Sendable (ImportProgress) -> Void = { progress in
-                    Task { @MainActor [weak self] in
-                        self?.progress = progress
-                    }
-                }
-                for job in jobs {
-                    try Task.checkCancellation()
-                    let summary: ImportSummary
-                    switch job {
-                    case .folder(let folder):
-                        summary = try await importer.importFolder(folder, container: modelContainer, progress: report)
-                    case .files(let folder, let files):
-                        summary = try await importer.importFiles(files, in: folder, container: modelContainer, progress: report)
-                    case .relocate(let sourceID, let folder):
-                        summary = try await importer.importFolder(folder, relocatingSourceID: sourceID, container: modelContainer, progress: report)
-                    }
-                    imported += summary.importedCount
-                }
-                guard !Task.isCancelled else { return }
-                self?.progress = ImportProgress(phase: .finished, completed: imported, total: imported, message: String(localized: "Import complete"))
-                // No results sheet to work through: the photos are in the
-                // Library, sorted into trips, and people are found on their own.
-                self?.state = .finished
-                self?.finishedImportCount += 1
-                // After a regroup still running on the edit worker, which
-                // suggests events too: the two never read the same days at once.
-                // The library may be closed by then: nothing to suggest.
-                if let container = self?.modelContainer {
-                    BackgroundTripEdits.whenIdle { [weak container] in
-                        if let context = container?.mainContext { EventSuggestions.suggest(in: context) }
-                    }
-                }
-                NotificationCenter.default.post(name: .momentsPeopleScanRequested, object: nil)
-                // A relocated folder is found again.
-                if jobs.contains(where: { if case .relocate = $0 { return true }; return false }) {
-                    await self?.checkFolderLocations()
-                }
-            } catch is CancellationError {
-                self?.progress = ImportProgress(phase: .cancelled, completed: self?.progress.completed ?? 0, total: self?.progress.total ?? 0, message: String(localized: "Import cancelled"))
-                self?.state = .cancelled
-            } catch {
-                self?.state = .failed(error.localizedDescription)
+        progress = Self.startingProgress(of: entry)
+        PlaceNameBackfillScheduler.shared.beginImport()
+        lineTask = Task { [weak self] in
+            var next: Line.Entry? = entry
+            while let current = next {
+                guard let self else { return }
+                let outcome = await self.importOne(current)
+                next = self.end(current, with: outcome)
             }
         }
     }
 
-    func cancel() {
-        task?.cancel()
+    private static func startingProgress(of entry: Line.Entry) -> ImportProgress {
+        ImportProgress(phase: .scanning, completed: 0, total: 0, message: String(localized: "Scanning “\(entry.name)”"))
     }
 
-    /// Runs the last import again: after a cancel, the files already read
-    /// are not read again; after a failure, it is Try Again.
-    func resume() {
-        guard !lastJobs.isEmpty, !isRunning else { return }
-        start(lastJobs)
+    private enum Outcome {
+        case imported(ImportSummary)
+        case stopped(read: Int?, total: Int?)
+        case failed(String)
+    }
+
+    /// Runs one import to its end. Its progress shows until it ends; a
+    /// stopped one's late updates never reach the next.
+    private func importOne(_ entry: Line.Entry) async -> Outcome {
+        guard let modelContainer else { return .failed(FolderImportError.noSupportedMedia.localizedDescription) }
+        let importer = makeImporter()
+        let id = entry.id
+        runningEntryID = id
+        state = .importing
+        progress = Self.startingProgress(of: entry)
+        let report: @Sendable (ImportProgress) -> Void = { progress in
+            Task { @MainActor [weak self] in
+                guard let self, self.runningEntryID == id else { return }
+                self.progress = progress
+            }
+        }
+        let job = entry.job
+        let task = Task { () async throws -> ImportSummary in
+            switch job {
+            case .folder(let folder):
+                return try await importer.importFolder(folder, container: modelContainer, progress: report)
+            case .files(let folder, let files):
+                return try await importer.importFiles(files, in: folder, container: modelContainer, progress: report)
+            case .relocate(let sourceID, let folder):
+                return try await importer.importFolder(folder, relocatingSourceID: sourceID, container: modelContainer, progress: report)
+            }
+        }
+        importTask = task
+        if cancelBeforeStart == id { task.cancel() }
+        cancelBeforeStart = nil
+        let result = await task.result
+        importTask = nil
+        runningEntryID = nil
+        switch result {
+        case .success(let summary):
+            // Saved, even when stopped at the very end: its photos are in.
+            return .imported(summary)
+        case .failure(let error):
+            if error is CancellationError || task.isCancelled {
+                // How far it read, when it stopped while reading.
+                let reading = progress.phase == .readingMetadata && progress.total > 0
+                return .stopped(read: reading ? progress.completed : nil, total: reading ? progress.total : nil)
+            }
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    /// Notes how `entry` ended and returns the next import to run; the line
+    /// is done when there is none.
+    private func end(_ entry: Line.Entry, with outcome: Outcome) -> Line.Entry? {
+        let next: Line.Entry?
+        switch outcome {
+        case .imported(let summary):
+            next = line.finish(count: summary.importedCount, alreadyThere: summary.skippedCount, itemIDs: summary.importedItemIDs)
+            lastOutcome = .finished
+            endedOnItsOwn = true
+            if case .relocate = entry.job { relocated = true }
+        case .stopped(let read, let total):
+            next = line.stop(read: read, total: total)
+            lastOutcome = .cancelled
+        case .failed(let reason):
+            next = line.fail(reason: reason)
+            lastOutcome = .failed(reason)
+            endedOnItsOwn = true
+        }
+        if next == nil { lineEnded() }
+        return next
+    }
+
+    /// Nothing runs and nothing waits any more.
+    private func lineEnded() {
+        lineTask = nil
+        PlaceNameBackfillScheduler.shared.endImport()
+        state = lastOutcome
+        if !line.imported.isEmpty {
+            let count = line.importedCount
+            progress = ImportProgress(phase: .finished, completed: count, total: count, message: "")
+            showsSummary = true
+            hideSummaryLater()
+            // No results sheet to work through: the photos are in the
+            // Library, sorted into trips, and people are found on their own.
+            // After a regroup still running on the edit worker, which
+            // suggests events too: the two never read the same days at once.
+            // The library may be closed by then: nothing to suggest.
+            if count > 0, let container = modelContainer {
+                BackgroundTripEdits.whenIdle { [weak container] in
+                    if let context = container?.mainContext { EventSuggestions.suggest(in: context) }
+                }
+                NotificationCenter.default.post(name: .momentsPeopleScanRequested, object: nil)
+            }
+        }
+        if endedOnItsOwn { finishedImportCount += 1 }
+        // A relocated folder is found again.
+        if relocated {
+            Task { await checkFolderLocations() }
+        }
+    }
+
+    /// "Imported N photos" goes by itself after a while, not while the
+    /// pointer is on it (its View button would move away).
+    private func hideSummaryLater() {
+        summaryHideTask?.cancel()
+        let wait = summaryShownFor
+        summaryHideTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: wait)
+                while self?.summaryIsHovered == true {
+                    try await Task.sleep(for: .seconds(1))
+                }
+            } catch {
+                return
+            }
+            self?.dismissSummary()
+        }
+    }
+
+    /// Closes "Imported N photos".
+    func dismissSummary() {
+        summaryHideTask?.cancel()
+        guard showsSummary else { return }
+        showsSummary = false
+        line.dismissSummary()
     }
 
     /// Looks for imported folders that can't be found any more, off the
@@ -256,12 +450,6 @@ final class ImportController {
     }
 
     private static let dismissedMissingFoldersKey = "Moments.folderImport.dismissedMissingFolders"
-
-    private static func folder(of job: Job) -> URL {
-        switch job {
-        case .folder(let url), .files(let url, _), .relocate(_, let url): return url
-        }
-    }
 }
 
 #if DEBUG
@@ -279,73 +467,34 @@ private enum ImportStatusProbe {
 }
 #endif
 
+/// The window's import status bar above the photos: folder imports, then
+/// Apple Photos. Takes no room when there is nothing to say.
 struct ImportStatusView: View {
     @Environment(ImportController.self) private var controller
     @Environment(PhotosImportController.self) private var photos
 
-    private var showsFolderImport: Bool {
-        controller.isRunning || controller.state == .cancelled || controller.state.isFailure
-    }
-
     var body: some View {
+        let showsFolders: Bool = FolderImportStatusRows.hasContent(controller)
+        let showsPhotos: Bool = PhotosImportStatusRows.hasContent(photos)
         #if DEBUG
         // Rows coming or going above the Library's photos move every
         // section below them: marked, so the probe can match a stall to it.
-        let _ = ImportStatusProbe.note(shown: showsFolderImport || PhotosImportStatusRows.hasContent(photos))
+        let _ = ImportStatusProbe.note(shown: showsFolders || showsPhotos)
         #endif
-        if showsFolderImport || PhotosImportStatusRows.hasContent(photos) {
+        if showsFolders || showsPhotos {
             VStack(alignment: .leading, spacing: 4) {
-                if showsFolderImport { folderImportRow }
+                if showsFolders { FolderImportStatusRows() }
                 PhotosImportStatusRows()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
-
-    private var folderImportRow: some View {
-        HStack(spacing: 10) {
-            if let fraction = controller.progress.fraction {
-                ProgressView(value: fraction)
-                    .frame(width: 120)
-                    .accessibilityIdentifier("import.progress.indicator")
-            } else {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityIdentifier("import.progress.indicator")
-            }
-            Text(controller.progress.message)
-                .lineLimit(1)
-            Text("\(controller.progress.completed)/\(controller.progress.total)")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(Paper.muted)
-            if controller.isRunning {
-                Button("Cancel") { controller.cancel() }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("import.cancel")
-            } else if controller.state == .cancelled {
-                Button("Resume") { controller.resume() }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("import.resume")
-            } else if case .failed(let message) = controller.state {
-                PaperStatus(.problem, message)
-                    .lineLimit(1)
-                    .help(message)
-                if controller.canRetry {
-                    Button("Try Again") { controller.resume() }
-                        .buttonStyle(.borderless)
-                        .accessibilityIdentifier("import.retry")
-                }
-            }
-        }
-        .font(.caption)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("import.progress")
-    }
 }
 
 #if DEBUG
-/// UI tests only: how many folder imports have finished since launch, so a
-/// test knows when the one it started is done.
+/// UI tests only: how many times the folder imports ran out since launch
+/// with one that went to its end (not only ones the person stopped), so a
+/// test knows when the ones it started are done.
 struct ImportFinishedProbe: View {
     @Environment(ImportController.self) private var controller
 
@@ -358,10 +507,3 @@ struct ImportFinishedProbe: View {
     }
 }
 #endif
-
-private extension ImportController.State {
-    var isFailure: Bool {
-        if case .failed = self { return true }
-        return false
-    }
-}

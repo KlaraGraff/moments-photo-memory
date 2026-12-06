@@ -41,6 +41,24 @@ final class LibraryBackupTests: XCTestCase {
         try context.save()
     }
 
+    /// Puts a library holding synthetic photos at the test store with no
+    /// container attached to it: the photos are written into a scratch
+    /// store, which is copied into place the way a backup copies one. A
+    /// container closes its SQLite connection when the system gets to it,
+    /// and that close folds the log into the store at the real time, so the
+    /// store's modification time would not stay as a test sets it.
+    private func placeDetachedStore(_ ids: [String]) throws {
+        let scratch = folder.appending(path: "scratch", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let scratchStore = scratch.appending(path: "Moments.store")
+        let container: ModelContainer = try MomentsPersistence.makeContainer(url: scratchStore)
+        for id in ids {
+            container.mainContext.insert(MediaItem(id: id))
+        }
+        try container.mainContext.save()
+        try LibraryBackup.copyDatabase(from: scratchStore, to: location.storeURL)
+    }
+
     private func storedIDs(at url: URL) throws -> [String] {
         let container: ModelContainer = try MomentsPersistence.makeContainer(url: url)
         let items: [MediaItem] = try container.mainContext.fetch(FetchDescriptor<MediaItem>())
@@ -78,13 +96,13 @@ final class LibraryBackupTests: XCTestCase {
     }
 
     func testDailyBackupRunsOncePerDayAndOnlyWhenChanged() throws {
-        try addItems(["synthetic-a"])
+        // The test sets the store's times itself, so nothing else may write
+        // the store meanwhile: no container stays attached to it.
+        try placeDetachedStore(["synthetic-a"])
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
-        // SQLite may still touch the store's log at the real time after the
-        // test container closes. Noon on a day a year from now keeps every
-        // time below newer than such a touch, and the 10 minutes on the same
-        // day.
+        // Noon on a day a year from now keeps every time below apart from
+        // the real time, and the 10 minutes on the same day.
         let origin = calendar.startOfDay(for: Date.now.addingTimeInterval(365 * 86_400)).addingTimeInterval(12 * 3_600)
         // The store files were last written just before the first backup.
         try setStoreModified(origin.addingTimeInterval(-60))

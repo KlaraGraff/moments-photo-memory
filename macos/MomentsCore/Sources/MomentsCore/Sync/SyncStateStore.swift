@@ -22,7 +22,9 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///     shards it touched even with 50,000 photos.
 ///   - `names.json`: the IDs behind hashed record names.
 ///   - `restored-from-backup.json`, while the engine catches up after the
-///     library was restored from a backup (``forgetProgressAfterRestore(root:restoredAt:)``).
+///     library was restored from a backup (``forgetProgressAfterRestore(root:restoredAt:)``),
+///     and `restored-copies.json`, the restored copies of records changed
+///     since then (``loadRestoredCopies()``).
 ///
 /// Every write goes to a temporary file first and is then renamed into
 /// place, so a crash leaves the old file or the new one, never half of one.
@@ -85,6 +87,8 @@ public final class SyncStateStore {
     private var dirtyShards = Set<Int>()
     /// Where this engine is after a restore, once read.
     private var restoreStage: RestoreStage?
+    /// When the library was restored, read with ``restoreStage``.
+    private var restoredAtValue: Date?
 
     private enum RestoreStage {
         case none
@@ -118,6 +122,7 @@ public final class SyncStateStore {
 
     private static let settingsFileName = "settings.json"
     private static let restoredFileName = "restored-from-backup.json"
+    private static let restoredCopiesFileName = "restored-copies.json"
 
     private struct RestoreMark: Codable {
         var restoredAt: Date
@@ -209,14 +214,23 @@ public final class SyncStateStore {
         stageAfterRestore == .confirmingShare
     }
 
+    /// When the library was restored, while this engine catches up or
+    /// confirms the share after it. Nil otherwise, or when the mark cannot
+    /// be read.
+    public var restoredAt: Date? {
+        _ = stageAfterRestore
+        return restoredAtValue
+    }
+
     private var stageAfterRestore: RestoreStage {
         if let restoreStage { return restoreStage }
         let url = folder.appendingPathComponent(Self.restoredFileName)
         let stage: RestoreStage
         if !fileManager.fileExists(atPath: url.path) {
             stage = .none
-        } else if let mark = (try? Data(contentsOf: url)).flatMap({ try? Self.decoder.decode(RestoreMark.self, from: $0) }), mark.caughtUp == true {
-            stage = .confirmingShare
+        } else if let mark = (try? Data(contentsOf: url)).flatMap({ try? Self.decoder.decode(RestoreMark.self, from: $0) }) {
+            stage = mark.caughtUp == true ? .confirmingShare : .catchingUp
+            restoredAtValue = mark.restoredAt
         } else {
             stage = .catchingUp
         }
@@ -228,6 +242,7 @@ public final class SyncStateStore {
     /// (`confirmingShare`) the share is still to be confirmed.
     public func finishCatchingUpAfterRestore(confirmingShare: Bool = false) throws {
         let url = folder.appendingPathComponent(Self.restoredFileName)
+        try removeIfPresent(folder.appendingPathComponent(Self.restoredCopiesFileName))
         if confirmingShare {
             let mark = (try? Data(contentsOf: url)).flatMap { try? Self.decoder.decode(RestoreMark.self, from: $0) }
             try Self.writeMark(RestoreMark(restoredAt: mark?.restoredAt ?? Date(), forgotten: true, caughtUp: true), in: folder)
@@ -235,6 +250,7 @@ public final class SyncStateStore {
         } else {
             try removeIfPresent(url)
             restoreStage = RestoreStage.none
+            restoredAtValue = nil
         }
     }
 
@@ -242,6 +258,22 @@ public final class SyncStateStore {
     public func finishConfirmingShareAfterRestore() throws {
         try removeIfPresent(folder.appendingPathComponent(Self.restoredFileName))
         restoreStage = RestoreStage.none
+        restoredAtValue = nil
+    }
+
+    /// While catching up after a restore: the restored library's copies of
+    /// records changed here since, for merging the changes with the zone's
+    /// copies when those come (``SyncCoordinator``). Gone with the catch-up.
+    public func loadRestoredCopies() -> [SyncRecord] {
+        load([SyncRecord].self, from: Self.restoredCopiesFileName) ?? []
+    }
+
+    public func saveRestoredCopies(_ copies: [SyncRecord]) throws {
+        if copies.isEmpty {
+            try removeIfPresent(folder.appendingPathComponent(Self.restoredCopiesFileName))
+        } else {
+            try save(copies, to: Self.restoredCopiesFileName)
+        }
     }
 
     /// What the saved sync settings under `root` say about sharing on this
@@ -424,6 +456,7 @@ public final class SyncStateStore {
         names = nil
         namesDirty = false
         restoreStage = RestoreStage.none
+        restoredAtValue = nil
         if fileManager.fileExists(atPath: folder.path) {
             try fileManager.removeItem(at: folder)
         }

@@ -1111,6 +1111,177 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertTrue(mac.coordinator.pending.isEmpty, line: line)
     }
 
+    // MARK: Made or changed while catching up
+
+    /// After his restore, while his Mac is offline and still catching up,
+    /// he makes a tag and a chapter and puts shared photos in them. Once the
+    /// zone is here they stay and go out to her: they were made after the
+    /// restore, not taken off since the backup.
+    func testTagsAndChapterRowsMadeWhileCatchingUpStay() throws {
+        let (owner, partner) = try shareThenBackUp(ownerRecords: [SyncFixtures.group("g1", name: "Synthetic chapter")])
+        let backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+        server.isReachable = false
+        let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
+        try ownerSyncs(mac)
+        let made: [SyncRecord] = [
+            stamped(SyncFixtures.tag("tg-new", name: "Synthetic tag made after the restore"), at: 1_100),
+            stamped(SyncFixtures.mediaTag(media: "m1", tag: "tg-new"), at: 1_100),
+            stamped(SyncFixtures.group("g2", name: "Synthetic chapter made after the restore"), at: 1_100),
+            stamped(SyncFixtures.groupItem(group: "g2", media: "m1"), at: 1_100),
+            stamped(SyncFixtures.groupItem(group: "g1", media: "m2"), at: 1_100)
+        ]
+        for record in made { mac.edit(record) }
+        try ownerSyncs(mac)
+        XCTAssertTrue(mac.coordinator.state.isCatchingUpAfterRestore)
+
+        server.isReachable = true
+        try ownerSyncs(mac)
+        try ownerSyncs(mac)
+        XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+        try partnerSyncs(partner.device)
+        for record in made {
+            XCTAssertNotNil(mac.local.record(for: record.key), "\(record.id) stays on his Mac")
+            XCTAssertTrue(zoneHas(record.type, record.id), "\(record.id) goes out")
+            XCTAssertNotNil(partner.device.local.record(for: record.key), "\(record.id) reaches her")
+        }
+        XCTAssertTrue(mac.coordinator.pending.isEmpty)
+    }
+
+    /// The same on her Mac: while her first fetch after her restore is still
+    /// coming down, she tags one of his photos.
+    func testHerTagMadeWhileCatchingUpStays() throws {
+        let (owner, partner) = try shareThenBackUp()
+        let backup: [SyncRecordKey: SyncRecord] = partner.device.local.records
+        let mac: SimulatedDevice = try restored(partner.device, root: partner.root, backup: backup, role: .participant)
+        mac.driver.fetch(limit: 2)
+        let made: [SyncRecord] = [
+            stamped(SyncFixtures.tag("tg-hers", name: "Synthetic tag of hers"), at: 1_100),
+            stamped(SyncFixtures.mediaTag(media: "m1", tag: "tg-hers"), at: 1_100)
+        ]
+        for record in made { mac.edit(record) }
+        try reconciles(mac)
+        mac.driver.send()
+        XCTAssertTrue(mac.coordinator.state.isCatchingUpAfterRestore)
+        try partnerSyncs(mac)
+        try partnerSyncs(mac)
+        XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+        try ownerSyncs(owner.device)
+        for record in made {
+            XCTAssertNotNil(mac.local.record(for: record.key), "\(record.id) stays on her Mac")
+            XCTAssertTrue(zoneHas(record.type, record.id), "\(record.id) goes out")
+            XCTAssertNotNil(owner.device.local.record(for: record.key), "\(record.id) reaches him")
+        }
+    }
+
+    /// After his backup she renames the shared trip. After his restore,
+    /// before the trip has come down again, he changes when it starts. Once
+    /// it has, his date and her name both stay, for both of them: only what
+    /// he changed goes over the zone's copy.
+    func testHisChangeWhileCatchingUpKeepsWhatSheChangedSinceHisBackup() throws {
+        let (owner, partner) = try shareThenBackUp()
+        let backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+        try rename(partner.device, "t1", to: "Synthetic trip, renamed by her", at: 20)
+        try partnerSyncs(partner.device)
+
+        let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
+        mac.driver.fetch(limit: try position(of: SyncRecordKey(.trip, "t1")))
+        XCTAssertNil(mac.coordinator.state.baseEntry(for: SyncRecordKey(.trip, "t1")), "the trip has not come down yet")
+        try reconciles(mac)
+        try changeDate(mac, "t1", "startDate", at: 1_100)
+        try ownerSyncs(mac)
+        try ownerSyncs(mac)
+        XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+        try partnerSyncs(partner.device)
+        try assertTrip("t1", name: "Synthetic trip, renamed by her", "startDate", on: [mac, partner.device])
+        XCTAssertTrue(mac.coordinator.pending.isEmpty)
+    }
+
+    /// The same on her Mac: after her backup he renames the trip; after her
+    /// restore, before anything has come down, she changes when it ends.
+    func testHerChangeWhileCatchingUpKeepsWhatHeChangedSinceHerBackup() throws {
+        let (owner, partner) = try shareThenBackUp()
+        let backup: [SyncRecordKey: SyncRecord] = partner.device.local.records
+        try rename(owner.device, "t1", to: "Synthetic trip, renamed by him", at: 20)
+        try ownerSyncs(owner.device)
+
+        let mac: SimulatedDevice = try restored(partner.device, root: partner.root, backup: backup, role: .participant)
+        try reconciles(mac)
+        try changeDate(mac, "t1", "endDate", at: 1_100)
+        try partnerSyncs(mac)
+        try partnerSyncs(mac)
+        XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+        try ownerSyncs(owner.device)
+        try assertTrip("t1", name: "Synthetic trip, renamed by him", "endDate", on: [mac, owner.device])
+    }
+
+    /// His Mac quits after his change, before the trip has come down: the
+    /// restored copy was kept on disk, so after the relaunch only what he
+    /// changed still goes over her name.
+    func testAChangeWhileCatchingUpIsMergedTheSameAfterARelaunch() throws {
+        let (owner, partner) = try shareThenBackUp()
+        let backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+        try rename(partner.device, "t1", to: "Synthetic trip, renamed by her", at: 20)
+        try partnerSyncs(partner.device)
+
+        server.isReachable = false
+        let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
+        try ownerSyncs(mac)
+        try changeDate(mac, "t1", "startDate", at: 1_100)
+        try ownerSyncs(mac)
+        try mac.coordinator.flush()
+        let again: SimulatedDevice = try relaunched(mac, records: Array(mac.local.records.values))
+        server.isReachable = true
+        try ownerSyncs(again)
+        try ownerSyncs(again)
+        XCTAssertFalse(again.coordinator.state.isCatchingUpAfterRestore)
+        try partnerSyncs(partner.device)
+        try assertTrip("t1", name: "Synthetic trip, renamed by her", "startDate", on: [again, partner.device])
+        XCTAssertEqual(try contents(of: again.folder).filter { $0.hasPrefix("restored") }, [], "nothing of the restore is left")
+    }
+
+    /// `record` made or changed at `seconds` (after the restore past 1,000).
+    private func stamped(_ record: SyncRecord, at seconds: Double) -> SyncRecord {
+        var copy: SyncRecord = record
+        copy.fields[record.type.spec.stampField] = .date(SyncFixtures.at(seconds))
+        return copy
+    }
+
+    private func rename(_ device: SimulatedDevice, _ trip: String, to name: String, at seconds: Double) throws {
+        var renamed: SyncRecord = try XCTUnwrap(device.local.record(for: SyncRecordKey(.trip, trip)))
+        renamed["name"] = .string(name)
+        renamed["updatedAt"] = .date(SyncFixtures.at(seconds))
+        device.edit(renamed)
+    }
+
+    /// Sets a trip's start or end to 500 s, at `seconds`.
+    private func changeDate(_ device: SimulatedDevice, _ trip: String, _ field: String, at seconds: Double) throws {
+        var changed: SyncRecord = try XCTUnwrap(device.local.record(for: SyncRecordKey(.trip, trip)))
+        changed[field] = .date(SyncFixtures.at(500))
+        changed["updatedAt"] = .date(SyncFixtures.at(seconds))
+        device.edit(changed)
+    }
+
+    private func assertTrip(_ id: String, name: String, _ dateField: String, on devices: [SimulatedDevice], line: UInt = #line) throws {
+        let zone: SyncRecord = try XCTUnwrap(server.record(type: .trip, recordName: SyncRecordName.make(type: .trip, id: id)), line: line)
+        XCTAssertEqual(zone["name"], .string(name), "the zone keeps the other person's name", line: line)
+        XCTAssertEqual(zone[dateField], .date(SyncFixtures.at(500)), "the change went out", line: line)
+        for device in devices {
+            let trip: SyncRecord? = device.local.record(for: SyncRecordKey(.trip, id))
+            XCTAssertEqual(trip?["name"], .string(name), line: line)
+            XCTAssertEqual(trip?[dateField], .date(SyncFixtures.at(500)), line: line)
+        }
+    }
+
+    /// How many changes the zone sends before this record's latest one.
+    private func position(of key: SyncRecordKey) throws -> Int {
+        let changes: [InMemorySyncServer.Change] = try XCTUnwrap(server.changes(since: 0)).changes
+        return try XCTUnwrap(changes.firstIndex { (change: InMemorySyncServer.Change) -> Bool in saves(change, key) })
+    }
+
+    private func contents(of folder: URL) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+    }
+
     // MARK: Stopping partway
 
     /// His Mac quits while it is still fetching the zone after his restore:

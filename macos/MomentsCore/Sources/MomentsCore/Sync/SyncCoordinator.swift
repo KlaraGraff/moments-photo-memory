@@ -502,6 +502,7 @@ public final class SyncCoordinator {
     /// saves settle (and at launch), so it needs no per-edit hooks and also
     /// catches edits made while sync was off. Records are in local spelling.
     public func reconcile(localRecords: [SyncRecord]) {
+        if state.isCatchingUpAfterRestore { noteRestoredCopies(localRecords) }
         var present = Set<SyncRecordKey>()
         present.reserveCapacity(localRecords.count)
         for record in localRecords {
@@ -693,6 +694,90 @@ public final class SyncCoordinator {
         state.isCatchingUpAfterRestore && state.baseEntry(for: key) == nil
     }
 
+    /// While catching up after a restore: the restored copy of each record
+    /// both people may change that the zone may hold and has not shown this
+    /// Mac yet, as this Mac first saw it, before anything changed it here.
+    /// When the zone's copy comes, a change made here meanwhile is merged
+    /// over it from this copy, field by field: what was changed here goes
+    /// out, and what the other person changed since the backup stays
+    /// (``fetched(_:recordName:systemFields:)``). The copies of records
+    /// changed meanwhile are kept on disk too, for a catch-up that spans
+    /// launches (``SyncStateStore/loadRestoredCopies()``).
+    private var restoredCopies: [SyncRecordKey: SyncRecord] = [:]
+    /// The records among ``restoredCopies`` changed here since the restore.
+    private var changedSinceRestore = Set<SyncRecordKey>()
+    private var restoredCopiesLoaded = false
+    private var restoredCopiesDirty = false
+
+    private func loadRestoredCopies() {
+        guard !restoredCopiesLoaded else { return }
+        restoredCopiesLoaded = true
+        for copy in state.loadRestoredCopies() {
+            restoredCopies[copy.key] = copy
+            changedSinceRestore.insert(copy.key)
+        }
+    }
+
+    /// Keeps the restored copy of each record not seen before, and notes
+    /// the ones changed since they were. A record already changed when it
+    /// is first seen (its time is after the restore) has no copy: it is
+    /// merged as a whole, as an edit waiting in the backup is.
+    private func noteRestoredCopies(_ records: [SyncRecord]) {
+        loadRestoredCopies()
+        let inTheBackupsShare: Set<SyncRecordKey> = database == .sharedDatabase ? partnersShareInTheBackup(records) : []
+        for record in records {
+            guard record.type.spec.ownership == .shared, record.type != .previewAsset,
+                  state.baseEntry(for: record.key) == nil,
+                  sharedKeys.map({ $0.contains(record.key) }) ?? true || inTheBackupsShare.contains(record.key) else { continue }
+            if let copy = restoredCopies[record.key] {
+                if !changedSinceRestore.contains(record.key),
+                   Self.comparable(copy).digest != Self.comparable(record).digest {
+                    changedSinceRestore.insert(record.key)
+                    restoredCopiesDirty = true
+                }
+            } else if !madeOrChangedSinceRestore(record) {
+                restoredCopies[record.key] = record
+            }
+        }
+    }
+
+    /// On the partner's Mac, whose shared set grows only as the zone comes
+    /// down: what the restored library held of the share, the owner's trips
+    /// (the ones that hold his photos) and what goes with them.
+    private func partnersShareInTheBackup(_ records: [SyncRecord]) -> Set<SyncRecordKey> {
+        var trips = Set<String>()
+        for record in records where record.type == .mediaItem && isPartners(record.fields["ownerAccountID"]?.stringValue) {
+            if let trip = ref(record, "tripID") { trips.insert(trip) }
+        }
+        guard !trips.isEmpty else { return [] }
+        return SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: records)
+    }
+
+    /// The restored copy of a record this Mac has changed since the
+    /// restore (`mine`), to merge the change from once the zone's copy has
+    /// come. Nil when it is as restored, or was changed before it was seen.
+    private func restoredCopy(ofAChanged mine: SyncRecord) -> SyncRecord? {
+        loadRestoredCopies()
+        guard let copy = restoredCopies[mine.key],
+              Self.comparable(copy).digest != Self.comparable(mine).digest else { return nil }
+        return copy
+    }
+
+    /// The zone's copy of the record is here: its restored copy is done with.
+    private func forgetRestoredCopy(_ key: SyncRecordKey) {
+        loadRestoredCopies()
+        guard restoredCopies.removeValue(forKey: key) != nil else { return }
+        if changedSinceRestore.remove(key) != nil { restoredCopiesDirty = true }
+    }
+
+    /// Made or changed on this Mac after the restore, by its time (this
+    /// Mac's clock stamped both). An edit that keeps a record's time (a day
+    /// taken out of a chapter) does not show.
+    private func madeOrChangedSinceRestore(_ record: SyncRecord) -> Bool {
+        guard let restoredAt = state.restoredAt, let stamp = record.stamp else { return false }
+        return restoredAt < stamp
+    }
+
     /// Ends the catch-up after a restore once the whole zone is here
     /// (``zoneIsComplete``); does nothing before. `localRecords` is the
     /// library as it is now, `keys` the scope worked out from it.
@@ -767,6 +852,9 @@ public final class SyncCoordinator {
             lhs.type.uploadRank != rhs.type.uploadRank ? lhs.type.uploadRank > rhs.type.uploadRank : lhs < rhs
         }
         for key in ordered { letGo(key) }
+        restoredCopies.removeAll()
+        changedSinceRestore.removeAll()
+        restoredCopiesDirty = false
         try flush()
         try saveLibrary()
         try state.finishCatchingUpAfterRestore(confirmingShare: database == .sharedDatabase)
@@ -784,7 +872,8 @@ public final class SyncCoordinator {
     /// longer has: taken off since the backup. Either person may change
     /// those, so the zone's copy wins, as for any newer copy.
     private func takenOffAPhotoTheZoneHas(_ record: SyncRecord) -> Bool {
-        guard record.type == .mediaTag || record.type == .userGroupItem, let mediaID = ref(record, "mediaID") else { return false }
+        guard record.type == .mediaTag || record.type == .userGroupItem, let mediaID = ref(record, "mediaID"),
+              !madeOrChangedSinceRestore(record) else { return false }
         return state.baseEntry(for: SyncRecordKey(.mediaItem, mediaID)) != nil
     }
 
@@ -1095,11 +1184,22 @@ public final class SyncCoordinator {
         // kept, instead of the zone's copy simply replacing it. With the same
         // change time the zone's copy wins: an edit that keeps the time (a
         // day taken out of a chapter) may be the other person's, made since.
-        if base == nil, state.isCatchingUpAfterRestore, pending.pending(key) == nil,
-           let mine = local.record(for: key), accounts.canEdit(mine), pushOnly?(mine) ?? true,
-           Self.comparable(mine).digest != Self.comparable(server).digest,
-           Self.changedLater(mine, than: server) {
-            pending.enqueueSave(key)
+        // A change made here since the restore is merged from the restored
+        // copy (``restoredCopies``): only what it changed goes over the
+        // zone's copy.
+        var mergeBase: SyncRecord? = base
+        if base == nil, state.isCatchingUpAfterRestore {
+            if pending.pending(key) == nil,
+               let mine = local.record(for: key), accounts.canEdit(mine), pushOnly?(mine) ?? true,
+               Self.comparable(mine).digest != Self.comparable(server).digest {
+                if let restored = restoredCopy(ofAChanged: mine) {
+                    mergeBase = restored
+                    pending.enqueueSave(key)
+                } else if Self.changedLater(mine, than: server) {
+                    pending.enqueueSave(key)
+                }
+            }
+            forgetRestoredCopy(key)
         }
         // Edited here but not queued yet (reconcile runs a moment after
         // saves settle): treat it as a pending edit, so the fetch merges
@@ -1138,7 +1238,7 @@ public final class SyncCoordinator {
             return result
         }
         if pending.hasPendingSave(key), let mine = local.record(for: key) {
-            let result = merged(base: base, local: mine, server: server)
+            let result = merged(base: mergeBase, local: mine, server: server)
             local.apply(result.merged)
             keep(result.keptRevisions)
             if !result.needsUpload { pending.discard(key) }
@@ -1182,6 +1282,11 @@ public final class SyncCoordinator {
     public func flush() throws {
         try state.flushBases()
         try state.savePending(pending)
+        if restoredCopiesDirty {
+            let copies: [SyncRecord] = changedSinceRestore.compactMap { restoredCopies[$0] }.sorted { $0.key < $1.key }
+            try state.saveRestoredCopies(copies)
+            restoredCopiesDirty = false
+        }
     }
 
     private func keep(_ revisions: [SyncRecord]) {

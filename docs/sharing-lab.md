@@ -194,9 +194,10 @@ These stay on the owner's final check with the real accounts:
   covers both people's restores in the sync layer: words, her photos deleted
   or moved out after his backup, his photo moved out and a trip unshared
   after hers, tags and chapter rows taken off and words deleted after either
-  backup, and a restore that stops partway; a backup carries no sharing
-  settings to a new Mac), and her Mac asking after her restore whether the
-  share is still there (only which answers end sharing is tested);
+  backup, changes made while catching up, and a restore that stops partway;
+  a backup carries no sharing settings to a new Mac), and her Mac asking
+  after her restore whether the share is still there (only which answers end
+  sharing is tested);
 - the real accounts' regions and settings, and two separate Macs.
 
 Regions: Apple does not document whether CloudKit sharing works between every

@@ -30,7 +30,7 @@ this repository's own jobs counts as reachable either way.
 
 Needs GH_TOKEN (actions: write, to ask for a heartbeat) and GITHUB_REPOSITORY.
 """
-import json, os, re, sys, time, urllib.request
+import json, os, re, sys, time, urllib.error, urllib.request
 from datetime import datetime, timezone
 
 RUNNER_PREFIX = 'OAMacBook-Pro-moments-photo-memory'
@@ -46,6 +46,12 @@ LANE_PAUSE_MINUTES = 60
 # Macs too (12-06: the window lane, shared with two other repositories, ran
 # one UI job about every 50 minutes while 15 of ours waited up to 5 hours).
 BACKLOG_MINUTES = 30
+# Jobs of these workflows can run on the Mac; only their runs are read, and a
+# rescue scans at most every RESCUE_EVERY_MINUTES. The workflows' token may
+# make 1,000 API calls an hour for the whole repository (12-06: a rescue on
+# every workflow start and end, reading every open run, used them all up).
+MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', HEARTBEAT)
+RESCUE_EVERY_MINUTES = 5
 # Longer than any of our jobs should run on that lane (window jobs are kept
 # under about 30 minutes; native takes 15 to 35).
 RUN_LIMIT_MINUTES = {'build': 60, 'window': 50}
@@ -60,6 +66,21 @@ def labels(lane):
     return json.dumps(['self-hosted', 'macOS', 'ARM64', LANE_LABEL + lane])
 
 
+class ApiError(Exception):
+    """An API refusal, with GitHub's reason and, when the token's hourly
+    budget is spent, when it comes back."""
+    def __init__(self, e):
+        try:
+            message = json.loads(e.read() or b'{}').get('message', '')
+        except ValueError:
+            message = ''
+        reset = e.headers.get('X-RateLimit-Reset') if e.headers else None
+        self.out_of_budget = (e.headers.get('X-RateLimit-Remaining') == '0') if e.headers else False
+        when = (' until ' + datetime.fromtimestamp(int(reset), timezone.utc).strftime('%H:%M UTC')
+                if self.out_of_budget and reset else '')
+        super().__init__(f'HTTP {e.code} {message}{when}'.strip())
+
+
 class GitHub:
     def __init__(self):
         self.repo = os.environ['GITHUB_REPOSITORY']
@@ -70,8 +91,11 @@ class GitHub:
         req = urllib.request.Request(f'{self.base}/repos/{self.repo}/{path}', method=method,
                                      data=None if data is None else json.dumps(data).encode(), headers={
             'Authorization': f'Bearer {self.token}', 'Accept': 'application/vnd.github+json'})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            body = r.read()
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                body = r.read()
+        except urllib.error.HTTPError as e:
+            raise ApiError(e) from None
         return json.loads(body) if body else {}
 
     def get(self, path):
@@ -85,9 +109,15 @@ def minutes_since(stamp, now):
     return (now - datetime.fromisoformat(stamp.replace('Z', '+00:00'))).total_seconds() / 60
 
 
+def mac_workflow(run):
+    return run.get('path', '').split('/')[-1] in MAC_WORKFLOWS
+
+
 def busy_with_our_job(hub):
     """True when one of this repository's jobs is running on the Mac now."""
     for run in hub.get('actions/runs?status=in_progress&per_page=30').get('workflow_runs', []):
+        if not mac_workflow(run):
+            continue
         for job in hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []):
             if job['status'] == 'in_progress' and (job.get('runner_name') or '').startswith(RUNNER_PREFIX):
                 return True
@@ -163,6 +193,18 @@ def screen_silent(hub, now=None):
     return None
 
 
+def moved_off_mac(hub, env):
+    """A reason when this run is a re-run of a try that was stopped (a rescue
+    cancels a waiting run and runs it again, and by then the queue it waited
+    in may look empty, 12-06)."""
+    run_id, attempt = env.get('GITHUB_RUN_ID'), int(env.get('GITHUB_RUN_ATTEMPT') or 1)
+    if not run_id or attempt < 2:
+        return None
+    if hub.get(f'actions/runs/{run_id}/attempts/{attempt - 1}').get('conclusion') == 'cancelled':
+        return 'the previous try of this run was stopped while it waited, so this try goes elsewhere'
+    return None
+
+
 def pick(lane, env, hub, out, sleep=time.sleep):
     def choose(runs_on, self_, reason):
         where = "the owner's Mac" if self_ else runs_on.strip('"')
@@ -189,6 +231,9 @@ def pick(lane, env, hub, out, sleep=time.sleep):
     if switch == 'hosted':
         return choose(HOSTED, False, 'maple set the switch to "hosted"')
     try:
+        moved = moved_off_mac(hub, env)
+        if moved:
+            return choose(HOSTED, False, moved)
         up, reason = mac_state(hub, sleep=sleep)
         if up:
             pairs = open_jobs(hub)
@@ -219,11 +264,18 @@ def lane_of_runner(name):
     return 'build' if name.startswith(RUNNER_PREFIX + '-build') else 'window'
 
 
-def open_jobs(hub):
-    """(run, job) for every job of this repository's queued and running runs."""
+def open_jobs(hub, now=None):
+    """(run, job) for every job of this repository's running Mac-workflow
+    runs, and of its queued ones that started long enough ago for a job to
+    have waited WAIT_MINUTES."""
+    now = now or datetime.now(timezone.utc)
     pairs = []
     for status in ('queued', 'in_progress'):
         for run in hub.get(f'actions/runs?status={status}&per_page=50').get('workflow_runs', []):
+            started = run.get('run_started_at') or run.get('created_at')
+            if not mac_workflow(run) or (status == 'queued' and started
+                                         and minutes_since(started, now) < min(WAIT_MINUTES, BACKLOG_MINUTES)):
+                continue
             for job in hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []):
                 pairs.append((run, job))
     return pairs
@@ -281,7 +333,7 @@ def crowded_lanes(pairs, now=None):
 def lane_paused(hub, lane, now=None):
     """A reason when a rescue moved jobs off this lane in the last hour."""
     now = now or datetime.now(timezone.utc)
-    for run in hub.get(f'actions/workflows/{RESCUE}/runs?status=completed&per_page=10').get('workflow_runs', []):
+    for run in hub.get(f'actions/workflows/{RESCUE}/runs?status=success&per_page=10').get('workflow_runs', []):
         age = minutes_since(run['updated_at'], now)
         if age >= LANE_PAUSE_MINUTES:
             break
@@ -308,6 +360,19 @@ def silent_screen_runs(hub, now=None):
         if any(st['name'] == SCREEN_STEP and st.get('conclusion') == 'failure' for j in jobs for st in j.get('steps', [])):
             found.append(run)
     return found
+
+
+def rescued_lately(hub, own_id, now=None):
+    """Minutes since the last rescue that scanned, if under
+    RESCUE_EVERY_MINUTES (a rescue that found it too soon cancels itself, so
+    only scans end in success)."""
+    now = now or datetime.now(timezone.utc)
+    for run in hub.get(f'actions/workflows/{RESCUE}/runs?status=success&per_page=3').get('workflow_runs', []):
+        if str(run['id']) == str(own_id):
+            continue
+        age = minutes_since(run.get('run_started_at') or run['created_at'], now)
+        return age if age < RESCUE_EVERY_MINUTES else None
+    return None
 
 
 def rescue(hub, sleep=time.sleep, out=None):
@@ -351,14 +416,34 @@ def rescue(hub, sleep=time.sleep, out=None):
     return 0
 
 
+def rescue_once(hub, env):
+    """A rescue, unless one scanned in the last RESCUE_EVERY_MINUTES (a
+    manual run always scans)."""
+    own = env.get('GITHUB_RUN_ID')
+    lately = None if env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' else rescued_lately(hub, own)
+    if lately is not None and own:
+        print(f'A rescue scanned {lately:.0f} minutes ago; this one stops.')
+        hub.post(f'actions/runs/{own}/cancel')
+        time.sleep(60)
+        return 0
+    with open(env.get('GITHUB_OUTPUT', os.devnull), 'a') as out:
+        return rescue(hub, out=out)
+
+
 def main(argv):
     hub = GitHub()
     if argv[1:2] == ['pick'] and len(argv) == 4 and argv[2] == '--lane' and argv[3] in ('build', 'window'):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
             return pick(argv[3], os.environ, hub, out)
     if argv[1:] == ['rescue']:
-        with open(os.environ.get('GITHUB_OUTPUT', os.devnull), 'a') as out:
-            return rescue(hub, out=out)
+        try:
+            return rescue_once(hub, os.environ)
+        except ApiError as e:
+            if not e.out_of_budget:
+                raise
+            # The picks send jobs to GitHub's Macs meanwhile.
+            print(f"::warning::The workflows' API budget is spent ({e}); the next rescue tries again")
+            return 0
     print(__doc__)
     return 2
 

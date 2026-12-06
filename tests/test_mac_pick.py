@@ -46,6 +46,8 @@ class FakeHub:
                 step = dict(name='Fast enough for jobs', conclusion='success' if self.fast else 'skipped')
                 return {'jobs': [dict(status='completed', steps=[step])]}
             return {'jobs': self.jobs.get(run_id, [])}
+        if '/attempts/' in path:
+            return {'conclusion': getattr(self, 'attempts', {}).get(path)}
         if path.startswith('actions/runs/'):
             return {'status': 'completed'}
         raise AssertionError(path)
@@ -282,6 +284,54 @@ class LanePick(unittest.TestCase):
         self.assertIn('mac-build', self.pick(hub, 'build'))
         hub.jobs[8][1] = mac_job(minutes=25, lane='window')
         self.assertIn('mac-window', self.pick(hub, 'window'))
+
+
+class ApiBudget(unittest.TestCase):
+    def test_reads_only_mac_workflow_runs_old_enough_to_matter(self):
+        linux = run(5, path='.github/workflows/linux.yml')
+        young = dict(run(6), run_started_at=ago(10))
+        old = dict(run(7), run_started_at=ago(40))
+        busy = dict(run(8, status='in_progress'), run_started_at=ago(1))
+        hub = FakeHub(runs=[linux, young, old, busy], jobs={5: [mac_job()], 6: [mac_job()], 7: [mac_job()], 8: [mac_job()]})
+        self.assertEqual([r['id'] for r, _ in mp.open_jobs(hub)], [7, 8])
+
+    def test_a_rescue_scans_at_most_every_five_minutes(self):
+        hub = FakeHub()
+        hub.rescues = [dict(id=60, run_started_at=ago(3)), dict(id=59, run_started_at=ago(9))]
+        self.assertAlmostEqual(mp.rescued_lately(hub, own_id=61), 3, places=0)
+        self.assertIsNone(mp.rescued_lately(hub, own_id=60))
+        hub.rescues = [dict(id=60, run_started_at=ago(6))]
+        self.assertIsNone(mp.rescued_lately(hub, own_id=61))
+
+
+    def test_an_api_refusal_says_why_and_when_the_budget_returns(self):
+        import email.message, urllib.error
+        headers = email.message.Message()
+        headers['X-RateLimit-Remaining'] = '0'
+        headers['X-RateLimit-Reset'] = str(int(datetime(2026, 12, 6, 7, 47, tzinfo=timezone.utc).timestamp()))
+        e = urllib.error.HTTPError('u', 403, 'Forbidden', headers, io.BytesIO(b'{"message": "API rate limit exceeded"}'))
+        err = mp.ApiError(e)
+        self.assertTrue(err.out_of_budget)
+        self.assertEqual(str(err), 'HTTP 403 API rate limit exceeded until 07:47 UTC')
+
+
+class MovedRun(unittest.TestCase):
+    def pick(self, hub, attempt, lane='window'):
+        out = io.StringIO()
+        mp.pick(lane, {'GITHUB_RUN_ID': '7', 'GITHUB_RUN_ATTEMPT': str(attempt)}, hub, out, **NO_SLEEP)
+        return out.getvalue()
+
+    def test_a_run_moved_by_the_rescue_goes_to_github(self):
+        hub = FakeHub([beat(1)])
+        hub.attempts = {'actions/runs/7/attempts/1': 'cancelled'}
+        self.assertIn('macos-latest', self.pick(hub, 2))
+        self.assertIn('macos-latest', self.pick(hub, 2, lane='build'))
+
+    def test_a_first_try_or_a_re_run_after_a_failure_goes_to_the_mac(self):
+        hub = FakeHub([beat(1)])
+        hub.attempts = {'actions/runs/7/attempts/1': 'failure'}
+        self.assertIn('mac-window', self.pick(hub, 1))
+        self.assertIn('mac-window', self.pick(hub, 2))
 
 
 if __name__ == '__main__':

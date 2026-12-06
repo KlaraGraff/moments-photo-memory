@@ -91,6 +91,7 @@ struct MomentsApp: App {
         if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") {
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.storageKey)
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.legacyLevelKey)
+            AISettings.emptyTestStore()
         }
         #endif
         LibraryThumbnailSize.migrateLegacyLevel()

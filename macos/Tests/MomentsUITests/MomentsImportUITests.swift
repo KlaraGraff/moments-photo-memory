@@ -195,8 +195,10 @@ final class MomentsImportUITests: XCTestCase {
         XCTAssertTrue(element(in: app, identifier: "import.cancel").exists, "The progress has no Cancel")
         XCTAssertFalse(folderButton.isEnabled, "Import Folder can still be clicked during the import")
         XCTAssertFalse(photosButton.isEnabled, "Import from Apple Photos can still be clicked during the import")
+        // A Mac's text keeps its words in the value, not the label.
         let line = element(in: app, identifier: "library.firstLaunch.line")
-        XCTAssertTrue(line.label.contains("读完就会出现在这里"), "The page's line does not say what is happening: \(line.label)")
+        let lineText: String = line.label + (line.value as? String ?? "")
+        XCTAssertTrue(lineText.contains("读完就会出现在这里"), "The page's line does not say what is happening: \(lineText)")
         capture(app, named: "first-import-02-importing-evidence")
 
         // Cancel keeps the page with nothing imported, says where the folder

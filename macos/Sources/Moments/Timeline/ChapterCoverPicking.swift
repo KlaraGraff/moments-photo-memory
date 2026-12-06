@@ -152,9 +152,12 @@ final class ChapterCoverRunner {
     static let lookHeight = 320
 
     /// UI tests keep the covers they expect, unless a test asks for this.
+    /// Off in the unit-test host, which exists only in Debug builds.
     static var isOn: Bool {
+        #if DEBUG
+        if UnitTestHostDelegate.isUnitTestHost { return false }
+        #endif
         let arguments: [String] = ProcessInfo.processInfo.arguments
-        guard !UnitTestHostDelegate.isUnitTestHost else { return false }
         return !arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestCoverPicks")
     }
 

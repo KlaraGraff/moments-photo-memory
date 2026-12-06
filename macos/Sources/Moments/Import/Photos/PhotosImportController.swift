@@ -166,6 +166,8 @@ public final class PhotosImportController {
     /// Counts imports only (not counts), so the result of one is hidden
     /// only while it is still the last import.
     private var importRun = 0
+    /// Counts missing-photo counts, so an older one that ends late is dropped.
+    private var missingCountRun = 0
     /// The launch catch-up is working out what is new; nothing is added
     /// by itself until it knows.
     private var isCatchingUp = false
@@ -320,7 +322,7 @@ public final class PhotosImportController {
         await Task.detached(priority: .utility) {
             Self.followPhotos(deleted: deleted, restored: restored, trashing: trashes, in: container)
         }.value
-        refreshMissingCount()
+        await refreshMissingCount()
     }
 
     public func requestAccess() async {
@@ -489,7 +491,8 @@ public final class PhotosImportController {
                     statusResult = .finished(importedCount: value.importedCount, skippedCount: value.skippedCount)
                 }
                 saveChangeTokenIfCaughtUp()
-                refreshMissingCount()
+                // Counted while the import's own work goes on.
+                Task { await self.refreshMissingCount() }
                 // Photos that arrived while this import ran.
                 scheduleAutomaticImport()
                 // The albums as they are now, so photos added to them later
@@ -971,7 +974,7 @@ public final class PhotosImportController {
     /// was given; this never asks for it. Runs off the main thread.
     public func catchUpAtLaunch() async {
         guard let container else { return }
-        refreshMissingCount()
+        await refreshMissingCount()
         let source = importer.source
         guard lastImportSelection != nil, source.authorizationStatus.canRead else { return }
         authorizationStatus = source.authorizationStatus
@@ -1072,7 +1075,7 @@ public final class PhotosImportController {
             deleted: deleted,
             alreadyImported: known
         )
-        refreshMissingCount()
+        await refreshMissingCount()
         if pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0, followsWaiting == 0, editedIdentifiers.isEmpty, canMoveToken {
             // Everything up to now is in the library: next time, look from here.
             if let token = history?.token ?? source.currentChangeToken() {
@@ -1118,9 +1121,18 @@ public final class PhotosImportController {
         userDefaults.set(Date.now, forKey: Self.changeTokenDateDefaultsKey)
     }
 
-    private func refreshMissingCount() {
+    /// Counts the photos no longer in Apple Photos off the main thread:
+    /// with 50,000 photos the count took tens of milliseconds on it, right
+    /// as an import ended. Only the newest count is kept.
+    private func refreshMissingCount() async {
         guard let container else { return }
-        missingAssetCount = PhotosLibraryStore.missingCount(in: container.mainContext)
+        missingCountRun += 1
+        let run = missingCountRun
+        let count = await Task.detached(priority: .utility) {
+            PhotosLibraryStore.missingCount(in: ModelContext(container))
+        }.value
+        guard run == missingCountRun else { return }
+        missingAssetCount = count
         // Photos found again or removed: a later deletion shows the note again.
         if dismissedMissingCount > missingAssetCount { setDismissedMissingCount(missingAssetCount) }
     }

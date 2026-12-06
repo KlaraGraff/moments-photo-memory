@@ -46,7 +46,7 @@ final class MapZoom {
     static func mapTransition(reduceMotion: Bool) -> AnyTransition {
         // Leaving, it goes at once, so it never shares the column with the page.
         reduceMotion
-            ? .asymmetric(insertion: AnyTransition.opacity.animation(.easeOut(duration: 0.2)), removal: .identity)
+            ? .asymmetric(insertion: AnyTransition.opacity.animation(Motion.fadeIn), removal: .identity)
             : .identity
     }
 }
@@ -66,7 +66,7 @@ struct MapZoomLayer: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             if let shot = zoom?.shot, frame.width >= 1 {
-                MapZoomSheet(
+                MapZoomGrowth(
                     from: shot.from.offsetBy(dx: -frame.minX, dy: -frame.minY),
                     to: CGRect(origin: .zero, size: frame.size)
                 ) {
@@ -86,7 +86,7 @@ struct MapZoomLayer: View {
     }
 }
 
-private struct MapZoomSheet: View {
+private struct MapZoomGrowth: View {
     let from: CGRect
     let to: CGRect
     let landed: () -> Void
@@ -95,7 +95,7 @@ private struct MapZoomSheet: View {
 
     var body: some View {
         let shown: CGRect = rect ?? from
-        RoundedRectangle(cornerRadius: rect == nil ? 6 : 0, style: .continuous)
+        RoundedRectangle(cornerRadius: rect == nil ? PaperRadius.photo : 0, style: .continuous)
             .fill(Paper.well)
             .frame(width: shown.width, height: shown.height)
             .offset(x: shown.minX, y: shown.minY)

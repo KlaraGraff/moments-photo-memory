@@ -190,6 +190,36 @@ enum ManualLocationEditing {
         return undo(message: String(localized: "Location cleared"), before: before, created: created, removed: removed)
     }
 
+    /// Photos whose location changed in Apple Photos follow it: each joins
+    /// the spot its new camera location falls in, or has no place when
+    /// Photos took the location away. For photos with no hand-set location
+    /// only; the caller leaves the others out. Works on any context, off the
+    /// main thread too, and leaves the save to the caller. Returns whether a
+    /// city or area was made, which the place-name backfill then names.
+    nonisolated static func followCameraLocation(of items: [MediaItem], context: ModelContext, now: Date = .now) -> Bool {
+        guard !items.isEmpty else { return false }
+        let previous = items.compactMap(\.place)
+        var created: [String] = []
+        var finder = PlaceFinder(context: context)
+        var targets: [Place] = []
+        for item in items {
+            if let point = item.cameraLocation {
+                let place = finder.place(for: point, name: "", created: &created)
+                item.place = place
+                targets.append(place)
+            } else {
+                item.place = nil
+            }
+            // Photos made the change, not a person here.
+            item.updatedAt = now
+        }
+        _ = pruneEmptyPlaces(previous, keeping: targets, movedItemIDs: Set(items.map(\.id)), context: context)
+        return created.contains { id in
+            guard let kind = fetchPlace(id, context: context)?.kind else { return false }
+            return kind != .spot
+        }
+    }
+
     // MARK: Places
 
     /// Finds the spot a coordinate joins. Reads the places with a
@@ -296,7 +326,7 @@ enum ManualLocationEditing {
     /// `keeping` are the places the photos just joined: they and their
     /// parents stay, because a child made in this edit is not in its
     /// parent's list until the save. A place someone renamed stays too.
-    private static func pruneEmptyPlaces(
+    nonisolated private static func pruneEmptyPlaces(
         _ previous: [Place],
         keeping: [Place],
         movedItemIDs: Set<String>,
@@ -342,7 +372,7 @@ enum ManualLocationEditing {
         return removed
     }
 
-    private static func fetchPlace(_ id: String, context: ModelContext) -> Place? {
+    nonisolated private static func fetchPlace(_ id: String, context: ModelContext) -> Place? {
         var descriptor = FetchDescriptor<Place>(predicate: #Predicate { $0.id == id })
         descriptor.fetchLimit = 1
         return try? context.fetch(descriptor).first

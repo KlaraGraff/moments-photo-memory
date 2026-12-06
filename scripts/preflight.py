@@ -140,6 +140,9 @@ def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, s
         ("核心界面测试清单（check_ui_core_tests）", [[python, "scripts/check_ui_core_tests.py"]], ""),
         ("巡检测试本身（check_tour）", [[python, "scripts/check_tour.py"]], ""),
         ("定稿清单（check_mockups）", [[python, "scripts/check_mockups.py"]], ""),
+        # A build that writes a record type or field Production lacks cannot
+        # sync for real users: the deploy (with the owner's go-ahead) comes first.
+        ("iCloud 正式环境已有所需结构（cloudkit_schema --release）", [[python, "scripts/cloudkit_schema.py", "--release"]], ""),
         ("脚本和网页原型的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
     ]
     if have("node"):
@@ -356,8 +359,12 @@ def collect_remote(report: Report, github: GitHub, args, state: dict) -> list[Wa
 def _reuse_mac(github: GitHub, runs: list[dict]) -> int | None:
     """The newest macos.yml run on this commit whose jobs ran: a draft PR's
     run skips every job and still reads as passed, so a run counts only when
-    none of its jobs was skipped and they passed or are still running."""
-    candidates = sorted((r for r in runs if r.get("path", "").endswith("/macos.yml")), key=lambda r: r["created_at"], reverse=True)
+    none of its jobs was skipped and they passed or are still running. A
+    daily check's run (titled "Daily check on ...") leaves out the Release
+    build and the translations, so it never counts."""
+    candidates = sorted((r for r in runs if r.get("path", "").endswith("/macos.yml")
+                         and not (r.get("display_title") or "").startswith("Daily check")),
+                        key=lambda r: r["created_at"], reverse=True)
     for run in candidates[:5]:
         jobs = github.jobs(run["id"])
         if not jobs or any(job.get("conclusion") == "skipped" for job in jobs):
@@ -470,6 +477,9 @@ def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "
     that is not an image on this machine (an HTML sample, a link) is listed
     by path beside the shot instead. Returns the report's lines."""
     rows = check_mockups.pairs(ROOT) if rows is None else rows
+    # The tour run here is the Mac's; iPhone lists' stops are the iPhone
+    # tour's, so their shots are compared where that tour runs.
+    rows = [row for row in rows if not row.get("phone")]
     if not rows:
         return []
     folder = out / "shots" / language

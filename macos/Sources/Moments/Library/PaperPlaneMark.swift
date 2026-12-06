@@ -15,7 +15,9 @@ struct PaperPlaneMark: View {
     @State private var finished = false
 
     /// The icon's light background and ink (`AppIcon.icon`).
+    // design-allow: color-literal 图标原画的颜色，必须和 App 图标一致
     private static let paper = Color(red: 0.949, green: 0.925, blue: 0.890)
+    // design-allow: color-literal 图标原画的颜色，必须和 App 图标一致
     private static let ink = Color(red: 0.129, green: 0.102, blue: 0.086)
 
     var body: some View {

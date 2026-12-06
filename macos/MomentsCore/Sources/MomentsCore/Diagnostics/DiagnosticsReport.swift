@@ -6,8 +6,8 @@ import Foundation
 /// log events. Nothing else goes in: every value is a number, a version, a
 /// state or an already safe log event, so no memory, name, place,
 /// coordinate, path or account can end up in it. The only words are what
-/// an AI service said when it failed, with keys, paths, addresses and what
-/// was sent taken out (`DiagnosticEvent.said`).
+/// an AI service said to the connection test's fixed question, with keys,
+/// paths and addresses taken out (`DiagnosticEvent.said`).
 public struct DiagnosticsReport: Sendable {
     public var appVersion: String
     public var buildNumber: String

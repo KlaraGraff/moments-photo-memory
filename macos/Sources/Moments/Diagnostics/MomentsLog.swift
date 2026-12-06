@@ -10,10 +10,10 @@ import os
 /// error's domain and code, an ID's first characters and a count. There is
 /// no way to log a memory, a place name, a coordinate, a path or a person's
 /// name, and an error's message (which can hold a path) is never logged.
-/// The one exception is an AI failure (`aiFailure`): what the service said
-/// is kept in the journal for the diagnostics file, once keys, paths,
-/// addresses and what was sent are taken out; the system log still gets
-/// only the code.
+/// The one exception is a failed AI connection test (`aiConnectionTestFailed`):
+/// its question is a fixed sample, so what the service said is kept in the
+/// journal for the diagnostics file, with keys, paths and addresses taken
+/// out; the system log still gets only the code.
 enum MomentsLog {
     /// The registered bundle identifier; final, see AGENTS.md (CI).
     static let subsystem = "com.momentsphotomemory.Moments"
@@ -38,17 +38,13 @@ enum MomentsLog {
         record(event, level: .error)
     }
 
-    /// Logs an AI request that failed: its code, and for the diagnostics
-    /// file what the service said. `sent` is what was asked (a memory's
-    /// words, its date and place), taken out wherever the service repeats it.
-    static func aiFailure(
-        _ name: StaticString,
-        _ failure: AIFailure,
-        sent: [String] = [],
-        file: StaticString = #fileID,
-        line: UInt = #line
-    ) {
-        let event = DiagnosticEvent(.ai, name, site: DiagnosticSanitizer.site(file: "\(file)", line: line), failure: failure, sent: sent)
+    /// Logs a failed connection test (Settings → AI): its code, and for the
+    /// diagnostics file what the service said, as "Details" shows it. Only
+    /// this test keeps the words: its question is a fixed sample, while a
+    /// question with a memory in it can come back quoted in the service's
+    /// error, so organizing logs the code only (`error`).
+    static func aiConnectionTestFailed(_ failure: AIFailure, file: StaticString = #fileID, line: UInt = #line) {
+        let event = DiagnosticEvent(.ai, "connection-test-failed", site: DiagnosticSanitizer.site(file: "\(file)", line: line), failure: failure)
         record(event, level: .error)
     }
 

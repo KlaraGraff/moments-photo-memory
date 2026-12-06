@@ -271,7 +271,7 @@ final class AIFailureTests: XCTestCase {
         XCTAssertNil(event.said, "Only an AI failure's own event carries words")
     }
 
-    func testDiagnosticsGetTheServicesWordsWithNothingOfThePersons() {
+    func testDiagnosticsGetTheServicesWordsWithoutKeysPathsOrAccounts() {
         // OpenAI's wrong key: the half-hidden key goes, the page to fix it stays.
         let key = AIFailure.http(status: 401, body: openAI(
             "Incorrect API key provided: sk-test****0000. You can find your API key at https://platform.openai.com/account/api-keys.",
@@ -281,29 +281,28 @@ final class AIFailureTests: XCTestCase {
             key.diagnosticWords(),
             "Incorrect API key provided: sk-•••. You can find your API key at https://platform.openai.com/account/api-keys."
         )
+        // The key itself, when a service repeats it whole.
+        let repeated = AIFailure.http(status: 401, body: openAI("Invalid key test-key-0000 for this account"), key: "test-key-0000")
+        XCTAssertEqual(repeated.diagnosticWords(), "Invalid key ••• for this account")
 
-        // A gateway that repeats the question, with a path, addresses and an account.
-        let echo = AIFailure(.badRequest, status: 400, detail: "Can't read “Dinner by the lake” for org-AbCdEf123456 (someone@example.com, 203.0.113.7) in /Volumes/Synthetic/Moments/x.log")
-        XCTAssertEqual(
-            echo.diagnosticWords(sent: ["Dinner by the lake", "Harbor"]),
-            "Can't read “…” for org-••• (•••@•••, •••) in …"
-        )
-        // A short place goes wherever it stands; escaped text can only be a repeat.
-        let place = AIFailure(.badRequest, status: 400, detail: #"Unknown field in {"place": "Rome", "text": "\u6e56\u8fb9"}"#)
-        XCTAssertEqual(place.diagnosticWords(sent: ["Rome"]), #"Unknown field in {"place": "…", "text": "…"}"#)
-        // Part of a longer memory, in Chinese.
-        let partly = AIFailure(.badRequest, status: 400, detail: "输入内容不合规：湖边的晚饭，风很大")
-        XCTAssertEqual(partly.diagnosticWords(sent: ["湖边的晚饭，风很大，大家都很开心"]), "输入内容不合规：…")
+        // Addresses and an account ID.
+        let account = AIFailure(.forbidden, status: 403, detail: "Blocked for org-AbCdEf123456 (someone@example.com, 203.0.113.7).")
+        XCTAssertEqual(account.diagnosticWords(), "Blocked for org-••• (•••@•••, •••).")
+        // A path goes up to the next quote or the end: folders have spaces.
+        let path = AIFailure(.other, detail: "Couldn't write /Volumes/Synthetic/My Library (2)/ZZSECRET.log")
+        XCTAssertEqual(path.diagnosticWords(), "Couldn't write …")
+        let quoted = AIFailure(.other, detail: #"Couldn't open "C:\Synthetic\ZZSECRET.txt" here"#)
+        XCTAssertEqual(quoted.diagnosticWords(), #"Couldn't open "…" here"#)
 
-        // A model's own words never go: they can retell what was sent.
-        XCTAssertNil(AIFailure(.refused, status: 200, detail: "I can't help with the dinner by the lake").diagnosticWords())
+        // A model's own words never go.
+        XCTAssertNil(AIFailure(.refused, status: 200, detail: "I can't help with that").diagnosticWords())
         XCTAssertEqual(
-            AIFailure.badAnswer("The answer has no JSON object with the note's fields", answer: "Sure! Dinner by the lake sounds lovely").diagnosticWords(),
+            AIFailure.badAnswer("The answer has no JSON object with the note's fields", answer: "Sure! Here you go").diagnosticWords(),
             "The answer has no JSON object with the note's fields"
         )
         // Nothing left to say.
         XCTAssertNil(AIFailure(.notSetUp).diagnosticWords())
-        XCTAssertNil(AIFailure(.badRequest, status: 400, detail: "Dinner by the lake").diagnosticWords(sent: ["Dinner by the lake"]))
+        XCTAssertNil(AIFailure(.other, detail: "/Volumes/Synthetic/ZZSECRET").diagnosticWords())
     }
 
     func testAFailureIsKeptAndReadBack() throws {

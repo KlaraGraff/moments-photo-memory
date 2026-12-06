@@ -3,8 +3,8 @@ import XCTest
 @testable import MomentsCore
 
 /// What may be logged and exported: codes, counts and short ID prefixes,
-/// never words from the library, places, coordinates or paths; an AI
-/// failure also what the service said, with all of those taken out.
+/// never words from the library, places, coordinates or paths; a failed AI
+/// connection test also what the service said, without keys or paths.
 final class DiagnosticsTests: XCTestCase {
     private let marker = "ZZSECRET"
 
@@ -36,22 +36,22 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(event.line, "saving save-failed site=TripEdits.swift:358 error=NSCocoaErrorDomain/134030 id=1A2B3C4D count=3")
     }
 
-    func testAnAIFailureKeepsWhatTheServiceSaidButNothingPersonal() {
+    func testAFailedConnectionTestKeepsWhatTheServiceSaidWithoutKeysOrPaths() {
         let body = Data(#"""
-        {"error":{"message":"Incorrect API key provided: sk-test****0000. Request: ZZSECRET 湖边的晚饭 from /Volumes/Synthetic/ZZSECRET.log","type":"invalid_request_error","code":"invalid_api_key"}}
+        {"error":{"message":"Incorrect API key provided: sk-test****0000. See \"logs\" at /Volumes/Synthetic/ZZSECRET folder/x.log","type":"invalid_request_error","code":"invalid_api_key"}}
         """#.utf8)
         let failure = AIFailure.http(status: 401, body: body)
-        let event = DiagnosticEvent(.ai, "organize-failed", site: "PhotoNoteService.swift:223", failure: failure, sent: ["ZZSECRET 湖边的晚饭"], date: Date(timeIntervalSince1970: 1_790_000_000))
-        XCTAssertEqual(event.line, #"ai organize-failed site=PhotoNoteService.swift:223 error=AI/401 said="Incorrect API key provided: sk-•••. Request: … from …""#)
-        // The system log gets the code only.
-        XCTAssertEqual(event.codeLine, "ai organize-failed site=PhotoNoteService.swift:223 error=AI/401")
+        let event = DiagnosticEvent(.ai, "connection-test-failed", site: "AISettingsView.swift:189", failure: failure, date: Date(timeIntervalSince1970: 1_790_000_000))
+        XCTAssertEqual(event.said, #"Incorrect API key provided: sk-•••. See "logs" at …"#)
+        XCTAssertEqual(event.line, #"ai connection-test-failed site=AISettingsView.swift:189 error=AI/401 said="Incorrect API key provided: sk-•••. See \"logs\" at …""#)
+        // The system log gets the code only, and so does any other event of an error.
+        XCTAssertEqual(event.codeLine, "ai connection-test-failed site=AISettingsView.swift:189 error=AI/401")
         XCTAssertNil(DiagnosticEvent(.ai, "organize-failed", error: failure).said)
 
         let text = DiagnosticsReport(appVersion: "0.9.0", buildNumber: "1", systemVersion: "14.6", architecture: "arm64", counts: [], events: [event]).text
         XCTAssertTrue(text.contains("  AI/401"))
         XCTAssertTrue(text.contains(#"said="Incorrect API key provided: sk-•••."#))
         XCTAssertFalse(text.contains(marker))
-        XCTAssertFalse(text.contains("湖边"))
         XCTAssertFalse(text.contains("/Volumes"))
         XCTAssertFalse(text.contains("sk-test"))
     }

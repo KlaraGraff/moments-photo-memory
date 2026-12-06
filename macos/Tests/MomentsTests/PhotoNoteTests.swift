@@ -543,14 +543,14 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(refused.failure, AIFailure(.badKey, status: 401, detail: "HTTP 401"))
     }
 
-    func testAFailedOrganizingReachesTheDiagnosticsFileWithoutTheMemory() async throws {
+    func testAFailedOrganizingReachesTheDiagnosticsFileAsACodeOnly() async throws {
         let context = try makeContext()
         let lake = Place(name: "Lakeside ZZPLACE")
         context.insert(lake)
         let item = insertItem("a", place: lake, in: context)
-        // A service that repeats the question in its error, with a key and a path.
-        let words = "Dinner by the lake ZZNOTE"
-        let failure = AIFailure(.badRequest, status: 400, detail: "Can't read “\(words)” at Lakeside ZZPLACE, sent with sk-test****0000 from /Volumes/Synthetic/ZZPATH")
+        // A service that quotes the question back in its error.
+        let words = "Dinner by the lake with ZZNOTE"
+        let failure = AIFailure(.badRequest, status: 400, detail: "Flagged: “ZZNOTE” at Lakeside ZZPLACE")
         let failing = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(failure))] })
         let note = try XCTUnwrap(failing.organize(words, for: item, context: context))
         await waitUntilDone(note, failing)
@@ -558,12 +558,10 @@ final class PhotoNoteTests: XCTestCase {
 
         // The app's own journal, as Send Diagnostics reads it.
         let text = DiagnosticsExport.report(context: nil).text
-        XCTAssertTrue(text.contains("ai organize-failed site=PhotoNoteService.swift:"), text)
-        XCTAssertTrue(text.contains(#"error=AI/400 said="Can't read “…” at …, sent with sk-••• from …""#), text)
+        let line = try XCTUnwrap(text.split(separator: "\n").last { $0.contains("ai organize-failed") }, text)
+        XCTAssertTrue(line.hasSuffix("error=AI/400"), String(line))
         XCTAssertFalse(text.contains("ZZNOTE"), text)
         XCTAssertFalse(text.contains("ZZPLACE"), text)
-        XCTAssertFalse(text.contains("ZZPATH"), text)
-        XCTAssertFalse(text.contains("sk-test"), text)
     }
 
     func testAFailureIsKeptWithTheNoteAndOlderWordsStillRead() throws {

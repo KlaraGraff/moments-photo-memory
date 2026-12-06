@@ -20,9 +20,10 @@ public enum LogCategory: String, CaseIterable, Sendable {
 /// happened, an error's domain and code, the first characters of an ID and
 /// a count. Never a memory, a place, a coordinate, a path or a name: there
 /// is no field for them, and every field is cut down to safe characters.
-/// The one field of words is `said`, only on an AI failure's event: what
-/// the service said, once `AIFailure.diagnosticWords` took out keys,
-/// paths, addresses and anything that was sent.
+/// The one field of words is `said`, only on the event of a failed AI
+/// connection test, whose question is a fixed sample: what the service
+/// said, once `AIFailure.diagnosticWords` took out keys, paths and
+/// addresses.
 public struct DiagnosticEvent: Equatable, Sendable {
     public var date: Date
     public var category: LogCategory
@@ -32,7 +33,7 @@ public struct DiagnosticEvent: Equatable, Sendable {
     public var errorCode: Int?
     public var idPrefix: String?
     public var count: Int?
-    /// What an AI service said, for the diagnostics file only.
+    /// What an AI service said, for the diagnostics file.
     public private(set) var said: String?
 
     /// `name` is a string literal in the code (a `StaticString`), so no value
@@ -59,21 +60,23 @@ public struct DiagnosticEvent: Equatable, Sendable {
         self.count = count
     }
 
-    /// An AI failure's event: its code like any error's, and what the
-    /// service said once nothing of the person's is left in it. `sent` is
-    /// what was asked (a memory's words, its date and place), so that a
-    /// service repeating it doesn't bring it back.
-    public init(_ category: LogCategory, _ name: StaticString, site: String? = nil, failure: AIFailure, sent: [String] = [], date: Date = Date()) {
+    /// The event of an AI question that carried nothing of the person's
+    /// (the connection test's fixed sample): its code like any error's, and
+    /// what the service said. A question with a memory's words in it logs
+    /// its code only (`init(_:_:site:error:…)`), since a service can quote
+    /// back what it was sent.
+    public init(_ category: LogCategory, _ name: StaticString, site: String? = nil, failure: AIFailure, date: Date = Date()) {
         self.init(category, name, site: site, error: failure, date: date)
-        said = failure.diagnosticWords(sent: sent)
+        said = failure.diagnosticWords()
     }
 
     /// "saving save-failed site=TripEdits.swift:358 error=NSCocoaErrorDomain/134030 id=1A2B3C4D count=2";
-    /// an AI failure's line ends with what the service said:
-    /// `said="Incorrect API key provided: sk-•••."`.
+    /// a failed connection test's line ends with what the service said, its
+    /// quotes escaped: `said="Incorrect API key provided: sk-•••."`.
     public var line: String {
         guard let said else { return codeLine }
-        return codeLine + " said=\"\(said)\""
+        let quoted = said.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return codeLine + " said=\"\(quoted)\""
     }
 
     /// The line without what a service said, for the system log, which

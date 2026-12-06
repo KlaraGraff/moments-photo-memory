@@ -220,7 +220,7 @@ final class PhotoNoteService {
                 return
             } catch {
                 guard let failure = try? AIFailure.reading(error), !Self.triesTheNextModel(after: failure) else { continue }
-                MomentsLog.aiFailure("organize-failed", failure, sent: [request.noteText, request.date, request.placeName].compactMap { $0 })
+                MomentsLog.error(.ai, "organize-failed", error: failure)
                 note.status = .failed
                 note.failure = failure
                 note.updatedAt = .now

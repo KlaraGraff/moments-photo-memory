@@ -1,0 +1,317 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+/// The rule for each person's own zone (iPhone plan, stage 2): whatever
+/// rests on a photo goes where the photo goes. Records are in local
+/// spelling: `local-me` is this device's person.
+final class OwnZoneScopeTests: XCTestCase {
+    private let me: String = SyncAccountMap.localAlias
+    private let other: String = SyncFixtures.partnerAccount
+    private let accounts = SyncAccountMap(currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: SyncFixtures.partnerAccount)
+
+    private func photo(_ id: String, trip: String?, place: String? = nil, owner: String? = nil) -> SyncRecord {
+        var record: SyncRecord = SyncFixtures.media(id, trip: trip, place: place)
+        if let owner { record["ownerAccountID"] = .string(owner) }
+        return record
+    }
+
+    private func group(_ id: String, owner: String) -> SyncRecord {
+        SyncRecord(type: .userGroup, id: id, fields: [
+            "name": .string("Synthetic chapter"), "kindRaw": .string("chapter"), "rulesData": .data(Data()),
+            "ownerAccountID": .string(owner), "createdAt": .date(SyncFixtures.t0), "updatedAt": .date(SyncFixtures.t0)
+        ])
+    }
+
+    private func groupItem(_ id: String, group: String, media: String) -> SyncRecord {
+        SyncRecord(type: .userGroupItem, id: id, fields: [
+            "groupID": .reference(group), "mediaID": .reference(media), "addedBy": .string(me),
+            "excluded": .bool(false), "addedAt": .date(SyncFixtures.t0)
+        ])
+    }
+
+    private func revision(_ id: String, of target: String, by editor: String) -> SyncRecord {
+        SyncRecord(type: .memoryRevision, id: id, fields: [
+            "memoryID": .reference(target), "text": .string("earlier words"), "editedBy": .string(editor),
+            "editedAt": .date(SyncFixtures.t0), "baseRevision": .int(1), "reason": .string("conflict")
+        ])
+    }
+
+    private func override(_ id: String, place: String, media: String?, account: String) -> SyncRecord {
+        var record = SyncRecord(type: .placeOverride, id: id, fields: [
+            "placeID": .reference(place), "accountID": .string(account), "nameOverride": .string("my name"),
+            "updatedAt": .date(SyncFixtures.t0)
+        ])
+        if let media { record["mediaID"] = .reference(media) }
+        return record
+    }
+
+    /// His Mac once she has joined: his trip t1 shared, with his photo m1
+    /// and her photo h1 in it; his trip t2 not shared.
+    private var hisLibrary: [SyncRecord] {
+        [
+            SyncFixtures.trip("t1"), SyncFixtures.trip("t2"),
+            SyncFixtures.place("city", name: "Synthetic City"),
+            SyncFixtures.place("spot", name: "Synthetic Spot", parent: "city"),
+            SyncFixtures.place("her-city", name: "Her Synthetic City"),
+            SyncFixtures.place("her-spot", name: "Her Synthetic Spot", parent: "her-city"),
+            photo("m1", trip: "t1", place: "spot"),
+            photo("m2", trip: "t2", owner: me),
+            photo("h1", trip: "t1", place: "her-spot", owner: other),
+            SyncFixtures.memory("his-on-his", media: "m1", text: "his words"),
+            SyncFixtures.memory("her-on-his", media: "m1", text: "her words", author: other),
+            SyncFixtures.memory("his-on-hers", media: "h1", text: "his words on her photo"),
+            SyncFixtures.memory("her-on-hers", media: "h1", text: "her words", author: other),
+            SyncFixtures.comment("his-c", memory: "his-on-his", text: "his comment"),
+            SyncFixtures.comment("her-c", memory: "his-on-his", text: "her comment", author: other),
+            SyncFixtures.comment("his-reply", memory: "his-on-his", parent: "her-c", text: "his reply"),
+            SyncFixtures.comment("his-reply-own", memory: "his-on-his", parent: "his-c", text: "his reply to himself"),
+            SyncFixtures.comment("his-c-on-hers", memory: "her-on-hers", text: "his comment on her memory"),
+            SyncFixtures.favorite(media: "m1", on: true),
+            SyncFixtures.favorite(media: "h1", on: true),
+            SyncFixtures.favorite(media: "m1", account: other, on: true),
+            SyncFixtures.tag("tag-both", name: "both"), SyncFixtures.tag("tag-hers", name: "hers"), SyncFixtures.tag("tag-unused", name: "unused"),
+            SyncFixtures.mediaTag(media: "m1", tag: "tag-both"),
+            SyncFixtures.mediaTag(media: "h1", tag: "tag-both"),
+            SyncFixtures.mediaTag(media: "h1", tag: "tag-hers"),
+            group("g-his", owner: me), group("g-hers", owner: other),
+            groupItem("gi-1", group: "g-his", media: "m1"),
+            groupItem("gi-2", group: "g-his", media: "h1"),
+            groupItem("gi-3", group: "g-hers", media: "m2"),
+            revision("rev-his", of: "his-on-his", by: me),
+            revision("rev-on-hers", of: "his-on-hers", by: me),
+            revision("rev-orphan", of: "nothing-here", by: me),
+            override("po-1:local-me", place: "spot", media: "m1", account: me),
+            override("po-2:local-me", place: "her-spot", media: "h1", account: me),
+            override("po-3:local-me", place: "her-city", media: nil, account: me),
+            override("po-4:" + other, place: "spot", media: nil, account: other),
+            SyncRecord(type: .previewAsset, id: "pv-m1", fields: ["mediaID": .reference("m1")]),
+            SyncRecord(type: .previewAsset, id: "pv-h1", fields: ["mediaID": .reference("h1")])
+        ]
+    }
+
+    private func ids(_ keys: Set<SyncRecordKey>, _ type: SyncRecordType) -> [String] {
+        keys.filter { (key: SyncRecordKey) -> Bool in key.type == type }.map(\.id).sorted()
+    }
+
+    func testOnTheInvitersMacOnlyHisOwnLibraryIsIncluded() {
+        let keys: Set<SyncRecordKey> = OwnZoneScope(accounts: accounts).includedKeys(records: hisLibrary)
+        XCTAssertEqual(ids(keys, .trip), ["t1", "t2"], "both trips are his, the shared one too")
+        XCTAssertEqual(ids(keys, .mediaItem), ["m1", "m2"], "her photo in his trip stays hers")
+        XCTAssertEqual(ids(keys, .memory), ["his-on-his"], "her words, and his words on her photo, stay out")
+        XCTAssertEqual(ids(keys, .comment), ["his-c", "his-reply-own"], "a reply to her comment follows her comment")
+        XCTAssertEqual(ids(keys, .favorite), ["m1:local-me"])
+        XCTAssertEqual(ids(keys, .mediaTag), ["m1:tag-both"])
+        XCTAssertEqual(ids(keys, .tag), ["tag-both"], "a tag only her photos use stays out, and so does an unused one")
+        XCTAssertEqual(ids(keys, .userGroup), ["g-his"])
+        XCTAssertEqual(ids(keys, .userGroupItem), ["gi-1"])
+        XCTAssertEqual(ids(keys, .memoryRevision), ["rev-his"])
+        XCTAssertEqual(ids(keys, .placeOverride), ["po-1:local-me", "po-3:local-me"], "his name for a place goes in; his name for her photo's place does not")
+        XCTAssertEqual(ids(keys, .place), ["city", "her-city", "spot"], "places his photos use, with their parents, and the place he named")
+        XCTAssertEqual(ids(keys, .previewAsset), [], "previews never go in the own zone")
+        let previews: Set<SyncRecordKey> = OwnZoneScope(accounts: accounts).previewKeys(records: hisLibrary, ownKeys: keys)
+        XCTAssertEqual(ids(previews, .previewAsset), ["pv-m1"])
+    }
+
+    func testOnTheParticipantsDevicesHisTripsStayOut() {
+        // Her Mac: his shared trip t1 with his photo, her photo joined into
+        // it, her own trip.
+        let herAccounts = SyncAccountMap(currentAccountID: SyncFixtures.partnerAccount, partnerAccountID: SyncFixtures.ownerAccount)
+        let him: String = SyncFixtures.ownerAccount
+        let records: [SyncRecord] = [
+            SyncFixtures.trip("t1"), SyncFixtures.trip("tb"), SyncFixtures.trip("t-empty"),
+            photo("m1", trip: "t1", owner: him), photo("hp", trip: "t1"), photo("hb", trip: "tb"),
+            SyncFixtures.memory("hpm", media: "hp", text: "her words on her photo"),
+            collectionMemory("cm-his", scope: "trip", key: "t1", text: "her words about his trip"),
+            collectionMemory("cm-hers", scope: "trip", key: "tb", text: "her words about her trip"),
+            collectionMemory("cm-day", scope: "day", key: "2023-11-12", text: "her words about a day")
+        ]
+        let received: Set<String> = OwnZoneScope.receivedTrips(records: records, accounts: herAccounts, sharedOut: [])
+        XCTAssertEqual(received, ["t1"])
+        let keys: Set<SyncRecordKey> = OwnZoneScope(accounts: herAccounts, othersTrips: received).includedKeys(records: records)
+        XCTAssertEqual(ids(keys, .trip), ["t-empty", "tb"], "her trips, even an empty one; never his")
+        XCTAssertEqual(ids(keys, .mediaItem), ["hb", "hp"], "her photo joined into his trip is still hers")
+        XCTAssertEqual(ids(keys, .memory), ["hpm"])
+        XCTAssertEqual(ids(keys, .collectionMemory), ["cm-day", "cm-hers"], "her words about his trip go where his trip goes")
+    }
+
+    private func collectionMemory(_ id: String, scope: String, key: String, text: String) -> SyncRecord {
+        SyncRecord(type: .collectionMemory, id: id, fields: [
+            "scopeRaw": .string(scope), "scopeKey": .string(key), "text": .string(text),
+            "authorAccountID": .string(me), "createdAt": .date(SyncFixtures.t0), "updatedAt": .date(SyncFixtures.t0)
+        ])
+    }
+
+    func testReceivedTripsLeaveOutTripsThisDeviceSharesOut() {
+        let records: [SyncRecord] = [SyncFixtures.trip("t1"), SyncFixtures.trip("t9"), photo("h1", trip: "t1", owner: other), photo("h9", trip: "t9", owner: other)]
+        XCTAssertEqual(OwnZoneScope.receivedTrips(records: records, accounts: accounts, sharedOut: ["t1"]), ["t9"])
+    }
+
+    func testAPhotoOfAnUnknownAccountIsNotThisPersons() {
+        let records: [SyncRecord] = [SyncFixtures.trip("t1"), photo("x", trip: "t1", owner: "_someoneelse000000000000000000000")]
+        XCTAssertEqual(ids(OwnZoneScope(accounts: accounts).includedKeys(records: records), .mediaItem), [])
+    }
+
+    // MARK: One record at a time (a phone)
+
+    func testAPhoneDecidesOneRecordAsTheWholeLibraryDoes() {
+        let library: [SyncRecord] = hisLibrary
+        let byKey: [SyncRecordKey: SyncRecord] = Dictionary(uniqueKeysWithValues: library.map { (record: SyncRecord) -> (SyncRecordKey, SyncRecord) in (record.key, record) })
+        let scope = OwnZoneScope(accounts: accounts)
+        let keys: Set<SyncRecordKey> = scope.includedKeys(records: library)
+        for record in library {
+            let verdict: OwnZoneVerdict = scope.verdict(for: record, lookup: { (key: SyncRecordKey) -> SyncRecord? in byKey[key] })
+            switch record.type {
+            case .place, .tag:
+                XCTAssertEqual(verdict, .undecided, "\(record.key)")
+            default:
+                XCTAssertEqual(verdict == .belongs, keys.contains(record.key), "\(record.key): \(verdict)")
+            }
+        }
+    }
+
+    func testAPhoneWithoutThePhotoCannotDecide() {
+        let scope = OwnZoneScope(accounts: accounts)
+        let memory: SyncRecord = SyncFixtures.memory("x", media: "not-on-this-phone", text: "words")
+        XCTAssertEqual(scope.verdict(for: memory, lookup: { (_: SyncRecordKey) -> SyncRecord? in nil }), .undecided)
+        let hers: SyncRecord = SyncFixtures.memory("y", media: "m1", text: "words", author: other)
+        XCTAssertEqual(scope.verdict(for: hers, lookup: { (_: SyncRecordKey) -> SyncRecord? in nil }), .excluded, "not his: no need to look further")
+        var broken: SyncRecord = SyncFixtures.memory("z", media: "m1", text: "words")
+        broken["mediaID"] = nil
+        XCTAssertEqual(scope.verdict(for: broken, lookup: { (_: SyncRecordKey) -> SyncRecord? in nil }), .excluded)
+    }
+
+    /// Random libraries from both sides: the phone's answer and the Mac's
+    /// agree, the zone never holds anything of the other person's, and
+    /// nothing in it rests on something outside it.
+    func testRandomLibrariesKeepTheRule() {
+        for seed in UInt64(1)...UInt64(12) {
+            for side in [OwnZoneLibrary.Side.inviter, .participant] {
+                let library = OwnZoneLibrary.make(side: side, photos: 300, otherPhotos: 200, seed: seed)
+                checkRule(library, accounts: accounts, label: "seed \(seed) \(side)")
+            }
+        }
+    }
+
+    private func checkRule(_ library: OwnZoneLibrary, accounts: SyncAccountMap, label: String, file: StaticString = #filePath, line: UInt = #line) {
+        let scope = OwnZoneScope(accounts: accounts, othersTrips: library.othersTrips)
+        let keys: Set<SyncRecordKey> = scope.includedKeys(records: library.records)
+        var byKey: [SyncRecordKey: SyncRecord] = [:]
+        for record in library.records { byKey[record.key] = record }
+        let lookup = { (key: SyncRecordKey) -> SyncRecord? in byKey[key] }
+        var counts: [SyncRecordType: Int] = [:]
+        for record in library.records {
+            let included: Bool = keys.contains(record.key)
+            if included { counts[record.type, default: 0] += 1 }
+            let verdict: OwnZoneVerdict = scope.verdict(for: record, lookup: lookup)
+            if !OwnZoneScope.pulledIn.contains(record.type) {
+                XCTAssertEqual(verdict == .belongs, included, "\(label): \(record.key) \(verdict)", file: file, line: line)
+            }
+            guard included else { continue }
+            // Nothing of the other person's.
+            if record.type == .mediaItem {
+                XCTAssertEqual(accounts.role(of: record["ownerAccountID"]?.stringValue), .me, "\(label): \(record.key)", file: file, line: line)
+            }
+            if case .shared = record.type.spec.ownership {} else {
+                XCTAssertTrue(accounts.canEdit(record), "\(label): \(record.key) is not this person's", file: file, line: line)
+            }
+            if let media = record["mediaID"]?.stringValue {
+                XCTAssertTrue(keys.contains(SyncRecordKey(.mediaItem, media)), "\(label): \(record.key) rests on a photo outside", file: file, line: line)
+            }
+            // Nothing points out of the zone, except a photo's trip.
+            for field in record.type.spec.references {
+                guard let target = field.target, let id = record[field.name]?.stringValue, target != .trip else { continue }
+                if field.name == "sourceNoteID" { continue }
+                let pointsAt: [SyncRecordKey] = field.name == "memoryID" && record.type == .memoryRevision
+                    ? [.memory, .photoNote, .placeNote, .collectionMemory].map { (type: SyncRecordType) -> SyncRecordKey in SyncRecordKey(type, id) }
+                    : [SyncRecordKey(target, id)]
+                let existing: [SyncRecordKey] = pointsAt.filter { (key: SyncRecordKey) -> Bool in byKey[key] != nil }
+                guard !existing.isEmpty else { continue }
+                XCTAssertTrue(existing.contains(where: keys.contains), "\(label): \(record.key).\(field.name) points outside the zone", file: file, line: line)
+            }
+            XCTAssertFalse(library.othersTrips.contains(record.id) && record.type == .trip, "\(label): \(record.key)", file: file, line: line)
+            // Words about a whole trip only with the trip.
+            if record.type == .collectionMemory, record["scopeRaw"]?.stringValue == "trip", let trip = record["scopeKey"]?.stringValue {
+                XCTAssertTrue(keys.contains(SyncRecordKey(.trip, trip)), "\(label): \(record.key) is about a trip outside", file: file, line: line)
+            }
+        }
+        for type: SyncRecordType in [.mediaItem, .memory, .trip, .place] {
+            XCTAssertGreaterThan(counts[type] ?? 0, 0, "\(label): the library is not empty of \(type)", file: file, line: line)
+        }
+    }
+
+    // MARK: Spaces
+
+    /// Face types will list only the own zone. Whatever the shared zone's
+    /// rules pick, a type that may not go there never does.
+    func testATypeOnlyForTheOwnZoneNeverReachesTheSharedZone() {
+        let library = OwnZoneLibrary.make(side: .inviter, photos: 200, otherPhotos: 50, seed: 7)
+        let trips = Set(library.records.filter { (record: SyncRecord) -> Bool in record.type == .trip }.map(\.id))
+        for scope in [SharingScope.wholeLibrary, .selectedTrips(trips)] {
+            let shared: Set<SyncRecordKey> = SharingScopeResolver.includedKeys(scope: scope, records: library.records)
+            for key in shared {
+                XCTAssertTrue(key.type.spaces.contains(.shared), "\(key) may not go to the shared zone")
+            }
+        }
+        let own: Set<SyncRecordKey> = OwnZoneScope(accounts: accounts).includedKeys(records: library.records)
+        for key in own {
+            XCTAssertTrue(key.type.spaces.contains(.own), "\(key) may not go to the own zone")
+        }
+        XCTAssertEqual(SyncRecordType.previewAsset.spaces, [.shared, .ownPreviews])
+    }
+
+    func testStraysAreWhatTheZoneHoldsOutsideTheScope() {
+        let zone: [SyncRecordKey] = [SyncRecordKey(.mediaItem, "m1"), SyncRecordKey(.mediaItem, "h1"), SyncRecordKey(.memory, "her-on-his")]
+        let strays: [SyncRecordKey] = OwnZoneScope.strays(zoneKeys: zone, included: [SyncRecordKey(.mediaItem, "m1")])
+        XCTAssertEqual(strays, [SyncRecordKey(.mediaItem, "h1"), SyncRecordKey(.memory, "her-on-his")], "whoever wrote them")
+    }
+
+    // MARK: CloudKit spelling
+
+    func testOwnZoneRecordTypesAreSeparateAndEncrypted() {
+        var names = Set<String>()
+        for type in SyncRecordType.allCases {
+            for space in SyncSpace.allCases {
+                guard let name = SyncWireNames.recordTypeName(type, in: space) else {
+                    XCTAssertFalse(type.spaces.contains(space))
+                    XCTAssertTrue(SyncWireNames.encryptedFields(type, in: space).isEmpty)
+                    continue
+                }
+                XCTAssertTrue(names.insert(name).inserted, "\(name) names one type in one space")
+                XCTAssertNotNil(name.range(of: "^[A-Za-z][A-Za-z0-9_]*$", options: .regularExpression), name)
+                let decoded = SyncWireNames.decode(recordTypeName: name)
+                XCTAssertEqual(decoded?.type, type)
+                XCTAssertEqual(decoded?.space, space)
+                let encrypted: Set<String> = SyncWireNames.encryptedFields(type, in: space)
+                if space == .shared {
+                    XCTAssertEqual(name, type.rawValue, "the shared zone keeps today's types")
+                    XCTAssertTrue(encrypted.isEmpty, "existing fields cannot be encrypted")
+                } else {
+                    XCTAssertTrue(name.hasPrefix(SyncWireNames.ownPrefix))
+                    let plain: [String] = type.spec.fields.filter { (field: SyncFieldSpec) -> Bool in field.kind != .asset }.map(\.name)
+                    XCTAssertEqual(encrypted, Set(plain).union([SyncSchema.idField]), "\(name): every field but assets")
+                }
+            }
+        }
+        XCTAssertNil(SyncWireNames.decode(recordTypeName: "OwnSomething"))
+        XCTAssertNil(SyncWireNames.decode(recordTypeName: "OwnPreviewAssetX"))
+        XCTAssertEqual(SyncWireNames.recordTypeName(.memory, in: .own), "OwnMemory")
+        XCTAssertNil(SyncWireNames.recordTypeName(.previewAsset, in: .own))
+        XCTAssertEqual(SyncWireNames.recordTypeName(.previewAsset, in: .ownPreviews), "OwnPreviewAsset")
+    }
+
+    // MARK: One library, several zones
+
+    func testALibraryKeepsWhatAnotherZoneStillHolds() {
+        let local = InMemorySyncLocalStore([SyncFixtures.trip("t1")])
+        var held: Set<SyncRecordKey> = [SyncRecordKey(.trip, "t1")]
+        let view = ZoneSharedLocalStore(library: local) { (key: SyncRecordKey) -> Bool in held.contains(key) }
+        view.applyDeletion(SyncRecordKey(.trip, "t1"))
+        XCTAssertNotNil(local.record(for: SyncRecordKey(.trip, "t1")), "the other zone still holds it")
+        held = []
+        view.applyDeletion(SyncRecordKey(.trip, "t1"))
+        XCTAssertNil(local.record(for: SyncRecordKey(.trip, "t1")), "the last zone let it go")
+        view.apply(SyncFixtures.trip("t2"))
+        XCTAssertNotNil(view.record(for: SyncRecordKey(.trip, "t2")))
+    }
+}

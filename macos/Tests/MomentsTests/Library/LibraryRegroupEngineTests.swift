@@ -616,6 +616,79 @@ final class LibraryRegroupEngineTests: XCTestCase {
         try context.save()
     }
 
+    /// The Library's regroup takes a snapshot of the facts and puts the two
+    /// lists together off the main thread: they are the lists `facts` gives,
+    /// after an edit and a new photo too; the next snapshot reads only those
+    /// two photos, and an earlier snapshot keeps what it was taken with.
+    func testASnapshotPutTogetherOffTheMainThreadGivesTheSameFacts() async throws {
+        let context: ModelContext = try makeContext()
+        let fixture: Fixture = try makeFixture(context: context)
+        let store: LibraryStore = startStore(context)
+        let cache: LibraryPhotoFactsCache = LibraryPhotoFactsCache()
+        let memories: [Memory] = try context.fetch(FetchDescriptor<Memory>())
+        let overrides: [Moments.PlaceOverride] = try context.fetch(FetchDescriptor<Moments.PlaceOverride>())
+
+        let firstSnapshot: LibraryPhotoFactsSnapshot? = await cache.factsSnapshot(
+            store: store, memories: memories, overrides: overrides, favoritesMatter: false
+        )
+        let first: LibraryPhotoFactsSnapshot = try XCTUnwrap(firstSnapshot)
+        XCTAssertEqual(cache.readCount, fixture.all.count)
+        let firstFacts: (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]) = await Task.detached(priority: .userInitiated) {
+            () -> (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]) in first.facts()
+        }.value
+        let freshFirst = await LibraryPhotoFactsCache().facts(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
+        let expectedFirst = try XCTUnwrap(freshFirst)
+        XCTAssertEqual(firstFacts.regular, expectedFirst.regular)
+        XCTAssertEqual(firstFacts.screenshots, expectedFirst.screenshots)
+        XCTAssertEqual(firstFacts.regular.map(\.id), store.regularIDs)
+        XCTAssertEqual(firstFacts.screenshots.map(\.id), store.screenshotIDs)
+        let reads: Int = cache.readCount
+
+        fixture.all[14].captureDate = base.addingTimeInterval(90 * day)
+        context.insert(MediaItem(id: "photo-added", captureDate: base.addingTimeInterval(3 * day)))
+        try await saveAndWait(context, store)
+        let secondSnapshot: LibraryPhotoFactsSnapshot? = await cache.factsSnapshot(
+            store: store, memories: memories, overrides: overrides, favoritesMatter: false
+        )
+        let second: LibraryPhotoFactsSnapshot = try XCTUnwrap(secondSnapshot)
+        XCTAssertEqual(cache.readCount - reads, 2, "only the edited and the new photo are read")
+        let secondFacts: (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]) = await Task.detached(priority: .userInitiated) {
+            () -> (regular: [LibraryPhotoFacts], screenshots: [LibraryPhotoFacts]) in second.facts()
+        }.value
+        let freshSecond = await LibraryPhotoFactsCache().facts(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
+        let expectedSecond = try XCTUnwrap(freshSecond)
+        XCTAssertEqual(secondFacts.regular, expectedSecond.regular)
+        XCTAssertEqual(secondFacts.screenshots, expectedSecond.screenshots)
+        XCTAssertTrue(secondFacts.regular.contains { (facts: LibraryPhotoFacts) -> Bool in facts.id == "photo-added" })
+
+        // The first snapshot still gives what it was taken with.
+        XCTAssertEqual(first.facts().regular, firstFacts.regular)
+        XCTAssertFalse(first.facts().regular.contains { (facts: LibraryPhotoFacts) -> Bool in facts.id == "photo-added" })
+    }
+
+    /// Facts another caller drops while a read waits between two slices
+    /// (here all of them, as a new time zone would) are read again before
+    /// the read hands its lists over: no live photo is left out.
+    func testFactsDroppedWhileAReadWaitsAreReadAgain() async throws {
+        let wasSliceSize: Int = LibraryPhotoFactsCache.sliceSize
+        LibraryPhotoFactsCache.sliceSize = 10
+        defer { LibraryPhotoFactsCache.sliceSize = wasSliceSize }
+        let context: ModelContext = try makeContext()
+        let fixture: Fixture = try makeFixture(context: context)
+        let store: LibraryStore = startStore(context)
+        let cache: LibraryPhotoFactsCache = LibraryPhotoFactsCache()
+        var dropped = false
+        cache.afterEachYield = { [weak cache] () -> Void in
+            guard !dropped else { return }
+            dropped = true
+            cache?.reset()
+        }
+        let read: [String: LibraryPhotoFacts] = try await facts(cache, store, context)
+        XCTAssertTrue(dropped, "the read never yielded")
+        XCTAssertEqual(read.count, fixture.all.count, "every live photo has facts")
+        XCTAssertEqual(cache.readCount, fixture.all.count + 10, "the first slice's facts, dropped, were read again")
+    }
+
     func testCachedFactsGiveTheSameGridAsFreshOnes() async throws {
         let context = try makeContext()
         let fixture = try makeFixture(context: context)

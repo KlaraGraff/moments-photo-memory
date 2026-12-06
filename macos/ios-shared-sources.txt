@@ -11,6 +11,7 @@
 AppIdentityMigration.swift
 MainThreadTurns.swift
 Models.swift
+ProbeStandIns.swift
 SchemaV10Frozen.swift
 SchemaV7Frozen.swift
 SelectionModel.swift
@@ -58,6 +59,7 @@ Import/Photos/PhotosLibraryCatchUp.swift
 Import/Photos/PhotosMetadataMapper.swift
 Import/PlaceNameBackfill.swift
 Import/ScreenImageRecordStore.swift
+Import/ScreenImageSweep.swift
 Import/ScreenshotFileName.swift
 Import/TripNaming.swift
 Import/TripRegrouping.swift
@@ -72,6 +74,8 @@ Library/LibrarySectionPatch.swift
 Library/PhotoInfoEditing.swift
 Library/RecentlyDeleted.swift
 Library/ReplicaRecords.swift
+Library/ReplicaSnapshotFile.swift
+Library/ThumbnailCache.swift
 Library/UserGroupRules.swift
 
 # Map
@@ -87,6 +91,7 @@ Notes/PhotoNoteService.swift
 
 # People
 People/PeopleDecisionKeys.swift
+People/PeopleEngine.swift
 People/PeopleGroups.swift
 
 # Places
@@ -110,6 +115,9 @@ Sharing/SyncLibrarySnapshot.swift
 Sharing/SyncModelApplying.swift
 Sharing/SyncModelCoding.swift
 Sharing/SyncSaveFilter.swift
+
+# Stacks
+Stacks/PhotoStackAnalysis.swift
 
 # Timeline
 Timeline/Chapters.swift

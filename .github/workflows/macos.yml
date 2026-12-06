@@ -66,9 +66,10 @@ jobs:
     name: Pick the Mac
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Up to 4 minutes waiting for a fresh heartbeat (scripts/mac_pick.py).
+    timeout-minutes: 10
     permissions:
-      actions: read
+      actions: write  # to ask for a heartbeat
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
@@ -126,11 +127,13 @@ jobs:
           PY
       # On the owner's Mac the build folders outlive the job, outside the
       # checkout (which is cleaned on every run so no file from another
-      # branch is built), and the Actions caches below are not used.
+      # branch is built), and the Actions caches below are not used. One set
+      # per runner: two jobs on the parallel lane at once shared one build
+      # database and one failed with "database is locked" (12-05).
       - name: Keep the build folders on the owner's Mac
         if: runner.environment == 'self-hosted'
         run: |
-          keep="$HOME/ci/moments-photo-memory"
+          keep="$HOME/ci/moments-photo-memory/$RUNNER_NAME"
           mkdir -p "$keep/DerivedData" "$keep/MomentsCore-build"
           ln -sfn "$keep/DerivedData" macos/.derivedData
           ln -sfn "$keep/MomentsCore-build" macos/MomentsCore/.build

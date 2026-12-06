@@ -90,6 +90,10 @@ class FakeApp(threading.Thread):
             backup = self.backups[self.pending_restore]
             app.trips, app.memories = copy.deepcopy(backup['trips']), copy.deepcopy(backup['memories'])
             app.restored = {'backupDate': backup['date'], 'failure': None}
+            if 'restore-reshares' in self.faults:
+                # The trips shared when the backup was made, as if the
+                # settings came back with the library.
+                app.shared = set(backup['shared'])
             if 'restore-stops-sharing' in self.faults:
                 app.shared, app.phase, app.sharing_off = set(), 'notShared', True
             else:
@@ -205,7 +209,7 @@ class FakeApp(threading.Thread):
         if op == 'backup':
             name = f'backup-{len(self.backups) + 1}'
             self.backups[name] = {'trips': copy.deepcopy(self.trips), 'memories': copy.deepcopy(self.memories),
-                                  'date': f'2026-12-05T00:00:0{len(self.backups)}Z'}
+                                  'shared': set(self.shared), 'date': f'2026-12-05T00:00:0{len(self.backups)}Z'}
             result = self.status()
             result['backup'] = name
             return result
@@ -259,6 +263,11 @@ class FakeApp(threading.Thread):
                     self.phase = 'invited'
                 if not c.zone:
                     return
+                if self.catching_up and 'restore-turns-back' not in self.faults:
+                    # The zone's copies are newer than the restored library's.
+                    for tid, t in c.trips.items():
+                        if tid in self.trips:
+                            self.trips[tid]['name'] = t['name']
                 c.trips = {tid: {'name': self.trips[tid]['name'], 'photos': list(self.trips[tid]['photos'])}
                            for tid in self.shared if tid in self.trips}
                 shared_photos = {p for t in c.trips.values() for p in t['photos']}
@@ -436,10 +445,14 @@ class ScenarioTests(unittest.TestCase):
         ops = [entry['op'] for entry in owner.transcript]
         backup, restore = ops.index('backup'), ops.index('restoreBackup')
         self.assertLess(backup, restore)
-        # The private trip was renamed between the two, and is back.
-        self.assertIn('renameTrip', ops[backup:restore])
+        # Both trips were renamed between the two: the private one is back
+        # to its name in the backup, the shared one keeps its newer name.
+        self.assertEqual([entry['args'].get('trip') for entry in owner.transcript[backup:restore] if entry['op'] == 'renameTrip'],
+                         ['lab-trip-1', 'lab-private'])
         app = next(a for a in reversed(self.apps) if a.role == 'owner')
         self.assertEqual(app.trips['lab-private']['name'], 'Lab Private')
+        self.assertEqual(app.trips['lab-trip-1']['name'], 'Lab Trip 1 after the backup test')
+        self.assertNotIn('lab-trip-2', app.shared)
         # Both of his lines on the photo reached her: the one written after
         # the backup and the one after the restore.
         theirs = next(a for a in reversed(self.apps) if a.role == 'partner')
@@ -463,7 +476,13 @@ class ScenarioTests(unittest.TestCase):
                            "the owner's memory written after the backup is gone after he restored")
 
     def test_a_restored_mac_that_does_not_go_over_the_zone_again_fails_that_step(self):
-        self.restore_fails('restore-forgets-zone', 'still not showing his memory written after the backup again')
+        self.restore_fails('restore-forgets-zone', "still not showing his memory and the trip's name from after the backup again")
+
+    def test_a_restore_that_turns_back_the_shared_trips_name_fails_that_step(self):
+        self.restore_fails('restore-turns-back', "the shared trip's name went back to the one in his backup")
+
+    def test_a_restore_that_shares_again_what_he_unshared_fails_that_step(self):
+        self.restore_fails('restore-reshares', 'Lab Trip 2, unshared after the backup, came back after he restored')
 
     def test_a_restore_that_never_ran_fails_that_step(self):
         self.restore_fails('restore-ignored', 'no restore ran when the app started again')

@@ -23,7 +23,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var storageFull = false
         /// The library was restored from a backup, and this Mac is going
         /// over the whole shared zone again with what the backup brought
-        /// back (`SyncStateStore.forgetProgressAfterRestore`).
+        /// back (`SyncStateStore.forgetProgressAfterRestore`). Until it is
+        /// done, nothing the zone has not shown this Mac is sent and nothing
+        /// is taken out of the zone.
         var catchingUp = false
     }
 
@@ -53,6 +55,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// brought this zone's share record (on the owner's Mac: the partner
     /// joined or left).
     private var onFetchCompleted: (@Sendable (_ broughtShare: Bool) -> Void)?
+    /// Called once this Mac has caught up after a restore from a backup.
+    private var onCaughtUp: (@Sendable () -> Void)?
     private var fetchBroughtShare = false
     private var fetchedSinceStart = false
     private var fetchBroughtDeletions = false
@@ -132,6 +136,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onFetchCompleted = handler
     }
 
+    func setCaughtUpHandler(_ handler: @escaping @Sendable () -> Void) {
+        onCaughtUp = handler
+    }
+
     /// Whether a fetched change is this zone's share record. Its
     /// participants change when the partner joins or leaves.
     static func isShare(recordType: CKRecord.RecordType, zoneID: CKRecordZone.ID, of ours: CKRecordZone.ID) -> Bool {
@@ -148,10 +156,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard engine == nil else { return }
         let saved = state.engineState(for: scope)
             .flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
-        announcesArrivals = saved != nil
         // After a restore the engine starts without its state, so it
-        // fetches the whole zone; until that is done the page says so.
+        // fetches the whole zone; until that is done the page says so. Words
+        // that arrive meanwhile are not news, even when the app quit
+        // partway and the engine goes on from a saved state.
         status.catchingUp = state.isCatchingUpAfterRestore
+        announcesArrivals = saved != nil && !status.catchingUp
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
@@ -198,6 +208,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 retake = true
             }
             if retake { keys = sharedKeys(sharingScope: sharingScope, records: records) }
+            // After a restore, once the whole zone is here: the other
+            // person's photos that left the share since the backup leave
+            // this Mac too, and the catch-up ends.
+            if state.isCatchingUpAfterRestore {
+                if try coordinator.finishCatchingUpAfterRestore(localRecords: records, sharedKeys: keys, saveLibrary: { try store.save() }) {
+                    records = try allRecords()
+                    keys = sharedKeys(sharingScope: sharingScope, records: records)
+                }
+                if !state.isCatchingUpAfterRestore {
+                    status.catchingUp = false
+                    publish()
+                    onCaughtUp?()
+                }
+            }
             coordinator.updateSharedKeys(keys)
             coordinator.reconcile(localRecords: records)
             // Reconcile puts back what this Mac may not change: the other
@@ -429,16 +453,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !zoneFetchFailed {
                 onFetchCompleted?(fetchBroughtShare)
                 fetchBroughtShare = false
-                // The whole zone is here and merged with the restored
-                // library; what it still has to send shows as waiting.
-                if status.catchingUp {
-                    status.catchingUp = false
-                    do {
-                        try state.finishCatchingUpAfterRestore()
-                    } catch {
-                        report(error: error)
-                    }
-                }
+                // After a restore, the reconcile this fetch asked for
+                // (`onFetchSettled`) ends the catch-up.
             }
             // The first download is done; from now on new words are news.
             announcesArrivals = true

@@ -90,6 +90,9 @@ public final class SyncStateStore {
     /// iCloud account never reuses this account's state.
     public init(folder: URL) throws {
         self.folder = folder
+        // A forget after a restore that stopped partway is finished before
+        // anything reads what it left (``forgetProgressAfterRestore(root:restoredAt:fileManager:)``).
+        try Self.finishForgetting(in: folder, fileManager: fileManager)
         try fileManager.createDirectory(at: folder.appendingPathComponent("bases", isDirectory: true), withIntermediateDirectories: true)
     }
 
@@ -110,6 +113,10 @@ public final class SyncStateStore {
 
     private struct RestoreMark: Codable {
         var restoredAt: Date
+        /// Set once everything else in the engine's folder is gone. Written
+        /// unset first, so a forget that stops partway leaves a mark that
+        /// says so, and is finished the next time the folder is opened.
+        var forgotten: Bool
     }
 
     /// After the library under `root`'s parent was restored from a backup.
@@ -122,29 +129,60 @@ public final class SyncStateStore {
     /// forgotten. The sharing settings stay: whether this Mac shares, as
     /// which side, which trips, and with whom. An account that shares is
     /// marked, so its engine fetches the whole zone again, merges it with
-    /// the restored library and says it is catching up until it has
-    /// (``isCatchingUpAfterRestore``). Nothing is deleted by this: what the
-    /// restored library lacks comes back from the zone, and what only it
-    /// has is sent again. A missing root is nothing to do.
+    /// the restored library and catches up before it sends anything the zone
+    /// has not shown it or takes anything out of the zone
+    /// (``isCatchingUpAfterRestore``).
+    ///
+    /// The mark goes in first: whatever stops this partway, nothing it left
+    /// is read as this Mac's progress (``init(folder:)`` finishes the job).
+    /// A missing root is a Mac that never shared; anything that cannot be
+    /// read or removed throws, and the restore must not go ahead.
     public static func forgetProgressAfterRestore(root: URL, restoredAt: Date, fileManager: FileManager = .default) throws {
-        guard let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
-        for folder in folders where folder.lastPathComponent.hasPrefix("account-") {
+        guard fileManager.fileExists(atPath: root.path) else { return }
+        for name in try fileManager.contentsOfDirectory(atPath: root.path).sorted() where name.hasPrefix("account-") {
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            // Unreadable settings count as no sharing, as the app reads them.
             let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
                 .flatMap { try? decoder.decode(Settings.self, from: $0) }
-            for item in try fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            where item.lastPathComponent != settingsFileName {
-                try fileManager.removeItem(at: item)
+            let engine = settings?.role.map { engineFolder(accountFolder: folder, role: $0) }
+            if let engine {
+                try fileManager.createDirectory(at: engine, withIntermediateDirectories: true)
+                try writeMark(RestoreMark(restoredAt: restoredAt, forgotten: false), in: engine)
             }
-            guard let role = settings?.role else { continue }
-            let engine = engineFolder(accountFolder: folder, role: role)
-            try fileManager.createDirectory(at: engine, withIntermediateDirectories: true)
-            try encoder.encode(RestoreMark(restoredAt: restoredAt))
-                .write(to: engine.appendingPathComponent(restoredFileName), options: .atomic)
+            for item in try fileManager.contentsOfDirectory(atPath: folder.path).sorted()
+            where item != settingsFileName && item != engine?.lastPathComponent {
+                try fileManager.removeItem(at: folder.appendingPathComponent(item))
+            }
+            if let engine { try finishForgetting(in: engine, fileManager: fileManager) }
         }
     }
 
-    /// The library was restored from a backup and this engine has not yet
-    /// fetched the whole zone since (``forgetProgressAfterRestore(root:restoredAt:)``).
+    /// Removes everything in an engine's folder but an unfinished restore
+    /// mark, the engine's state first, so it never starts from where the
+    /// replaced library had got to, then marks the forget as done. Nothing
+    /// to do without such a mark. A mark that cannot be read counts as
+    /// unfinished.
+    private static func finishForgetting(in folder: URL, fileManager: FileManager) throws {
+        let markURL = folder.appendingPathComponent(restoredFileName)
+        guard fileManager.fileExists(atPath: markURL.path) else { return }
+        let mark = (try? Data(contentsOf: markURL)).flatMap { try? decoder.decode(RestoreMark.self, from: $0) }
+        if mark?.forgotten == true { return }
+        let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter { $0 != restoredFileName }.sorted()
+        let engineStates = items.filter { $0.hasPrefix("engine-") }
+        for item in engineStates + items.filter({ !$0.hasPrefix("engine-") }) {
+            try fileManager.removeItem(at: folder.appendingPathComponent(item))
+        }
+        try writeMark(RestoreMark(restoredAt: mark?.restoredAt ?? Date(), forgotten: true), in: folder)
+    }
+
+    private static func writeMark(_ mark: RestoreMark, in folder: URL) throws {
+        try encoder.encode(mark).write(to: folder.appendingPathComponent(restoredFileName), options: .atomic)
+    }
+
+    /// The library was restored from a backup and this engine has not caught
+    /// up since: it has not yet fetched the whole zone and let go of what the
+    /// other person took out of it meanwhile
+    /// (``SyncCoordinator/finishCatchingUpAfterRestore(localRecords:)``).
     /// Read once: the sync layer asks for every record it fetches.
     public var isCatchingUpAfterRestore: Bool {
         if let catchingUp { return catchingUp }
@@ -153,8 +191,7 @@ public final class SyncStateStore {
         return marked
     }
 
-
-    /// The whole zone has been fetched and merged since the restore.
+    /// Catching up after the restore is done.
     public func finishCatchingUpAfterRestore() throws {
         try removeIfPresent(folder.appendingPathComponent(Self.restoredFileName))
         catchingUp = false

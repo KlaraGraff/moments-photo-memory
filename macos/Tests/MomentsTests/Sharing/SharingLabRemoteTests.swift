@@ -360,6 +360,18 @@ final class SharingLabRemoteTests: XCTestCase {
         XCTAssertFalse(CloudSyncEngine.isShare(recordType: "Trip", zoneID: ours, of: ours))
     }
 
+    /// After a restore the partner's Mac asks whether the share is still
+    /// there: only an answer that says it is gone ends sharing, never being
+    /// offline or iCloud being busy.
+    func testOnlyAGoneZoneOrShareEndsSharingAfterARestore() {
+        XCTAssertTrue(SharingController.meansShareIsGone(.zoneNotFound))
+        XCTAssertTrue(SharingController.meansShareIsGone(.unknownItem))
+        XCTAssertTrue(SharingController.meansShareIsGone(.userDeletedZone))
+        for code: CKError.Code in [.networkUnavailable, .networkFailure, .serviceUnavailable, .requestRateLimited, .notAuthenticated, .zoneBusy] {
+            XCTAssertFalse(SharingController.meansShareIsGone(code), "\(code)")
+        }
+    }
+
     func testTheFolderComesFromAnAbsolutePathArgument() {
         XCTAssertEqual(SharingLab.folder(arguments: ["Moments", "-MomentsSharingLab", "/tmp/lab"])?.path, "/tmp/lab")
         XCTAssertNil(SharingLab.folder(arguments: ["Moments", "-MomentsSharingLab", "relative"]))

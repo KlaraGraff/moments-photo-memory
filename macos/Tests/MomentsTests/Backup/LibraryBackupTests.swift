@@ -306,6 +306,32 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(try storedIDs(at: location.storeURL), ["synthetic-a"])
     }
 
+    /// A `Sync` folder that is there but cannot be read stops the restore
+    /// before anything changes: the old sync state must never stay beside
+    /// the restored library, and the backup's choices are not applied.
+    func testASyncFolderThatCannotBeReadStopsTheRestoreBeforeAnythingChanges() throws {
+        try addItems(["synthetic-a"])
+        defaults.set(["synthetic-a"], forKey: TripAssignmentLocks.defaultsKey)
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin, schemaVersion: "8.0.0")
+        try addItems(["synthetic-b"])
+        defaults.set(["synthetic-a", "synthetic-b"], forKey: TripAssignmentLocks.defaultsKey)
+        let (_, engine, _) = try makeSharingState(accountID: "_synthetic-owner")
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let syncFolder: String = location.syncStateFolder.path
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: syncFolder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: syncFolder) }
+
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: origin.addingTimeInterval(3_600)))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: syncFolder)
+
+        XCTAssertNotNil(notice.failure)
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["synthetic-a", "synthetic-b"])
+        XCTAssertEqual(defaults.stringArray(forKey: TripAssignmentLocks.defaultsKey), ["synthetic-a", "synthetic-b"], "the backup's choices are not applied")
+        let state = try SyncStateStore(folder: engine)
+        XCTAssertNotNil(state.engineState(for: .privateDatabase), "the sync state is as it was")
+        XCTAssertFalse(state.isCatchingUpAfterRestore)
+    }
+
     /// A library that never shared gets no sync state from a restore.
     func testARestoreWithoutSharingCreatesNoSyncState() throws {
         try addItems(["synthetic-a"])

@@ -587,19 +587,32 @@ class Scenario:
         """He restores a backup of his library while they share. The app is
         started again for this step only: a restore runs at the next launch,
         before the library opens, as after Restore… in Settings. Sharing
-        goes on by itself; the memory he wrote after the backup, which she
-        has, stays with her and comes back to him; a change only his Mac
-        had (a private trip's new name) is undone; then each writes once
+        goes on by itself. What reached her after the backup stays with her
+        and comes back to him: a memory he wrote, and the shared trip's new
+        name (the newer copy in the zone wins over the backup's). A trip he
+        stopped sharing after the backup stays unshared. A change only his
+        Mac had (a private trip's new name) is undone. Then each writes once
         more and the other gets it."""
         if self.relaunch is None:
             raise LabError("owner: this run cannot start the app again, which a restore needs")
+        # Shared while the backup is made, unshared after it.
+        if "lab-trip-2" not in self.owner.send("shareTrip", trip="lab-trip-2").get("sharedTrips", []):
+            raise LabError("owner: Lab Trip 2 could not be shared again before the backup")
+        self.wait_for(self.partner, "with Lab Trip 2 before the backup",
+                      lambda s: len((trip(s, "lab-trip-2") or {}).get("photos", [])) == 2)
         name = self.owner.send("backup").get("backup")
         if not name:
             raise LabError("owner: the backup gave no folder name")
         after = f"Lab memory from the owner after the backup {self.run_id}"
         self.owner.send("writeMemory", photo="lab-trip-1-p0", text=after)
-        self.wait_for(self.partner, "showing the owner's memory written after the backup",
-                      lambda s: wrote(s, "lab-trip-1-p0", after, mine=False))
+        shared_name = f"Lab Trip 1 after the backup {self.run_id}"
+        self.owner.send("renameTrip", trip="lab-trip-1", name=shared_name)
+        if "lab-trip-2" in self.owner.send("unshareTrip", trip="lab-trip-2").get("sharedTrips", []):
+            raise LabError("owner: Lab Trip 2 still shared after unsharing it")
+        self.wait_for(self.partner, "with the owner's changes made after the backup",
+                      lambda s: wrote(s, "lab-trip-1-p0", after, mine=False)
+                      and (trip(s, "lab-trip-1") or {}).get("name") == shared_name
+                      and trip(s, "lab-trip-2") is None)
         private = (trip(self.owner.send("snapshot"), "lab-private") or {}).get("name")
         self.owner.send("renameTrip", trip="lab-private", name=f"Lab Private after the backup {self.run_id}")
         if not self.owner.send("restoreBackup", backup=name).get("restorePending"):
@@ -629,10 +642,18 @@ class Scenario:
         for _ in range(2):
             self.owner.send("sync")
             self.partner.send("sync")
-        if not wrote(self.partner.send("snapshot"), "lab-trip-1-p0", after, mine=False):
+        partner = self.partner.send("snapshot")
+        if not wrote(partner, "lab-trip-1-p0", after, mine=False):
             raise LabError("partner: the owner's memory written after the backup is gone after he restored")
-        owner = self.wait_for(self.owner, "showing his memory written after the backup again",
-                              lambda s: wrote(s, "lab-trip-1-p0", after, mine=True), sync_both=False)
+        if (trip(partner, "lab-trip-1") or {}).get("name") != shared_name:
+            raise LabError("partner: the shared trip's name went back to the one in his backup")
+        if trip(partner, "lab-trip-2") is not None:
+            raise LabError("partner: Lab Trip 2, unshared after the backup, came back after he restored")
+        owner = self.wait_for(self.owner, "showing his memory and the trip's name from after the backup again",
+                              lambda s: wrote(s, "lab-trip-1-p0", after, mine=True)
+                              and (trip(s, "lab-trip-1") or {}).get("name") == shared_name, sync_both=False)
+        if "lab-trip-2" in owner.get("sharedTrips", []):
+            raise LabError("owner: Lab Trip 2 is shared again after the restore")
         renamed = (trip(owner, "lab-private") or {}).get("name")
         if renamed != private:
             raise LabError(f"owner: the private trip is called {renamed!r} after the restore, not {private!r} "

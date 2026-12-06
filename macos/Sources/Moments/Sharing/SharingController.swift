@@ -414,6 +414,29 @@ final class SharingController {
 
     // MARK: Partner
 
+    /// After a restore from a backup the partner's Mac fetched the zone
+    /// without its saved state, which is what would have told it that the
+    /// owner stopped sharing meanwhile: a zone that is gone is simply not
+    /// listed. So it asks once whether the share is still there. Offline or
+    /// busy, it stays as it is; a send then finds out.
+    private func caughtUpAfterRestore() async {
+        guard settings.role == .participant, let cloud, let owner = settings.zoneOwnerName else { return }
+        let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: owner)
+        do {
+            _ = try await cloud.sharedCloudDatabase.record(for: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
+        } catch let error as CKError where Self.meansShareIsGone(error.code) {
+            await shareEnded()
+        } catch {
+            MomentsLog.error(.sharing, "share-check-after-restore-failed", error: error)
+        }
+    }
+
+    /// The answer CloudKit gives the partner for a share the owner ended.
+    nonisolated static func meansShareIsGone(_ code: CKError.Code) -> Bool {
+        let gone: [CKError.Code] = [.zoneNotFound, .unknownItem, .userDeletedZone]
+        return gone.contains(code)
+    }
+
     /// The partner opened the invitation link. Accepts it and starts syncing
     /// the shared zone.
     func accept(_ metadata: CKShare.Metadata) async {
@@ -542,12 +565,16 @@ final class SharingController {
         let completed: @Sendable (Bool) -> Void = { [weak self] broughtShare in
             Task { @MainActor in await self?.fetchCompleted(broughtShare: broughtShare) }
         }
+        let caughtUp: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in await self?.caughtUpAfterRestore() }
+        }
         Task {
             await engine.setStatusHandler(handler)
             await engine.setShareEndedHandler(ended)
             await engine.setArrivalsHandler(arrivals)
             await engine.setFetchSettledHandler(settled)
             await engine.setFetchCompletedHandler(completed)
+            await engine.setCaughtUpHandler(caughtUp)
             // A full iCloud's wait is over: one more pass tries the send.
             await engine.setStorageRetryHandler(settled)
             await engine.start()

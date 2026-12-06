@@ -37,8 +37,9 @@ name) and `restoreBackup` (`backup`: that folder's name; asks for its
 restore as Restore… in Settings does, short of starting the app again: the
 restore runs when the helper's `relaunch` starts it). Every answer carries
 the app's status, with `sync.catchingUp` (after a restore, until the whole
-shared zone has been fetched again) and `restore` (the backup's date, or why
-the restore failed, once a launch carried one out).
+shared zone has been fetched again and what the other person took out since
+the backup has left this Mac) and `restore` (the backup's date, or why the
+restore failed, once a launch carried one out).
 
 The scenario: both signed in on the development environment → leftovers
 removed → synthetic trips on both sides → invite → accept in code → the owner
@@ -49,10 +50,12 @@ the memory he writes waits on his Mac and his page says so; space comes
 back, but until the app's next try its own passes send nothing and she
 does not get it; then the wait is over and it reaches her with nobody
 pressing Sync now → the same with a memory she writes (the shared trip
-uses his storage) → he restores a backup made a moment before: sharing goes
-on by itself, the memory he wrote after the backup stays with her and comes
-back to him, a change only his Mac had (a private trip's new name) is
-undone, and each then writes once more and the other gets it → she leaves
+uses his storage) → he restores a backup made a moment before (with the
+second trip shared again for it): sharing goes on by itself; what reached
+her after the backup stays with her and comes back to him (a memory he
+wrote, the shared trip's new name); the second trip, unshared after the
+backup, stays unshared; a change only his Mac had (a private trip's new
+name) is undone; and each then writes once more and the other gets it → she leaves
 and her words stay with him → he stops sharing. Most steps sync both sides while they wait (the full-iCloud steps
 sync only the other Mac, so that nothing but the app's own try sends the
 memory) and record how long the other side took. Only the restore step
@@ -185,9 +188,13 @@ These stay on the owner's final check with the real accounts:
   change, the stricter case), a send where only some saves fit (a preview
   with its file refused while small records go), both Macs refused at once,
   the waits themselves (10, 30, then 60 minutes) and the try at launch;
-- a restore by her, or on a new Mac (only his restore on his own Mac runs in
-  the lab; `RestoreFromBackupSyncTests` covers hers, and a backup carries no
-  sharing settings to a new Mac);
+- a restore by her, or on a new Mac, and photos taken out of the share after
+  the backup (only his restore on his own Mac runs in the lab, and the lab
+  has no way to add, move or delete a photo; `RestoreFromBackupSyncTests`
+  covers both people's restores in the sync layer: words, her photos deleted
+  or moved out after his backup, his photo moved out and a trip unshared
+  after hers, and a restore that stops partway; a backup carries no sharing
+  settings to a new Mac);
 - the real accounts' regions and settings, and two separate Macs.
 
 Regions: Apple does not document whether CloudKit sharing works between every

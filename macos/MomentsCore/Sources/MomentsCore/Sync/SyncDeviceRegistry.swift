@@ -117,10 +117,13 @@ public enum SyncDeviceIdentity {
 /// file next to the zone's other sync state.
 ///
 /// Whatever talks to the server uses it in five places:
-/// - when ``needsFetchFromStart``, the next fetch of the zone ignores the
-///   saved change token and starts from the zone's beginning, and reports
-///   back with ``fetchFromStartCompleted()``; any other whole fetch reports
-///   back with ``fetchCompleted()``;
+/// - every whole fetch of the zone reports back with ``fetchCompleted()``.
+///   Besides it, when ``needsDeviceList``, every device entry in the zone
+///   is fetched (a query of the entries alone will do) and reported with
+///   ``deviceListFetched()``; when ``needsRefetch``, every record in the
+///   zone is fetched again, from its beginning rather than from the saved
+///   change token, and reported with ``fetchFromStartCompleted()``. A first
+///   fetch with no change token at all is such a fetch and counts for both;
 /// - every device entry fetched goes to
 ///   ``fetchedDevice(recordName:fields:systemFields:modifiedAt:)``;
 /// - every library record fetched (or handed back by a conflict) is checked
@@ -128,12 +131,14 @@ public enum SyncDeviceIdentity {
 ///   is refused: it is not applied, and the device stops syncing until it
 ///   is updated (``needsUpdate``). The change token may well move past it:
 ///   the registry remembers that it refused records, and the updated build
-///   fetches the zone from its start (``needsFetchFromStart``);
+///   fetches them again (``needsRefetch``);
 /// - nothing is sent unless ``maySend``; records leave stamped with
 ///   ``writeFormat(now:)``;
 /// - this device's own entry is saved whenever ``registrationToSend(now:)``
 ///   returns one.
 public final class SyncDeviceRegistry {
+    /// Every field is optional when read, so a file written before a field
+    /// was added still reads (the field takes its starting value).
     private struct Saved: Codable, Equatable {
         /// The zone's device list as last fetched, by device ID.
         var devices: [String: SyncDeviceRegistration] = [:]
@@ -145,14 +150,26 @@ public final class SyncDeviceRegistry {
         /// The server's bookkeeping for that entry (CloudKit's archived
         /// system fields), quoted by the next save.
         var ownSystemFields: Data?
-        /// A fetch from the zone's beginning has completed since this file
+        /// Every device entry in the zone has been fetched since this file
         /// was started, so the device list is whole. A fetch from a change
         /// token only brings what changed since: entries met by a build from
         /// before device lists (which skipped them), or by a file since lost,
         /// would not come again.
-        var fetchedFromStart = false
+        var deviceListWhole = false
         /// Records were refused for their format and have not been applied.
         var refusedRecords = false
+
+        init() {}
+
+        init(from decoder: Decoder) throws {
+            let box = try decoder.container(keyedBy: CodingKeys.self)
+            devices = try box.decodeIfPresent([String: SyncDeviceRegistration].self, forKey: .devices) ?? [:]
+            highestFormatSeen = try box.decodeIfPresent(Int.self, forKey: .highestFormatSeen) ?? 1
+            ownEntry = try box.decodeIfPresent(SyncDeviceRegistration.self, forKey: .ownEntry)
+            ownSystemFields = try box.decodeIfPresent(Data.self, forKey: .ownSystemFields)
+            deviceListWhole = try box.decodeIfPresent(Bool.self, forKey: .deviceListWhole) ?? false
+            refusedRecords = try box.decodeIfPresent(Bool.self, forKey: .refusedRecords) ?? false
+        }
     }
 
     public let deviceID: String
@@ -205,7 +222,7 @@ public final class SyncDeviceRegistry {
     ///   device counts as last seen then rather than at the date its own
     ///   clock wrote, so a clock far off neither holds the zone back for
     ///   long nor makes a device in use look gone.
-    public func fetchedDevice(recordName: String, fields: [String: SyncValue], systemFields: Data?, modifiedAt: Date? = nil) {
+    public func fetchedDevice(recordName: String, fields: [String: SyncValue], systemFields: Data?, modifiedAt: Date?) {
         guard var entry = SyncDeviceRegistration(recordName: recordName, fields: fields) else { return }
         if entry.deviceID != deviceID, let modifiedAt {
             entry.lastSeen = SyncRecord.normalizedDate(modifiedAt)
@@ -247,28 +264,38 @@ public final class SyncDeviceRegistry {
         hasFetchedSinceLaunch = true
     }
 
-    /// Whether the next fetch must start from the zone's beginning rather
-    /// than from the saved change token: until one such fetch has completed
-    /// with this file (a first launch, a lost or unreadable file, the first
-    /// launch after a build from before device lists), and once a build that
-    /// reads them runs after records were refused. Never while this device
-    /// needs updating: fetching again would not help.
-    public var needsFetchFromStart: Bool {
-        guard !needsUpdate else { return false }
-        return !saved.fetchedFromStart || saved.refusedRecords
+    /// Whether every device entry in the zone must be fetched before
+    /// anything is sent: until that has happened once with this file (a
+    /// first launch, a lost or unreadable file, the first launch after a
+    /// build from before device lists). Never while this device needs
+    /// updating: it sends nothing anyway.
+    public var needsDeviceList: Bool {
+        !needsUpdate && !saved.deviceListWhole
     }
 
-    /// A fetch from the zone's beginning is done. Unless it met a format
-    /// this build cannot read, the device list is now whole and every
-    /// record refused before has been applied.
+    /// Every device entry in the zone has been fetched.
+    public func deviceListFetched() {
+        guard !saved.deviceListWhole else { return }
+        saved.deviceListWhole = true
+        dirty = true
+    }
+
+    /// Whether every record in the zone must be fetched again, from its
+    /// beginning: this device refused records it could not read, and this
+    /// build reads them. Never while this device needs updating.
+    public var needsRefetch: Bool {
+        !needsUpdate && saved.refusedRecords
+    }
+
+    /// Every record in the zone has been fetched from its beginning: the
+    /// device list is whole, and unless the fetch met a format this build
+    /// cannot read, every record refused before has been applied.
     public func fetchFromStartCompleted() {
         fetchCompleted()
-        guard !needsUpdate else { return }
-        if !saved.fetchedFromStart || saved.refusedRecords {
-            saved.fetchedFromStart = true
-            saved.refusedRecords = false
-            dirty = true
-        }
+        deviceListFetched()
+        guard !needsUpdate, saved.refusedRecords else { return }
+        saved.refusedRecords = false
+        dirty = true
     }
 
     private func noteFormat(_ format: Int) {
@@ -308,11 +335,11 @@ public final class SyncDeviceRegistry {
         zoneFormat > reads
     }
 
-    /// Whether anything may be sent now: the zone was fetched since launch
-    /// (from its start, when that is due), and this device reads every
-    /// format met there.
+    /// Whether anything may be sent now: the zone was fetched since launch,
+    /// its device list is whole, no refused record waits to be fetched
+    /// again, and this device reads every format met there.
     public var maySend: Bool {
-        hasFetchedSinceLaunch && !needsUpdate && !needsFetchFromStart
+        hasFetchedSinceLaunch && !needsUpdate && !needsDeviceList && !needsRefetch
     }
 
     /// The format to stamp on records sent now; nil while nothing may go out.

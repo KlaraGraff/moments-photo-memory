@@ -86,7 +86,12 @@ class CloudKitSchemaTests(unittest.TestCase):
             MODULE.deployed_at = original
 
     def test_the_base_revision_is_read_from_git(self):
-        self.assertIsNone(MODULE.deployed_at("0000000000000000000000000000000000000000"))
+        self.assertEqual(MODULE.deployed_at("HEAD"), MODULE.DEPLOYED.read_text())
+        with self.assertRaises(MODULE.UnknownRevision):
+            MODULE.deployed_at("0000000000000000000000000000000000000000")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(MODULE.main(["--base", "origin/no-such-branch"]), 1)
+            self.assertEqual(MODULE.main(["--base"]), 1)
 
     def test_a_schema_source_this_script_cannot_read_is_reported(self):
         swift = MODULE.SWIFT.read_text()

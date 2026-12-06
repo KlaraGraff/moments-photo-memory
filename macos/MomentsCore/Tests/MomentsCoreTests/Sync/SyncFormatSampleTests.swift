@@ -35,6 +35,25 @@ final class SyncFormatSampleTests: XCTestCase {
                       "freeze the format below the current one when raising it")
     }
 
+    func testTheFrozenSamplesAreAsFrozen() {
+        // A failure means a frozen sample was edited. Never edit one: what
+        // devices of that format wrote is already in zones. Add the next
+        // format's sample instead.
+        let frozen: [String: UInt64] = ["format1": 0xe8b0_e001_0f62_86e6]
+        XCTAssertEqual(Self.fingerprint(SyncFormatSamples.format1), frozen["format1"])
+        XCTAssertEqual(SyncFormatSamples.all.count, frozen.count, "fingerprint each new sample here when it is frozen")
+    }
+
+    /// FNV-1a over the sample's UTF-8 bytes.
+    private static func fingerprint(_ text: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return hash
+    }
+
     func testEveryRecordTypeIsInTheFirstSample() throws {
         let sample: SyncFormatSample = try SyncFormatSample.decode(SyncFormatSamples.format1)
         XCTAssertEqual(Set(sample.records.map(\.type)), Set(SyncRecordType.allCases.map(\.rawValue)))

@@ -93,6 +93,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
             python3 scripts/cloudkit_schema.py --base "origin/${{ github.base_ref }}"
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != 0000000000000000000000000000000000000000 ]; then
+            python3 scripts/cloudkit_schema.py --base "${{ github.event.before }}"
           else
             python3 scripts/cloudkit_schema.py
           fi

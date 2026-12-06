@@ -134,9 +134,18 @@ def pending(deployed: dict, needed: dict) -> list:
     return waiting
 
 
+class UnknownRevision(Exception):
+    """--base names a revision git does not have."""
+
+
 def deployed_at(ref: str) -> str | None:
     """The deployed file as it was at a git revision; None where it did not
-    exist yet."""
+    exist yet. A revision git does not know raises, so a typo or a shallow
+    checkout cannot turn the check off."""
+    known = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                           cwd=ROOT, capture_output=True, text=True)
+    if known.returncode != 0:
+        raise UnknownRevision(f"--base {ref}: git does not know that revision (fetch it first)")
     path = DEPLOYED.relative_to(ROOT).as_posix()
     shown = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True)
     return shown.stdout if shown.returncode == 0 else None
@@ -170,8 +179,16 @@ def main(argv: list | None = None) -> int:
         # What Production held at the base cannot have gone since: the
         # deployed file is only ever replaced by --mark-deployed, which
         # keeps it.
-        ref = argv[argv.index("--base") + 1]
-        before = deployed_at(ref)
+        at = argv.index("--base") + 1
+        if at >= len(argv):
+            print("--base needs a git revision, such as origin/main", file=sys.stderr)
+            return 1
+        ref = argv[at]
+        try:
+            before = deployed_at(ref)
+        except UnknownRevision as problem:
+            print(problem, file=sys.stderr)
+            return 1
         if before is not None:
             shrunk = lost(parse(before), deployed)
             if shrunk:

@@ -46,6 +46,8 @@ class FakeHub:
                 step = dict(name='Fast enough for jobs', conclusion='success' if self.fast else 'skipped')
                 return {'jobs': [dict(status='completed', steps=[step])]}
             return {'jobs': self.jobs.get(run_id, [])}
+        if '/attempts/' in path:
+            return {'conclusion': getattr(self, 'attempts', {}).get(path)}
         if path.startswith('actions/runs/'):
             return {'status': 'completed'}
         raise AssertionError(path)
@@ -311,6 +313,25 @@ class ApiBudget(unittest.TestCase):
         err = mp.ApiError(e)
         self.assertTrue(err.out_of_budget)
         self.assertEqual(str(err), 'HTTP 403 API rate limit exceeded until 07:47 UTC')
+
+
+class MovedRun(unittest.TestCase):
+    def pick(self, hub, attempt, lane='window'):
+        out = io.StringIO()
+        mp.pick(lane, {'GITHUB_RUN_ID': '7', 'GITHUB_RUN_ATTEMPT': str(attempt)}, hub, out, **NO_SLEEP)
+        return out.getvalue()
+
+    def test_a_run_moved_by_the_rescue_goes_to_github(self):
+        hub = FakeHub([beat(1)])
+        hub.attempts = {'actions/runs/7/attempts/1': 'cancelled'}
+        self.assertIn('macos-latest', self.pick(hub, 2))
+        self.assertIn('macos-latest', self.pick(hub, 2, lane='build'))
+
+    def test_a_first_try_or_a_re_run_after_a_failure_goes_to_the_mac(self):
+        hub = FakeHub([beat(1)])
+        hub.attempts = {'actions/runs/7/attempts/1': 'failure'}
+        self.assertIn('mac-window', self.pick(hub, 1))
+        self.assertIn('mac-window', self.pick(hub, 2))
 
 
 if __name__ == '__main__':

@@ -22,6 +22,8 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archiv
        'macos/Config/Signing.xcconfig','macos/Config/Local.xcconfig.example',
        'macos/Config/Moments.entitlements','macos/Config/Moments-Info.plist',
        'macos/Config/CloudKitSchema.ckdb',
+       # What the container's Production environment holds (type and field names only).
+       'macos/Config/CloudKitSchema.deployed.ckdb',
        'macos/Sources/Moments/Assets.xcassets/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/AccentColor.colorset/Contents.json',
        # The iOS type-check of the sources the Mac and iPhone apps share.

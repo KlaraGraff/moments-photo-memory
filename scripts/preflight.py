@@ -140,6 +140,9 @@ def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, s
         ("核心界面测试清单（check_ui_core_tests）", [[python, "scripts/check_ui_core_tests.py"]], ""),
         ("巡检测试本身（check_tour）", [[python, "scripts/check_tour.py"]], ""),
         ("定稿清单（check_mockups）", [[python, "scripts/check_mockups.py"]], ""),
+        # A build that writes a record type or field Production lacks cannot
+        # sync for real users: the deploy (with the owner's go-ahead) comes first.
+        ("iCloud 正式环境已有所需结构（cloudkit_schema --release）", [[python, "scripts/cloudkit_schema.py", "--release"]], ""),
         ("脚本和网页原型的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
     ]
     if have("node"):

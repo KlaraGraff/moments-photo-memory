@@ -1696,6 +1696,114 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(preview.waitForNonExistence(timeout: launchTimeout))
     }
 
+    /// The date editor opens on the chapter's own days, never today; Apply
+    /// stays off until a date really changes, so opening and closing it
+    /// changes nothing; Cancel forgets a change; and a new start keeps the
+    /// end where it was.
+    func testTripDatesOpenOnTheChaptersDaysAndApplyOnlyAChange() {
+        let app = launch(language: "en")
+        element(in: app, identifier: "sidebar.trips").click()
+        let dates = element(in: app, identifier: "trips.card.dates.journeyA")
+        XCTAssertTrue(dates.waitForExistence(timeout: launchTimeout), "The chapter card shows no dates")
+        let line: String = dates.label
+        let thisYear: String = String(Calendar.current.component(.year, from: .now))
+        let start = element(in: app, identifier: "trips.dates.start")
+        let end = element(in: app, identifier: "trips.dates.end")
+        let apply = element(in: app, identifier: "trips.dates.apply")
+        let cancel = element(in: app, identifier: "trips.dates.cancel")
+
+        // It opens on the chapter's own days (the demo chapter's photos are
+        // from 2000), not on today, and Apply waits for a change.
+        dates.click()
+        XCTAssertTrue(end.waitForExistence(timeout: launchTimeout), "The date editor did not open")
+        let openedStart: String = text(of: start)
+        let openedEnd: String = text(of: end)
+        capture(app, named: "trips-dates-01-opened-evidence")
+        XCTAssertTrue(openedStart.contains("2000"), "The start opened on \(openedStart), not on the chapter's first day")
+        XCTAssertTrue(openedEnd.contains("2000") && !openedEnd.contains(thisYear), "The end opened on \(openedEnd), not on the chapter's last day")
+        XCTAssertFalse(apply.isEnabled, "Apply is on before any date changed")
+
+        // Closing with nothing changed leaves the chapter as it was.
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout), "Escape did not close the date editor")
+        XCTAssertEqual(dates.label, line, "Opening and closing the date editor changed the chapter's dates")
+
+        // A new start, then Cancel: nothing changes, and the next time the
+        // editor opens on the chapter's days again.
+        dates.click()
+        XCTAssertTrue(start.waitForExistence(timeout: launchTimeout), "The date editor did not open again")
+        moveStartOneDayLater(app)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: apply)], timeout: launchTimeout), .completed, "Apply stayed off after the start changed")
+        XCTAssertNotEqual(text(of: start), openedStart, "The start did not change")
+        XCTAssertEqual(text(of: end), openedEnd, "Moving the start moved the end")
+        cancel.click()
+        if !end.waitForNonExistence(timeout: launchTimeout) {
+            capture(app, named: "trips-dates-cancel-stayed-open-evidence")
+            XCTFail("Cancel did not close the date editor")
+        }
+        XCTAssertEqual(dates.label, line, "Cancel changed the chapter's dates")
+
+        // The same new start, applied: the end stays on its day.
+        dates.click()
+        XCTAssertTrue(start.waitForExistence(timeout: launchTimeout), "The date editor did not open a third time")
+        XCTAssertEqual(text(of: start), openedStart, "The editor kept a start that was cancelled")
+        moveStartOneDayLater(app)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: apply)], timeout: launchTimeout), .completed, "Apply stayed off after the start changed")
+        let movedStart: String = text(of: start)
+        XCTAssertEqual(text(of: end), openedEnd, "Moving the start moved the end")
+        capture(app, named: "trips-dates-02-start-moved-evidence")
+        apply.click()
+        if !end.waitForNonExistence(timeout: launchTimeout) {
+            capture(app, named: "trips-dates-apply-stayed-open-evidence")
+            XCTFail("Apply did not close the date editor")
+        }
+        let changed = NSPredicate(format: "label != %@", line)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: changed, evaluatedWith: dates)], timeout: launchTimeout), .completed, "Apply did not change the chapter's dates")
+        let applied: String = dates.label
+        XCTAssertTrue(applied.contains("2000") && !applied.contains(thisYear), "Apply moved the chapter's end to today: \(applied)")
+        capture(app, named: "trips-dates-03-applied-evidence")
+
+        // Opened again: the new start, the same end, Apply off.
+        dates.click()
+        XCTAssertTrue(end.waitForExistence(timeout: launchTimeout), "The date editor did not open after Apply")
+        XCTAssertEqual(text(of: start), movedStart, "The applied start did not stay")
+        XCTAssertEqual(text(of: end), openedEnd, "The end moved when only the start changed")
+        XCTAssertFalse(apply.isEnabled, "Apply is on again before any date changed")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout))
+        app.terminate()
+
+        // The same editor in Chinese, for the side-by-side with the
+        // review's mock-up.
+        let chinese = launch(language: "zh-Hans")
+        element(in: chinese, identifier: "sidebar.trips").click()
+        let chineseDates = element(in: chinese, identifier: "trips.card.dates.journeyA")
+        XCTAssertTrue(chineseDates.waitForExistence(timeout: launchTimeout), "The chapter card shows no dates in Chinese")
+        chineseDates.click()
+        let chineseApply = element(in: chinese, identifier: "trips.dates.apply")
+        XCTAssertTrue(chineseApply.waitForExistence(timeout: launchTimeout), "The date editor did not open in Chinese")
+        XCTAssertFalse(chineseApply.isEnabled, "Apply is on before any date changed (Chinese)")
+        capture(chinese, named: "trips-dates-04-opened-zh-evidence")
+        chinese.typeKey(.escape, modifierFlags: [])
+    }
+
+    /// One day later in the start field. The editor opens with the start
+    /// field taking the keys and its month picked; the month comes first in
+    /// English dates (1/1/2000), so the right arrow goes on to the day. Keys,
+    /// not a click: a click in a date field opens the system calendar under
+    /// it, over the editor's buttons, and the next click or Escape only
+    /// closes that calendar.
+    private func moveStartOneDayLater(_ app: XCUIApplication) {
+        app.typeKey(.rightArrow, modifierFlags: [])
+        app.typeKey(.upArrow, modifierFlags: [])
+    }
+
+    /// What a date field shows, as the accessibility value reads it.
+    private func text(of field: XCUIElement) -> String {
+        let value: Any = field.value ?? ""
+        return "\(value)"
+    }
+
     func testPlusOnTripsStartsANewTrip() {
         let app = launch(language: "en")
         element(in: app, identifier: "sidebar.trips").click()

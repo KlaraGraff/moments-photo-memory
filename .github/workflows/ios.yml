@@ -5,6 +5,9 @@ name: iPhone
 # touches something the iPhone app is built from (scripts/ios_ci.py
 # changed): a pull request that changes only Mac screens never takes a Mac.
 on:
+  # TEMPORARY (F6 thread): check its branch before #364 and #367 merge; removed before its PR.
+  push:
+    branches: [claude/project-thread-hl55lz]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:

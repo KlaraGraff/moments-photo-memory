@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Stop a UI test run early when the owner's Mac does not answer UI tests.
 
-When the runner account's screen is locked or asleep, every UI query times
-out and each test fails only after about two minutes; on 12-05 the first
-half of the suite used up its 90 minutes that way. This watches the test
+When the runner account's own login session does not answer (it sits in
+the background, apart from the owner's session and screen), every UI query
+times out and each test fails only after about two minutes; on 12-05 the
+first half of the suite used up its 90 minutes that way. This watches the test
 output: once two queries have timed out before any test passed, it stops
 xcodebuild and leaves a marker file. The workflow's next step then fails,
 and scripts/mac_pick.py sends UI tests to GitHub's Macs for two hours.
@@ -52,7 +53,8 @@ def main(log, pid, marker, poll=10, sleep=time.sleep):
             return 0  # tests pass: the screen answers
         if silent(text):
             open(marker, 'w').write('the screen did not answer UI tests\n')
-            print("::error::The Mac's screen does not answer UI tests (locked or asleep?). "
+            print("::error::The runner account's session on the Mac does not answer UI tests "
+                  "(its own session, not the owner's screen). "
                   "Stopping the run; UI tests go to GitHub's Macs for two hours.", flush=True)
             # Its children first (the test runner, the app), then xcodebuild.
             subprocess.run(['pkill', '-TERM', '-P', str(pid)], check=False)

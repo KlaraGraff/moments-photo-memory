@@ -6,7 +6,10 @@ import XCTest
 /// the first upload, a pass with nothing changed, a single edit and a new
 /// phone's download take on the CPU, and how big the sync state gets. The
 /// network is not part of it (that is the real-iCloud test, plan package
-/// M3). CI runs it on 2,000 photos to keep the path working; for the plan's
+/// M3), and neither is turning the app's stored models into sync records or
+/// CloudKit records (measure that on a Mac in M2). The library has about
+/// three own-zone records per photo, as the plan estimates for a real one.
+/// CI runs it on 2,000 photos to keep the path working; for the plan's
 /// numbers run it on 50,000:
 ///
 ///     MOMENTS_OWN_ZONE_SCALE=50000 swift test -c release --filter OwnZoneScaleTests
@@ -21,14 +24,15 @@ final class OwnZoneScaleTests: XCTestCase {
 
     func testTheWholeOwnZoneOnTheInMemoryServer() throws {
         let count: Int = photos
-        let library = OwnZoneLibrary.make(side: .inviter, photos: count, otherPhotos: count / 5, seed: 42)
+        let library = OwnZoneLibrary.make(side: .inviter, photos: count, otherPhotos: count / 5, seed: 42, richness: 5)
         let scope = OwnZoneScope(accounts: accounts, othersTrips: library.othersTrips)
         report("library", "\(count) own photos, \(count / 5) of the other person's, \(library.records.count) records in all")
 
         // The scope over the whole library.
         var keys = Set<SyncRecordKey>()
         let scopeSeconds: Double = fastest(of: 3) { keys = scope.includedKeys(records: library.records) }
-        report("scope", String(format: "%.3f s for %d records, %d belong", scopeSeconds, library.records.count, keys.count))
+        report("scope", String(format: "%.3f s for %d records, %d belong (%.1f per own photo)",
+                               scopeSeconds, library.records.count, keys.count, Double(keys.count) / Double(count)))
         let local = InMemorySyncLocalStore(library.records)
         func view(_ keys: Set<SyncRecordKey>) -> [SyncRecord] {
             local.records.values.filter { (record: SyncRecord) -> Bool in keys.contains(record.key) }
@@ -41,32 +45,36 @@ final class OwnZoneScaleTests: XCTestCase {
         let coordinator = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, local: local)
         let server = InMemorySyncServer()
         let driver = InMemorySyncDriver(coordinator: coordinator, server: server)
-        var batches = 0
         let uploadSeconds: Double = try timed {
             coordinator.updateSharedKeys(keys)
             coordinator.reconcile(localRecords: view(keys))
             while !coordinator.pending.isEmpty {
-                batches += 1
                 driver.send()
             }
             try coordinator.flush()
         }
         XCTAssertEqual(server.recordCount, keys.count, "the zone holds exactly the scope")
         let stateBytes: Int = folderBytes(folder)
-        report("first upload", String(format: "%.2f s for %d records (%d send rounds); sync state on disk %.1f MB",
-                                      uploadSeconds, server.recordCount, batches, Double(stateBytes) / 1_048_576))
+        // CloudKit takes at most 400 records a request.
+        let requests: Int = (server.recordCount + 399) / 400
+        report("first upload", String(format: "%.2f s for %d records (at least %d CloudKit requests); sync state on disk %.1f MB",
+                                      uploadSeconds, server.recordCount, requests, Double(stateBytes) / 1_048_576))
         report("record size", String(format: "about %.1f MB in the zone, as JSON of the records sent", Double(wireBytes(view(keys))) / 1_048_576))
 
         // A pass with nothing changed: what the app does today after every
         // save (scope, then compare every record with the zone's copy).
-        let idleSeconds: Double = try timed {
-            let again: Set<SyncRecordKey> = scope.includedKeys(records: Array(local.records.values))
-            coordinator.updateSharedKeys(again)
-            coordinator.reconcile(localRecords: view(again))
-            try coordinator.flush()
+        var idleSeconds: Double = .infinity
+        for _ in 0..<3 {
+            let seconds: Double = try timed {
+                let again: Set<SyncRecordKey> = scope.includedKeys(records: Array(local.records.values))
+                coordinator.updateSharedKeys(again)
+                coordinator.reconcile(localRecords: view(again))
+                try coordinator.flush()
+            }
+            idleSeconds = min(idleSeconds, seconds)
         }
         XCTAssertTrue(coordinator.pending.isEmpty, "nothing changed, nothing to send")
-        report("full pass, nothing changed", String(format: "%.2f s", idleSeconds))
+        report("full pass, nothing changed", String(format: "%.2f s (fastest of 3)", idleSeconds))
 
         // One edit, the incremental way: only the changed record is looked
         // at, and the own zone admits it by the rule, never by the

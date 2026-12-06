@@ -126,7 +126,7 @@ final class OwnZoneScopeTests: XCTestCase {
             collectionMemory("cm-hers", scope: "trip", key: "tb", text: "her words about her trip"),
             collectionMemory("cm-day", scope: "day", key: "2023-11-12", text: "her words about a day")
         ]
-        let received: Set<String> = OwnZoneScope.receivedTrips(records: records, accounts: herAccounts, sharedOut: [])
+        let received: Set<String> = OwnZoneScope.receivedTrips(records: records, accounts: herAccounts)
         XCTAssertEqual(received, ["t1"])
         let keys: Set<SyncRecordKey> = OwnZoneScope(accounts: herAccounts, othersTrips: received).includedKeys(records: records)
         XCTAssertEqual(ids(keys, .trip), ["t-empty", "tb"], "her trips, even an empty one; never his")
@@ -142,9 +142,12 @@ final class OwnZoneScopeTests: XCTestCase {
         ])
     }
 
-    func testReceivedTripsLeaveOutTripsThisDeviceSharesOut() {
-        let records: [SyncRecord] = [SyncFixtures.trip("t1"), SyncFixtures.trip("t9"), photo("h1", trip: "t1", owner: other), photo("h9", trip: "t9", owner: other)]
-        XCTAssertEqual(OwnZoneScope.receivedTrips(records: records, accounts: accounts, sharedOut: ["t1"]), ["t9"])
+    func testReceivedTripsAreTheTripsHoldingTheOtherPersonsPhotos() {
+        let records: [SyncRecord] = [
+            SyncFixtures.trip("t1"), SyncFixtures.trip("t2"), photo("h1", trip: "t1", owner: other), photo("m2", trip: "t2"),
+            photo("h9", trip: "t-gone", owner: other)
+        ]
+        XCTAssertEqual(OwnZoneScope.receivedTrips(records: records, accounts: accounts), ["t1"], "only trips on this device")
     }
 
     func testAPhotoOfAnUnknownAccountIsNotThisPersons() {
@@ -187,7 +190,7 @@ final class OwnZoneScopeTests: XCTestCase {
     func testRandomLibrariesKeepTheRule() {
         for seed in UInt64(1)...UInt64(12) {
             for side in [OwnZoneLibrary.Side.inviter, .participant] {
-                let library = OwnZoneLibrary.make(side: side, photos: 300, otherPhotos: 200, seed: seed)
+                let library = OwnZoneLibrary.make(side: side, photos: 300, otherPhotos: 200, seed: seed, richness: Int(seed % 3) + 1)
                 checkRule(library, accounts: accounts, label: "seed \(seed) \(side)")
             }
         }
@@ -222,8 +225,11 @@ final class OwnZoneScopeTests: XCTestCase {
             for field in record.type.spec.references {
                 guard let target = field.target, let id = record[field.name]?.stringValue, target != .trip else { continue }
                 if field.name == "sourceNoteID" { continue }
+                // A kept version names its record by ID only: any type with
+                // authored text (worked out from the schema, not copied from
+                // the rule).
                 let pointsAt: [SyncRecordKey] = field.name == "memoryID" && record.type == .memoryRevision
-                    ? [.memory, .photoNote, .placeNote, .collectionMemory].map { (type: SyncRecordType) -> SyncRecordKey in SyncRecordKey(type, id) }
+                    ? Self.typesWithAuthoredText.map { (type: SyncRecordType) -> SyncRecordKey in SyncRecordKey(type, id) }
                     : [SyncRecordKey(target, id)]
                 let existing: [SyncRecordKey] = pointsAt.filter { (key: SyncRecordKey) -> Bool in byKey[key] != nil }
                 guard !existing.isEmpty else { continue }
@@ -240,11 +246,93 @@ final class OwnZoneScopeTests: XCTestCase {
         }
     }
 
+    private static let typesWithAuthoredText: [SyncRecordType] = SyncRecordType.allCases.filter { (type: SyncRecordType) -> Bool in
+        type.spec.fields.contains { (field: SyncFieldSpec) -> Bool in field.isAuthoredText }
+    }
+
+    func testAKeptVersionCanBeOfAnyRecordWithAuthoredText() {
+        XCTAssertEqual(Set(OwnZoneScope.revisedTypes), Set(Self.typesWithAuthoredText))
+    }
+
+    // MARK: Chains and loops
+
+    /// A conversation as long as people like, asked about in any order,
+    /// gets the same answer on a phone and a Mac.
+    func testALongReplyChainIsDecidedTheSameInAnyOrder() {
+        for length in [1, 9, 10, 12, 3_000] {
+            var records: [SyncRecord] = [photo("m1", trip: "t1"), SyncFixtures.trip("t1"), SyncFixtures.memory("mem", media: "m1", text: "his words")]
+            for index in 0..<length {
+                records.append(SyncFixtures.comment("r\(index)", memory: "mem", parent: index == 0 ? nil : "r\(index - 1)", text: "reply"))
+            }
+            let scope = OwnZoneScope(accounts: accounts)
+            for order in [records, records.reversed()] {
+                let keys: Set<SyncRecordKey> = scope.includedKeys(records: order)
+                XCTAssertEqual(ids(keys, .comment).count, length, "\(length) replies")
+            }
+            var byKey: [SyncRecordKey: SyncRecord] = [:]
+            for record in records { byKey[record.key] = record }
+            let newest: SyncRecord = byKey[SyncRecordKey(.comment, "r\(length - 1)")]!
+            let verdict: OwnZoneVerdict = scope.verdict(for: newest) { (key: SyncRecordKey) -> SyncRecord? in byKey[key] }
+            XCTAssertEqual(verdict, .belongs, "\(length) replies")
+        }
+    }
+
+    /// Replies that point at each other (broken data) are undecided
+    /// wherever the walk enters them, and so is a reply to them; nothing
+    /// hangs or depends on the order.
+    func testRepliesThatLoopAreUndecidedWhereverTheWalkStarts() {
+        let records: [SyncRecord] = [
+            photo("m1", trip: "t1"), SyncFixtures.trip("t1"), SyncFixtures.memory("mem", media: "m1", text: "his words"),
+            SyncFixtures.comment("ca", memory: "mem", parent: "cb", text: "a"),
+            SyncFixtures.comment("cb", memory: "mem", parent: "ca", text: "b"),
+            SyncFixtures.comment("cc", memory: "mem", parent: "ca", text: "c"),
+            SyncFixtures.comment("ok", memory: "mem", text: "fine")
+        ]
+        var byKey: [SyncRecordKey: SyncRecord] = [:]
+        for record in records { byKey[record.key] = record }
+        let scope = OwnZoneScope(accounts: accounts)
+        for order in [records, records.reversed()] {
+            let keys: Set<SyncRecordKey> = scope.includedKeys(records: order)
+            XCTAssertEqual(ids(keys, .comment), ["ok"])
+        }
+        for id in ["ca", "cb", "cc"] {
+            let verdict: OwnZoneVerdict = scope.verdict(for: byKey[SyncRecordKey(.comment, id)]!) { (key: SyncRecordKey) -> SyncRecord? in byKey[key] }
+            XCTAssertEqual(verdict, .undecided, id)
+        }
+        // A loop that reaches something excluded is excluded.
+        let hers: [SyncRecord] = records + [
+            photo("h1", trip: "t1", owner: other), SyncFixtures.memory("her-mem", media: "h1", text: "hers", author: other),
+            SyncFixtures.comment("cx", memory: "her-mem", parent: "cy", text: "x"),
+            SyncFixtures.comment("cy", memory: "mem", parent: "cx", text: "y")
+        ]
+        for order in [hers, hers.reversed()] {
+            let keys: Set<SyncRecordKey> = scope.includedKeys(records: order)
+            XCTAssertEqual(ids(keys, .comment), ["ok"])
+        }
+    }
+
+    /// A conflict over a comment keeps the losing words as a version of the
+    /// comment; it goes where the comment goes.
+    func testAKeptVersionOfACommentFollowsTheComment() {
+        let records: [SyncRecord] = [
+            photo("m1", trip: "t1"), SyncFixtures.trip("t1"), SyncFixtures.memory("mem", media: "m1", text: "his words"),
+            SyncFixtures.comment("his-c", memory: "mem", text: "his comment"),
+            SyncFixtures.comment("her-c", memory: "mem", text: "her comment", author: other),
+            revision("rev-his-c", of: "his-c", by: me),
+            revision("rev-her-c", of: "her-c", by: other)
+        ]
+        let keys: Set<SyncRecordKey> = OwnZoneScope(accounts: accounts).includedKeys(records: records)
+        XCTAssertEqual(ids(keys, .memoryRevision), ["rev-his-c"])
+    }
+
     // MARK: Spaces
 
-    /// Face types will list only the own zone. Whatever the shared zone's
-    /// rules pick, a type that may not go there never does.
-    func testATypeOnlyForTheOwnZoneNeverReachesTheSharedZone() {
+    /// A tripwire, not the guard: today every type may go to the shared
+    /// zone, so this passes whatever the rules pick. Once a type lists only
+    /// the own zone (face data), it fails if the shared zone's rules pick
+    /// that type. The guard itself (the send path refusing such a type)
+    /// comes with package M2.
+    func testWhatEachZonesRulesPickMayGoToThatZone() {
         let library = OwnZoneLibrary.make(side: .inviter, photos: 200, otherPhotos: 50, seed: 7)
         let trips = Set(library.records.filter { (record: SyncRecord) -> Bool in record.type == .trip }.map(\.id))
         for scope in [SharingScope.wholeLibrary, .selectedTrips(trips)] {
@@ -302,16 +390,32 @@ final class OwnZoneScopeTests: XCTestCase {
 
     // MARK: One library, several zones
 
-    func testALibraryKeepsWhatAnotherZoneStillHolds() {
+    func testALibraryKeepsWhatLeftOneZoneWhileAnotherHoldsIt() {
+        let t1 = SyncRecordKey(.trip, "t1")
         let local = InMemorySyncLocalStore([SyncFixtures.trip("t1")])
-        var held: Set<SyncRecordKey> = [SyncRecordKey(.trip, "t1")]
-        let view = ZoneSharedLocalStore(library: local) { (key: SyncRecordKey) -> Bool in held.contains(key) }
-        view.applyDeletion(SyncRecordKey(.trip, "t1"))
-        XCTAssertNotNil(local.record(for: SyncRecordKey(.trip, "t1")), "the other zone still holds it")
+        var held: Set<SyncRecordKey> = [t1]
+        let view = ZoneSharedLocalStore(
+            library: local,
+            otherZonesHold: { (key: SyncRecordKey) -> Bool in held.contains(key) }
+        )
+        view.applyDeletion(t1)
+        XCTAssertNotNil(local.record(for: t1), "it left this zone; the other zone still holds it")
         held = []
-        view.applyDeletion(SyncRecordKey(.trip, "t1"))
-        XCTAssertNil(local.record(for: SyncRecordKey(.trip, "t1")), "the last zone let it go")
+        view.applyDeletion(t1)
+        XCTAssertNil(local.record(for: t1), "the last zone let it go")
         view.apply(SyncFixtures.trip("t2"))
         XCTAssertNotNil(view.record(for: SyncRecordKey(.trip, "t2")))
+    }
+
+    func testALibraryTakesADeletionOfWhatTheZoneStillWants() {
+        let t1 = SyncRecordKey(.trip, "t1")
+        let local = InMemorySyncLocalStore([SyncFixtures.trip("t1")])
+        let view = ZoneSharedLocalStore(
+            library: local,
+            otherZonesHold: { (_: SyncRecordKey) -> Bool in true },
+            zoneStillWants: { (key: SyncRecordKey) -> Bool in key == t1 }
+        )
+        view.applyDeletion(t1)
+        XCTAssertNil(local.record(for: t1), "still in this zone's scope, so someone deleted it")
     }
 }

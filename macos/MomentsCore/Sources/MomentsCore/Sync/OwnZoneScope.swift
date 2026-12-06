@@ -31,8 +31,10 @@ public enum SyncSpace: String, Sendable, CaseIterable, Codable {
 
 extension SyncRecordType {
     /// Where records of this type may ever go. Every type answers here, with
-    /// no default, so a new type cannot reach a space by accident: face
-    /// types will list `.own` only.
+    /// no default, so a new type has to say where it may go: face types will
+    /// list `.own` only. ``OwnZoneScope`` and ``SyncWireNames`` follow it;
+    /// the shared zone's send path does not check it yet (AGENTS.md,
+    /// Privacy: package M2 adds that before any face type exists).
     public var spaces: Set<SyncSpace> {
         switch self {
         case .previewAsset:
@@ -77,12 +79,13 @@ public enum OwnZoneVerdict: Equatable, Sendable {
 ///   own preview zone (``previewKeys(records:ownKeys:)``).
 public struct OwnZoneScope: Sendable {
     public let accounts: SyncAccountMap
-    /// The other person's trips as this device knows them: on the partner's
-    /// devices the trips that came from the shared zone (all of them are the
-    /// inviter's), together with ``receivedTrips(records:accounts:sharedOut:)``.
-    /// A participant's device must wait for a complete fetch of the shared
-    /// zone before working out the scope, or the other person's trips would
-    /// look like its own.
+    /// The other person's trips as this device knows them. On the
+    /// inviter's devices none (until trips get an owner in stage 3). On the
+    /// partner's devices the trips that came from the shared zone (all of
+    /// them are the inviter's), together with
+    /// ``receivedTrips(records:accounts:)``. A partner's device must wait
+    /// for a complete fetch of the shared zone before working out the
+    /// scope, or the other person's trips would look like its own.
     public let othersTrips: Set<String>
 
     public init(accounts: SyncAccountMap, othersTrips: Set<String> = []) {
@@ -105,7 +108,7 @@ public struct OwnZoneScope: Sendable {
         var places: [String] = []
         var tags = Set<String>()
         for record in records where !Self.pulledIn.contains(record.type) {
-            guard verdict(for: record, lookup: lookup, memo: &memo, depth: 0) == .belongs else { continue }
+            guard verdict(for: record, lookup: lookup, memo: &memo) == .belongs else { continue }
             included.insert(record.key)
             switch record.type {
             case .mediaItem, .placeOverride:
@@ -148,33 +151,113 @@ public struct OwnZoneScope: Sendable {
     /// `.excluded`.
     public func verdict(for record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> OwnZoneVerdict {
         var memo: [SyncRecordKey: OwnZoneVerdict] = [:]
-        return verdict(for: record, lookup: lookup, memo: &memo, depth: 0)
+        return verdict(for: record, lookup: lookup, memo: &memo)
     }
 
     /// Belong only while an included record points at them.
     static let pulledIn: Set<SyncRecordType> = [.place, .tag]
 
+    /// What a kept version can be a version of: every type with authored
+    /// text (``SyncMerger`` keeps the losing words of any of them). Its
+    /// `memoryID` names the record by ID only.
+    static let revisedTypes: [SyncRecordType] = [.memory, .photoNote, .placeNote, .collectionMemory, .comment]
+
+    /// One record being decided: what it rests on, how far through that
+    /// list the walk is, and the answer so far.
+    private struct Pending {
+        let key: SyncRecordKey
+        let anchors: [[SyncRecordKey]]
+        var next = 0
+        var result = OwnZoneVerdict.belongs
+        /// Something it rests on was still being decided (a loop of
+        /// replies): the answer then holds only for this walk.
+        var looped = false
+    }
+
+    /// What a record's own fields decide, before what it rests on: a final
+    /// answer, or the things it rests on.
+    private enum Start {
+        case decided(OwnZoneVerdict)
+        case restsOn([[SyncRecordKey]])
+    }
+
+    private func start(_ record: SyncRecord) -> Start {
+        if !record.type.spaces.contains(.own) { return .decided(.excluded) }
+        if Self.pulledIn.contains(record.type) { return .decided(.undecided) }
+        if !isThisPersons(record) { return .decided(.excluded) }
+        guard let anchors = restsOn(record) else { return .decided(.excluded) }
+        return .restsOn(anchors)
+    }
+
+    /// Walks what the record rests on without recursion, so a long chain of
+    /// replies cannot exhaust the stack, and the answer does not depend on
+    /// the order records are asked about. A loop (a reply chain that comes
+    /// back to itself) is undecided wherever the walk enters it; only
+    /// answers that hold for every walk are remembered in `memo`.
     private func verdict(
         for record: SyncRecord,
         lookup: (SyncRecordKey) -> SyncRecord?,
-        memo: inout [SyncRecordKey: OwnZoneVerdict],
-        depth: Int
+        memo: inout [SyncRecordKey: OwnZoneVerdict]
     ) -> OwnZoneVerdict {
         if let known = memo[record.key] { return known }
-        let result: OwnZoneVerdict
-        if depth > 8 {
-            result = .undecided
-        } else if !record.type.spaces.contains(.own) {
-            result = .excluded
-        } else if Self.pulledIn.contains(record.type) {
-            result = .undecided
-        } else if !isThisPersons(record) {
-            result = .excluded
-        } else {
-            result = restsOnIncluded(record, lookup: lookup, memo: &memo, depth: depth)
+        var stack: [Pending] = []
+        var onStack = Set<SyncRecordKey>()
+        // The answer just finished for the record on top, handed down.
+        var handed: (verdict: OwnZoneVerdict, looped: Bool)
+
+        func open(_ record: SyncRecord) -> (verdict: OwnZoneVerdict, looped: Bool)? {
+            switch start(record) {
+            case .decided(let verdict):
+                memo[record.key] = verdict
+                return (verdict, false)
+            case .restsOn(let anchors):
+                stack.append(Pending(key: record.key, anchors: anchors))
+                onStack.insert(record.key)
+                return nil
+            }
         }
-        memo[record.key] = result
-        return result
+
+        if let decided = open(record) { return decided.verdict }
+        handed = (.belongs, false)
+        var fresh = true
+        while var top = stack.popLast() {
+            if !fresh {
+                // The anchor just decided.
+                switch handed.verdict {
+                case .excluded: top.result = .excluded
+                case .undecided:
+                    top.result = .undecided
+                    top.looped = top.looped || handed.looped
+                case .belongs: break
+                }
+            }
+            fresh = false
+            if top.result != .excluded, top.next < top.anchors.count {
+                let candidates: [SyncRecordKey] = top.anchors[top.next]
+                top.next += 1
+                stack.append(top)
+                guard let anchor = candidates.lazy.compactMap(lookup).first else {
+                    // Not on this device (yet).
+                    handed = (.undecided, false)
+                    continue
+                }
+                if let known = memo[anchor.key] {
+                    handed = (known, false)
+                } else if onStack.contains(anchor.key) {
+                    handed = (.undecided, true)
+                } else if let decided = open(anchor) {
+                    handed = decided
+                } else {
+                    fresh = true
+                }
+                continue
+            }
+            onStack.remove(top.key)
+            let looped: Bool = top.result == .undecided && top.looped
+            if !looped { memo[top.key] = top.result }
+            handed = (top.result, looped)
+        }
+        return handed.verdict
     }
 
     /// Whether the record itself is this person's, before what it rests on.
@@ -222,43 +305,23 @@ public struct OwnZoneScope: Sendable {
             return one(.trip, "scopeKey")
         case .memoryRevision:
             guard let id = ref("memoryID") else { return nil }
-            let types: [SyncRecordType] = [.memory, .photoNote, .placeNote, .collectionMemory]
+            let types: [SyncRecordType] = Self.revisedTypes
             return [types.map { (type: SyncRecordType) -> SyncRecordKey in SyncRecordKey(type, id) }]
         case .mediaItem, .trip, .userGroup, .placeNote, .place, .tag, .previewAsset:
             return []
         }
     }
 
-    private func restsOnIncluded(
-        _ record: SyncRecord,
-        lookup: (SyncRecordKey) -> SyncRecord?,
-        memo: inout [SyncRecordKey: OwnZoneVerdict],
-        depth: Int
-    ) -> OwnZoneVerdict {
-        guard let anchors = restsOn(record) else { return .excluded }
-        var result = OwnZoneVerdict.belongs
-        for candidates in anchors {
-            let found: SyncRecord? = candidates.lazy.compactMap(lookup).first
-            guard let anchor = found else {
-                result = .undecided
-                continue
-            }
-            switch verdict(for: anchor, lookup: lookup, memo: &memo, depth: depth + 1) {
-            case .excluded: return .excluded
-            case .undecided: result = .undecided
-            case .belongs: break
-            }
-        }
-        return result
-    }
-
     // MARK: Helpers
 
-    /// Trips holding the other person's photos that this device does not
-    /// share out (`sharedOut`): on the partner's devices, the trips the
-    /// inviter shares. Works from the library alone, so it also holds while
-    /// the shared zone's state is being rebuilt.
-    public static func receivedTrips(records: [SyncRecord], accounts: SyncAccountMap, sharedOut: Set<String>) -> Set<String> {
+    /// Trips holding the other person's photos: on the partner's devices,
+    /// trips of the inviter's. Works from the library alone, so it also
+    /// holds while the shared zone's state is being rebuilt. Only for the
+    /// partner's devices: on the inviter's, every trip is his until the
+    /// partner can share trips of her own (stage 3, which adds an owner to
+    /// trips), and right after he stops sharing a trip her photos are still
+    /// in it for a moment, which would make his own trip look like hers.
+    public static func receivedTrips(records: [SyncRecord], accounts: SyncAccountMap) -> Set<String> {
         var trips = Set<String>()
         var holding = Set<String>()
         for record in records {
@@ -272,7 +335,7 @@ public struct OwnZoneScope: Sendable {
                 break
             }
         }
-        return holding.intersection(trips).subtracting(sharedOut)
+        return holding.intersection(trips)
     }
 
     /// Records in the own zone that do not belong there, whoever wrote them:

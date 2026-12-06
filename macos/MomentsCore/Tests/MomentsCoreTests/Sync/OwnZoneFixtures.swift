@@ -19,12 +19,17 @@ struct OwnZoneLibrary {
 
     /// `photos` of this person's and `otherPhotos` of the other person's.
     /// Counts of everything else scale with them, roughly as a library
-    /// with a few years of trips and some writing looks.
-    static func make(side: Side, photos: Int, otherPhotos: Int, seed: UInt64) -> OwnZoneLibrary {
+    /// with a few years of trips and some writing looks; `richness`
+    /// multiplies the words, tags, chapter rows and favorites per photo
+    /// (5 gives about three own-zone records per photo, the plan's estimate
+    /// for a real library). A few records are odd on purpose: photos of an
+    /// account neither person has, words whose photo is not on the device,
+    /// and one long chain of replies.
+    static func make(side: Side, photos: Int, otherPhotos: Int, seed: UInt64, richness: Int = 1) -> OwnZoneLibrary {
         var random = OwnZoneRandom(seed: seed)
         var library = OwnZoneLibrary()
         var out: [SyncRecord] = []
-        out.reserveCapacity((photos + otherPhotos) * 2)
+        out.reserveCapacity((photos + otherPhotos) * (1 + richness))
         let stamp: Date = SyncFixtures.t0
 
         // Places: cities with areas with spots.
@@ -61,6 +66,7 @@ struct OwnZoneLibrary {
             let trip: String = joined ? random.pick(otherTrips) : random.pick(myTrips)
             var photo: SyncRecord = SyncFixtures.media("m\(index)", trip: trip, place: random.chance(0.8) ? random.pick(spots) : nil)
             photo["ownerAccountID"] = random.chance(0.5) ? .string(me) : nil
+            if random.chance(0.01) { photo["ownerAccountID"] = .string("_unknownSyntheticAccount") }
             out.append(photo)
             myPhotoIDs.append(photo.id)
         }
@@ -87,9 +93,11 @@ struct OwnZoneLibrary {
 
         // Words.
         var memories: [String] = []
-        for index in 0..<max(1, allPhotos.count / 8) {
+        for index in 0..<max(1, allPhotos.count * richness / 8) {
             let id = "mem\(index)"
-            out.append(SyncFixtures.memory(id, media: anyPhoto(), text: "synthetic words \(index)", author: author()))
+            // Now and then the photo is not on this device.
+            let media: String = random.chance(0.01) ? "missing-\(index)" : anyPhoto()
+            out.append(SyncFixtures.memory(id, media: media, text: "synthetic words \(index)", author: author()))
             memories.append(id)
         }
         var comments: [String] = []
@@ -99,8 +107,15 @@ struct OwnZoneLibrary {
             out.append(SyncFixtures.comment(id, memory: random.pick(memories), parent: parent, text: "synthetic comment", author: author()))
             comments.append(id)
         }
+        // A long conversation under one memory.
+        let talkedAbout: String = random.pick(memories)
+        for index in 0..<15 {
+            let id = "chain\(index)"
+            out.append(SyncFixtures.comment(id, memory: talkedAbout, parent: index == 0 ? nil : "chain\(index - 1)", text: "synthetic reply", author: author()))
+            comments.append(id)
+        }
         var notes: [String] = []
-        for index in 0..<max(1, allPhotos.count / 50) {
+        for index in 0..<max(1, allPhotos.count * richness / 50) {
             let id = "pn\(index)"
             out.append(SyncRecord(type: .photoNote, id: id, fields: [
                 "mediaID": .reference(anyPhoto()), "authorAccountID": .string(author()),
@@ -131,7 +146,7 @@ struct OwnZoneLibrary {
             ]))
             dayWords.append(id)
         }
-        let written: [String] = memories + notes + placeNotes + dayWords
+        let written: [String] = memories + notes + placeNotes + dayWords + comments
         for index in 0..<max(1, memories.count / 20) {
             out.append(SyncRecord(type: .memoryRevision, id: "rev\(index)", fields: [
                 "memoryID": .reference(random.pick(written)), "text": .string("earlier words"),
@@ -140,7 +155,7 @@ struct OwnZoneLibrary {
         }
         // Choices and links.
         var favorited = Set<String>()
-        for _ in 0..<max(1, allPhotos.count / 20) {
+        for _ in 0..<max(1, allPhotos.count * richness / 20) {
             let account: String = author()
             let record: SyncRecord = SyncFixtures.favorite(media: anyPhoto(), account: account, on: true)
             guard favorited.insert(record.id).inserted else { continue }
@@ -149,7 +164,7 @@ struct OwnZoneLibrary {
         let tags: [String] = (0..<max(2, allPhotos.count / 250)).map { (index: Int) -> String in "tag\(index)" }
         for id in tags { out.append(SyncFixtures.tag(id, name: "synthetic \(id)")) }
         var tagged = Set<String>()
-        for _ in 0..<max(1, allPhotos.count / 5) {
+        for _ in 0..<max(1, allPhotos.count * richness / 5) {
             let record: SyncRecord = SyncFixtures.mediaTag(media: anyPhoto(), tag: random.pick(tags))
             guard tagged.insert(record.id).inserted else { continue }
             out.append(record)
@@ -163,7 +178,7 @@ struct OwnZoneLibrary {
             ]))
             groups.append(id)
         }
-        for index in 0..<max(1, allPhotos.count / 10) {
+        for index in 0..<max(1, allPhotos.count * richness / 10) {
             out.append(SyncRecord(type: .userGroupItem, id: "gi\(index)", fields: [
                 "groupID": .reference(random.pick(groups)), "mediaID": .reference(anyPhoto()),
                 "addedBy": .string(author()), "excluded": .bool(false), "addedAt": .date(stamp)

@@ -1,5 +1,9 @@
 // not-high-risk: a cache of burst measurements; lost, the photos are measured again
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import Foundation
 import ImageIO
 import MomentsCore

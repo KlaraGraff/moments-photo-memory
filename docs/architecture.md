@@ -13,7 +13,8 @@ list exactly the directories that hold Swift sources.
 |---|---|---|
 | Logic with no UI or Apple frameworks: trip finding, places, people maths, sync rules, search, layouts, motion tempos | `macos/MomentsCore` (Swift package) | Linux in every PR (`linux.yml`), and the Mac |
 | The Mac app: SwiftUI screens, the SwiftData store, Vision, MapKit, PhotoKit, CloudKit | `macos/Sources/Moments` | the Mac only (`macos.yml`, `ui-tests.yml`) |
-| App files the planned iPhone app will share | listed in `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh` type-checks them for iOS |
+| The iPhone app's own screens | `macos/Sources/MomentsPhone`, its unit tests in `macos/Tests/MomentsPhoneTests` | the Mac, on an iPhone simulator (`ios.yml`) |
+| App files the iPhone app shares with the Mac app | listed in `macos/ios-shared-sources.txt`; `scripts/ios_shared_sources.py` writes them into `macos/MomentsPhone-shared.yml` for the project | built into both apps (`macos.yml`, `ios.yml`); `scripts/check_ios_shared.sh` type-checks them for iOS |
 | Unit tests of the package | `macos/MomentsCore/Tests/MomentsCoreTests`, one folder per package folder | Linux and the Mac |
 | Unit tests of the app | `macos/Tests/MomentsTests`, mostly in a folder named after the app folder they test | the Mac |
 | UI tests | `macos/Tests/MomentsUITests`; the tests a PR runs are listed in `scripts/ui_core_tests.txt` | the Mac |
@@ -65,7 +66,7 @@ code goes:
 |---|---|---|---|
 | Package | pure logic with no Apple UI framework: chapters, places, people maths, sync rules, search, what each page shows when it can be worked out without the store, motion tempos | `macos/MomentsCore` | Linux on every PR, and the Mac |
 | Shared | code that needs the store, iCloud, Photos or Vision but is not a page: the data model, sync, import, memories and AI, `LibraryStore`, the photo replica, `TimelineDocument`, the design values in `Paper.swift` | the files of `macos/Sources/Moments` listed in `macos/ios-shared-sources.txt` (the one list both apps build from) | the Mac build and the iPhone build |
-| Pages | layout and gestures only | Mac: the rest of `macos/Sources/Moments`; iPhone: macos/Sources/MomentsPhone/, one folder per page | each app's UI tests and release tour |
+| Pages | layout and gestures only | Mac: the rest of `macos/Sources/Moments`; iPhone: `macos/Sources/MomentsPhone/`, one folder per page | each app's UI tests and release tour |
 
 - Can it be pure logic? Into the package. Does it touch the store or the system? Into the shared layer (list the file). Is it only layout? A page.
 - An iPhone page reads what it shows from the shared layer and never opens the store, iCloud or Photos itself; when the shared layer lacks something, extend it, so the Mac gets it too.
@@ -137,9 +138,11 @@ Debug builds carry measuring and seeding code that only runs when a UI test
 passes its launch argument (see `macos/Sources/Moments/MomentsApp.swift`):
 `DemoSeeder.swift` and `StressLibrary.swift` make synthetic libraries;
 `PageProbe.swift`, `ScrollProbe.swift`, `ResizeProbe.swift`, `FlashProbe.swift`
-and `MainThreadSampler.swift` measure; `UnitTestHost.swift` keeps the unit-test
-host windowless; `macos/Sources/Moments/Sharing/SharingLab.swift` lets the
-sharing lab (`docs/sharing-lab.md`) drive the app. Under UI testing, AI keys
+and `MainThreadSampler.swift` measure (Mac only: on the iPhone,
+`ProbeStandIns.swift` takes the probe calls of shared files and does
+nothing); `UnitTestHost.swift` keeps the unit-test host windowless;
+`macos/Sources/Moments/Sharing/SharingLab.swift` lets the sharing lab
+(`docs/sharing-lab.md`) drive the app. Under UI testing, AI keys
 are kept in memory instead of the keychain (`AIKeychain` in
 `macos/Sources/Moments/Notes/NoteOrganizers.swift`), and the AI settings live
 in a defaults suite of their own (`AISettings.store`), emptied at each launch,
@@ -170,6 +173,19 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database, record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
 | `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
 | `macos/Sources/Moments/Timeline` | The Chapters page and its cards, trip grouping and edits, chapter kinds and judging, long stays, events, route maps, building the page ahead of time |
+<!-- end directories -->
+
+## Directories of the iPhone app
+
+The iPhone app (target `MomentsPhone` in `macos/project.yml`) compiles its own
+screens from here together with the shared app files listed in
+`macos/ios-shared-sources.txt`. Committed builds are the unsigned test app
+(`macos/Config/MomentsPhone.xcconfig`: identifier ending in `.dev`, no iCloud).
+
+<!-- directories: macos/Sources/MomentsPhone -->
+| Directory | What lives here |
+|---|---|
+| `macos/Sources/MomentsPhone/App` | Start-up, the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
 <!-- end directories -->
 
 ## Directories of the package

@@ -313,17 +313,18 @@ public final class PhotosImportController {
         let restoring = !event.insertedLocalIdentifiers.isEmpty
             ? Set(event.insertedLocalIdentifiers).intersection(PhotosDeletedWithPhotos.identifiers())
             : []
-        queueInsertedIdentifiers(event.insertedLocalIdentifiers.filter { !restoring.contains($0) })
-        guard let container, !event.deletedLocalIdentifiers.isEmpty || !restoring.isEmpty else { return }
+        let added = event.insertedLocalIdentifiers.filter { !restoring.contains($0) }
+        queueInsertedIdentifiers(added)
+        guard let container, !event.deletedLocalIdentifiers.isEmpty || !restoring.isEmpty || !added.isEmpty else { return }
         let deleted = event.deletedLocalIdentifiers
         let restored = Array(restoring)
         let trashes = follows && importer.source.authorizationStatus == .authorized
         // Off the main thread: the store has 50,000 photos to look through.
-        await Task.detached(priority: .utility) {
-            Self.followPhotos(deleted: deleted, restored: restored, trashing: trashes, in: container)
+        let marksChanged = await Task.detached(priority: .utility) {
+            Self.followPhotos(deleted: deleted, restored: restored, foundAgain: added, trashing: trashes, in: container)
         }.value
         // Not waited for: the next change from Photos goes on meanwhile.
-        Task { await self.refreshMissingCount() }
+        if marksChanged { Task { await self.refreshMissingCount() } }
     }
 
     public func requestAccess() async {
@@ -1066,11 +1067,12 @@ public final class PhotosImportController {
                 queueEdits(edited, maybeNewLook: edited, whileOpen: false)
             }
             let restored = Array(Set(net.inserted).intersection(PhotosDeletedWithPhotos.identifiers()))
-            if !net.deleted.isEmpty || !restored.isEmpty {
+            let added = net.inserted.filter { !restored.contains($0) }
+            if !net.deleted.isEmpty || !restored.isEmpty || !added.isEmpty {
                 let gone = net.deleted
                 let trashes = follows && source.authorizationStatus == .authorized
                 _ = await Task.detached(priority: .utility) {
-                    Self.followPhotos(deleted: gone, restored: restored, trashing: trashes, in: container)
+                    Self.followPhotos(deleted: gone, restored: restored, foundAgain: added, trashing: trashes, in: container)
                 }.value
             }
         }
@@ -1096,7 +1098,12 @@ public final class PhotosImportController {
     /// or with access to only some photos, where a photo taken out of the
     /// selection looks deleted) only marks them. Photos restored there
     /// always come back.
-    nonisolated private static func followPhotos(deleted: [String], restored: [String], trashing: Bool, in container: ModelContainer) {
+    /// Deleted photos followed or marked, restored ones back, and photos
+    /// Photos has again (restored there after they were only marked, or
+    /// shown again) no longer marked. Returns whether a mark may have
+    /// changed, so the missing count is redone only then.
+    @discardableResult
+    nonisolated private static func followPhotos(deleted: [String], restored: [String], foundAgain: [String] = [], trashing: Bool, in container: ModelContainer) -> Bool {
         if !deleted.isEmpty {
             if trashing {
                 _ = try? PhotosLibraryStore.followDeletions(localIdentifiers: deleted, in: container)
@@ -1107,6 +1114,8 @@ public final class PhotosImportController {
         if !restored.isEmpty {
             _ = try? PhotosLibraryStore.followRestores(localIdentifiers: restored, in: container)
         }
+        let cleared = (try? PhotosLibraryStore.clearMissing(localIdentifiers: foundAgain, in: container)) ?? 0
+        return !deleted.isEmpty || !restored.isEmpty || cleared > 0
     }
 
     /// The change token marks the point up to which every new photo is in

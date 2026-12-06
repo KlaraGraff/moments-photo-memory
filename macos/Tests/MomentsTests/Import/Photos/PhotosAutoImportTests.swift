@@ -478,6 +478,32 @@ final class PhotosAutoImportTests: XCTestCase {
         XCTAssertTrue(controller.showsMissingNotice, "the count went to zero and back")
     }
 
+    /// A photo only marked as no longer in Photos (following turned off,
+    /// or someone wrote under it) loses the mark once Photos has it again.
+    func testAMarkedPhotoRestoredInPhotosIsNoLongerMarked() async throws {
+        let defaults = try makeDefaults()
+        let kept = [asset("synthetic-mark-back")]
+        let source = AutoPhotosSource(assets: kept)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        controller.addsNewPhotosAutomatically = false
+
+        source.assets = []
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-mark-back"]))
+        try await wait(controller) { $0.missingAssetCount == 1 }
+
+        // Restored from Photos' own Recently Deleted.
+        source.assets = kept
+        source.emit(PhotosChangeEvent(insertedLocalIdentifiers: ["synthetic-mark-back"]))
+        try await wait(controller) { $0.missingAssetCount == 0 }
+        let back = try XCTUnwrap(item("synthetic-mark-back", in: ModelContext(container)))
+        XCTAssertEqual(back.photosAssetMissing, false)
+        XCTAssertNil(back.deletedAt)
+        XCTAssertFalse(controller.showsMissingNotice)
+    }
+
     /// With access to only some photos, a photo taken out of that selection
     /// looks deleted: it is only marked.
     func testWithAccessToSomePhotosADeletedPhotoIsOnlyMarked() async throws {

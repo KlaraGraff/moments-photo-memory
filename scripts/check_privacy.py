@@ -56,6 +56,13 @@ PATTERNS={
  'source-photo-id':r'\bP\d{4}\b',
 }
 
+# What may leave the device (AGENTS.md, Privacy): an image goes into a request
+# to a language model only from these files, each one flow the owner allowed.
+# A new flow is the owner's decision first; then add its file here.
+IMAGE_SENDERS=set()
+# An image block in Anthropic's or an OpenAI-compatible chat request.
+IMAGE_PAYLOAD=r'"image_url"|"type"\s*:\s*"image"|"media_type"\s*:'
+
 def allowed(name):
     path=Path(name)
     if name in EXACT:
@@ -105,6 +112,8 @@ def inspect(name,data):
     if '\0' in text:errors.append('binary-or-symlink')
     for rule,pattern in PATTERNS.items():
         if re.search(pattern,text):errors.append(rule)
+    if name.endswith('.swift') and name not in IMAGE_SENDERS and re.search(IMAGE_PAYLOAD,text):
+        errors.append('image-to-ai-outside-allowed-flows')
     if name=='demo/sample-data.json':
         try:
             sample=json.loads(text)

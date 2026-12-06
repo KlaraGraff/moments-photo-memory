@@ -7479,28 +7479,6 @@
         }
       }
     },
-    "The cloud model returned an error (%lld)." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Das Cloud-Modell hat einen Fehler gemeldet (%lld)."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The cloud model returned an error (%lld)."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "云端模型返回了错误（%lld）。"
-          }
-        }
-      }
-    },
     "The key is kept in your Mac's keychain." : {
       "localizations" : {
         "de" : {
@@ -7519,50 +7497,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "密钥存在 Mac 的钥匙串里。"
-          }
-        }
-      }
-    },
-    "The model declined to organize this note." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die KI hat diese Erinnerung nicht geordnet. Deine Worte bleiben, wie sie sind."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The AI didn't organize this memory. Your words are kept as written."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AI 没有整理这条回忆，原话照样保留。"
-          }
-        }
-      }
-    },
-    "The model's answer could not be read." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Antwort des Modells konnte nicht gelesen werden."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The model's answer could not be read."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "读不懂模型的回答。"
           }
         }
       }
@@ -11462,50 +11396,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "API 密钥没有通过验证。请在 设置 › AI 模型 里检查。"
-          }
-        }
-      }
-    },
-    "Anthropic doesn't accept requests from this network. Turn on a proxy for the whole Mac, then try again." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anthropic nimmt keine Anfragen aus diesem Netzwerk an. Schalte einen Proxy für den ganzen Mac ein und versuche es erneut."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anthropic doesn't accept requests from this network. Turn on a proxy for the whole Mac, then try again."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Anthropic 不接受来自当前网络的请求。请为整台 Mac 开启代理后再试。"
-          }
-        }
-      }
-    },
-    "Can't reach the cloud model. Check the network or proxy, then try again." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Das Cloud-Modell ist nicht erreichbar. Prüfe Netzwerk oder Proxy und versuche es erneut."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Can't reach the cloud model. Check the network or proxy, then try again."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "连不上云端模型。请检查网络或代理后再试。"
           }
         }
       }
@@ -18221,50 +18111,6 @@
         }
       }
     },
-    "The API key was not accepted. Check it in Settings." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der API-Schlüssel wurde nicht akzeptiert. Prüfe ihn in den Einstellungen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The API key was not accepted. Check it in Settings."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "API 密钥没有通过，请到设置里检查。"
-          }
-        }
-      }
-    },
-    "Fill in the address, model name and API key in Settings." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trage in den Einstellungen Adresse, Modellname und API-Schlüssel ein."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fill in the address, model name and API key in Settings."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请到设置里填上地址、模型名和 API 密钥。"
-          }
-        }
-      }
-    },
     "Runs on this Mac when it can, and then your words never leave it. When it can't, a custom model is used if you set one up." : {
       "localizations" : {
         "de" : {
@@ -18437,28 +18283,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "导入照片，在照片下面写一句，以后一篇篇翻看。"
-          }
-        }
-      }
-    },
-    "Add an API key in Settings." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Füge in den Einstellungen einen API-Schlüssel hinzu."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add an API key in Settings."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "请在设置里填写 API 密钥。"
           }
         }
       }
@@ -26984,6 +26808,528 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "已加入 %lld 张新照片"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "The API key is wrong or no longer valid. Copy it again from the service's website." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der API-Schlüssel ist falsch oder nicht mehr gültig. Kopiere ihn noch einmal von der Website des Anbieters."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The API key is wrong or no longer valid. Copy it again from the service's website."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "密钥不对或已失效，到服务商网站重新复制一份。"
+          }
+        }
+      }
+    },
+    "This account is out of credit. Moments carries on by itself after you top it up." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Konto hat kein Guthaben mehr. Nach dem Aufladen geht es von selbst weiter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This account is out of credit. Moments carries on by itself after you top it up."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个账号余额不足，充值后会自动继续。"
+          }
+        }
+      }
+    },
+    "This account's quota is used up. Moments carries on by itself after you top it up or use another key." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Kontingent dieses Kontos ist aufgebraucht. Nach dem Aufladen oder mit einem anderen Schlüssel geht es von selbst weiter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This account's quota is used up. Moments carries on by itself after you top it up or use another key."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个账号的额度用完了，充值或换个密钥后会自动继续。"
+          }
+        }
+      }
+    },
+    "The service doesn't accept requests from this network (a regional limit). Turn on a proxy or use another service." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Anbieter nimmt keine Anfragen aus diesem Netzwerk an (regionale Sperre). Schalte einen Proxy ein oder nimm einen anderen Anbieter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service doesn't accept requests from this network (a regional limit). Turn on a proxy or use another service."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务商不接受这个网络来的请求（地区限制），可以开代理或换一家。"
+          }
+        }
+      }
+    },
+    "This key isn't allowed to use this model. Check the key's permissions on the service's website." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Schlüssel darf dieses Modell nicht nutzen. Prüfe seine Berechtigungen auf der Website des Anbieters."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This key isn't allowed to use this model. Check the key's permissions on the service's website."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个密钥没有用这个模型的权限，到服务商网站检查密钥的权限。"
+          }
+        }
+      }
+    },
+    "This service has no model called “%@”. Check the model name." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Dienst hat kein Modell namens „%@“. Prüfe den Modellnamen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This service has no model called “%@”. Check the model name."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个服务上没有叫「%@」的模型，检查模型名。"
+          }
+        }
+      }
+    },
+    "There's no AI service at this address. Check the address." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unter dieser Adresse gibt es keinen KI-Dienst. Prüfe die Adresse."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There's no AI service at this address. Check the address."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个地址上没有 AI 服务，检查地址。"
+          }
+        }
+      }
+    },
+    "The service didn't accept the request. Check the address and the model name." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Anbieter hat die Anfrage nicht angenommen. Prüfe die Adresse und den Modellnamen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service didn't accept the request. Check the address and the model name."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务商没有接受这个请求，检查地址和模型名。"
+          }
+        }
+      }
+    },
+    "The model answered, but not in the form needed. Try another model." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Modell hat geantwortet, aber nicht im nötigen Format. Versuch es mit einem anderen Modell."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The model answered, but not in the form needed. Try another model."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型回了话，但不是要的格式，换一个模型试试。"
+          }
+        }
+      }
+    },
+    "The model declined to answer." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Modell hat die Antwort verweigert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The model declined to answer."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型拒绝回答。"
+          }
+        }
+      }
+    },
+    "This address starts with http://, and macOS doesn't let apps use an unencrypted connection." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Adresse beginnt mit http://, und macOS lässt Apps keine unverschlüsselte Verbindung nutzen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This address starts with http://, and macOS doesn't let apps use an unencrypted connection."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个地址是 http://，macOS 不让 App 用不加密的连接。"
+          }
+        }
+      }
+    },
+    "Can't reach this address. Check the address and the network." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Adresse ist nicht erreichbar. Prüfe die Adresse und das Netzwerk."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Can't reach this address. Check the address and the network."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "连不上这个地址，检查地址和网络。"
+          }
+        }
+      }
+    },
+    "This Mac is offline. Moments carries on by itself once it's back online." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Mac ist offline. Sobald er wieder online ist, geht es von selbst weiter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Mac is offline. Moments carries on by itself once it's back online."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这台 Mac 没联网，联网后会自动继续。"
+          }
+        }
+      }
+    },
+    "The service took too long to answer. Moments tries again later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Anbieter hat zu lange nicht geantwortet. Moments versucht es später noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service took too long to answer. Moments tries again later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务商太久没回话，稍后自动重试。"
+          }
+        }
+      }
+    },
+    "Too many requests too quickly. Moments tries again later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zu viele Anfragen in kurzer Zeit. Moments versucht es später noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Too many requests too quickly. Moments tries again later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请求太快被限流，稍后自动再试。"
+          }
+        }
+      }
+    },
+    "Something went wrong at the service's end. Moments tries again later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Anbieter ist etwas schiefgelaufen. Moments versucht es später noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Something went wrong at the service's end. Moments tries again later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务商那边出错了，稍后自动重试。"
+          }
+        }
+      }
+    },
+    "The service is too busy right now. Moments tries again later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Anbieter ist gerade überlastet. Moments versucht es später noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The service is too busy right now. Moments tries again later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务商现在太忙，稍后自动重试。"
+          }
+        }
+      }
+    },
+    "The model couldn't answer. What it said is under Details." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Modell konnte nicht antworten. Was es gemeldet hat, steht unter „Details“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The model couldn't answer. What it said is under Details."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型没能回答，原话在「详情」里。"
+          }
+        }
+      }
+    },
+    "Details" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Details"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Details"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "详情"
+          }
+        }
+      }
+    },
+    "No answer from the service after %lld seconds; it may be stuck. Moments tries again later." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Nach %lld Sekunde noch keine Antwort vom Anbieter; vielleicht hängt er. Moments versucht es später noch einmal."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Nach %lld Sekunden noch keine Antwort vom Anbieter; vielleicht hängt er. Moments versucht es später noch einmal."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "No answer from the service after %lld second; it may be stuck. Moments tries again later."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "No answer from the service after %lld seconds; it may be stuck. Moments tries again later."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "等了 %lld 秒服务还没回话，可能卡住了，稍后再试。"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Too many requests too quickly. Trying again in %lld seconds." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Zu viele Anfragen in kurzer Zeit. Neuer Versuch in %lld Sekunde."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Zu viele Anfragen in kurzer Zeit. Neuer Versuch in %lld Sekunden."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Too many requests too quickly. Trying again in %lld second."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Too many requests too quickly. Trying again in %lld seconds."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "请求太快被限流，%lld 秒后自动再试。"
                 }
               }
             }

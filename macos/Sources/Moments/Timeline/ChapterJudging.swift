@@ -230,14 +230,12 @@ enum ChapterJudgeEngine: Equatable {
         case .onDevice:
             return AppleOnDeviceOrganizer.unavailableReason() == nil ? .onDevice : .rules
         case .cloud:
-            return ChapterJudgeModel.cloudCall(settings: settings) == nil ? .rules : .cloud
+            return (try? NoteOrganizerFactory.cloudEndpoint(settings: settings).get()) == nil ? .rules : .cloud
         }
     }
 }
 
 enum ChapterJudgeModel {
-    enum Failure: Error { case unavailable, badResponse }
-
     /// The language the model writes its reason in: the app's own.
     static var language: String {
         let code = Bundle.main.preferredLocalizations.first ?? "en"
@@ -246,33 +244,12 @@ enum ChapterJudgeModel {
         return "English"
     }
 
-    struct CloudCall {
-        var isAnthropic: Bool
-        var apiKey: String
-        var model: String
-        var url: URL
-    }
-
-    static func cloudCall(settings: AISettings, apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> CloudCall? {
-        let model = settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = settings.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if settings.provider == .claude {
-            guard let key = apiKey(.claude), !key.isEmpty else { return nil }
-            return CloudCall(isAnthropic: true, apiKey: key, model: model.isEmpty ? CloudProvider.claude.defaultModel : model, url: ClaudeOrganizer.endpoint)
-        }
-        guard let key = apiKey(.openAICompatible), !key.isEmpty else { return nil }
-        if NoteOrganizerFactory.isAnthropic(base) {
-            return CloudCall(isAnthropic: true, apiKey: key, model: model.isEmpty ? CloudProvider.claude.defaultModel : model, url: ClaudeOrganizer.endpoint)
-        }
-        guard !model.isEmpty, let url = OpenAICompatibleOrganizer.endpoint(from: base) else { return nil }
-        return CloudCall(isAnthropic: false, apiKey: key, model: model, url: url)
-    }
-
-    /// The model's answer, as text, for the prompt.
+    /// The model's answer, as text, for the prompt. Every failure is an
+    /// `AIFailure`; the custom model is asked like every other question.
     static func answer(_ prompt: JudgePrompt, engine: ChapterJudgeEngine, settings: AISettings = .load()) async throws -> String {
         switch engine {
         case .rules:
-            throw Failure.unavailable
+            throw AIFailure(.notSetUp)
         case .onDevice:
             #if canImport(FoundationModels)
             if #available(macOS 26.0, *) {
@@ -280,64 +257,20 @@ enum ChapterJudgeModel {
                 return try await session.respond(to: prompt.user).content
             }
             #endif
-            throw Failure.unavailable
+            throw AIFailure(.unavailable)
         case .cloud:
-            guard let call = cloudCall(settings: settings) else { throw Failure.unavailable }
-            return try await cloud(prompt, call: call)
-        }
-    }
-
-    private static func cloud(_ prompt: JudgePrompt, call: CloudCall) async throws -> String {
-        var request = URLRequest(url: call.url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 60
-        let body: [String: Any]
-        if call.isAnthropic {
-            request.setValue("application/json", forHTTPHeaderField: "content-type")
-            request.setValue(call.apiKey, forHTTPHeaderField: "x-api-key")
-            request.setValue("2026-10-21", forHTTPHeaderField: "anthropic-version")
-            var outputConfig: [String: Any] = [:]
-            if let schema = (try? JSONSerialization.jsonObject(with: Data(prompt.responseSchemaJSON.utf8))) as? [String: Any] {
-                outputConfig["format"] = ["type": "json_schema", "schema": schema]
+            let endpoint = try NoteOrganizerFactory.cloudEndpoint(settings: settings).get()
+            let question = AIQuestion(
+                system: prompt.system,
+                user: prompt.user,
+                schemaJSON: prompt.responseSchemaJSON,
+                maxTokens: 1_000,
+                timeout: AIConnection.judgingWait
+            )
+            return try await AIService.ask(question, of: endpoint) { request in
+                try await AIConnection.judging.data(for: request)
             }
-            var anthropic: [String: Any] = [
-                "model": call.model,
-                "max_tokens": 1_000,
-                "system": prompt.system,
-                "messages": [["role": "user", "content": prompt.user]],
-            ]
-            // Only the models we list get the newer options.
-            if let known = ClaudeModel(rawValue: call.model) {
-                outputConfig["effort"] = "low"
-                if known.supportsServerFallback {
-                    anthropic["fallbacks"] = "default"
-                    request.setValue(ClaudeOrganizer.fallbackBeta, forHTTPHeaderField: "anthropic-beta")
-                }
-            }
-            anthropic["output_config"] = outputConfig
-            body = anthropic
-        } else {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("Bearer \(call.apiKey)", forHTTPHeaderField: "Authorization")
-            body = [
-                "model": call.model,
-                "messages": [
-                    ["role": "system", "content": prompt.system],
-                    ["role": "user", "content": prompt.user],
-                ],
-            ]
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let object = try await CloudHTTP.send(request, session: .shared)
-        if call.isAnthropic {
-            let blocks = object["content"] as? [[String: Any]] ?? []
-            let text = blocks.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
-            guard !text.isEmpty else { throw Failure.badResponse }
-            return text
-        }
-        let choices = object["choices"] as? [[String: Any]] ?? []
-        guard let text = (choices.first?["message"] as? [String: Any])?["content"] as? String else { throw Failure.badResponse }
-        return text
     }
 }
 

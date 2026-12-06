@@ -11,6 +11,8 @@ public enum LogCategory: String, CaseIterable, Sendable {
     case importing
     case people
     case sharing
+    /// Asking an AI model: organizing memories, judging chapters, testing the connection.
+    case ai
 }
 
 /// One thing worth logging, made only of parts that cannot carry anything

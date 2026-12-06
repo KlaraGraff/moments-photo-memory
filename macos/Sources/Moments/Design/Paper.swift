@@ -564,11 +564,15 @@ private struct InkRevealRenderer: TextRenderer, Animatable {
 
 /// A short line saying something went wrong or went right. A problem is
 /// told by the accent's warning triangle beside ink text, never by a red;
-/// done is sage with a tick.
+/// done is sage with a tick; waiting (something went wrong that comes right
+/// by itself, and Moments tries again) is a muted clock beside ink text.
 struct PaperStatus: View {
     enum Kind {
+        /// The person has to change something.
         case problem
         case done
+        /// Nothing to do: Moments tries again by itself.
+        case waiting
     }
 
     let kind: Kind
@@ -580,13 +584,28 @@ struct PaperStatus: View {
     }
 
     var body: some View {
-        let isProblem: Bool = kind == .problem
         Label {
             Text(text)
-                .foregroundStyle(isProblem ? Paper.ink : Paper.positive)
+                .foregroundStyle(kind == .done ? Paper.positive : Paper.ink)
         } icon: {
-            Image(systemName: isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(isProblem ? Paper.accent : Paper.positive)
+            Image(systemName: symbol)
+                .foregroundStyle(iconColor)
+        }
+    }
+
+    private var symbol: String {
+        switch kind {
+        case .problem: return "exclamationmark.triangle.fill"
+        case .done: return "checkmark.circle.fill"
+        case .waiting: return "clock"
+        }
+    }
+
+    private var iconColor: Color {
+        switch kind {
+        case .problem: return Paper.accent
+        case .done: return Paper.positive
+        case .waiting: return Paper.muted
         }
     }
 }

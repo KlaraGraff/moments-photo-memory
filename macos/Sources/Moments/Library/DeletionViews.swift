@@ -223,7 +223,7 @@ struct DeletionUndoBar: View {
             .background(Paper.raised, in: Capsule())
             .overlay(Capsule().strokeBorder(Paper.shadow.opacity(0.08)))
             .shadow(color: Paper.shadow.opacity(0.12), radius: 8, y: 2)
-            .padding(.bottom, 18)
+            .padding(.bottom, 20)
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("delete.bar")

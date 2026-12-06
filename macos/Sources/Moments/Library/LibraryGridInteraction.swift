@@ -144,7 +144,7 @@ struct LibrarySelectionSubtitle: ViewModifier {
             // Tests read the count here; people see it in the title bar.
             .background(alignment: .topLeading) {
                 Text(String(count))
-                    .font(.system(size: 1))
+                    .font(.system(size: 1)) // design-allow: font-size 给测试读的隐形文字
                     .foregroundStyle(.clear)
                     .allowsHitTesting(false)
                     .accessibilityValue(String(count))

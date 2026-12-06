@@ -1,3 +1,4 @@
+// not-high-risk: a cache of burst measurements; lost, the photos are measured again
 import AppKit
 import Foundation
 import ImageIO

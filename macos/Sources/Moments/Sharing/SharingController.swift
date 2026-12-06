@@ -288,8 +288,11 @@ final class SharingController {
             settings.role = .owner
             settings.scope = .selectedTrips(tripIDs)
             settings.zoneOwnerName = accounts.currentAccountID
+            settings.sharingSince = share.creationDate
             try store.saveSettings(settings)
             if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
+        } else {
+            noteSharingSince(share)
         }
         if phase != .shared(isOwner: true) { phase = .invited }
         try startEngine(folder: store.folder)
@@ -387,6 +390,7 @@ final class SharingController {
             await shareEnded()
             return
         }
+        noteSharingSince(share)
         let partner = share.participants.first { $0.role != .owner && $0.acceptanceStatus == .accepted }
         if let partner {
             phase = .shared(isOwner: true)
@@ -400,6 +404,17 @@ final class SharingController {
         } else {
             phase = .invited
         }
+    }
+
+    /// When the share now in place was made, by the server's clock
+    /// (`SyncStateStore.Settings.sharingSince`): after a restore, what the
+    /// partner wrote since then and the zone no longer has leaves this Mac.
+    /// Kept for a share made before this was saved, too, once it is read.
+    private func noteSharingSince(_ share: CKShare) {
+        guard let made = share.creationDate else { return }
+        if let known = settings.sharingSince, abs(known.timeIntervalSince(made)) < 1 { return }
+        settings.sharingSince = made
+        try? settingsStore?.saveSettings(settings)
     }
 
     /// After each fetch the owner's Mac reads the share again when it may

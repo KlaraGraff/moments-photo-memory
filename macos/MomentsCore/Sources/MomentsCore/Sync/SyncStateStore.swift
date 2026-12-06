@@ -23,8 +23,9 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///   - `names.json`: the IDs behind hashed record names.
 ///   - `restored-from-backup.json`, while the engine catches up after the
 ///     library was restored from a backup (``forgetProgressAfterRestore(root:restoredAt:)``),
-///     and `restored-copies.json`, the restored copies of records changed
-///     since then (``loadRestoredCopies()``).
+///     with `restored-keys.json`, which records of the share the restored
+///     library held (``loadRestoredKeys()``), and `restored-copies.json`,
+///     the restored copies of records changed since then (``loadRestoredCopies()``).
 ///
 /// Every write goes to a temporary file first and is then renamed into
 /// place, so a crash leaves the old file or the new one, never half of one.
@@ -45,19 +46,27 @@ public final class SyncStateStore {
         /// The zone owner's record name, which the participant needs to
         /// address the zone in the shared database.
         public var zoneOwnerName: String?
+        /// On the owner's Mac: when the share now in place was made, by the
+        /// server's clock. What the partner wrote since reached his Mac
+        /// through this share's zone; what she wrote before may be left
+        /// from an earlier one. Nil until the owner's Mac has read the share
+        /// (settings saved before this was kept).
+        public var sharingSince: Date?
 
         public init(
             scope: SharingScope = .selectedTrips([]),
             partnerAccountID: String? = nil,
             zoneName: String = SyncStateStore.defaultZoneName,
             role: Role? = nil,
-            zoneOwnerName: String? = nil
+            zoneOwnerName: String? = nil,
+            sharingSince: Date? = nil
         ) {
             self.scope = scope
             self.partnerAccountID = partnerAccountID
             self.zoneName = zoneName
             self.role = role
             self.zoneOwnerName = zoneOwnerName
+            self.sharingSince = sharingSince
         }
     }
 
@@ -123,6 +132,7 @@ public final class SyncStateStore {
     private static let settingsFileName = "settings.json"
     private static let restoredFileName = "restored-from-backup.json"
     private static let restoredCopiesFileName = "restored-copies.json"
+    private static let restoredKeysFileName = "restored-keys.json"
 
     private struct RestoreMark: Codable {
         var restoredAt: Date
@@ -243,6 +253,7 @@ public final class SyncStateStore {
     public func finishCatchingUpAfterRestore(confirmingShare: Bool = false) throws {
         let url = folder.appendingPathComponent(Self.restoredFileName)
         try removeIfPresent(folder.appendingPathComponent(Self.restoredCopiesFileName))
+        try removeIfPresent(folder.appendingPathComponent(Self.restoredKeysFileName))
         if confirmingShare {
             let mark = (try? Data(contentsOf: url)).flatMap { try? Self.decoder.decode(RestoreMark.self, from: $0) }
             try Self.writeMark(RestoreMark(restoredAt: mark?.restoredAt ?? Date(), forgotten: true, caughtUp: true), in: folder)
@@ -274,6 +285,19 @@ public final class SyncStateStore {
         } else {
             try save(copies, to: Self.restoredCopiesFileName)
         }
+    }
+
+    /// While catching up after a restore: the records of the share the
+    /// restored library held that the zone had not shown this Mac yet, as
+    /// the sync layer first saw them (``SyncCoordinator``). One of them gone
+    /// from here when its zone copy comes was deleted here since. Nil
+    /// before they are saved. Gone with the catch-up.
+    public func loadRestoredKeys() -> Set<SyncRecordKey>? {
+        load([SyncRecordKey].self, from: Self.restoredKeysFileName).map { Set($0) }
+    }
+
+    public func saveRestoredKeys(_ keys: Set<SyncRecordKey>) throws {
+        try save(keys.sorted(), to: Self.restoredKeysFileName)
     }
 
     /// What the saved sync settings under `root` say about sharing on this

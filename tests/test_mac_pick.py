@@ -35,6 +35,8 @@ class FakeHub:
             return {'workflow_runs': self.beats}
         if path.startswith('actions/workflows/ui-tests.yml/runs'):
             return {'workflow_runs': self.ui_runs}
+        if path.startswith('actions/workflows/mac-rescue.yml/runs'):
+            return {'workflow_runs': getattr(self, 'rescues', [])}
         if path.startswith('actions/runs?status='):
             status = path.split('status=')[1].split('&')[0]
             return {'workflow_runs': [r for r in self.runs if r['status'] == status]}
@@ -196,24 +198,56 @@ class Rescue(unittest.TestCase):
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, [])
 
-    def test_moves_a_waiting_mac_job_while_unreachable(self):
-        hub = FakeHub([beat(1, minutes=90)], runs=[run(7)], jobs={7: [mac_job()]})
-        mp.rescue(hub, sleep=lambda s: None)
-        self.assertEqual(hub.posts, ['actions/workflows/mac-heartbeat.yml/dispatches',
-                                     'actions/runs/7/cancel', 'actions/runs/7/rerun'])
+    def test_moves_runs_off_a_lane_that_takes_no_jobs(self):
+        hub = FakeHub(runs=[run(7)], jobs={7: [mac_job(minutes=25)]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
+        self.assertEqual(out.getvalue(), 'stuck_build=true\n')
 
-    def test_leaves_everything_while_reachable(self):
-        hub = FakeHub([beat(1)], runs=[run(7)], jobs={7: [mac_job()]})
+    def test_a_busy_lane_is_not_stuck(self):
+        hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=60, lane='window')],
+                            8: [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, [])
 
+    def test_the_other_lane_being_busy_does_not_count(self):
+        hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=30, lane='window')],
+                            8: [mac_job('in_progress', runner='OAMacBook-Pro-moments-photo-memory-build-2')]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
+        self.assertEqual(out.getvalue(), 'stuck_window=true\n')
+
     def test_leaves_short_waits_heartbeats_github_jobs_and_twice_moved_runs(self):
-        hub = FakeHub([beat(1, minutes=90)],
-                      runs=[run(7), run(8, path='.github/workflows/mac-heartbeat.yml'), run(9, attempt=3), run(10)],
-                      jobs={7: [mac_job(minutes=5)], 8: [mac_job()], 9: [mac_job()],
+        hub = FakeHub(runs=[run(7), run(8, path='.github/workflows/mac-heartbeat.yml'), run(9, attempt=3), run(10)],
+                      jobs={7: [mac_job(minutes=5, lane='window')], 8: [mac_job()], 9: [mac_job()],
                             10: [dict(mac_job(), labels=['macos-latest'])]})
         mp.rescue(hub, sleep=lambda s: None)
-        self.assertEqual(hub.posts, ['actions/workflows/mac-heartbeat.yml/dispatches'])
+        self.assertEqual(hub.posts, [])
+
+
+class LanePick(unittest.TestCase):
+    def pick(self, hub, lane):
+        out = io.StringIO()
+        mp.pick(lane, {}, hub, out, **NO_SLEEP)
+        return out.getvalue()
+
+    def test_a_stuck_lane_sends_new_jobs_to_github(self):
+        hub = FakeHub([beat(1)], runs=[run(7)], jobs={7: [mac_job(minutes=30, lane='window')]})
+        self.assertIn('macos-latest', self.pick(hub, 'window'))
+        self.assertIn('mac-build', self.pick(hub, 'build'))
+
+    def test_a_lane_stays_off_for_an_hour_after_a_rescue(self):
+        hub = FakeHub([beat(1)])
+        hub.rescues = [dict(id=50, status='completed', updated_at=ago(30))]
+        hub.jobs[50] = [dict(status='completed', steps=[dict(name='Window lane was stuck', conclusion='success')])]
+        self.assertIn('macos-latest', self.pick(hub, 'window'))
+        self.assertIn('mac-build', self.pick(hub, 'build'))
+        hub.rescues[0]['updated_at'] = ago(70)
+        self.assertIn('mac-window', self.pick(hub, 'window'))
 
 
 if __name__ == '__main__':

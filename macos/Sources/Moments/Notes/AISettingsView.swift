@@ -183,6 +183,10 @@ struct AISettingsSections: View {
         let setup = "\(enabled)|\(engineRaw)"
         let switched = seenSetup.map { $0 != setup } ?? false
         seenSetup = setup
+        // Turning AI on or choosing the custom model is a change too: a
+        // setup already filled in is tested, and words kept from failed
+        // tries go once it answers.
+        if switched { fieldsEdited = true }
         guard enabled, engine == .cloud else {
             status = .idle
             // Switched to the on-device model, and it can run here: words

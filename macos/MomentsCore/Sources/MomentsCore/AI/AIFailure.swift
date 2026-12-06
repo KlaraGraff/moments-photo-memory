@@ -304,15 +304,19 @@ extension AIFailure: CustomNSError {
 
 extension AIFailure {
     /// What the service said, for the diagnostics file: the words under
-    /// "Details", with keys, file paths, email and IP addresses and account
-    /// IDs taken out. A model's own words never go: a refusal is left out,
-    /// and an answer in the wrong form keeps only why it can't be used.
+    /// "Details", keeping only plain words and small numbers
+    /// (`ServiceErrorWords.plainWords`), so a key or part of one, a path,
+    /// an address, an account ID or a host name never goes. A model's own
+    /// words never go either: a refusal is left out, and an answer in the
+    /// wrong form keeps only why it can't be used. The system's network
+    /// errors add nothing to their code and can name the host: left out.
     /// `nil` when nothing is left.
     ///
     /// Only for a question that carried nothing of the person's (the
     /// connection test's fixed sample): a service can quote back what it was
     /// sent, in pieces too small to find.
     public func diagnosticWords() -> String? {
+        guard networkCode == nil else { return nil }
         var words = detail
         switch kind {
         case .refused:
@@ -323,9 +327,7 @@ extension AIFailure {
         default:
             break
         }
-        words = ServiceErrorWords.withoutPersonalShapes(ServiceErrorWords.shortened(words))
-            .trimmingCharacters(in: .whitespaces)
-        return words.isEmpty || words == "…" ? nil : words
+        return ServiceErrorWords.plainWords(ServiceErrorWords.shortened(words))
     }
 }
 
@@ -465,21 +467,82 @@ struct ServiceErrorWords: Equatable {
         return line.count <= 300 ? line : String(line.prefix(299)) + "…"
     }
 
-    /// `text` without file paths (from where one starts to the next quote or
-    /// the end, since a folder's name can hold spaces and brackets), email
-    /// and IP addresses, and OpenAI's account IDs (`org-…`, `proj_…`).
-    static func withoutPersonalShapes(_ text: String) -> String {
-        let shapes: [(pattern: String, replacement: String)] = [
-            (#"(?:file://|~/|/(?:Users|private|var|Volumes|tmp|Library|System|Applications|home)/|\b[A-Za-z]:\\)[^"'“”‘’]*"#, "…"),
-            (#"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, "•••@•••"),
-            (#"\b\d{1,3}(?:\.\d{1,3}){3}\b"#, "•••"),
-            (#"\b(org|proj)[-_][A-Za-z0-9]{8,}"#, "$1-•••"),
-        ]
-        var text = text
-        for shape in shapes {
-            text = text.replacingOccurrences(of: shape.pattern, with: shape.replacement, options: .regularExpression)
+    /// Only the plain words and small numbers of `text`; anything else
+    /// becomes "…". A word is letters only (any script, joined by `-`, `_`
+    /// or an apostrophe, not mixed up and down like a key), a number has at
+    /// most six digits (with a decimal part, a currency sign, `%` or a unit
+    /// such as `s`). So a key or part of one, a path, an address, an ID, a
+    /// model or host name never stays. A path goes whole, up to the next
+    /// double quote, since a folder's name can hold spaces. `nil` when no
+    /// word is left.
+    static func plainWords(_ text: String) -> String? {
+        let pathless = text.replacingOccurrences(of: pathPattern, with: "…", options: .regularExpression)
+        var kept = ""
+        var word = ""
+        var anyWord = false
+        func endWord() {
+            guard !word.isEmpty else { return }
+            if !word.contains(where: { $0.isLetter || $0.isNumber }) {
+                kept += word // "-", "…", "•••": nothing in it to carry anything
+            } else if isPlainWord(word) {
+                kept += word
+                anyWord = true
+            } else {
+                kept += "…"
+            }
+            word = ""
         }
-        return text
+        for character in pathless {
+            if character.isWhitespace || wordBreaks.contains(character) {
+                endWord()
+                kept.append(character)
+                continue
+            }
+            // "请60秒后再试": Chinese and digits are separate words.
+            if let last = word.last, isNonASCIILetter(last) && isASCIIDigit(character) || isASCIIDigit(last) && isNonASCIILetter(character) {
+                endWord()
+            }
+            word.append(character)
+        }
+        endWord()
+        guard anyWord else { return nil }
+        let joined = kept.replacingOccurrences(of: #"…(?:[\s,;:.|/\-]*…)+"#, with: "…", options: .regularExpression)
+        return joined.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    /// Where a path starts: `file://`, `~/`, `/folder/`, `C:\`, `D:/`, `\\server`.
+    static let pathPattern = #"(?:file://|~/|(?<![\w:/.\-])/[A-Za-z0-9._\-]+/|\b[A-Za-z]:[\\/]|\\\\[A-Za-z0-9])[^"“”]*"#
+    static let wordBreaks: Set<Character> = [
+        ",", ";", "!", "?", "(", ")", "[", "]", "{", "}", "<", ">", "\"", "“", "”", "|", "=", "&",
+        "（", "）", "，", "。", "：", "；", "！", "？", "、", "「", "」", "【", "】", "《", "》",
+    ]
+
+    static func isPlainWord(_ raw: String) -> Bool {
+        var word = Substring(raw)
+        while let last = word.last, ".:'‘’".contains(last) { word = word.dropLast() }
+        while let first = word.first, "'‘’".contains(first) { word = word.dropFirst() }
+        guard !word.isEmpty, word.count <= 40 else { return false }
+        let text = String(word)
+        if text.range(of: #"^[$＄¥€£]?\d{1,6}(?:[.,]\d{1,6})?(?:%|s|ms|m|h|k|rpm|tpm|rpd)?$"#, options: .regularExpression) != nil {
+            return true
+        }
+        guard text.range(of: #"^\p{L}+(?:[-_'’]\p{L}+)*$"#, options: .regularExpression) != nil else { return false }
+        // "TokenStatusExhausted" or "OpenAI", not "kQzVxwPd".
+        var turns = 0
+        var previous: Character?
+        for character in text {
+            if let previous, previous.isASCII, previous.isLowercase, character.isASCII, character.isUppercase { turns += 1 }
+            previous = character
+        }
+        return turns <= 2
+    }
+
+    private static func isNonASCIILetter(_ character: Character) -> Bool {
+        !character.isASCII && character.isLetter
+    }
+
+    private static func isASCIIDigit(_ character: Character) -> Bool {
+        character.isASCII && character.isNumber
     }
 
     /// A web page's title, or its text without tags.

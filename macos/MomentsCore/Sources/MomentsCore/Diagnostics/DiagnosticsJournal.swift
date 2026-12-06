@@ -21,9 +21,9 @@ public enum LogCategory: String, CaseIterable, Sendable {
 /// a count. Never a memory, a place, a coordinate, a path or a name: there
 /// is no field for them, and every field is cut down to safe characters.
 /// The one field of words is `said`, only on the event of a failed AI
-/// connection test, whose question is a fixed sample: what the service
-/// said, once `AIFailure.diagnosticWords` took out keys, paths and
-/// addresses.
+/// connection test, whose question is a fixed sample: the plain words of
+/// what the service said (`AIFailure.diagnosticWords`), never a key, path,
+/// address or ID.
 public struct DiagnosticEvent: Equatable, Sendable {
     public var date: Date
     public var category: LogCategory
@@ -60,14 +60,16 @@ public struct DiagnosticEvent: Equatable, Sendable {
         self.count = count
     }
 
-    /// The event of an AI question that carried nothing of the person's
-    /// (the connection test's fixed sample): its code like any error's, and
-    /// what the service said. A question with a memory's words in it logs
-    /// its code only (`init(_:_:site:error:…)`), since a service can quote
-    /// back what it was sent.
-    public init(_ category: LogCategory, _ name: StaticString, site: String? = nil, failure: AIFailure, date: Date = Date()) {
-        self.init(category, name, site: site, error: failure, date: date)
-        said = failure.diagnosticWords()
+    /// A failed AI connection test (Settings → AI), whose question is a
+    /// fixed sample: its code like any error's, and the plain words of what
+    /// the service said (`AIFailure.diagnosticWords`). Every other AI
+    /// failure logs its code only (`init(_:_:site:error:…)`), since a
+    /// question with a memory in it can come back quoted in the service's
+    /// error.
+    public static func aiConnectionTestFailed(_ failure: AIFailure, site: String? = nil, date: Date = Date()) -> DiagnosticEvent {
+        var event = DiagnosticEvent(.ai, "connection-test-failed", site: site, error: failure, date: date)
+        event.said = failure.diagnosticWords()
+        return event
     }
 
     /// "saving save-failed site=TripEdits.swift:358 error=NSCocoaErrorDomain/134030 id=1A2B3C4D count=2";
@@ -80,8 +82,7 @@ public struct DiagnosticEvent: Equatable, Sendable {
     }
 
     /// The line without what a service said, for the system log, which
-    /// keeps its lines on disk: those words stay in the in-memory journal
-    /// that the diagnostics file is made from.
+    /// keeps its lines on disk for days.
     public var codeLine: String {
         var parts = [category.rawValue, name]
         if let site { parts.append("site=\(site)") }

@@ -271,28 +271,40 @@ final class AIFailureTests: XCTestCase {
         XCTAssertNil(event.said, "Only an AI failure's own event carries words")
     }
 
-    func testDiagnosticsGetTheServicesWordsWithoutKeysPathsOrAccounts() {
-        // OpenAI's wrong key: the half-hidden key goes, the page to fix it stays.
+    func testDiagnosticsGetOnlyThePlainWordsOfWhatTheServiceSaid() {
+        // OpenAI's wrong key: no part of the key and no address stays.
         let key = AIFailure.http(status: 401, body: openAI(
             "Incorrect API key provided: sk-test****0000. You can find your API key at https://platform.openai.com/account/api-keys.",
             type: "invalid_request_error", code: "invalid_api_key"
         ))
-        XCTAssertEqual(
-            key.diagnosticWords(),
-            "Incorrect API key provided: sk-•••. You can find your API key at https://platform.openai.com/account/api-keys."
-        )
-        // The key itself, when a service repeats it whole.
-        let repeated = AIFailure.http(status: 401, body: openAI("Invalid key test-key-0000 for this account"), key: "test-key-0000")
-        XCTAssertEqual(repeated.diagnosticWords(), "Invalid key ••• for this account")
+        XCTAssertEqual(key.diagnosticWords(), "Incorrect API key provided: … You can find your API key at …")
+        // The key itself when a service repeats it whole (its mask stays), and short masks.
+        let repeated = AIFailure.http(status: 401, body: openAI("Invalid key test-key-0000 (xa***cd) for this account"), key: "test-key-0000")
+        XCTAssertEqual(repeated.diagnosticWords(), "Invalid key ••• (…) for this account")
+        // A gateway's code and Chinese words stay; its key in brackets doesn't.
+        let gateway = AIFailure(.quotaUsedUp, status: 403, detail: "该令牌额度已用尽 TokenStatusExhausted[sk-abc***xyz]")
+        XCTAssertEqual(gateway.diagnosticWords(), "该令牌额度已用尽 TokenStatusExhausted[…]")
+        let wait = AIFailure(.rateLimited, status: 429, detail: "请求过于频繁，请60秒后再试 (rate_limit_exceeded, 20s)")
+        XCTAssertEqual(wait.diagnosticWords(), "请求过于频繁，请60秒后再试 (rate_limit_exceeded, 20s)")
 
-        // Addresses and an account ID.
-        let account = AIFailure(.forbidden, status: 403, detail: "Blocked for org-AbCdEf123456 (someone@example.com, 203.0.113.7).")
-        XCTAssertEqual(account.diagnosticWords(), "Blocked for org-••• (•••@•••, •••).")
-        // A path goes up to the next quote or the end: folders have spaces.
-        let path = AIFailure(.other, detail: "Couldn't write /Volumes/Synthetic/My Library (2)/ZZSECRET.log")
+        // Account IDs, project numbers, addresses and hosts.
+        let account = AIFailure(.forbidden, status: 403, detail: "Blocked for org-AbCdEf123456 (someone@example.com, 203.0.113.7, fe80::1).")
+        XCTAssertEqual(account.diagnosticWords(), "Blocked for … (…).")
+        let project = AIFailure(.forbidden, status: 403, detail: "Consumer project 123456789012 has been suspended, see https://console.example.com/apis?project=123456789012")
+        XCTAssertEqual(project.diagnosticWords(), "Consumer project … has been suspended, see …?project=…")
+        let model = AIFailure(.modelNotFound, status: 404, detail: "The model ft:gpt-4o-mini:synthetic-studio::abc123 does not exist")
+        XCTAssertEqual(model.diagnosticWords(), "The model … does not exist")
+        let page = AIFailure.http(status: 502, body: Data("<html><title>relay.example.dev | 502: Bad gateway</title></html>".utf8))
+        XCTAssertEqual(page.diagnosticWords(), "… | 502: Bad gateway")
+        // The system's network words name the host and add nothing to the code.
+        let certificate = AIFailure.network(code: -1202, description: "The certificate for this server is invalid. You might be connecting to a server that is pretending to be “relay.example.dev”.")
+        XCTAssertNil(certificate.diagnosticWords())
+
+        // A path goes whole: spaces, apostrophes and brackets in folder names.
+        let path = AIFailure(.other, detail: "Couldn't write /Volumes/Synthetic/Anna's Drive/My Library (2)/ZZSECRET.log")
         XCTAssertEqual(path.diagnosticWords(), "Couldn't write …")
-        let quoted = AIFailure(.other, detail: #"Couldn't open "C:\Synthetic\ZZSECRET.txt" here"#)
-        XCTAssertEqual(quoted.diagnosticWords(), #"Couldn't open "…" here"#)
+        let windows = AIFailure(.other, detail: #"Couldn't open "C:\Synthetic\ZZSECRET.txt" or D:/Synthetic Files/x or \\nas\share\x"#)
+        XCTAssertEqual(windows.diagnosticWords(), #"Couldn't open "…" or …"#)
 
         // A model's own words never go.
         XCTAssertNil(AIFailure(.refused, status: 200, detail: "I can't help with that").diagnosticWords())
@@ -303,6 +315,7 @@ final class AIFailureTests: XCTestCase {
         // Nothing left to say.
         XCTAssertNil(AIFailure(.notSetUp).diagnosticWords())
         XCTAssertNil(AIFailure(.other, detail: "/Volumes/Synthetic/ZZSECRET").diagnosticWords())
+        XCTAssertNil(AIFailure(.other, detail: "kQzVxwPd 20251205123456789").diagnosticWords())
     }
 
     func testAFailureIsKeptAndReadBack() throws {

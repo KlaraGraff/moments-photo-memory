@@ -22,6 +22,8 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archiv
        'macos/Config/Signing.xcconfig','macos/Config/Local.xcconfig.example',
        'macos/Config/Moments.entitlements','macos/Config/Moments-Info.plist',
        'macos/Config/CloudKitSchema.ckdb',
+       # What the container's Production environment holds (type and field names only).
+       'macos/Config/CloudKitSchema.deployed.ckdb',
        'macos/Sources/Moments/Assets.xcassets/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/AccentColor.colorset/Contents.json',
        # The iOS type-check of the sources the Mac and iPhone apps share.
@@ -56,6 +58,18 @@ PATTERNS={
  'source-photo-id':r'\bP\d{4}\b',
 }
 
+# What may leave the device (AGENTS.md, Privacy): an image goes into a request
+# to a language model only from these files, each one flow the owner allowed.
+# A new flow is the owner's decision first; then add its file here.
+IMAGE_SENDERS={
+ # Chapter covers (owner, 2026-12-06): the short list's thumbnails to the
+ # person's own AI, once per chapter; and the test that holds what goes out.
+ 'macos/MomentsCore/Sources/MomentsCore/Chapters/CoverPrompt.swift',
+ 'macos/MomentsCore/Tests/MomentsCoreTests/Chapters/CoverPickTests.swift',
+}
+# An image block in Anthropic's or an OpenAI-compatible chat request.
+IMAGE_PAYLOAD=r'"image_url"|"type"\s*:\s*"image"|"media_type"\s*:'
+
 def allowed(name):
     path=Path(name)
     if name in EXACT:
@@ -66,6 +80,10 @@ def allowed(name):
         return True
     # The design guides in docs/design/: text only, no pictures.
     if len(path.parts) == 3 and path.parts[:2] == ('docs', 'design') and path.suffix == '.md':
+        return True
+    # The lists of what the owner approved in mock-ups: text only; the
+    # mock-up pictures stay in the project folder.
+    if len(path.parts) == 4 and path.parts[:3] == ('docs', 'design', 'approved') and path.suffix == '.md':
         return True
     if len(path.parts) == 4 and path.parts[:2] == ('.github', 'actions') and path.name in {'action.yml', 'action.yaml'}:
         return True
@@ -101,6 +119,8 @@ def inspect(name,data):
     if '\0' in text:errors.append('binary-or-symlink')
     for rule,pattern in PATTERNS.items():
         if re.search(pattern,text):errors.append(rule)
+    if name.endswith('.swift') and name not in IMAGE_SENDERS and re.search(IMAGE_PAYLOAD,text):
+        errors.append('image-to-ai-outside-allowed-flows')
     if name=='demo/sample-data.json':
         try:
             sample=json.loads(text)

@@ -67,6 +67,17 @@ struct TripsScreen: View {
     /// Covers chosen by hand, by trip id; a library decision. This screen is
     /// the only place that changes them.
     @State private var coverStore = TripAssignmentLocks.store.string(forKey: TripCoverChoice.defaultsKey) ?? ""
+    /// Covers the device (or the person's AI) picked for chapters nobody
+    /// chose one for, by chapter id (`ChapterCoverRunner`).
+    @State private var pickedCovers: [String: String] = ChapterCoverStore.picked()
+    /// One picker for the library, kept while this page comes and goes, so
+    /// a question on its way to the AI is waited for, not sent again, when
+    /// the page comes back.
+    @MainActor private static let coverRunner = ChapterCoverRunner(tools: ChapterCoverRunner.Tools { (item: MediaItem) async -> CGImage? in
+        await ThumbnailCache.shared.lookImage(for: ThumbnailSource(item: item), width: ChapterCoverRunner.lookWidth, height: ChapterCoverRunner.lookHeight)
+    })
+    @Environment(ImportController.self) private var folderImport: ImportController?
+    @Environment(PhotosImportController.self) private var photosImport: PhotosImportController?
     @State private var isCreatingTrip = false
     /// The trip "This is not a trip" was chosen on.
     @State private var notTripRequest: NotTripRequest?
@@ -390,6 +401,9 @@ struct TripsScreen: View {
                     systemImage: "book.pages",
                     description: Text("Import photos and trips appear here on their own. Use + for an event, a celebration or any stretch of time.")
                 )
+                // On paper, as every other page; the bare state is white.
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Paper.canvas)
             } else if document.trips.isEmpty && chapterDocs.isEmpty {
                 // Built on appear; until then show the bare page, not "0 trips".
                 Paper.canvas
@@ -408,11 +422,12 @@ struct TripsScreen: View {
                 )
                 .transition(reduceMotion ? ChapterMotion.fade : ChapterMotion.page)
             } else {
+                let chapters: [TimelineTrip] = allChapters
                 TripShelfView(
-                    trips: allChapters,
+                    trips: chapters,
                     target: targetLookup,
                     itemByID: itemByID,
-                    covers: TripCoverChoice.decode(coverStore),
+                    covers: ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: chapters),
                     memories: memories,
                     joinOffers: joinOffers,
                     returnTripID: returnTripID,
@@ -532,6 +547,7 @@ struct TripsScreen: View {
             case KnownPlaceStore.key: placeBook = KnownPlaceStore.book()
             case FrequentPlaceStore.key: frequentBook = FrequentPlaceStore.book()
             case ChapterJudgeStore.key: judgeBook = ChapterJudgeStore.book()
+            case ChapterCoverStore.key: pickedCovers = ChapterCoverStore.picked()
             default: break
             }
         }
@@ -575,6 +591,57 @@ struct TripsScreen: View {
             startBuildingIfIdle()
         }
         .task(id: joinOfferKey) { await findJoinOffers() }
+        .task(id: coverPickKey) { await pickCovers() }
+    }
+
+    /// An import is bringing photos in: covers are picked as they arrive,
+    /// but the AI is asked only once the chapter is whole.
+    private var isImporting: Bool {
+        folderImport?.isRunning == true || photosImport?.isRunning == true
+    }
+
+    /// Moves when a chapter's photos, a cover chosen by hand, or an import
+    /// starting or ending could change what the cover picker does.
+    private var coverPickKey: Int {
+        var hasher = Hasher()
+        for chapter in allChapters {
+            hasher.combine(chapter.id)
+            hasher.combine(chapter.itemCount)
+        }
+        hasher.combine(coverStore)
+        hasher.combine(isImporting)
+        hasher.combine(documentKey != 0)
+        hasher.combine(shelfIsComplete)
+        return hasher.finalize()
+    }
+
+    /// Every kind of chapter has been built for the photos shown: the
+    /// document, and the long stays and frequent places found in it.
+    private var shelfIsComplete: Bool {
+        guard documentKey != 0, let found = LongStayFinder.cached(key: staysKey) else { return false }
+        if found.stays.isEmpty && found.frequentPlaceIDs.isEmpty { return true }
+        return Self.lastPlaceChapters?.key == placeChaptersKey
+    }
+
+    /// Picks the covers of chapters nobody chose one for, after the page
+    /// has settled (see `ChapterCoverRunner`). Waits for the first build:
+    /// until then there are no chapters to pick for.
+    private func pickCovers() async {
+        guard ChapterCoverRunner.isOn, !items.isEmpty, documentKey != 0 else { return }
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled else { return }
+        let index: PeopleFaceIndex = await store.peopleIndex()
+        guard !Task.isCancelled else { return }
+        await Self.coverRunner.run(
+            chapters: allChapters,
+            chosen: TripCoverChoice.decode(coverStore),
+            itemByID: itemByID,
+            memories: memories,
+            ourPhotos: ChapterCoverRunner.ourPhotos(index: index, relations: store.relations),
+            context: modelContext,
+            askAI: !isImporting,
+            shelfIsComplete: shelfIsComplete
+        )
     }
 
     /// Moves when what the join offers are worked out from changes:
@@ -2673,33 +2740,31 @@ struct TripPrints: View {
 }
 
 /// Opening a chapter: the shelf steps back (fades and shrinks a little)
-/// while the chapter's page rises into place just after it; closing, the
-/// page sinks away and the shelf comes forward again a moment later.
+/// while the chapter's page rises into place; closing, the page sinks away
+/// and the shelf comes forward again.
+///
+/// The transitions carry no animation of their own: they play only inside
+/// the animated change of a chapter click (`withAnimation(Motion.open)` /
+/// `Motion.close`). Arriving from the sidebar, or the shelf replacing the
+/// blank page once chapters are built, swaps at once, as the design asks
+/// for page switches. With their own animation they ran on every such swap
+/// and cost about 0.3 s of main-thread work per visit (batch probe 12-05).
 enum ChapterMotion {
     /// How far the page travels as it comes and goes.
     static let rise: CGFloat = 36
 
-    /// With Reduce Motion: a plain 0.2 s cross-fade, nothing moves.
+    /// With Reduce Motion: a plain 0.2 s cross-fade, nothing moves. It keeps
+    /// its own animation because the chapter clicks then change without one.
     static var fade: AnyTransition {
         AnyTransition.opacity.animation(.easeOut(duration: 0.2))
     }
 
     static var shelf: AnyTransition {
-        .asymmetric(
-            insertion: AnyTransition.opacity.combined(with: .scale(scale: 0.97))
-                .animation(Motion.move.delay(0.06)),
-            removal: AnyTransition.opacity.combined(with: .scale(scale: 0.97))
-                .animation(.easeOut(duration: 0.2))
-        )
+        AnyTransition.opacity.combined(with: .scale(scale: 0.97))
     }
 
     static var page: AnyTransition {
-        .asymmetric(
-            insertion: AnyTransition.opacity.combined(with: .offset(y: rise))
-                .animation(Motion.move.delay(0.10)),
-            removal: AnyTransition.opacity.combined(with: .offset(y: rise))
-                .animation(Motion.close)
-        )
+        AnyTransition.opacity.combined(with: .offset(y: rise))
     }
 }
 
@@ -3399,16 +3464,9 @@ private struct TripDatesControl<Content: View>: View {
     let onApply: (Date, Date) -> Void
     @ViewBuilder let label: () -> Content
     @State private var isEditing = false
-    @State private var start = Date.now
-    @State private var end = Date.now
-    /// Made when the popover opens, so the preview follows the pickers cheaply.
-    @State private var preview: ((Date, Date) -> TripEdits.Plan)?
 
     var body: some View {
         Button {
-            start = startDate ?? photoDates.min() ?? .now
-            end = endDate ?? photoDates.max() ?? start
-            preview = makePreview()
             isEditing = true
         } label: {
             label().contentShape(Rectangle())
@@ -3417,18 +3475,59 @@ private struct TripDatesControl<Content: View>: View {
         .help(String(localized: "Change the dates"))
         .accessibilityIdentifier(identifier)
         .popover(isPresented: $isEditing, arrowEdge: .bottom) {
-            popover
+            TripDatesEditor(
+                opened: ChapterDatesDraft.opening(
+                    start: startDate,
+                    end: endDate,
+                    photoDates: photoDates,
+                    today: .now,
+                    calendar: .current
+                ),
+                photoDates: photoDates,
+                makePreview: makePreview,
+                onClose: { isEditing = false },
+                onApply: onApply
+            )
         }
+    }
+}
+
+/// The popover's pickers. They hold their own dates, made with the popover
+/// from the chapter's days, so the first frame already shows those days.
+/// (Set from the button instead, the end picker, held to "not before the
+/// start", kept showing the moment the page was built, not the chapter's
+/// last day.)
+private struct TripDatesEditor: View {
+    /// The days the popover opened on: Apply stays off until one changes.
+    let opened: ChapterDatesDraft
+    let photoDates: [Date]
+    let makePreview: () -> (Date, Date) -> TripEdits.Plan
+    let onClose: () -> Void
+    let onApply: (Date, Date) -> Void
+    @State private var start: Date
+    @State private var end: Date
+    /// Made when the popover opens, so the preview follows the pickers cheaply.
+    @State private var preview: ((Date, Date) -> TripEdits.Plan)?
+
+    init(
+        opened: ChapterDatesDraft,
+        photoDates: [Date],
+        makePreview: @escaping () -> (Date, Date) -> TripEdits.Plan,
+        onClose: @escaping () -> Void,
+        onApply: @escaping (Date, Date) -> Void
+    ) {
+        self.opened = opened
+        self.photoDates = photoDates
+        self.makePreview = makePreview
+        self.onClose = onClose
+        self.onApply = onApply
+        _start = State(initialValue: opened.start)
+        _end = State(initialValue: opened.end)
     }
 
     private var calendar: Calendar { .current }
 
-    private var isUnchanged: Bool {
-        guard let current = startDate, let currentEnd = endDate else { return false }
-        return calendar.isDate(current, inSameDayAs: start) && calendar.isDate(currentEnd, inSameDayAs: end)
-    }
-
-    private var popover: some View {
+    var body: some View {
         let plan = preview?(start, max(start, end)) ?? TripEdits.Plan()
         let elsewhere = plan.elsewhere.values.reduce(0) { $0 + $1.count }
         return VStack(alignment: .leading, spacing: 14) {
@@ -3470,19 +3569,23 @@ private struct TripDatesControl<Content: View>: View {
                 }
                 .disabled(photoDates.isEmpty)
                 Spacer(minLength: 16)
-                Button(String(localized: "Cancel")) { isEditing = false }
+                Button(String(localized: "Cancel")) { onClose() }
                     .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("trips.dates.cancel")
                 Button(String(localized: "Apply")) {
-                    isEditing = false
+                    onClose()
                     onApply(start, max(start, end))
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(isUnchanged)
+                .disabled(!opened.differs(start: start, end: end, calendar: calendar))
                 .accessibilityIdentifier("trips.dates.apply")
             }
         }
         .padding(16)
         .frame(minWidth: 320)
+        .onAppear {
+            if preview == nil { preview = makePreview() }
+        }
     }
 }
 

@@ -11,6 +11,15 @@ final class PhotosLibraryChangesTests: XCTestCase {
         XCTAssertEqual(net.deleted, ["synthetic-old"])
     }
 
+    func testEditedLeavesOutNewAndRemovedAssets() {
+        let edited = PhotosLibraryChanges.edited([
+            PhotosChangeBatch(inserted: ["synthetic-new"], updated: ["synthetic-cropped", "synthetic-new"]),
+            PhotosChangeBatch(updated: ["synthetic-moved", "synthetic-gone"]),
+            PhotosChangeBatch(updated: ["synthetic-cropped"], deleted: ["synthetic-gone"])
+        ])
+        XCTAssertEqual(edited, ["synthetic-cropped", "synthetic-moved"])
+    }
+
     func testPendingKeepsWaitingAssetsAndSkipsImportedOrRemovedOnes() {
         let pending = PhotosLibraryChanges.pending(
             waiting: ["synthetic-waiting", "synthetic-gone"],
@@ -121,5 +130,25 @@ final class PhotosLibraryChangesTests: XCTestCase {
 
     private func entry(_ id: String, local: String, cloud: String?, missing: Bool = false) -> PhotosLibraryReconciliation.Entry {
         PhotosLibraryReconciliation.Entry(id: id, localIdentifier: local, cloudIdentifier: cloud, isMarkedMissing: missing)
+    }
+
+    func testAPhotoAddedToAChosenAlbumLaterIsNew() {
+        let added = PhotosLibraryChanges.addedToAlbums(
+            members: ["synthetic-old-member", "synthetic-added", "synthetic-imported", "synthetic-removed"],
+            seenBefore: ["synthetic-old-member"],
+            known: ["synthetic-imported"],
+            removedInMoments: ["synthetic-removed"]
+        )
+        XCTAssertEqual(added, ["synthetic-added"])
+    }
+
+    func testTheFirstLookAtTheAlbumsOnlyRemembersThem() {
+        let added = PhotosLibraryChanges.addedToAlbums(
+            members: ["synthetic-never-imported"],
+            seenBefore: nil,
+            known: [],
+            removedInMoments: []
+        )
+        XCTAssertEqual(added, [], "a photo removed before tombstones were kept must not come back")
     }
 }

@@ -4,6 +4,7 @@ import Darwin
 import MomentsCore
 import QuartzCore
 import SwiftData
+import SwiftUI
 
 /// UI-test-only, `-MomentsUITestPageProbe <folder>`: how long the main thread
 /// is blocked during a first big import (with `-MomentsUITestStressLibrary`)
@@ -303,16 +304,46 @@ enum PageProbe {
     /// Application Support.
     static func makeImportController() -> ImportController {
         let arguments: [String] = ProcessInfo.processInfo.arguments
-        guard arguments.contains("-MomentsUITestPageProbeImportFolder"),
-              arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") else {
-            return ImportController()
-        }
-        PlaceNameBackfillScheduler.shared.makeBackfill = { () -> PlaceNameBackfill in
-            PlaceNameBackfill(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+        let testing: Bool = arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory")
+        let synthetic: Bool = testing && arguments.contains("-MomentsUITestPageProbeImportFolder")
+        let hold: String? = importHoldFile(arguments)
+        guard synthetic || hold != nil else { return ImportController() }
+        if synthetic {
+            PlaceNameBackfillScheduler.shared.makeBackfill = { () -> PlaceNameBackfill in
+                PlaceNameBackfill(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+            }
         }
         return ImportController(makeImporter: { () -> FolderImporter in
-            FolderImporter(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+            let read = PageProbe.heldRead(hold)
+            guard synthetic else { return FolderImporter(readMetadata: read) }
+            return FolderImporter(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil), readMetadata: read)
         })
+    }
+
+    /// Reads a file's metadata; with a hold file, one import's reads after
+    /// its first `ImportReadCount.heldAfter` wait while that file exists.
+    /// One per import, so each import counts its own reads.
+    private static func heldRead(_ hold: String?) -> @Sendable (URL) async throws -> ImportedMediaMetadata {
+        let reads = ImportReadCount()
+        return { (url: URL) async throws -> ImportedMediaMetadata in
+            if let hold, await reads.next() > ImportReadCount.heldAfter {
+                while FileManager.default.fileExists(atPath: hold) {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            return try await MediaMetadataReader().read(url: url)
+        }
+    }
+
+    /// UI tests: `-MomentsUITestImportHoldFile <path>` holds each folder
+    /// import after its first `ImportReadCount.heldAfter` files for as long
+    /// as that file exists, so a test can pick another folder while a big
+    /// one is surely still reading, however fast the Mac.
+    private static func importHoldFile(_ arguments: [String]) -> String? {
+        guard arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory"),
+              let index = arguments.firstIndex(of: "-MomentsUITestImportHoldFile"),
+              index + 1 < arguments.count, arguments[index + 1].hasPrefix("/") else { return nil }
+        return arguments[index + 1]
     }
 
     /// The app's Apple Photos import controller. With a stress library it
@@ -493,8 +524,9 @@ enum PageProbe {
         }
         await measure("Chapters again") { selection?.requestedDestination = .trips }
         if let trip = largestTripID() {
-            await measure("chapter with most photos") { selection?.openTripID = trip }
-            await measure("back to chapters", waitsForContent: ran("chapter with most photos")) { selection?.openTripID = nil }
+            // As a click does: the chapter's page rises in with its animation.
+            await measure("chapter with most photos") { withAnimation(Motion.open) { selection?.openTripID = trip } }
+            await measure("back to chapters", waitsForContent: ran("chapter with most photos")) { withAnimation(Motion.close) { selection?.openTripID = nil } }
         }
         await measure("Library again") { selection?.requestedDestination = .library }
         // People: one person's photos, as a click on a face in the people row
@@ -1694,4 +1726,15 @@ final class ProbeNewPhotosSource: PhotosAssetSource, @unchecked Sendable {
     }
 }
 
+/// Files one folder import has read so far (`-MomentsUITestImportHoldFile`).
+private actor ImportReadCount {
+    /// Folders up to this size are never held.
+    static let heldAfter = 500
+    private var count = 0
+
+    func next() -> Int {
+        count += 1
+        return count
+    }
+}
 #endif

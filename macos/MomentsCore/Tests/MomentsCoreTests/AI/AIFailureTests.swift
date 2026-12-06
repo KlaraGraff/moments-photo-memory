@@ -127,7 +127,7 @@ final class AIFailureTests: XCTestCase {
         // the work until the person acts.
         XCTAssertEqual(kind(429, openAI("Too many requests, please slow down")), .rateLimited)
         XCTAssertEqual(kind(429, openAI("You exceeded your current quota, please check your plan and billing details.")), .quotaUsedUp)
-        let perMinute = json([["error": ["code": 429, "message": "You exceeded your current quota. See https://ai.google.dev/gemini-api/docs/rate-limits. Please retry in 36s.", "status": "RESOURCE_EXHAUSTED"]]])
+        let perMinute = json([["error": ["code": 429, "message": "You exceeded your current quota. Please retry in 36s.", "status": "RESOURCE_EXHAUSTED"]]])
         let gemini = AIFailure.http(status: 429, body: perMinute)
         XCTAssertEqual(gemini.kind, .rateLimited)
         XCTAssertEqual(gemini.retryAfter, 36)
@@ -144,6 +144,8 @@ final class AIFailureTests: XCTestCase {
         XCTAssertEqual(kind(503, openAI("当前分组上游负载已饱和，请稍后再试", type: "new_api_error")), .overloaded)
         // A gateway's own pace limit, in Chinese.
         XCTAssertEqual(kind(429, openAI("您已达到请求数限制：1分钟内最多请求60次")), .rateLimited)
+        // A key the gateway doesn't let use the model is not a region.
+        XCTAssertEqual(kind(403, openAI("该令牌无权使用模型：test-model", type: "one_api_error")), .forbidden)
     }
 
     func testDetailNeverHoldsTheKey() {
@@ -214,6 +216,9 @@ final class AIFailureTests: XCTestCase {
         XCTAssertEqual(AIFailure.network(code: -1202).kind, .cannotConnect)
         XCTAssertEqual(AIFailure.network(code: -1011).kind, .serverError)
         XCTAssertEqual(AIFailure.network(code: -1017).kind, .badAnswer)
+        // A connection dropped after a long wait is a busy service's queue closing.
+        XCTAssertEqual(AIFailure.network(code: -1005, waited: 600).kind, .overloaded)
+        XCTAssertEqual(AIFailure.network(code: -1005, waited: 3).kind, .offline)
         // A login the system was asked for (a proxy's too) says nothing about the key.
         XCTAssertEqual(AIFailure.network(code: -1012).kind, .cannotConnect)
         XCTAssertEqual(AIFailure.network(code: -1013).kind, .cannotConnect)

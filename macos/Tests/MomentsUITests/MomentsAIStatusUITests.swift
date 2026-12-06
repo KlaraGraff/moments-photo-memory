@@ -38,6 +38,7 @@ final class MomentsAIStatusUITests: XCTestCase {
         key.click()
         key.typeText("test-key-0000")
         expectStatus("Connected.", "ok")
+        keepShot("connected")
 
         // Neighbours never say the same, so each line is the new answer's.
         let cases: [(model: String, says: String)] = [
@@ -56,25 +57,35 @@ final class MomentsAIStatusUITests: XCTestCase {
             replace(model, with: name)
             expectStatus(says, name)
             if name == "e401" { expectDetails(["HTTP 401", "Incorrect API key provided: sk-•••."], hiding: "revie") }
+            keepShot(name)
         }
 
         // A service that takes the question and never answers is told within
         // half a minute, with how long it really waited.
         replace(model, with: "slow")
         expectStatus("No answer from the service after 30 seconds", "slow", timeout: 50)
+        keepShot("slow")
 
         // Nothing listening at the address.
         replace(model, with: "ok")
         expectStatus("Connected.", "ok again")
         replace(address, with: "http://127.0.0.1:1/v1")
         expectStatus("Can't reach this address. Check the address and the network.", "no service")
+        keepShot("no-service")
         // macOS stops http:// to a domain: say that, not "check the network".
         replace(address, with: "http://example.com/v1")
-        expectStatus("This address starts with http://, and macOS doesn't let apps use an unencrypted connection.", "http to a domain")
+        expectStatus("Use an address that starts with https:// (macOS allows http:// only to this Mac).", "http to a domain")
 
+        keepShot("http")
+    }
+
+    /// The Settings window as it reads now, kept with the results (and, on a
+    /// GitHub Mac, printed in the log): each failure's line, for comparing
+    /// with the approved after-image row by row.
+    private func keepShot(_ name: String) {
         let window = app.windows.containing(.any, identifier: "settings.page").firstMatch
-        let attachment = XCTAttachment(screenshot: window.screenshot())
-        attachment.name = "settings-ai-status-evidence"
+        let attachment = XCTAttachment(screenshot: window.exists ? window.screenshot() : app.screenshot())
+        attachment.name = "ai-status-\(name)-evidence"
         attachment.lifetime = .keepAlways
         add(attachment)
     }

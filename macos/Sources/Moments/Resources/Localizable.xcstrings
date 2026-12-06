@@ -27035,24 +27035,24 @@
         }
       }
     },
-    "This address starts with http://, and macOS doesn't let apps use an unencrypted connection." : {
+    "Use an address that starts with https:// (macOS allows http:// only to this Mac)." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Adresse beginnt mit http://, und macOS lässt Apps keine unverschlüsselte Verbindung nutzen."
+            "value" : "Verwende eine Adresse, die mit https:// beginnt (macOS erlaubt http:// nur zu diesem Mac)."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This address starts with http://, and macOS doesn't let apps use an unencrypted connection."
+            "value" : "Use an address that starts with https:// (macOS allows http:// only to this Mac)."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "这个地址是 http://，macOS 不让 App 用不加密的连接。"
+            "value" : "要用 https:// 开头的地址（macOS 只允许本机用 http://）。"
           }
         }
       }

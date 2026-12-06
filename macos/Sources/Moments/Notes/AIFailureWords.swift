@@ -34,7 +34,7 @@ extension AIFailure {
         case .refused:
             return String(localized: "The model declined to answer.")
         case .insecureAddress:
-            return String(localized: "This address starts with http://, and macOS doesn't let apps use an unencrypted connection.")
+            return String(localized: "Use an address that starts with https:// (macOS allows http:// only to this Mac).")
         case .cannotConnect:
             return String(localized: "Can't reach this address. Check the address and the network.")
         case .offline:

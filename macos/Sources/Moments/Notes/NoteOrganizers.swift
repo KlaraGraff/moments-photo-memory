@@ -48,8 +48,7 @@ public struct AISettings: Equatable, Sendable {
 
     private static func chosenStore() -> UserDefaults {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting"),
-           let suite = UserDefaults(suiteName: testSuiteName) {
+        if underUITests, let suite = UserDefaults(suiteName: testSuiteName) {
             return suite
         }
         #endif
@@ -57,6 +56,10 @@ public struct AISettings: Equatable, Sendable {
     }
 
     #if DEBUG
+    /// A UI test's app: its AI keys stay in memory and its AI settings in a
+    /// suite of their own, whichever test launch argument it has.
+    static let underUITests = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
+        || ProcessInfo.processInfo.arguments.contains("-MomentsUITestStoreDirectory")
     static let testSuiteName = "com.momentsphotomemory.Moments.ui-testing.ai"
 
     /// Each UI test starts at the default AI setup, whatever address or
@@ -129,8 +132,7 @@ public enum AIKeychain {
     /// UI tests keep keys in memory, never in the Mac's keychain: a test
     /// build can't read an item an earlier build saved without asking, and
     /// a test must leave no key behind.
-    static let keepsKeysInMemory = ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
-        || ProcessInfo.processInfo.arguments.contains("-MomentsUITestStoreDirectory")
+    static let keepsKeysInMemory = AISettings.underUITests
     private static let keysInMemory = KeysInMemory()
 
     private final class KeysInMemory: @unchecked Sendable {

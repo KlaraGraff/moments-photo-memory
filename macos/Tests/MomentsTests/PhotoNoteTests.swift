@@ -804,7 +804,7 @@ final class PhotoNoteTests: XCTestCase {
         // An http:// address to a domain says so, not "check the network".
         let insecureAnswer = await failure { _ in throw URLError(.appTransportSecurityRequiresSecureConnection) }
         let insecure = try XCTUnwrap(insecureAnswer)
-        XCTAssertEqual(insecure.message, String(localized: "This address starts with http://, and macOS doesn't let apps use an unencrypted connection."))
+        XCTAssertEqual(insecure.message, String(localized: "Use an address that starts with https:// (macOS allows http:// only to this Mac)."))
 
         // A time-out says how long it really waited.
         let stuckAnswer = await failure { _ in throw URLError(.timedOut) }

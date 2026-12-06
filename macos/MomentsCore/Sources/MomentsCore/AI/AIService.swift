@@ -200,6 +200,11 @@ public enum AIService {
     /// A success status without the model's text. Some gateways answer an
     /// error with 200: read its words the way a failure's are read.
     private static func unreadable(_ object: [String: Any], body: Data, status: Int, endpoint: AIEndpoint) -> AIFailure {
+        // Nothing but blank lines: a busy service (DeepSeek) closing a
+        // question it never started.
+        if String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return AIFailure(.overloaded, status: status, model: endpoint.model, detail: "The answer was empty")
+        }
         guard object["error"] != nil else {
             return .badAnswer("No text in the answer", answer: body, status: status, model: endpoint.model)
         }

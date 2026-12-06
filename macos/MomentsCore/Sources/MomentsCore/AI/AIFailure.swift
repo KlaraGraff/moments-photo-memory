@@ -252,6 +252,10 @@ extension AIFailure {
     public static func network(code: Int, description: String = "", waited: Double? = nil) -> AIFailure {
         let detail = ServiceErrorWords.shortened(description)
         switch code {
+        case -1005 where (waited ?? 0) >= 60:
+            // Dropped after a minute or more of waiting: a busy service's
+            // queue closing the question, not this Mac's network.
+            return AIFailure(.overloaded, networkCode: code, waited: waited, detail: detail)
         case -1009, -1005, -1020, -1018, -1019:
             // Not connected, connection lost, data not allowed, roaming off, a call.
             return AIFailure(.offline, networkCode: code, detail: detail)
@@ -378,7 +382,8 @@ struct ServiceErrorWords: Equatable {
         }
         let text = code + " " + message
         signs.key = says(["invalid_api_key", "api key", "api_key", "apikey", "invalid key", "authentication", "unauthorized", "无效的令牌", "令牌已过期"], text)
-        signs.permission = says(["permission", "not have access", "access to this model", "not allowed to use", "missing scopes"], text)
+        // A gateway's "该令牌无权使用模型" too.
+        signs.permission = says(["permission", "not have access", "access to this model", "not allowed to use", "missing scopes", "无权", "权限"], text)
         signs.namesModel = text.contains("model") || text.contains("模型")
         signs.modelMissing = code.contains("model_not_found")
             || (signs.namesModel && says(["not found", "not exist", "no such", "unknown model", "invalid model", "无可用渠道", "不存在"], message))
@@ -395,8 +400,10 @@ struct ServiceErrorWords: Equatable {
         "insufficient_balance", "credit_balance", "insufficient_funds", "billing_not_active", "payment_required", "arrearage",
     ]
     /// OpenAI's `rate_limit_exceeded`, Anthropic's `rate_limit_error` and
-    /// `ramp_limit_exceeded`.
-    static let paceCodes = ["rate_limit", "ramp_limit", "slow_down", "too_many_requests"]
+    /// `ramp_limit_exceeded`, Google's `RESOURCE_EXHAUSTED` (which also
+    /// stands for a day's allowance; a wait longer than two minutes is never
+    /// counted down, so that reads as "tries again later").
+    static let paceCodes = ["rate_limit", "ramp_limit", "slow_down", "too_many_requests", "resource_exhausted"]
     static let pacePhrases = [
         "rate limit", "rate-limit", "ratelimit", "too many requests", "requests per", "tokens per", "per minute", "slow down",
         "请求过于频繁", "请求数限制", "限流", "频率",

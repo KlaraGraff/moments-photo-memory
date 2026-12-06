@@ -141,7 +141,11 @@ final class AIServiceTests: XCTestCase {
             XCTAssertEqual((error as? AIFailure)?.status, 200)
             XCTAssertEqual((error as? AIFailure)?.detail, "No text in the answer: “Sign in to the network”")
         }
-        // DeepSeek sends blank lines while a busy question waits its turn.
+        // DeepSeek sends blank lines while a busy question waits its turn,
+        // and nothing else when it closes one it never started.
+        XCTAssertThrowsError(try AIService.text(status: 200, body: Data("\n\n\n\n".utf8), endpoint: chat)) { error in
+            XCTAssertEqual((error as? AIFailure)?.kind, .overloaded)
+        }
         var waited = Data("\n\n\n".utf8)
         waited.append(answer)
         XCTAssertEqual(try AIService.text(status: 200, body: waited, endpoint: chat), "Sure! The cafe sounds lovely.")

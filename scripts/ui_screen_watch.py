@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Stop a UI test run early when the owner's Mac does not answer UI tests.
+
+When the runner account's screen is locked or asleep, every UI query times
+out and each test fails only after about two minutes; on 12-05 the first
+half of the suite used up its 90 minutes that way. This watches the test
+output: once two queries have timed out before any test passed, it stops
+xcodebuild and leaves a marker file. The workflow's next step then fails,
+and scripts/mac_pick.py sends UI tests to GitHub's Macs for two hours.
+
+Usage: ui_screen_watch.py <output log> <xcodebuild pid> <marker file>
+"""
+import os, signal, subprocess, sys, time
+
+TIMEOUT = 'Timed out while evaluating UI query'
+PASSED = "' passed ("
+
+
+def silent(text):
+    """True when the screen looks dead: two timeouts before any pass."""
+    first_pass = text.find(PASSED)
+    head = text if first_pass < 0 else text[:first_pass]
+    return head.count(TIMEOUT) >= 2
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def main(log, pid, marker, poll=10, sleep=time.sleep):
+    while alive(pid):
+        try:
+            text = open(log, errors='replace').read()
+        except OSError:
+            text = ''
+        if PASSED in text and not silent(text):
+            return 0  # tests pass: the screen answers
+        if silent(text):
+            open(marker, 'w').write('the screen did not answer UI tests\n')
+            print("::error::The Mac's screen does not answer UI tests (locked or asleep?). "
+                  "Stopping the run; UI tests go to GitHub's Macs for two hours.", flush=True)
+            # Its children first (the test runner, the app), then xcodebuild.
+            subprocess.run(['pkill', '-TERM', '-P', str(pid)], check=False)
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(6):
+                sleep(5)
+                if not alive(pid):
+                    break
+            else:
+                os.kill(pid, signal.SIGKILL)
+            return 0
+        sleep(poll)
+    return 0
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 4:
+        print(__doc__)
+        sys.exit(2)
+    sys.exit(main(sys.argv[1], int(sys.argv[2]), sys.argv[3]))

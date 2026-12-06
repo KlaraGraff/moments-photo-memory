@@ -20,12 +20,16 @@ The PR description gets this table (rows of every list the PR touches):
   | 编号 | 结果 | 截图或原因 | maple 确认 |
   |---|---|---|---|
   | first-launch.importing | 做了 | ![](https://…screenshot.png) | |
+  | first-launch.empty | 没碰 | why this PR leaves it alone | |
   | first-launch.done | 没做 | why | https://… link to his answer |
 
-结果 is 做了 (with a screenshot from a GitHub Mac), 改了 or 没做 (with the
-reason and the link to the owner's answer on the decision card). A PR that
-touches those files without changing anything the owner approved says so in
-one line instead: `Mockups-not-affected: <reason>`. A PR that drops a row
+结果 is 做了 (with a screenshot from a GitHub Mac), 没碰 (a row whose look
+this PR leaves alone, with the reason: a list covers whole files, so a PR
+that changes one state of a page still answers for the page's other
+states), 改了 or 没做 (with the reason and the link to the owner's answer on
+the decision card). A PR that touches those files without changing anything
+the owner approved says so in one line instead:
+`Mockups-not-affected: <reason>`. A PR that drops a row
 from a list or rewrites what the owner approved in it carries
 `Approved-list-change: <link to the owner's answer>`. Lists change only
 through a pull request, never by a push straight to main.
@@ -44,14 +48,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LISTS = 'docs/design/approved/'
 TOUR = 'macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift'
+# iPhone lists are named iphone-<page>.md; their stops are in the iPhone tour,
+# one file per page in this folder with "Tour" in its name.
+PHONE_LIST = 'iphone-'
+PHONE_TOURS = 'macos/Tests/MomentsPhoneUITests/'
+PHONE_APP = 'macos/Sources/MomentsPhone/'
 COLUMNS = ['编号', '页面 · 状态', '样稿上有的', '定稿', '样稿', '巡检站', '测试']
 MARKER = re.compile(r'<!--\s*approved:\s*(.*?)\s*-->', re.S)
 ROW_ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+')
 DATE = re.compile(r'20\d\d-\d\d-\d\d')
 TOUR_ID = re.compile(r'\d\d-\d\d')
 TEST_ID = re.compile(r'`?(\w+)/(\w+)/(test\w*)`?')
-DONE, CHANGED, NOT_DONE = '做了', '改了', '没做'
-RESULTS = {DONE, CHANGED, NOT_DONE, 'done', 'changed', 'not done'}
+DONE, UNTOUCHED, CHANGED, NOT_DONE = '做了', '没碰', '改了', '没做'
+RESULTS = {DONE, UNTOUCHED, CHANGED, NOT_DONE, 'done', 'untouched', 'changed', 'not done'}
 NOT_AFFECTED = re.compile(r'^[ \t]*(?:Mockups-not-affected|样稿不受影响)[ \t]*[:：][ \t]*([^\s<].{2,}?)\s*$',
                           re.I | re.M)
 LIST_CHANGE = re.compile(r'^[ \t]*(?:Approved-list-change|样稿清单改动)[ \t]*[:：][ \t]*(\S.{2,}?)\s*$',
@@ -130,13 +139,25 @@ def read_lists(root: Path, files: list[str]) -> list[ApprovedList]:
             and '/' not in name[len(LISTS):]]
 
 
-def tour_stops(root: Path) -> set[str]:
-    """`<group>-<shot>` for every stop the release tour shoots."""
-    path = root / TOUR
-    if not path.exists():
-        return set()
+def tour_files(root: Path, files: list[str], phone: bool) -> list[str]:
+    if not phone:
+        return [TOUR] if (root / TOUR).exists() else []
+    return [name for name in files if name.startswith(PHONE_TOURS) and name.endswith('.swift')
+            and 'Tour' in name.rsplit('/', 1)[-1]]
+
+
+def tour_stops(root: Path, files: list[str] | None = None, phone: bool = False) -> set[str]:
+    """`<group>-<shot>` for every stop the Mac's release tour shoots, or with
+    `phone` the iPhone's."""
+    stops = set()
+    for name in tour_files(root, files or [], phone):
+        stops |= stops_in((root / name).read_text(encoding='utf-8'))
+    return stops
+
+
+def stops_in(text: str) -> set[str]:
     stops, group = set(), None
-    for line in path.read_text(encoding='utf-8').split('\n'):
+    for line in text.split('\n'):
         begun = re.search(r'\bbegin\(\s*"(\d\d)"', line)
         if begun:
             group = begun.group(1)
@@ -160,14 +181,22 @@ def test_exists(test_id: str, files: list[str], root: Path) -> bool:
 
 def check_lists(root: Path, files: list[str], lists: list[ApprovedList]) -> list[Problem]:
     problems, seen = [], {}
-    stops = tour_stops(root)
+    mac_stops, phone_stops = tour_stops(root), tour_stops(root, files, phone=True)
     for approved in lists:
         p = approved.path
+        phone = approved.name.startswith(PHONE_LIST)
+        stops, tour = (phone_stops, f'{PHONE_TOURS} 的 …Tour… 文件') if phone else (mac_stops, TOUR)
         if approved.globs is None:
             problems.append(Problem(p, 1, '清单开头少了它管哪些文件：加一行 `<!-- approved: macos/Sources/Moments/某目录/某文件.swift … -->`'
                                          '（可以用 *），改了这些文件的 PR 就要逐条对照这份清单。'))
         else:
             for pattern in approved.globs:
+                # iPhone mock-ups are approved before their page exists: a
+                # pattern in a page folder nobody has created yet waits for it.
+                if pattern.startswith(PHONE_APP) and not any(
+                        name.startswith(pattern[:len(PHONE_APP)] + pattern[len(PHONE_APP):].split('/', 1)[0] + '/')
+                        for name in files):
+                    continue
                 if not any(fnmatch.fnmatchcase(name, pattern) for name in files):
                     problems.append(Problem(p, 1, f'清单管的文件 `{pattern}` 在仓库里找不到了。文件改名或搬走时，把清单开头那行一起改。'))
         if approved.header != COLUMNS:
@@ -191,8 +220,8 @@ def check_lists(root: Path, files: list[str], lists: list[ApprovedList]) -> list
             if not row.mockup:
                 problems.append(Problem(p, row.line, f'{where}：「样稿」写样稿图在哪（项目文件夹里的路径或链接）。'))
             for stop in row.stops():
-                if stops and stop not in stops:
-                    problems.append(Problem(p, row.line, f'{where}：巡检站 {stop} 在 {TOUR} 里没有。用巡检里截这个状态的那一站（组号-站号），没有就先加一站。'))
+                if (stops or phone) and stop not in stops:
+                    problems.append(Problem(p, row.line, f'{where}：巡检站 {stop} 在 {tour} 里没有。用巡检里截这个状态的那一站（组号-站号），没有就先加一站。'))
             if not row.stops() and (not row.tour.startswith('—') or len(row.tour.strip('— ')) < 2):
                 problems.append(Problem(p, row.line, f'{where}：「巡检站」写截这个状态的那一站（如 04-02），巡检截不到就写「— 原因」。'))
             tests = TEST_ID.findall(row.test)
@@ -285,13 +314,17 @@ def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedLis
                 problems.append(Problem(approved.path, row.line, (
                     f'这个 PR 改了 {files[0]}{" 等" if len(files) > 1 else ""}，它在 maple 定过的样稿清单 '
                     f'{approved.path} 里。PR 描述里要有逐条对照表，这一行没有：{head}。'
-                    '表的写法见 docs/design/approved/README.md；确实没改到定过的样子，写一行 '
-                    '`Mockups-not-affected: <原因>`。')))
+                    '表的写法见 docs/design/approved/README.md；这个 PR 没改到的行写「没碰」和原因；'
+                    '整个 PR 都没改到定过的样子，写一行 `Mockups-not-affected: <原因>`。')))
                 continue
             result = cells[1].strip().lower() if len(cells) > 1 else ''
             rest = ' '.join(cells[2:])
             if result not in RESULTS:
-                problems.append(Problem(approved.path, row.line, f'对照表里 {row.id} 的「结果」写 做了、改了 或 没做。'))
+                problems.append(Problem(approved.path, row.line, f'对照表里 {row.id} 的「结果」写 做了、没碰、改了 或 没做。'))
+            elif result in (UNTOUCHED, 'untouched'):
+                if len((cells[2] if len(cells) > 2 else '').strip()) < 2:
+                    problems.append(Problem(approved.path, row.line, (
+                        f'对照表里 {row.id} 写了「没碰」，要写原因：这个 PR 为什么没改到这一行的样子。')))
             elif result in (DONE, 'done'):
                 if not SCREENSHOT.search(rest):
                     problems.append(Problem(approved.path, row.line, (
@@ -314,7 +347,8 @@ def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedLis
 def pairs(root: Path) -> list[dict]:
     files = tracked(root)
     return [{'id': row.id, 'list': approved.path, 'page': row.page, 'approved': row.approved, 'date': row.date,
-             'mockup': row.mockup.strip('` '), 'stops': row.stops(), 'test': row.test}
+             'mockup': row.mockup.strip('` '), 'stops': row.stops(), 'test': row.test,
+             'phone': approved.name.startswith(PHONE_LIST)}
             for approved in read_lists(root, files) for row in approved.rows]
 
 

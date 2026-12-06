@@ -541,6 +541,9 @@ public struct ImportSummary: Identifiable, Equatable, Sendable {
     public let trips: [ImportTripSummary]
     public let flags: [ImportReviewFlag]
     public let conflicts: [ImportConflictEvent]
+    /// The photos this import brought in (`importedCount` of them), so the
+    /// person can be shown them. Empty where nobody asks for them.
+    public let importedItemIDs: [String]
 
     public init(
         importedCount: Int,
@@ -551,7 +554,8 @@ public struct ImportSummary: Identifiable, Equatable, Sendable {
         routeCount: Int,
         trips: [ImportTripSummary],
         flags: [ImportReviewFlag],
-        conflicts: [ImportConflictEvent] = []
+        conflicts: [ImportConflictEvent] = [],
+        importedItemIDs: [String] = []
     ) {
         self.id = UUID().uuidString
         self.importedCount = importedCount
@@ -563,6 +567,7 @@ public struct ImportSummary: Identifiable, Equatable, Sendable {
         self.trips = trips
         self.flags = flags
         self.conflicts = conflicts
+        self.importedItemIDs = importedItemIDs
     }
 }
 

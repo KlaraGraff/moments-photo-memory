@@ -59,7 +59,7 @@ struct RecentlyDeletedScreen: View {
                 )
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 30) {
+                    VStack(alignment: .leading, spacing: 32) {
                         if !items.isEmpty {
                             LazyVGrid(columns: Self.columns, spacing: 16) {
                                 ForEach(items, id: \.id) { item in

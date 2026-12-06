@@ -438,6 +438,8 @@ private struct ChapterFlightShot: View {
             rotation = shot.toRotation
             border = shot.toBorder
         } completion: {
+            // A flight sent somewhere else on its way lands with its last leg.
+            if isOpening, flight?.shot?.to != to { return }
             if isOpening || shot.backs.isEmpty {
                 flight?.finished(shot.id, how: "landed")
             }
@@ -622,6 +624,8 @@ struct ChapterCover<DateLine: View>: View {
             let wait = Self.sharpNotBefore - Date.now.timeIntervalSince(start)
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             guard !Task.isCancelled else { return }
+            // The pick finds the subject a little after the page first shows.
+            focus = ChapterCoverStore.book().focus[item.id]
             withAnimation(Motion.fadeIn) { sharp = loaded }
         }
         .accessibilityElement(children: .contain)

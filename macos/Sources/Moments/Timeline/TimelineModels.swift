@@ -315,6 +315,9 @@ extension TimelineDay {
             }
         }
         guard hasPhotos else { return nil }
+        // A journey shows only between places that are left.
+        while case .some(.travel) = kept.first { kept.removeFirst() }
+        while case .some(.travel) = kept.last { kept.removeLast() }
         return TimelineDay(id: id, date: date, events: kept, memoryKey: memoryKey)
     }
 }

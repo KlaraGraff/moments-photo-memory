@@ -2994,11 +2994,15 @@ private struct TripDetailView: View {
     private var isReceived: Bool { model != nil && actions.isReceived(trip.id) }
 
     /// A long chapter, like a summer, gets a heading at each new month.
-    private var monthStarts: Set<String> {
+    private var monthStarts: Set<String> { monthStarts(of: trip.days) }
+
+    /// The first shown day of each month: with a filter on, a month whose
+    /// first day is filtered out starts at its first day that is left.
+    private func monthStarts(of days: [TimelineDay]) -> Set<String> {
         guard trip.datedDayCount > 45 || stay != nil else { return [] }
         var starts: Set<String> = []
         var previous: String?
-        for day in trip.days {
+        for day in days {
             guard let key = day.memoryKey else { continue }
             let month = String(key.prefix(7))
             if month != previous { starts.insert(day.id) }
@@ -3054,6 +3058,8 @@ private struct TripDetailView: View {
                 ) {
                     dateHeading(onCover: true)
                 }
+                // A long stay's outing opens in place of the stay: a new cover.
+                .id(trip.id)
             }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 24) {
@@ -3135,12 +3141,14 @@ private struct TripDetailView: View {
                     // Everything each day row looks up, worked out once for
                     // the page, not once per row.
                     let counts = monthCounts
-                    let starts: Set<String> = monthStarts
+                    // While a filter or search is on, only the photos that pass it.
+                    let passing: Set<String>? = selection.filteredItemIDs
+                    let starts: Set<String> = passing.map { (ids: Set<String>) -> Set<String> in
+                        monthStarts(of: trip.days.filter { (day: TimelineDay) -> Bool in day.places.contains { $0.items.contains { ids.contains($0.id) } } })
+                    } ?? monthStarts
                     let numbers: [String: Int] = dayNumbers
                     let firstDated: String? = firstDatedDayID
                     let dayMemories: [String: [CollectionMemory]] = memoriesByDay
-                    // While a filter or search is on, only the photos that pass it.
-                    let passing: Set<String>? = selection.filteredItemIDs
                     if let passing, !trip.orderedItems.contains(where: { passing.contains($0.id) }) {
                         PaperEmptyState(
                             symbol: "line.3.horizontal.decrease.circle",
@@ -3205,7 +3213,7 @@ private struct TripDetailView: View {
         ))
         // The same filters as every page, from a Filter button (no search
         // field here): the days keep only the photos that pass them.
-        .background { LibraryFilterPublisher() }
+                .background { LibraryFilterPublisher(ignoresSearch: true) }
         // The window's back button returns to the shelf, or to where the
         // chapter was opened from.
         .toolbar {

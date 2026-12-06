@@ -118,9 +118,15 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         photos[10].captureDate = base.addingTimeInterval(-500)
         photos[11].captureDate = base.addingTimeInterval(99_000)
         photos[12].captureDate = base.addingTimeInterval(TimeInterval(2 * 60))
+        #if DEBUG
+        let inPlace: Int = store.photoListInPlaceCount
+        #endif
         applied = try await saveAndWait(setup.context, store)
         XCTAssertTrue(applied)
         assertListsAsAFullSort(store, setup.context, "after moving dates")
+        #if DEBUG
+        XCTAssertEqual(store.photoListInPlaceCount, inPlace, "rows that leave and join one list are copied around, not edited in place")
+        #endif
 
         // A screen image turned regular, and one turned into a screen image.
         photos[17].isScreenshot = false
@@ -345,6 +351,10 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
             liveList.value = true
         }
 
+        #if DEBUG
+        var patches: Int = store.photoListPatchCount
+        var inPlace: Int = store.photoListInPlaceCount
+        #endif
         let latest: Date = base.addingTimeInterval(50_000)
         for index in 0..<3 {
             context.insert(MediaItem(id: "photo-auto-\(index)", captureDate: latest.addingTimeInterval(TimeInterval(index))))
@@ -360,6 +370,12 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         XCTAssertNil(heldPhotos.item(id: "photo-auto-0"), "a snapshot of the id map keeps what it had")
         XCTAssertNotEqual(heldPhotos.generation, store.liveItemsGeneration, "the id map moved")
         XCTAssertNotNil(store.liveItem(id: "photo-auto-0"))
+        #if DEBUG
+        XCTAssertEqual(store.photoListPatchCount, patches + 1, "patched once, not sorted again")
+        XCTAssertEqual(store.photoListInPlaceCount, inPlace + 1, "edited where they are")
+        patches = store.photoListPatchCount
+        inPlace = store.photoListInPlaceCount
+        #endif
 
         // Then two of them removed: rows only leave.
         let added: [MediaItem] = store.items.filter { (item: MediaItem) -> Bool in item.id.hasPrefix("photo-auto-") }
@@ -370,7 +386,8 @@ final class LibraryStorePhotoListPatchTests: XCTestCase {
         XCTAssertTrue(removed)
         assertListsAsAFullSort(store, context, "after removing two of them")
         #if DEBUG
-        XCTAssertGreaterThan(store.photoListPatchCount, 0, "patched, not sorted again")
+        XCTAssertEqual(store.photoListPatchCount, patches + 1, "patched once, not sorted again")
+        XCTAssertEqual(store.photoListInPlaceCount, inPlace + 1, "edited where they are")
         #endif
     }
 }

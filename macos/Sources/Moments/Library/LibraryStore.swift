@@ -2441,6 +2441,8 @@ final class LibraryStore {
     /// and a patch that differs is counted (and the full sort shown).
     static var checksPhotoListPatches: Bool = UnitTestHostDelegate.isUnitTestHost
     @ObservationIgnored private(set) var photoListPatchCount = 0
+    /// The patches among those that edited the lists where they are.
+    @ObservationIgnored private(set) var photoListInPlaceCount = 0
     @ObservationIgnored private(set) var photoListPatchMismatches = 0
     #endif
 
@@ -2477,12 +2479,14 @@ final class LibraryStore {
         liveKeys.reserveCapacity(itemByPID.count)
         liveModels.reserveCapacity(itemByPID.count)
         livePIDs.reserveCapacity(itemByPID.count)
+        var screenshotCount = 0
         for (id, item) in itemByPID {
             guard let keys = itemKeys[id] else { continue }
             if keys.deletedAt == nil {
                 liveKeys.append(keys)
                 liveModels.append(item)
                 livePIDs.append(id)
+                if keys.isScreenshot { screenshotCount += 1 }
             } else {
                 goneKeys.append(keys)
                 goneModels.append(item)
@@ -2501,7 +2505,8 @@ final class LibraryStore {
         // place (`editPhotoListsInPlace`) is not moved to a larger buffer.
         var lanes = PhotoLanes()
         lanes.live.reserve(Self.withHeadroom(liveOrder.count))
-        lanes.regular.reserve(Self.withHeadroom(liveOrder.count))
+        lanes.regular.reserve(Self.withHeadroom(liveOrder.count - screenshotCount))
+        lanes.screenshots.reserve(Self.withHeadroom(screenshotCount))
         lanes.gone.reserve(Self.withHeadroom(goneOrder.count))
         for index in liveOrder {
             let keys: PhotoKeys = liveKeys[index]
@@ -2530,8 +2535,9 @@ final class LibraryStore {
 
     /// Shows `lanes` in the public lists. `byID` is the new id map, or nil
     /// when it stays. `touched` names the lanes that can differ (a patch
-    /// knows; nil: any). Each of those is compared, model by model, before
-    /// it is set, so an unchanged list never notifies the views that read it.
+    /// knows; nil: any). Each of those is compared with the list shown (the
+    /// same models in the same order) before it is set, so an unchanged list
+    /// never notifies the views that read it.
     private func show(_ lanes: PhotoLanes, byID: [String: MediaItem]?, touched: (live: Bool, regular: Bool, screenshots: Bool, gone: Bool)?) {
         if byID != nil || !removedSinceRebuild.isEmpty { liveItemsGeneration &+= 1 }
         removedSinceRebuild = []
@@ -2661,6 +2667,7 @@ final class LibraryStore {
             editPhotoListsInPlace(live: live, regular: regular, screenshots: screenshots, gone: gone, mapped: mapChanges ? mapped : nil)
             #if DEBUG
             photoListPatchCount += 1
+            photoListInPlaceCount += 1
             PageProbe.tally("store: photo lists edited in place")
             if Self.checksPhotoListPatches, !photoLanes.same(as: builtPhotoLanes()) {
                 photoListPatchMismatches += 1

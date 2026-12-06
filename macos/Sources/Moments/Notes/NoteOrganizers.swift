@@ -44,7 +44,9 @@ public struct AISettings: Equatable, Sendable {
 
     /// Where the choice is kept. UI tests keep theirs in a suite of their
     /// own, emptied at each launch, so no test changes the Mac's real setup.
-    public static let store: UserDefaults = {
+    public static let store: UserDefaults = chosenStore()
+
+    private static func chosenStore() -> UserDefaults {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting"),
            let suite = UserDefaults(suiteName: testSuiteName) {
@@ -52,7 +54,7 @@ public struct AISettings: Equatable, Sendable {
         }
         #endif
         return .standard
-    }()
+    }
 
     #if DEBUG
     static let testSuiteName = "com.momentsphotomemory.Moments.ui-testing.ai"

@@ -375,20 +375,22 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(element(in: app, identifier: "trips.chapterCover.shared").exists, "A chapter recorded together has no Shared on its cover")
         capture(app, named: "chapter-cover-01-open-evidence")
 
-        // Down to the days: the cover scrolls away and the title bar is paper.
-        window.scroll(byDeltaX: 0, deltaY: -900)
-        expectation(for: NSPredicate { [weak self] (_: Any?, _: [String: Any]?) -> Bool in
-            self?.lastBarState(trace.label) == "bar:paper"
-        }, evaluatedWith: nil)
-        waitForExpectations(timeout: launchTimeout)
-        Thread.sleep(forTimeInterval: 0.8)
+        // Down to the days, scrolling over the page under the cover: the
+        // cover scrolls away and the title bar is paper.
+        let page: XCUIElement = element(in: app, identifier: "trips.memory.trip")
+        for _ in 0..<6 where lastBarState(trace.label) != "bar:paper" {
+            (page.exists ? page : window).scroll(byDeltaX: 0, deltaY: -400)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        Thread.sleep(forTimeInterval: 0.6)
         capture(app, named: "chapter-cover-02-scrolled-evidence")
+        XCTAssertEqual(lastBarState(trace.label), "bar:paper", "Scrolled down, the title bar is not paper: \(trace.label)")
         // Back to the top: the cover again, under a see-through bar.
-        window.scroll(byDeltaX: 0, deltaY: 3000)
-        expectation(for: NSPredicate { [weak self] (_: Any?, _: [String: Any]?) -> Bool in
-            self?.lastBarState(trace.label) == "bar:cover"
-        }, evaluatedWith: nil)
-        waitForExpectations(timeout: launchTimeout)
+        for _ in 0..<6 where lastBarState(trace.label) != "bar:cover" {
+            window.scroll(byDeltaX: 0, deltaY: 1000)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertEqual(lastBarState(trace.label), "bar:cover", "Back at the top, the title bar is not see-through: \(trace.label)")
         Thread.sleep(forTimeInterval: 0.8)
 
         app.typeKey("[", modifierFlags: .command)

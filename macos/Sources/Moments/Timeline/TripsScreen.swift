@@ -3684,15 +3684,19 @@ private struct TripWindowTitle: ViewModifier {
     func body(content: Content) -> some View {
         if let target, Self.isRenamable(target) {
             content.navigationTitle(Binding(
-                get: { onCover ? "" : name },
-                set: { (new: String) in if !onCover { rename(target, new) } }
+                get: { onCover ? Self.blank : name },
+                set: { (new: String) in if !onCover, !new.trimmingCharacters(in: .whitespaces).isEmpty { rename(target, new) } }
             ))
             .navigationSubtitle(subtitle)
         } else {
-            content.navigationTitle(onCover ? "" : name)
+            content.navigationTitle(onCover ? Self.blank : name)
                 .navigationSubtitle(subtitle)
         }
     }
+
+    /// No title over the cover. An empty one would show the window's own
+    /// ("Moments"), so it is a space.
+    static let blank = " "
 
     private var subtitle: String {
         if onCover { return "" }

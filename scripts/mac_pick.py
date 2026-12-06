@@ -193,6 +193,18 @@ def screen_silent(hub, now=None):
     return None
 
 
+def moved_off_mac(hub, env):
+    """A reason when this run is a re-run of a try that was stopped (a rescue
+    cancels a waiting run and runs it again, and by then the queue it waited
+    in may look empty, 12-06)."""
+    run_id, attempt = env.get('GITHUB_RUN_ID'), int(env.get('GITHUB_RUN_ATTEMPT') or 1)
+    if not run_id or attempt < 2:
+        return None
+    if hub.get(f'actions/runs/{run_id}/attempts/{attempt - 1}').get('conclusion') == 'cancelled':
+        return 'the previous try of this run was stopped while it waited, so this try goes elsewhere'
+    return None
+
+
 def pick(lane, env, hub, out, sleep=time.sleep):
     def choose(runs_on, self_, reason):
         where = "the owner's Mac" if self_ else runs_on.strip('"')
@@ -219,6 +231,9 @@ def pick(lane, env, hub, out, sleep=time.sleep):
     if switch == 'hosted':
         return choose(HOSTED, False, 'maple set the switch to "hosted"')
     try:
+        moved = moved_off_mac(hub, env)
+        if moved:
+            return choose(HOSTED, False, moved)
         up, reason = mac_state(hub, sleep=sleep)
         if up:
             pairs = open_jobs(hub)

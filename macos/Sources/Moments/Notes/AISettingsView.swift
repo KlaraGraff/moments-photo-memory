@@ -82,17 +82,28 @@ struct AISettingsSections: View {
                     LabeledContent(String(localized: "Status")) { statusView }
                         .font(.callout)
                     if case .failed(let failure) = status, !failure.details.isEmpty {
-                        // The service's own words, for anyone helping.
-                        DisclosureGroup(String(localized: "Details"), isExpanded: $showsDetails) {
+                        // The service's own words, for anyone helping. A
+                        // button rather than a DisclosureGroup, whose triangle
+                        // a grouped Form hangs outside the section's box,
+                        // where clicks on it went nowhere.
+                        Button {
+                            showsDetails.toggle()
+                        } label: {
+                            Label(String(localized: "Details"), systemImage: showsDetails ? "chevron.down" : "chevron.right")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .buttonStyle(.link)
+                        .font(.callout)
+                        .accessibilityIdentifier("settings.ai-details-toggle")
+                        if showsDetails {
                             Text(failure.details)
+                                .font(.callout)
                                 .foregroundStyle(Paper.muted)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .accessibilityIdentifier("settings.ai-details")
                         }
-                        .font(.callout)
-                        .accessibilityIdentifier("settings.ai-details-toggle")
                     }
                 }
             }

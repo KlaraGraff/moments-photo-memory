@@ -115,21 +115,19 @@ final class MomentsAIStatusUITests: XCTestCase {
             XCTFail("No Details under the status", file: file, line: line)
             return
         }
-        let triangle: XCUIElement = toggle.elementType == .disclosureTriangle ? toggle : toggle.disclosureTriangles.firstMatch
-        let target: XCUIElement = triangle.exists ? triangle : toggle
-        // The middle of the row, then either end, where a grouped Form may
-        // draw the triangle; the words are looked for in every kind of
-        // element, as the identifier may not reach the text that shows them.
-        let spots: [CGVector] = [CGVector(dx: 0.5, dy: 0.5), CGVector(dx: 0.03, dy: 0.5), CGVector(dx: 0.97, dy: 0.5)]
+        // The words are looked for in every kind of element, in case the
+        // identifier doesn't reach the text that shows them. A second click
+        // only when the first showed nothing (a click that just made the
+        // window key); what the section held goes to the log each time.
         var words: [String] = []
-        for spot in spots {
-            reveal(target)
-            target.coordinate(withNormalizedOffset: spot).click()
+        for attempt in 1...2 {
+            reveal(toggle)
+            toggle.click()
             words = settingsTexts(containing: first, timeout: 3)
             if !words.isEmpty { break }
+            print("AI-SECTION-BEGIN after click \(attempt)\n\(aiSectionTree())\nAI-SECTION-END")
         }
         guard !words.isEmpty else {
-            print("AI-SECTION-BEGIN\n\(aiSectionTree())\nAI-SECTION-END")
             XCTFail("Details did not open", file: file, line: line)
             return
         }

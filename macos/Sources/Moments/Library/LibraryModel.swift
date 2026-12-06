@@ -700,6 +700,9 @@ final class LibraryViewState {
     /// The day and trip memories, and the stack records, kept the same way.
     var sectionMemories: LibraryKeyedRows<CollectionMemory>?
     var stackRecords: LibraryKeyedRows<UserGroup>?
+    /// How many windows' `LibraryRowsWatcher`s are on screen; with none, the
+    /// three above are dropped.
+    @ObservationIgnored var rowsWatcherCount = 0
     /// Your own memory on a photo while it is typed, by media ID, so
     /// switching views never loses the words before they are saved.
     var memoryDrafts: [String: String] = [:]

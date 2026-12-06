@@ -78,14 +78,16 @@ struct LibraryTripNames: Equatable {
 }
 
 /// Rows the Library reads, in its queries' order, with a key over the
-/// fields it reads from them. Two are equal when their keys are: the same
-/// ids in the same order are the same models in one context.
+/// fields it reads from them. Two are equal when their keys are and they
+/// hold the same models: a row deleted and put back (an undo) is a new model
+/// with the same fields, and the deleted one must not be kept.
 struct LibraryKeyedRows<Row: PersistentModel>: Equatable {
     let key: Int
     let rows: [Row]
 
     static func == (left: LibraryKeyedRows<Row>, right: LibraryKeyedRows<Row>) -> Bool {
-        left.key == right.key
+        left.key == right.key && left.rows.count == right.rows.count
+            && zip(left.rows, right.rows).allSatisfy { (pair: (Row, Row)) -> Bool in pair.0 === pair.1 }
     }
 }
 
@@ -107,7 +109,7 @@ extension LibraryKeyedRows where Row == CollectionMemory {
     /// Every day and trip memory, oldest first, as the watcher's query.
     @MainActor
     static func sectionMemories(in context: ModelContext) -> LibraryKeyedRows<CollectionMemory> {
-        let memories: [CollectionMemory] = (try? context.fetch(FetchDescriptor<CollectionMemory>(sortBy: [SortDescriptor(\CollectionMemory.createdAt)]))) ?? []
+        let memories: [CollectionMemory] = (try? context.fetch(FetchDescriptor<CollectionMemory>(sortBy: LibraryRowOrder.memories))) ?? []
         return LibraryKeyedRows<CollectionMemory>(sectionMemories: memories)
     }
 }
@@ -128,9 +130,16 @@ extension LibraryKeyedRows where Row == UserGroup {
     /// Every stack record, as the watcher's query.
     @MainActor
     static func stackRecords(in context: ModelContext) -> LibraryKeyedRows<UserGroup> {
-        let records: [UserGroup] = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "stack" }))) ?? []
+        let records: [UserGroup] = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "stack" }, sortBy: [SortDescriptor(\UserGroup.id)]))) ?? []
         return LibraryKeyedRows<UserGroup>(stackRecords: records)
     }
+}
+
+/// The order of the day and trip memories the Library reads: oldest first,
+/// as before, and the id after, so memories written in the same instant come
+/// in one order and the watcher's query and a fetch key them alike.
+enum LibraryRowOrder {
+    static let memories: [SortDescriptor<CollectionMemory>] = [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
 }
 
 /// Keeps what the Library groups and labels its sections by in
@@ -142,8 +151,8 @@ extension LibraryKeyedRows where Row == UserGroup {
 struct LibraryRowsWatcher: View {
     let state: LibraryViewState
     @Query(sort: \Trip.id) private var trips: [Trip]
-    @Query(sort: \CollectionMemory.createdAt) private var memories: [CollectionMemory]
-    @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }) private var stackRecords: [UserGroup]
+    @Query(sort: LibraryRowOrder.memories) private var memories: [CollectionMemory]
+    @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }, sort: \UserGroup.id) private var stackRecords: [UserGroup]
 
     var body: some View {
         let names = LibraryTripNames(trips: trips)
@@ -160,6 +169,18 @@ struct LibraryRowsWatcher: View {
             }
             .onChange(of: records, initial: true) { _, rows in
                 if state.stackRecords != rows { state.stackRecords = rows }
+            }
+            // The state outlives windows. While none is open nothing keeps
+            // these, and rows deleted meanwhile (by sync) must not be read
+            // when one opens again: the Library then fetches them itself
+            // until this watcher writes them.
+            .onAppear { state.rowsWatcherCount += 1 }
+            .onDisappear {
+                state.rowsWatcherCount = max(state.rowsWatcherCount - 1, 0)
+                guard state.rowsWatcherCount == 0 else { return }
+                state.tripNames = nil
+                state.sectionMemories = nil
+                state.stackRecords = nil
             }
     }
 }
@@ -452,10 +473,9 @@ struct LibraryView: View {
     }
 
     /// The trips' shown names, as `LibraryRowsWatcher` keeps them; read
-    /// from the trips themselves only until a watcher first writes them (in
-    /// the first window's first update), which then finds the same. The
-    /// state outlives windows: while none is open nothing keeps it, and a
-    /// new window's watcher writes it again before its first regroup.
+    /// from the trips themselves only until a window's watcher first writes
+    /// them, which then finds the same. They are dropped when the last
+    /// window closes, so a window opened later starts from the trips too.
     private var tripNames: LibraryTripNames {
         if let names = state.tripNames { return names }
         return LibraryTripNames(trips: LibraryTripNames.trips(in: modelContext))
@@ -515,14 +535,20 @@ struct LibraryView: View {
         combineFilters(into: &filters)
         filters.combine(selection.libraryScope?.itemIDs)
         let readsPlaceNames: Bool = !query.isEmpty || !placeFilterID.isEmpty
-        var written = Hasher()
-        written.combine(store.writtenTextRevision)
-        written.combine(store.groupSourcesRevision)
+        // Only with a search, as `groupingKey`: reading the revisions here
+        // would make the body depend on them.
+        var writtenText: Int = -1
+        if !query.isEmpty {
+            var written = Hasher()
+            written.combine(store.writtenTextRevision)
+            written.combine(store.groupSourcesRevision)
+            writtenText = written.finalize()
+        }
         return [
             ("filters", filters.finalize()),
             ("store.photoFaceRevision", store.photoFaceRevision),
             ("store.placeRevision", readsPlaceNames ? store.placeRevision : -1),
-            ("written text", query.isEmpty ? -1 : written.finalize()),
+            ("written text", writtenText),
             ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
             ("store.libraryRowsRevision", Self.regroupsOnMemories(memoryFilterRaw: memoryFilterRaw) ? store.libraryRowsRevision : -1),
             ("trips", tripNames.key),
@@ -595,9 +621,13 @@ struct LibraryView: View {
         .task(id: groupingKey) {
             #if DEBUG
             let probeToken = PageProbe.phaseToken
-            let parts: [(String, Int)] = groupingKeyParts
             PageProbe.tally(LibraryRegroupProbe.bodyUpdatePending ? "library: regroup task started inside the update" : "library: regroup task started on its own turn")
             #endif
+            // While someone types, a pass starts only once they pause: each
+            // letter cancels the wait of the one before. Noted at once, so a
+            // pass cancelled before it runs still counts its letter.
+            let waits: Bool = Self.waitsForTyping(query: query, previous: Self.lastSeenQuery)
+            Self.lastSeenQuery = query
             // SwiftUI may start this task inside the update that moved the
             // key, and then what the pass reads before it first waits (people,
             // trips through the search index, the stack model, the probe's
@@ -611,10 +641,9 @@ struct LibraryView: View {
                 await Task.yield()
                 guard !Task.isCancelled else { return }
             }
-            // While someone types, a pass starts only once they pause: each
-            // letter cancels the wait of the one before.
-            let waits: Bool = Self.waitsForTyping(query: query, previous: Self.lastSeenQuery)
-            Self.lastSeenQuery = query
+            #if DEBUG
+            let parts: [(String, Int)] = groupingKeyParts
+            #endif
             if waits {
                 try? await Task.sleep(for: Self.typingPause)
                 guard !Task.isCancelled else { return }

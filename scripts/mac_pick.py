@@ -46,6 +46,12 @@ LANE_PAUSE_MINUTES = 60
 # Macs too (12-06: the window lane, shared with two other repositories, ran
 # one UI job about every 50 minutes while 15 of ours waited up to 5 hours).
 BACKLOG_MINUTES = 30
+# Jobs of these workflows can run on the Mac; only their runs are read, and a
+# rescue scans at most every RESCUE_EVERY_MINUTES. The workflows' token may
+# make 1,000 API calls an hour for the whole repository (12-06: a rescue on
+# every workflow start and end, reading every open run, used them all up).
+MAC_WORKFLOWS = ('macos.yml', 'ui-tests.yml', HEARTBEAT)
+RESCUE_EVERY_MINUTES = 5
 # Longer than any of our jobs should run on that lane (window jobs are kept
 # under about 30 minutes; native takes 15 to 35).
 RUN_LIMIT_MINUTES = {'build': 60, 'window': 50}
@@ -85,9 +91,15 @@ def minutes_since(stamp, now):
     return (now - datetime.fromisoformat(stamp.replace('Z', '+00:00'))).total_seconds() / 60
 
 
+def mac_workflow(run):
+    return run.get('path', '').split('/')[-1] in MAC_WORKFLOWS
+
+
 def busy_with_our_job(hub):
     """True when one of this repository's jobs is running on the Mac now."""
     for run in hub.get('actions/runs?status=in_progress&per_page=30').get('workflow_runs', []):
+        if not mac_workflow(run):
+            continue
         for job in hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []):
             if job['status'] == 'in_progress' and (job.get('runner_name') or '').startswith(RUNNER_PREFIX):
                 return True
@@ -219,11 +231,18 @@ def lane_of_runner(name):
     return 'build' if name.startswith(RUNNER_PREFIX + '-build') else 'window'
 
 
-def open_jobs(hub):
-    """(run, job) for every job of this repository's queued and running runs."""
+def open_jobs(hub, now=None):
+    """(run, job) for every job of this repository's running Mac-workflow
+    runs, and of its queued ones that started long enough ago for a job to
+    have waited WAIT_MINUTES."""
+    now = now or datetime.now(timezone.utc)
     pairs = []
     for status in ('queued', 'in_progress'):
         for run in hub.get(f'actions/runs?status={status}&per_page=50').get('workflow_runs', []):
+            started = run.get('run_started_at') or run.get('created_at')
+            if not mac_workflow(run) or (status == 'queued' and started
+                                         and minutes_since(started, now) < min(WAIT_MINUTES, BACKLOG_MINUTES)):
+                continue
             for job in hub.get(f"actions/runs/{run['id']}/jobs?per_page=100").get('jobs', []):
                 pairs.append((run, job))
     return pairs
@@ -281,7 +300,7 @@ def crowded_lanes(pairs, now=None):
 def lane_paused(hub, lane, now=None):
     """A reason when a rescue moved jobs off this lane in the last hour."""
     now = now or datetime.now(timezone.utc)
-    for run in hub.get(f'actions/workflows/{RESCUE}/runs?status=completed&per_page=10').get('workflow_runs', []):
+    for run in hub.get(f'actions/workflows/{RESCUE}/runs?status=success&per_page=10').get('workflow_runs', []):
         age = minutes_since(run['updated_at'], now)
         if age >= LANE_PAUSE_MINUTES:
             break
@@ -308,6 +327,19 @@ def silent_screen_runs(hub, now=None):
         if any(st['name'] == SCREEN_STEP and st.get('conclusion') == 'failure' for j in jobs for st in j.get('steps', [])):
             found.append(run)
     return found
+
+
+def rescued_lately(hub, own_id, now=None):
+    """Minutes since the last rescue that scanned, if under
+    RESCUE_EVERY_MINUTES (a rescue that found it too soon cancels itself, so
+    only scans end in success)."""
+    now = now or datetime.now(timezone.utc)
+    for run in hub.get(f'actions/workflows/{RESCUE}/runs?status=success&per_page=3').get('workflow_runs', []):
+        if str(run['id']) == str(own_id):
+            continue
+        age = minutes_since(run.get('run_started_at') or run['created_at'], now)
+        return age if age < RESCUE_EVERY_MINUTES else None
+    return None
 
 
 def rescue(hub, sleep=time.sleep, out=None):
@@ -357,6 +389,13 @@ def main(argv):
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
             return pick(argv[3], os.environ, hub, out)
     if argv[1:] == ['rescue']:
+        own = os.environ.get('GITHUB_RUN_ID')
+        lately = None if os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' else rescued_lately(hub, own)
+        if lately is not None and own:
+            print(f'A rescue scanned {lately:.0f} minutes ago; this one stops.')
+            hub.post(f'actions/runs/{own}/cancel')
+            time.sleep(60)
+            return 0
         with open(os.environ.get('GITHUB_OUTPUT', os.devnull), 'a') as out:
             return rescue(hub, out=out)
     print(__doc__)

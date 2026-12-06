@@ -13,20 +13,24 @@ import Foundation
 ///   place, a day or a chapter, favorites and personal place names. Never a
 ///   photo, chapter, place, tag, chapter row or preview, and never the other
 ///   person's words.
-/// - It sends such a record to a zone that already holds it, or, in the
-///   shared zone, when the zone already holds what the sharing rules hang
-///   it off (``maySend(_:in:)``): a memory on a shared photo, a comment on a
-///   shared memory, a note about a shared chapter or day.
-/// - It deletes from a zone only what its person deleted by hand
+/// - It sends such a record to a zone that already holds it (an edit), or,
+///   in the shared zone, when the zone holds what the sharing rules hang it
+///   off, or will once this phone's queued saves are sent
+///   (``maySend(_:in:)``): a memory on a shared photo, a comment on a
+///   shared memory, a note about a shared chapter, day or place.
+/// - It deletes from a zone only what its person deleted by hand, with the
+///   earlier versions SwiftData deletes with a memory
 ///   (``deletionsToSend(_:in:)``): their own record that the zone holds,
 ///   unless it left the phone with something they may not take out of the
 ///   zone (a photo leaving the phone takes its memories with it, and those
 ///   stay in the zone).
-/// - It never compares its library with a zone and never works out what is
+/// - It must never compare its library with a zone or work out what is
 ///   shared (``SyncCoordinator/reconcile(localRecords:)``,
 ///   ``SyncCoordinator/updateSharedKeys(_:)``), so a record missing on the
 ///   phone (still downloading, cleared to save space, restored from an old
-///   backup) is never read as deleted. It never creates or deletes a zone.
+///   backup) is never read as deleted, and it must never create or delete a
+///   zone. ``PhoneSyncWriter`` is the phone's only way in; the coordinator's
+///   own guard against the rest comes with the app wiring.
 ///
 /// This is how sync tools keep a device that may hold only part of the data
 /// from destroying the rest: a device that only sends (Syncthing's
@@ -42,6 +46,8 @@ public struct PhoneWriteRule {
         case shared
         /// This person's own zone (stage 2). `belongs` says whether a record
         /// the zone does not hold yet belongs there (the own zone's scope).
+        /// It must not hold the coordinator strongly: the coordinator holds
+        /// the rule.
         case own(belongs: (SyncRecord) -> Bool)
     }
 
@@ -67,6 +73,7 @@ public struct PhoneWriteRule {
     public func maySend(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
         guard isOwnWords(record) else { return false }
         if zoneCopy.isInZone(record.key) { return true }
+        if zoneCopy.isQueuedToSave(record.key) { return true }
         switch zone {
         case .own(let belongs): return belongs(record)
         case .shared: return restsOnSharedRecord(record, in: zoneCopy)
@@ -122,38 +129,38 @@ public struct PhoneWriteRule {
         }
     }
 
-    /// Whether the shared zone already holds what the sharing rules hang
-    /// this record off, so the Mac that shares the chapter would put it
-    /// there too (``SharingScopeResolver/includedKeys(scope:records:)``).
+    /// Whether the shared zone holds what the sharing rules hang this
+    /// record off, so the Mac that shares the chapter would put it there
+    /// too (``SharingScopeResolver/includedKeys(scope:records:)``). What
+    /// this phone has queued to save counts: it passed this rule, and goes
+    /// up first (``SyncRecordType/uploadRank``). Only words count that way:
+    /// a photo or chapter is never the phone's to send.
     private func restsOnSharedRecord(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
+        func there(_ key: SyncRecordKey) -> Bool {
+            if zoneCopy.isInZone(key) { return true }
+            if case .shared = key.type.spec.ownership { return false }
+            return zoneCopy.isQueuedToSave(key)
+        }
         func ref(_ field: String) -> String? { record.fields[field]?.stringValue }
         func fromNote() -> Bool {
-            ref("sourceNoteID").map { zoneCopy.isInZone(SyncRecordKey(.photoNote, $0)) } ?? false
+            ref("sourceNoteID").map { there(SyncRecordKey(.photoNote, $0)) } ?? false
         }
         switch record.type {
         case .memoryRevision:
-            return restsOn(record).contains(where: zoneCopy.isInZone)
+            return restsOn(record).contains(where: there)
         case .collectionMemory:
             let key = ref("scopeKey") ?? ""
             switch ref("scopeRaw") {
-            case "trip":
-                return zoneCopy.isInZone(SyncRecordKey(.trip, key))
-            case "day":
-                return zoneCopy.zoneRecords(of: .mediaItem).contains { (photo: SyncRecord) -> Bool in
-                    photo.fields["localDayKey"]?.stringValue == key
-                }
-            default:
-                return fromNote()
+            case "trip": return zoneCopy.isInZone(SyncRecordKey(.trip, key))
+            case "day": return zoneCopy.zoneDayKeys().contains(key)
+            default: return fromNote()
             }
         case .placeNote:
             if fromNote() { return true }
-            guard let placeKey = ref("placeKey") else { return false }
-            return zoneCopy.zoneRecords(of: .place).contains { (place: SyncRecord) -> Bool in
-                place.fields["name"]?.stringValue.map(SharingScopeResolver.placeNoteKey) == placeKey
-            }
+            return ref("placeKey").map { zoneCopy.zonePlaceNoteKeys().contains($0) } ?? false
         default:
             let anchors = restsOn(record)
-            return !anchors.isEmpty && anchors.allSatisfy(zoneCopy.isInZone)
+            return !anchors.isEmpty && anchors.allSatisfy(there)
         }
     }
 }
@@ -163,8 +170,13 @@ public protocol SyncZoneCopy: AnyObject {
     func isInZone(_ key: SyncRecordKey) -> Bool
     /// The zone's copy of a record, in local spelling.
     func zoneRecord(for key: SyncRecordKey) -> SyncRecord?
-    /// The zone's copies of every record of one type.
-    func zoneRecords(of type: SyncRecordType) -> [SyncRecord]
+    /// Whether this device has queued the record to save to the zone.
+    func isQueuedToSave(_ key: SyncRecordKey) -> Bool
+    /// The days (`localDayKey`) of the zone's photos.
+    func zoneDayKeys() -> Set<String>
+    /// The zone's places, as place notes name them
+    /// (``SharingScopeResolver/placeNoteKey(_:)``).
+    func zonePlaceNoteKeys() -> Set<String>
 }
 
 extension SyncCoordinator: SyncZoneCopy {
@@ -172,36 +184,112 @@ extension SyncCoordinator: SyncZoneCopy {
         state.base(for: key)
     }
 
-    public func zoneRecords(of type: SyncRecordType) -> [SyncRecord] {
+    public func isQueuedToSave(_ key: SyncRecordKey) -> Bool {
+        pending.hasPendingSave(key)
+    }
+
+    public func zoneDayKeys() -> Set<String> {
+        Set(zoneRecords(of: .mediaItem).compactMap { $0.fields["localDayKey"]?.stringValue })
+    }
+
+    public func zonePlaceNoteKeys() -> Set<String> {
+        Set(zoneRecords(of: .place).compactMap { $0.fields["name"]?.stringValue.map(SharingScopeResolver.placeNoteKey) })
+    }
+
+    private func zoneRecords(of type: SyncRecordType) -> [SyncRecord] {
         state.allBaseKeys().filter { $0.type == type }.compactMap { self.state.base(for: $0) }
     }
+}
 
-    /// Makes this coordinator send only what ``PhoneWriteRule`` lets the
-    /// phone send to this zone. A device that follows it hands its edits to
-    /// ``phoneSaved(_:deleted:)`` and never calls
-    /// ``reconcile(localRecords:)`` or ``updateSharedKeys(_:)``.
-    @discardableResult
-    public func followPhoneRule(_ zone: PhoneWriteRule.Zone) -> PhoneWriteRule {
-        let rule = PhoneWriteRule(accounts: accounts, zone: zone)
-        pushOnly = { [unowned self] (record: SyncRecord) -> Bool in rule.maySend(record, in: self) }
-        return rule
+/// How the iPhone app syncs one zone under ``PhoneWriteRule``: the only
+/// calls it makes about what to send. Making one installs the rule on the
+/// coordinator, so an edit the coordinator meets on its own (a fetch
+/// merging an edit made here) follows the rule too.
+///
+/// The app hands over what its person's own actions saved
+/// (``saved(_:deleted:)``), never what sync applied, and catches up after
+/// each fetch and at launch (``catchUp(localRecords:)``). It never calls
+/// ``SyncCoordinator/reconcile(localRecords:)`` or
+/// ``SyncCoordinator/updateSharedKeys(_:)``.
+public final class PhoneSyncWriter {
+    public let rule: PhoneWriteRule
+    public let coordinator: SyncCoordinator
+    /// The zone's days and places for one pass, so a pass over many notes
+    /// reads the zone copy once. Nothing changes the zone copy during a
+    /// pass: it only queues.
+    private var pass: PassZoneView?
+
+    public init(coordinator: SyncCoordinator, zone: PhoneWriteRule.Zone) {
+        let rule = PhoneWriteRule(accounts: coordinator.accounts, zone: zone)
+        self.rule = rule
+        self.coordinator = coordinator
+        coordinator.pushOnly = { [unowned coordinator, weak self] (record: SyncRecord) -> Bool in
+            rule.maySend(record, in: self?.pass ?? coordinator)
+        }
     }
 
-    /// What the phone saved since the last pass: records it wrote or
-    /// changed, and records it deleted. The rule decides what goes out
-    /// (``PhoneWriteRule``); a deletion it holds back stays on the phone.
-    public func phoneSaved(_ saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>, rule: PhoneWriteRule) {
-        for key in saved.sorted() where !deleted.contains(key) {
-            localRecordChanged(key)
-        }
-        let sent = Set(rule.deletionsToSend(deleted, in: self))
-        for key in deleted.sorted() {
-            if sent.contains(key) {
-                localRecordDeleted(key)
-            } else if !isInZone(key) {
-                // Never reached the zone: forget an unsent save.
-                localRecordDeleted(key)
+    /// What this person's own actions saved since the last pass: records
+    /// written or changed, and records deleted, as the save notifications
+    /// list them. Never pass what sync applied (a deletion from the zone
+    /// takes a photo's memories with it on the phone too): only the person
+    /// acted here. Parents go first, so words written together with what
+    /// they rest on go up together.
+    public func saved(_ saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) {
+        inPass {
+            for key in saved.sorted() where !deleted.contains(key) {
+                coordinator.localRecordChanged(key)
+            }
+            let sent = Set(rule.deletionsToSend(deleted, in: coordinator))
+            for key in deleted.sorted() {
+                if sent.contains(key) {
+                    coordinator.localRecordDeleted(key)
+                } else if !coordinator.isInZone(key) {
+                    // Never reached the zone: forget an unsent save.
+                    coordinator.localRecordDeleted(key)
+                }
             }
         }
     }
+
+    /// After a fetch, and at launch: this person's own words on the phone
+    /// that the zone lacks or holds in another version, and that the rule
+    /// now lets out (a note about a day the zone did not hold when it was
+    /// written, an edit made while sync was off), are queued. Like a
+    /// reconcile, but it only ever sends: nothing missing on the phone is
+    /// read as deleted.
+    public func catchUp(localRecords: [SyncRecord]) {
+        inPass {
+            for record in localRecords.sorted(by: { $0.key < $1.key }) where rule.isOwnWords(record) {
+                guard coordinator.pending.pending(record.key) == nil else { continue }
+                if let base = coordinator.state.base(for: record.key),
+                   SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest {
+                    continue
+                }
+                coordinator.localRecordChanged(record.key)
+            }
+        }
+    }
+
+    private func inPass(_ work: () -> Void) {
+        pass = PassZoneView(coordinator)
+        defer { pass = nil }
+        work()
+    }
+}
+
+/// The coordinator's zone copy, with its days and places read once.
+private final class PassZoneView: SyncZoneCopy {
+    private unowned let coordinator: SyncCoordinator
+    private lazy var days: Set<String> = coordinator.zoneDayKeys()
+    private lazy var places: Set<String> = coordinator.zonePlaceNoteKeys()
+
+    init(_ coordinator: SyncCoordinator) {
+        self.coordinator = coordinator
+    }
+
+    func isInZone(_ key: SyncRecordKey) -> Bool { coordinator.isInZone(key) }
+    func zoneRecord(for key: SyncRecordKey) -> SyncRecord? { coordinator.zoneRecord(for: key) }
+    func isQueuedToSave(_ key: SyncRecordKey) -> Bool { coordinator.isQueuedToSave(key) }
+    func zoneDayKeys() -> Set<String> { days }
+    func zonePlaceNoteKeys() -> Set<String> { places }
 }

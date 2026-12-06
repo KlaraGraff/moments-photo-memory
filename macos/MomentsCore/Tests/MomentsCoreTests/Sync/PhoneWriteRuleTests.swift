@@ -81,6 +81,26 @@ final class PhoneWriteRuleTests: XCTestCase {
         }
     }
 
+    func testWordsOnWordsQueuedToSaveMayFollowThem() {
+        let photo: SyncRecord = SyncFixtures.media("m1", trip: "t1")
+        let queued = FakeZoneCopy([photo], queued: [SyncRecordKey(.memory, "pm"), SyncRecordKey(.photoNote, "pn")])
+        let notQueued = FakeZoneCopy([photo])
+        let following: [SyncRecord] = [
+            SyncFixtures.comment("pc", memory: "pm", text: "on a memory on its way up"),
+            PhoneRuleFixtures.revision("pr", of: "pm", by: SyncAccountMap.localAlias),
+            PhoneRuleFixtures.placeNote("pl", placeKey: "made up", source: "pn"),
+            PhoneRuleFixtures.collectionMemory("ev", scope: "event", key: "e1", source: "pn")
+        ]
+        for record in following {
+            XCTAssertTrue(sharedRule.maySend(record, in: queued), "\(record.type) \(record.id)")
+            XCTAssertFalse(sharedRule.maySend(record, in: notQueued), "\(record.type) \(record.id)")
+        }
+        // A photo is never the phone's to queue, so nothing rests on one
+        // that is only queued.
+        let photoQueued = FakeZoneCopy([], queued: [SyncRecordKey(.mediaItem, "m9")])
+        XCTAssertFalse(sharedRule.maySend(SyncFixtures.memory("x", media: "m9", text: "his"), in: photoQueued))
+    }
+
     func testAnEditOfHisOwnRecordGoesToTheZoneThatHoldsItAndHersNever() {
         let partner: String = SyncFixtures.partnerAccount
         let zone = FakeZoneCopy([
@@ -193,17 +213,28 @@ final class PhoneWriteRuleTests: XCTestCase {
     }
 }
 
-/// A zone's copy as a fixed list of records, in local spelling.
+/// A zone's copy as a fixed list of records, in local spelling, and what
+/// the device has queued to save.
 final class FakeZoneCopy: SyncZoneCopy {
     private let records: [SyncRecordKey: SyncRecord]
+    private let queued: Set<SyncRecordKey>
 
-    init(_ records: [SyncRecord]) {
+    init(_ records: [SyncRecord], queued: Set<SyncRecordKey> = []) {
         self.records = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { (first: SyncRecord, _: SyncRecord) -> SyncRecord in first })
+        self.queued = queued
     }
 
     func isInZone(_ key: SyncRecordKey) -> Bool { records[key] != nil }
     func zoneRecord(for key: SyncRecordKey) -> SyncRecord? { records[key] }
-    func zoneRecords(of type: SyncRecordType) -> [SyncRecord] { records.values.filter { $0.type == type } }
+    func isQueuedToSave(_ key: SyncRecordKey) -> Bool { queued.contains(key) }
+
+    func zoneDayKeys() -> Set<String> {
+        Set(records.values.filter { $0.type == .mediaItem }.compactMap { $0["localDayKey"]?.stringValue })
+    }
+
+    func zonePlaceNoteKeys() -> Set<String> {
+        Set(records.values.filter { $0.type == .place }.compactMap { $0["name"]?.stringValue.map(SharingScopeResolver.placeNoteKey) })
+    }
 }
 
 /// Synthetic records of the kinds ``SyncFixtures`` lacks.

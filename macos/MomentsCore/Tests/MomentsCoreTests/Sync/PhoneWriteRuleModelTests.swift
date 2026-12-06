@@ -5,10 +5,9 @@ import XCTest
 // Stage 1 of the iPhone app (iPhone build plan, S3): two people, each with
 // a Mac and an iPhone, and the one shared zone of today. The Macs work as
 // the app does (fetch, scope, reconcile, send). The phones follow
-// ``PhoneWriteRule`` through the same calls the app makes
-// (``SyncCoordinator/followPhoneRule(_:)`` and
-// ``SyncCoordinator/phoneSaved(_:deleted:rule:)``): they hand over what
-// they saved and deleted, and never reconcile or work out a scope.
+// ``PhoneWriteRule`` through the object the app uses, ``PhoneSyncWriter``:
+// they hand over what they saved and deleted, catch up after each fetch,
+// and never reconcile or work out a scope.
 //
 // All records are synthetic.
 
@@ -21,8 +20,8 @@ final class StageOneDevice {
     let local: InMemorySyncLocalStore
     let coordinator: SyncCoordinator
     let driver: InMemorySyncDriver
-    /// The phone's rule, as the app installs it.
-    private(set) var rule: PhoneWriteRule?
+    /// The phone's way in, as the app makes it.
+    private(set) var writer: PhoneSyncWriter?
     /// On his Mac: the chapters he shares.
     var sharedTrips: Set<String> = []
     private let folder: URL
@@ -43,7 +42,7 @@ final class StageOneDevice {
         self.coordinator = coordinator
         self.folder = folder
         self.driver = InMemorySyncDriver(coordinator: coordinator, server: zone)
-        if kind == .phone { rule = coordinator.followPhoneRule(.shared) }
+        if kind == .phone { writer = PhoneSyncWriter(coordinator: coordinator, zone: .shared) }
     }
 
     deinit {
@@ -67,10 +66,11 @@ final class StageOneDevice {
         driver.send()
     }
 
-    /// The phone's pass: fetch, then send what it queued.
+    /// The phone's pass: fetch, catch up, send what it queued.
     func phoneSync() {
         precondition(kind == .phone)
         driver.fetch()
+        writer!.catchUp(localRecords: Array(local.records.values))
         driver.send()
     }
 
@@ -80,7 +80,7 @@ final class StageOneDevice {
         precondition(kind == .phone)
         for record in written { local.write(record) }
         for key in deleted { local.remove(key) }
-        coordinator.phoneSaved(Set(written.map(\.key)), deleted: deleted, rule: rule!)
+        writer!.saved(Set(written.map(\.key)), deleted: deleted)
     }
 
     func macEdit(_ record: SyncRecord) {
@@ -360,5 +360,66 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         }
         let kept: [SyncRecord] = hisMac.local.records.values.filter { $0.type == .memoryRevision && $0.id != "r1" }
         XCTAssertEqual(kept.map { $0["text"] }, [.string("Mac version")])
+    }
+    // MARK: Words resting on words not sent yet
+
+    func testAMemoryAndACommentOnItWrittenTogetherBothGoUp() {
+        hisPhone.phoneSave(writing: [
+            SyncFixtures.memory("pm", media: "m1", text: "new on his phone", at: 30),
+            SyncFixtures.comment("pc", memory: "pm", text: "and a comment on it", at: 31),
+            PhoneRuleFixtures.revision("pr", of: "pm", by: SyncAccountMap.localAlias)
+        ])
+        XCTAssertEqual(hisPhone.coordinator.pending.count, 3)
+        settle()
+        for device in [hisMac!, herMac!, herPhone!] {
+            XCTAssertEqual(device.text(of: "pm"), "new on his phone")
+            XCTAssertTrue(device.has(.comment, "pc"))
+            XCTAssertTrue(device.has(.memoryRevision, "pr"))
+        }
+    }
+
+    func testWordsOnAnUnsentNoteWrittenOfflineInTwoSavesBothGoUp() {
+        hisPhone.driver.server.isReachable = false
+        hisPhone.phoneSave(writing: [PhoneRuleFixtures.photoNote("pn", media: "m1")])
+        hisPhone.phoneSave(writing: [PhoneRuleFixtures.placeNote("pl", placeKey: "made up", source: "pn")])
+        hisPhone.phoneSync()
+        XCTAssertEqual(hisPhone.coordinator.pending.count, 2)
+        hisPhone.driver.server.isReachable = true
+        settle()
+        XCTAssertTrue(herMac.has(.photoNote, "pn"))
+        XCTAssertTrue(herMac.has(.placeNote, "pl"))
+    }
+
+    /// A note about a day the zone did not hold goes up once his Mac
+    /// shares a chapter with that day: the phone catches up after a fetch.
+    func testANoteHeldBackGoesUpOnceWhatItRestsOnIsShared() {
+        hisPhone.phoneSave(writing: [PhoneRuleFixtures.dayNote("dn2", day: "2023-12-01")])
+        settle()
+        XCTAssertFalse(inZone(.collectionMemory, "dn2"))
+        hisMac.sharedTrips = ["t1", "t2"]
+        settle()
+        XCTAssertTrue(inZone(.collectionMemory, "dn2"))
+        XCTAssertTrue(herMac.has(.collectionMemory, "dn2"))
+        XCTAssertTrue(hisMac.has(.collectionMemory, "dn2"))
+    }
+
+    // MARK: Known gap
+
+    /// Her memory on his photo, deleted by hand on her phone while his photo
+    /// is missing there (cleared to save space). The rule sends the
+    /// deletion, but the coordinator's own deletion path, written for the
+    /// Mac, takes the missing photo for one the other person took out and
+    /// lets the memory go without sending. Part 2 of S3 (the coordinator's
+    /// phone guard, after #341) turns these assertions round.
+    func testKnownGapAHandDeletionWhileThePhotoIsMissingOnThePhoneIsNotSent() {
+        herPhone.phoneSave(writing: [SyncFixtures.memory("her-mem", media: "m1", text: "her words", at: 60)])
+        settle()
+        herPhone.local.remove(SyncRecordKey(.mediaItem, "m1"))
+        let rule: PhoneWriteRule = herPhone.writer!.rule
+        XCTAssertEqual(rule.deletionsToSend([SyncRecordKey(.memory, "her-mem")], in: herPhone.coordinator), [SyncRecordKey(.memory, "her-mem")])
+        herPhone.phoneSave(deleting: [SyncRecordKey(.memory, "her-mem")])
+        settle()
+        XCTAssertTrue(inZone(.memory, "her-mem"), "known gap: the deletion did not go out")
+        XCTAssertEqual(hisMac.text(of: "her-mem"), "her words", "known gap")
     }
 }

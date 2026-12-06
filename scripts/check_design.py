@@ -22,9 +22,10 @@ are ignored) and fails, in about a second, when code adds:
                 between Chinese and Latin letters or digits, in Chinese
   iPhone        everything above in macos/Sources/MomentsPhone too
                 (colours even in its Design/, since they live only in
-                Paper.swift); and in its pages (not App/ or Debug/) any
-                reading or writing of the store, iCloud or Photos; a
-                UIAlertController; shown text the String Catalogs lack.
+                Paper.swift); in its pages (not App/ or Debug/) any
+                reading or writing of the store, iCloud or Photos; outside
+                its Design/ a UIAlertController; anywhere in it, shown text
+                Localizable.xcstrings lacks.
                 iPhone code is never on the list below: it starts clean.
 
 Code that broke a rule before the rule existed is listed per rule and file

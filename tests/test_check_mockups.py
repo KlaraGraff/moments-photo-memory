@@ -219,6 +219,21 @@ class PhoneListTests(unittest.TestCase):
             lines = preflight.compare_mockups(Path(tmp), [r for r in rows if r['phone']])
         self.assertEqual(lines, [])
 
+    def test_an_iphone_list_may_name_a_page_folder_not_built_yet(self):
+        stub = self.PHONE_APPROVED.replace('| 03-01 |', '| — iPhone 巡检还没建 |')
+        self.fixture.write('docs/design/approved/iphone-chapters.md', stub)
+        self.fixture.write('docs/design/approved/iphone-recent.md',
+                           stub.replace('Chapters/*.swift', 'Recent/*.swift').replace('iphone-chapters.list', 'iphone-recent.list'))
+        code, out = self.fixture.run()
+        self.assertEqual(code, 0, out)
+        # Once the folder exists, its pattern is checked as usual.
+        self.fixture.write('macos/Sources/MomentsPhone/Recent/Other.txt', 'x\n')
+        self.fixture.write('docs/design/approved/iphone-recent.md',
+                           stub.replace('Chapters/*.swift', 'Recent/*.swift').replace('iphone-chapters.list', 'iphone-recent.list'))
+        code, out = self.fixture.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn('Recent/*.swift', out)
+
     def test_a_mac_list_does_not_see_iphone_stops(self):
         self.fixture.write(LIST, APPROVED.replace('| 12-02 |', '| 12-09 |'))
         self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',

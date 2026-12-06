@@ -89,6 +89,16 @@ class TourTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn('ChaptersTourUITests.swift', problems[0])
 
+    def test_a_shared_tour_file_named_like_a_page_is_not_that_pages(self):
+        self.fixture.write(check_tour.PHONE + 'Moments/MomentsPage.swift', 'struct MomentsPage: View {}\n')
+        self.fixture.commit('a page')
+        self.fixture.write(check_tour.PHONE + 'Moments/MomentsPage.swift', 'struct MomentsPage: View { var body: some View { x.sheet(item: $i) { _ in } } }\n')
+        self.fixture.write(check_tour.PHONE_TOURS + 'MomentsPhoneTourSupport.swift', 'func shot() {}\n')
+        self.fixture.commit('a sheet, the framework file')
+        problems = self.fixture.check()[0]
+        self.assertEqual(len(problems), 2)  # the page and its sheet
+        self.assertTrue(all('MomentsTourUITests.swift' in p for p in problems))
+
     def test_app_and_design_surfaces_take_any_iphone_tour(self):
         self.fixture.write(check_tour.PHONE + 'App/Tabs.swift', 'struct Tabs: View { var body: some View { x.sheet(item: $i) { _ in } } }\n')
         self.fixture.write(check_tour.PHONE_TOURS + 'RecentTourUITests.swift', 'func testTour() {}\n')

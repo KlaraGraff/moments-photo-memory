@@ -48,6 +48,7 @@ TOUR = 'macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift'
 # one file per page in this folder with "Tour" in its name.
 PHONE_LIST = 'iphone-'
 PHONE_TOURS = 'macos/Tests/MomentsPhoneUITests/'
+PHONE_APP = 'macos/Sources/MomentsPhone/'
 COLUMNS = ['编号', '页面 · 状态', '样稿上有的', '定稿', '样稿', '巡检站', '测试']
 MARKER = re.compile(r'<!--\s*approved:\s*(.*?)\s*-->', re.S)
 ROW_ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+')
@@ -186,6 +187,12 @@ def check_lists(root: Path, files: list[str], lists: list[ApprovedList]) -> list
                                          '（可以用 *），改了这些文件的 PR 就要逐条对照这份清单。'))
         else:
             for pattern in approved.globs:
+                # iPhone mock-ups are approved before their page exists: a
+                # pattern in a page folder nobody has created yet waits for it.
+                if pattern.startswith(PHONE_APP) and not any(
+                        name.startswith(pattern[:len(PHONE_APP)] + pattern[len(PHONE_APP):].split('/', 1)[0] + '/')
+                        for name in files):
+                    continue
                 if not any(fnmatch.fnmatchcase(name, pattern) for name in files):
                     problems.append(Problem(p, 1, f'清单管的文件 `{pattern}` 在仓库里找不到了。文件改名或搬走时，把清单开头那行一起改。'))
         if approved.header != COLUMNS:

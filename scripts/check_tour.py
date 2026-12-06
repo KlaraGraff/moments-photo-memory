@@ -136,7 +136,7 @@ def phone_page(path: str) -> str | None:
 
 def holds_stop(path: str, phone_tours: list[str]) -> bool:
     page = phone_page(path)
-    return any(page is None or tour.rsplit('/', 1)[-1].startswith(page) for tour in phone_tours)
+    return any(page is None or tour.rsplit('/', 1)[-1].startswith(page + 'Tour') for tour in phone_tours)
 
 
 def override_reason(base: str, body: str, root: Path = ROOT, pattern=OVERRIDE) -> str | None:

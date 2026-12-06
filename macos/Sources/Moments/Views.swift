@@ -181,9 +181,9 @@ struct ContentView: View {
             .toolbarBackground(MomentsPalette.content, for: .windowToolbar)
             .toolbarBackground(.visible, for: .windowToolbar)
         }
-        // The trips' names the Library groups by, kept here so they are
-        // current whenever the Library opens.
-        .background { LibraryTripNamesWatcher(state: libraryState) }
+        // The trips' names, day and trip memories and stack records the
+        // Library groups by, kept here so they are current whenever it opens.
+        .background { LibraryRowsWatcher(state: libraryState) }
         // Folders and photos dragged in from Finder are imported.
         .modifier(ImportDropTarget())
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in

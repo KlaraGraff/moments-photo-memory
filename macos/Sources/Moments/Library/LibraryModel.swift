@@ -693,10 +693,13 @@ final class LibraryViewState {
     /// section titles; worked out once per change to faces or names.
     var peopleEntries: [PeopleStripEntry] = []
     /// Each trip's shown name, and a key over them, kept up to date by
-    /// `LibraryTripNamesWatcher`: the Library groups by them without reading
+    /// `LibraryRowsWatcher`: the Library groups by them without reading
     /// a trip in its own body, which every refresh of the trips (after any
     /// save) would otherwise run again, and the whole grid with it.
     var tripNames: LibraryTripNames?
+    /// The day and trip memories, and the stack records, kept the same way.
+    var sectionMemories: LibraryKeyedRows<CollectionMemory>?
+    var stackRecords: LibraryKeyedRows<UserGroup>?
     /// Your own memory on a photo while it is typed, by media ID, so
     /// switching views never loses the words before they are saved.
     var memoryDrafts: [String: String] = [:]

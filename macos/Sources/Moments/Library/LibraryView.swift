@@ -19,6 +19,15 @@ private enum LibraryRegroupProbe {
     static var last: [String: Int] = [:]
     /// The parts of the last pass that started, finished or not.
     static var lastStarted: [String: Int] = [:]
+    /// Set by each body evaluation and cleared by a block queued on the main
+    /// queue at the same time: still set when the regroup task starts, the
+    /// task was started inside that update, before the queue ran again.
+    static var bodyUpdatePending = false
+
+    static func noteBody() {
+        bodyUpdatePending = true
+        DispatchQueue.main.async { bodyUpdatePending = false }
+    }
 }
 
 /// What the Library page's body read differently from its last evaluation,
@@ -61,29 +70,96 @@ struct LibraryTripNames: Equatable {
         self.names = names
     }
 
-    /// Every trip in id order, as `LibraryTripNamesWatcher`'s query holds them.
+    /// Every trip in id order, as `LibraryRowsWatcher`'s query holds them.
     @MainActor
     static func trips(in context: ModelContext) -> [Trip] {
         (try? context.fetch(FetchDescriptor<Trip>(sortBy: [SortDescriptor(\Trip.id)]))) ?? []
     }
 }
 
-/// Keeps `LibraryViewState.tripNames` in step with the trips, for the
-/// Library's grouping. It draws nothing. The trips are refreshed after many
-/// saves that change no name (an import's, a face scan's); reading them here
-/// rather than in the Library's body means such a refresh runs only this
-/// body, and the Library's only when a name really changed.
-struct LibraryTripNamesWatcher: View {
+/// Rows the Library reads, in its queries' order, with a key over the
+/// fields it reads from them. Two are equal when their keys are: the same
+/// ids in the same order are the same models in one context.
+struct LibraryKeyedRows<Row: PersistentModel>: Equatable {
+    let key: Int
+    let rows: [Row]
+
+    static func == (left: LibraryKeyedRows<Row>, right: LibraryKeyedRows<Row>) -> Bool {
+        left.key == right.key
+    }
+}
+
+extension LibraryKeyedRows where Row == CollectionMemory {
+    /// Day and trip memories: the ones each section shows are matched again
+    /// when one is added, removed, moved or edited.
+    @MainActor
+    init(sectionMemories memories: [CollectionMemory]) {
+        var hasher = Hasher()
+        hasher.combine(memories.count)
+        for memory in memories {
+            hasher.combine(memory.id)
+            hasher.combine(memory.scopeKey)
+            hasher.combine(memory.updatedAt)
+        }
+        self.init(key: hasher.finalize(), rows: memories)
+    }
+
+    /// Every day and trip memory, oldest first, as the watcher's query.
+    @MainActor
+    static func sectionMemories(in context: ModelContext) -> LibraryKeyedRows<CollectionMemory> {
+        let memories: [CollectionMemory] = (try? context.fetch(FetchDescriptor<CollectionMemory>(sortBy: [SortDescriptor(\CollectionMemory.createdAt)]))) ?? []
+        return LibraryKeyedRows<CollectionMemory>(sectionMemories: memories)
+    }
+}
+
+extension LibraryKeyedRows where Row == UserGroup {
+    /// What someone changed about bursts (covers, unstacked, photos taken
+    /// out): bursts fold again when one changes.
+    @MainActor
+    init(stackRecords records: [UserGroup]) {
+        var hasher = Hasher()
+        for record in records {
+            hasher.combine(record.id)
+            hasher.combine(record.rulesData)
+        }
+        self.init(key: hasher.finalize(), rows: records)
+    }
+
+    /// Every stack record, as the watcher's query.
+    @MainActor
+    static func stackRecords(in context: ModelContext) -> LibraryKeyedRows<UserGroup> {
+        let records: [UserGroup] = (try? context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "stack" }))) ?? []
+        return LibraryKeyedRows<UserGroup>(stackRecords: records)
+    }
+}
+
+/// Keeps what the Library groups and labels its sections by in
+/// `LibraryViewState`: the trips' names, the day and trip memories and the
+/// stack records. It draws nothing. These queries are fetched again after
+/// almost every save (an import's, a face scan's) with nothing changed;
+/// reading them here rather than in the Library's body means such a refresh
+/// runs only this small body, and the Library's only when a key moved.
+struct LibraryRowsWatcher: View {
     let state: LibraryViewState
     @Query(sort: \Trip.id) private var trips: [Trip]
+    @Query(sort: \CollectionMemory.createdAt) private var memories: [CollectionMemory]
+    @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }) private var stackRecords: [UserGroup]
 
     var body: some View {
-        let current = LibraryTripNames(trips: trips)
+        let names = LibraryTripNames(trips: trips)
+        let sectionMemories = LibraryKeyedRows<CollectionMemory>(sectionMemories: memories)
+        let records = LibraryKeyedRows<UserGroup>(stackRecords: stackRecords)
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-            .onChange(of: current, initial: true) { _, names in
-                if state.tripNames != names { state.tripNames = names }
+            .onChange(of: names, initial: true) { _, next in
+                if state.tripNames != next { state.tripNames = next }
+            }
+            .onChange(of: sectionMemories, initial: true) { _, rows in
+                if state.sectionMemories != rows { state.sectionMemories = rows }
+            }
+            .onChange(of: records, initial: true) { _, rows in
+                if state.stackRecords != rows { state.stackRecords = rows }
             }
     }
 }
@@ -183,13 +259,21 @@ struct LibraryView: View {
     private var memoryRecords: [Memory] { rowsMemo.rows(revision: store.libraryRowsRevision, context: modelContext).memories }
     private var placeOverrides: [PlaceOverride] { rowsMemo.rows(revision: store.libraryRowsRevision, context: modelContext).overrides }
     @Query(sort: \Person.name) private var people: [Person]
-    /// What someone changed about bursts: covers, unstacked, photos taken out.
-    @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }) private var stackRecords: [UserGroup]
+    /// What someone changed about bursts: covers, unstacked, photos taken
+    /// out; kept by `LibraryRowsWatcher`.
+    private var stackRecordRows: LibraryKeyedRows<UserGroup> {
+        state.stackRecords ?? LibraryKeyedRows<UserGroup>.stackRecords(in: modelContext)
+    }
+    private var stackRecords: [UserGroup] { stackRecordRows.rows }
     /// The place notes every section's photos show, queried once here
     /// instead of by each section on screen.
     @Query private var placeNotes: [PlaceNote]
-    /// Day and trip memories, shown under the sections that match them.
-    @Query(sort: \CollectionMemory.createdAt) private var collectionMemories: [CollectionMemory]
+    /// Day and trip memories, shown under the sections that match them; kept
+    /// by `LibraryRowsWatcher`.
+    private var sectionMemoryRows: LibraryKeyedRows<CollectionMemory> {
+        state.sectionMemories ?? LibraryKeyedRows<CollectionMemory>.sectionMemories(in: modelContext)
+    }
+    private var collectionMemories: [CollectionMemory] { sectionMemoryRows.rows }
 
     let state: LibraryViewState
     @Binding var firstLaunchCompleted: Bool
@@ -367,7 +451,7 @@ struct LibraryView: View {
         groupingKey(includingPhotos: true)
     }
 
-    /// The trips' shown names, as `LibraryTripNamesWatcher` keeps them; read
+    /// The trips' shown names, as `LibraryRowsWatcher` keeps them; read
     /// from the trips themselves only until a watcher first writes them (in
     /// the first window's first update), which then finds the same. The
     /// state outlives windows: while none is open nothing keeps it, and a
@@ -406,7 +490,7 @@ struct LibraryView: View {
         }
         // Trip names head sections; keying on them (not on every trip save)
         // lets moving a photo to a trip be patched in. Kept by
-        // `LibraryTripNamesWatcher`, not read from the trips here.
+        // `LibraryRowsWatcher`, not read from the trips here.
         hasher.combine(tripNames.key)
         // Place overrides, and memories while the memory filter is on, as
         // the store's revisions of them (moved by every save that touched
@@ -419,10 +503,7 @@ struct LibraryView: View {
         if Self.regroupsOnMemories(memoryFilterRaw: memoryFilterRaw) { hasher.combine(store.libraryRowsRevision) }
         // Bursts regroup when someone changes a stack or new analysis arrives.
         hasher.combine(stacks.generation)
-        for record in stackRecords {
-            hasher.combine(record.id)
-            hasher.combine(record.rulesData)
-        }
+        hasher.combine(stackRecordRows.key)
         return hasher.finalize()
     }
 
@@ -433,11 +514,6 @@ struct LibraryView: View {
         var filters = Hasher()
         combineFilters(into: &filters)
         filters.combine(selection.libraryScope?.itemIDs)
-        var records = Hasher()
-        for record in stackRecords {
-            records.combine(record.id)
-            records.combine(record.rulesData)
-        }
         let readsPlaceNames: Bool = !query.isEmpty || !placeFilterID.isEmpty
         var written = Hasher()
         written.combine(store.writtenTextRevision)
@@ -451,7 +527,7 @@ struct LibraryView: View {
             ("store.libraryRowsRevision", Self.regroupsOnMemories(memoryFilterRaw: memoryFilterRaw) ? store.libraryRowsRevision : -1),
             ("trips", tripNames.key),
             ("stacks.generation", stacks.generation),
-            ("stack records", records.finalize())
+            ("stack records", stackRecordRows.key)
         ]
     }
 
@@ -470,8 +546,8 @@ struct LibraryView: View {
             ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
             ("stacks.generation", stacks.generation),
             ("trip names", tripNames.key),
-            ("stack records query", stackRecords.count),
-            ("collection memories query", collectionMemories.count),
+            ("stack records", stackRecordRows.key),
+            ("collection memories", sectionMemoryRows.key),
             // A static counter, observed by nobody: every new grid moves it.
             ("grid generation", Self.gridGeneration)
         ]
@@ -482,20 +558,7 @@ struct LibraryView: View {
     /// keys are not hashed: `regroup()` does that match itself, in the same
     /// update as the sections, and hashing every section id here repeated that
     /// work on every body evaluation.
-    private var memoriesKey: Int {
-        #if DEBUG
-        let probeStarted: CFTimeInterval = CACurrentMediaTime()
-        defer { PageProbe.job("library: memories key", since: probeStarted) }
-        #endif
-        var hasher = Hasher()
-        hasher.combine(collectionMemories.count)
-        for memory in collectionMemories {
-            hasher.combine(memory.id)
-            hasher.combine(memory.scopeKey)
-            hasher.combine(memory.updatedAt)
-        }
-        return hasher.finalize()
-    }
+    private var memoriesKey: Int { sectionMemoryRows.key }
 
     var body: some View {
         #if DEBUG
@@ -503,6 +566,7 @@ struct LibraryView: View {
         let _ = PageProbe.tally("body: library page")
         let _ = LibraryBodyProbe.note(bodyProbeParts)
         let _ = PageProbe.noteBodyChanges { () -> Void in Self._printChanges() }
+        let _ = LibraryRegroupProbe.noteBody()
         #endif
         Group {
             if LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {
@@ -532,7 +596,21 @@ struct LibraryView: View {
             #if DEBUG
             let probeToken = PageProbe.phaseToken
             let parts: [(String, Int)] = groupingKeyParts
+            PageProbe.tally(LibraryRegroupProbe.bodyUpdatePending ? "library: regroup task started inside the update" : "library: regroup task started on its own turn")
             #endif
+            // SwiftUI may start this task inside the update that moved the
+            // key, and then what the pass reads before it first waits (people,
+            // trips through the search index, the stack model, the probe's
+            // own checks) counted as read by the body: a later refresh of any
+            // of them, after almost every save, ran the body and the whole
+            // grid again. After the first grid, the pass starts on the next
+            // turn of the main thread instead. The first grid is still built
+            // at once (see `regroup()`), and the reads of that pass go with
+            // the next body evaluation.
+            if hasGrouped {
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+            }
             // While someone types, a pass starts only once they pause: each
             // letter cancels the wait of the one before.
             let waits: Bool = Self.waitsForTyping(query: query, previous: Self.lastSeenQuery)

@@ -1810,9 +1810,14 @@ final class MomentsUITests: XCTestCase {
     func testEmptyChaptersOfferImportsAndDailyLifeOffersANewChapter() {
         let empty: URL = throwawayStore("empty-chapters")
         defer { try? FileManager.default.removeItem(at: empty) }
-        let app = launch(language: "en", extraArguments: ["-MomentsUITestStoreDirectory", empty.path])
+        // DIAGNOSTIC, not for merging: as after other tests, the first launch is done
+        // (the Library shows its empty state, not the first-launch screen).
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestStoreDirectory", empty.path, "-moments.library.firstLaunchCompleted", "YES"])
         // DIAGNOSTIC, not for merging: what the window holds when the sidebar is not hittable.
-        Thread.sleep(forTimeInterval: 1.0)
+        for second in 0..<4 {
+            Thread.sleep(forTimeInterval: 1.0)
+            print("DIAG t+\(second + 1)s window=\(app.windows.firstMatch.frame) sidebar.trips=\(element(in: app, identifier: "sidebar.trips").frame)")
+        }
         print("DIAG windows: \(app.windows.count)")
         for index in 0..<app.windows.count {
             let window: XCUIElement = app.windows.element(boundBy: index)

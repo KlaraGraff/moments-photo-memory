@@ -131,8 +131,8 @@ enum ChapterCoverAI {
     /// choice in it: it declined, or its answer had no text. Asking the same
     /// setup again gets the same no to a wrong key, model or address, a
     /// region, a request not accepted (a model that takes no pictures) or an
-    /// http:// address; anything else, a spent balance too, waits for a
-    /// later pass.
+    /// http:// address; anything else, a spent balance or a gateway's
+    /// passing 5xx about the model too, waits for a later pass.
     static func failure(_ error: AIFailure) -> Failure? {
         switch error.kind {
         case .refused:
@@ -140,8 +140,12 @@ enum ChapterCoverAI {
         case .badAnswer:
             // The system's own trouble reading the answer passes.
             return error.networkCode == nil ? nil : .later
-        case .notSetUp, .unavailable, .badKey, .forbidden, .regionNotServed, .modelNotFound, .addressNotFound,
-             .badRequest, .insecureAddress:
+        case .modelNotFound:
+            // A gateway also says so with a 5xx while its channels for the
+            // model are down for a while: that passes.
+            return (error.status ?? 0) >= 500 ? .later : .refused
+        case .notSetUp, .unavailable, .badKey, .forbidden, .regionNotServed, .addressNotFound, .badRequest,
+             .insecureAddress:
             return .refused
         case .noBalance, .quotaUsedUp, .cannotConnect, .offline, .timedOut, .rateLimited, .serverError,
              .overloaded, .other:

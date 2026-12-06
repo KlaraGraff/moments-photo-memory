@@ -448,6 +448,10 @@ final class ChapterCoverTests: XCTestCase {
         XCTAssertEqual(ChapterCoverAI.failure(AIFailure.network(code: -1022)), .refused)
         // Comes right by itself, or after a top-up: a later pass.
         XCTAssertEqual(failure(402), .later)
+        XCTAssertEqual(failure(400, #"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}"#), .later)
+        XCTAssertEqual(failure(403, #"{"error":{"message":"用户额度不足","type":"new_api_error","code":"insufficient_user_quota"}}"#), .later)
+        XCTAssertEqual(failure(503, #"{"error":{"message":"当前分组 default 下对于模型 vision 无可用渠道","type":"new_api_error","code":"model_not_found"}}"#), .later)
+        XCTAssertEqual(ChapterCoverAI.failure(AIFailure(.overloaded, status: 200, detail: "The answer was empty")), .later)
         XCTAssertEqual(failure(429, #"{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}"#), .later)
         XCTAssertEqual(failure(429), .later)
         XCTAssertEqual(failure(500), .later)

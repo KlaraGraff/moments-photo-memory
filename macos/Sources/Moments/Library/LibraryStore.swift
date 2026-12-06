@@ -750,6 +750,14 @@ final class LibraryStore {
     /// The places of `places` by persistent id, kept in step with it, so a
     /// save can look up the few places it changed instead of the whole list.
     @ObservationIgnored private var placeByPID: [PersistentIdentifier: Place] = [:]
+
+    /// Each place's hash (its id, names, parent and position), by persistent
+    /// id, kept in step with `places`: a cache built from the places reads
+    /// again only those whose hash moved since it read them.
+    var placeHashes: [PersistentIdentifier: Int] { placeHash }
+
+    /// The place with this persistent id, from `places`.
+    func place(for pid: PersistentIdentifier) -> Place? { placeByPID[pid] }
     /// What the last applied batch (or the last fetch) looked like;
     /// `revision` moves when one of these values differs.
     @ObservationIgnored private var applied: Measures?

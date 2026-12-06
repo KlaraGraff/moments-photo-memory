@@ -241,7 +241,7 @@ struct TripsScreen: View {
         }.value
     }
 
-    nonisolated static func chapterID(_ group: UserGroup) -> String { "chapter." + group.id }
+    nonisolated static func chapterID(_ group: UserGroup) -> String { group.chapterPageID }
 
     /// One chapter that is not a trip, as plain values: the main actor reads
     /// the group, its dates and its member photo ids; the build then runs off it.

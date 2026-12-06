@@ -23,6 +23,7 @@ Backup/LibraryBackup.swift
 # Corrections
 Corrections/CorrectionUndo.swift
 Corrections/DateTimeAdjustment.swift
+Corrections/FaceCorrections.swift
 Corrections/PlaceCorrections.swift
 
 # Decisions
@@ -35,6 +36,10 @@ Design/Paper.swift
 # Diagnostics
 Diagnostics/MomentsLog.swift
 Diagnostics/SaveProblems.swift
+
+# Export
+Export/MemoryBookCollector.swift
+Export/MemoryBookImageSource.swift
 
 # Footprints
 Footprints/FootprintsGeocoding.swift
@@ -67,11 +72,16 @@ Import/TripRegrouping.swift
 # Library
 Library/ChunkedFetch.swift
 Library/ImageDecoding.swift
+Library/LibraryFilterOptionsCache.swift
 Library/LibraryModel.swift
+Library/LibraryPhotoFactsCache.swift
 Library/LibraryRegroupEngine.swift
+Library/LibrarySearchIndex.swift
 Library/LibrarySectionMemories.swift
 Library/LibrarySectionPatch.swift
+Library/LibraryStore.swift
 Library/PhotoInfoEditing.swift
+Library/PhotoReplica.swift
 Library/RecentlyDeleted.swift
 Library/ReplicaRecords.swift
 Library/ReplicaSnapshotFile.swift
@@ -80,6 +90,7 @@ Library/UserGroupRules.swift
 
 # Map
 Map/MapPhotoFacts+Models.swift
+Map/MapPhotoSource.swift
 
 # Notes
 Notes/AuthorNames.swift
@@ -93,6 +104,9 @@ Notes/PhotoNoteService.swift
 People/PeopleDecisionKeys.swift
 People/PeopleEngine.swift
 People/PeopleGroups.swift
+People/PeopleMediaDescriptor.swift
+People/PeopleRelations.swift
+People/PeopleStoreActions.swift
 
 # Places
 Places/FrequentPlaceStore.swift
@@ -118,10 +132,16 @@ Sharing/SyncSaveFilter.swift
 
 # Stacks
 Stacks/PhotoStackAnalysis.swift
+Stacks/PhotoStackModel.swift
 
 # Timeline
+Timeline/ChapterJudging.swift
 Timeline/Chapters.swift
+Timeline/ChaptersPhotoSource.swift
 Timeline/EventSuggestions.swift
+Timeline/LongStays.swift
+Timeline/PagePrebuildSliceRule.swift
+Timeline/PlacePhotoSource.swift
 Timeline/SharedTripJoining.swift
 Timeline/TimelineGrouping.swift
 Timeline/TimelineModels.swift

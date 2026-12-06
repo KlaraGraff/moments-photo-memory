@@ -267,6 +267,7 @@ class PullRequestTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('first-launch.importing', out)
         self.assertIn('first-launch.empty', out)
+        self.assertIn('没碰', out)
         self.assertIn('Mockups-not-affected', out)
 
     def test_every_row_done_with_a_screenshot_passes(self):
@@ -302,7 +303,18 @@ class PullRequestTests(unittest.TestCase):
                      ('first-launch.empty', '做了', 'https://example.invalid/b.png', ''))
         code, out = self.fixture.run('--base', 'main', body=body)
         self.assertEqual(code, 1)
-        self.assertIn('做了、改了 或 没做', out)
+        self.assertIn('做了、没碰、改了 或 没做', out)
+
+    def test_a_row_the_change_leaves_alone_needs_only_a_reason(self):
+        self.change_page()
+        done = ('first-launch.importing', '做了', 'https://example.invalid/a.png', '')
+        code, out = self.fixture.run('--base', 'main', body=table(done, ('first-launch.empty', '没碰', '只改了导入中那一状态', '')))
+        self.assertEqual(code, 0, out)
+        code, out = self.fixture.run('--base', 'main', body=table(done, ('first-launch.empty', 'untouched', 'only the importing state', '')))
+        self.assertEqual(code, 0, out)
+        code, out = self.fixture.run('--base', 'main', body=table(done, ('first-launch.empty', '没碰', '', '')))
+        self.assertEqual(code, 1)
+        self.assertIn('first-launch.empty 写了「没碰」，要写原因', out)
 
     def test_a_written_reason_lets_an_unrelated_change_through(self):
         self.change_page()

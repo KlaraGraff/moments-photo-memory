@@ -20,12 +20,16 @@ The PR description gets this table (rows of every list the PR touches):
   | 编号 | 结果 | 截图或原因 | maple 确认 |
   |---|---|---|---|
   | first-launch.importing | 做了 | ![](https://…screenshot.png) | |
+  | first-launch.empty | 没碰 | why this PR leaves it alone | |
   | first-launch.done | 没做 | why | https://… link to his answer |
 
-结果 is 做了 (with a screenshot from a GitHub Mac), 改了 or 没做 (with the
-reason and the link to the owner's answer on the decision card). A PR that
-touches those files without changing anything the owner approved says so in
-one line instead: `Mockups-not-affected: <reason>`. A PR that drops a row
+结果 is 做了 (with a screenshot from a GitHub Mac), 没碰 (a row whose look
+this PR leaves alone, with the reason: a list covers whole files, so a PR
+that changes one state of a page still answers for the page's other
+states), 改了 or 没做 (with the reason and the link to the owner's answer on
+the decision card). A PR that touches those files without changing anything
+the owner approved says so in one line instead:
+`Mockups-not-affected: <reason>`. A PR that drops a row
 from a list or rewrites what the owner approved in it carries
 `Approved-list-change: <link to the owner's answer>`. Lists change only
 through a pull request, never by a push straight to main.
@@ -55,8 +59,8 @@ ROW_ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+')
 DATE = re.compile(r'20\d\d-\d\d-\d\d')
 TOUR_ID = re.compile(r'\d\d-\d\d')
 TEST_ID = re.compile(r'`?(\w+)/(\w+)/(test\w*)`?')
-DONE, CHANGED, NOT_DONE = '做了', '改了', '没做'
-RESULTS = {DONE, CHANGED, NOT_DONE, 'done', 'changed', 'not done'}
+DONE, UNTOUCHED, CHANGED, NOT_DONE = '做了', '没碰', '改了', '没做'
+RESULTS = {DONE, UNTOUCHED, CHANGED, NOT_DONE, 'done', 'untouched', 'changed', 'not done'}
 NOT_AFFECTED = re.compile(r'^[ \t]*(?:Mockups-not-affected|样稿不受影响)[ \t]*[:：][ \t]*([^\s<].{2,}?)\s*$',
                           re.I | re.M)
 LIST_CHANGE = re.compile(r'^[ \t]*(?:Approved-list-change|样稿清单改动)[ \t]*[:：][ \t]*(\S.{2,}?)\s*$',
@@ -310,13 +314,17 @@ def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedLis
                 problems.append(Problem(approved.path, row.line, (
                     f'这个 PR 改了 {files[0]}{" 等" if len(files) > 1 else ""}，它在 maple 定过的样稿清单 '
                     f'{approved.path} 里。PR 描述里要有逐条对照表，这一行没有：{head}。'
-                    '表的写法见 docs/design/approved/README.md；确实没改到定过的样子，写一行 '
-                    '`Mockups-not-affected: <原因>`。')))
+                    '表的写法见 docs/design/approved/README.md；这个 PR 没改到的行写「没碰」和原因；'
+                    '整个 PR 都没改到定过的样子，写一行 `Mockups-not-affected: <原因>`。')))
                 continue
             result = cells[1].strip().lower() if len(cells) > 1 else ''
             rest = ' '.join(cells[2:])
             if result not in RESULTS:
-                problems.append(Problem(approved.path, row.line, f'对照表里 {row.id} 的「结果」写 做了、改了 或 没做。'))
+                problems.append(Problem(approved.path, row.line, f'对照表里 {row.id} 的「结果」写 做了、没碰、改了 或 没做。'))
+            elif result in (UNTOUCHED, 'untouched'):
+                if len((cells[2] if len(cells) > 2 else '').strip()) < 2:
+                    problems.append(Problem(approved.path, row.line, (
+                        f'对照表里 {row.id} 写了「没碰」，要写原因：这个 PR 为什么没改到这一行的样子。')))
             elif result in (DONE, 'done'):
                 if not SCREENSHOT.search(rest):
                     problems.append(Problem(approved.path, row.line, (

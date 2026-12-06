@@ -186,6 +186,80 @@ enum PhotosLibraryStore {
         return found
     }
 
+    /// What following edits made in Apple Photos changes in Moments.
+    struct EditPlan: Equatable, Sendable {
+        /// Assets whose date, place or size Moments takes over: the import
+        /// reads them again.
+        var refresh: [String] = []
+        /// A date or place changed, so chapters nobody touched are grouped
+        /// again; a new size alone changes no chapter.
+        var regroups = false
+        /// Photos (item ids) whose place follows their new camera location.
+        var placeFollows: [String] = []
+        /// This Mac's photos of the edited assets, item id by asset, for
+        /// their thumbnails.
+        var itemIDs: [String: String] = [:]
+    }
+
+    /// Compares what Apple Photos now says of edited assets with this Mac's
+    /// own photos in Moments (`PhotosEditFollowing`): a time corrected in
+    /// Moments and a location set by hand there stay. Photos in Recently
+    /// Deleted and the partner's photos are left alone.
+    static func editPlan(for facts: [PhotosAssetFacts], in container: ModelContainer) -> EditPlan {
+        guard !facts.isEmpty else { return EditPlan() }
+        let byLocal = Dictionary(facts.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { _, last in last })
+        let context = ModelContext(container)
+        let photos = MediaSource.photos.rawValue
+        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos && $0.deletedAt == nil })
+        descriptor.propertiesToFetch = [
+            \.id, \.photosLocalIdentifier, \.ownerAccountID, \.captureDate,
+            \.userCorrectedCaptureDateUTC, \.latitude, \.longitude, \.width, \.height
+        ]
+        var plan = EditPlan()
+        for item in (try? context.fetch(descriptor)) ?? [] {
+            guard let local = item.photosLocalIdentifier, let fact = byLocal[local],
+                  (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID else { continue }
+            plan.itemIDs[local] = item.id
+            let stored = PhotosEditFollowing.Stored(
+                captureDate: item.captureDate,
+                location: item.cameraLocation,
+                timeSetByHand: item.userCorrectedCaptureDateUTC != nil,
+                placeSetByHand: false
+            )
+            // A place the import would not keep (0, 0) is no place.
+            let location = fact.location.flatMap { point in
+                ImportLocation.usable(latitude: point.latitude, longitude: point.longitude).map { _ in point }
+            }
+            var changes = PhotosEditFollowing.changes(stored: stored, creationDate: fact.creationDate, location: location)
+            // Read only for a moved photo: it looks through the overrides.
+            if changes.contains(.place), item.manualLocation != nil { changes.remove(.place) }
+            // Cropped: the stored size is the old one.
+            let resized = fact.pixelWidth > 0 && fact.pixelHeight > 0
+                && (fact.pixelWidth != item.width || fact.pixelHeight != item.height)
+            guard !changes.isEmpty || resized else { continue }
+            plan.refresh.append(local)
+            if !changes.isEmpty { plan.regroups = true }
+            if changes.contains(.place) { plan.placeFollows.append(item.id) }
+        }
+        plan.refresh.sort()
+        plan.placeFollows.sort()
+        return plan
+    }
+
+    /// Moves photos to the place of their camera location, once the import
+    /// has read the new one (`ManualLocationEditing.followCameraLocation`).
+    /// Returns whether a new city or area waits for its name.
+    static func followPlaces(itemIDs: [String], in container: ModelContainer, now: Date = .now) throws -> Bool {
+        guard !itemIDs.isEmpty else { return false }
+        let context = ModelContext(container)
+        let items = try ChunkedFetch.itemsOrThrow(withIDs: itemIDs, context: context).filter { item in
+            item.deletedAt == nil && item.manualLocation == nil
+        }
+        let namesNeeded = ManualLocationEditing.followCameraLocation(of: items, context: context, now: now)
+        if context.hasChanges { try context.save() }
+        return namesNeeded
+    }
+
     /// Photos still in the library whose Apple Photos asset is gone.
     static func missingCount(in context: ModelContext) -> Int {
         let photos = MediaSource.photos.rawValue
@@ -225,6 +299,36 @@ enum PhotosRemovedInMoments {
         }
         guard all.count > before else { return }
         store.set(all, forKey: key)
+    }
+}
+
+/// Places and chapters still owed to edits made in Apple Photos. Written
+/// before the photos take an edit over and cleared once their places and
+/// chapters have followed, so a quit or a stop in between does not lose the
+/// move: by then the photo holds its new place, and comparing with Photos no
+/// longer shows it. A library decision, local to this Mac.
+enum PhotosEditsOwed {
+    static let placesKey = "moments.photos.editPlacesOwed"
+    static let regroupKey = "moments.photos.editRegroupOwed"
+
+    /// Photos (Moments identifiers) whose place has to follow their new
+    /// camera location.
+    static func places(store: any DecisionStore = LibraryDecisions.shared) -> [String] {
+        store.stringArray(forKey: placesKey) ?? []
+    }
+
+    static func regroups(store: any DecisionStore = LibraryDecisions.shared) -> Bool {
+        store.object(forKey: regroupKey) as? Bool ?? false
+    }
+
+    static func owe(places: [String], regroups: Bool, store: any DecisionStore = LibraryDecisions.shared) {
+        if places.isEmpty { store.removeObject(forKey: placesKey) } else { store.set(places, forKey: placesKey) }
+        if regroups { store.set(true, forKey: regroupKey) } else { store.removeObject(forKey: regroupKey) }
+    }
+
+    static func clear(store: any DecisionStore = LibraryDecisions.shared) {
+        store.removeObject(forKey: placesKey)
+        store.removeObject(forKey: regroupKey)
     }
 }
 

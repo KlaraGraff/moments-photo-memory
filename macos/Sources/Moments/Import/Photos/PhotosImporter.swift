@@ -89,9 +89,13 @@ public struct PhotosImporter {
         return PhotosImportPreview(selection: selection, count: assets.count)
     }
 
+    /// `followingEdits` reads photos already in the library again after an
+    /// edit in Apple Photos: their date, place and size change, nothing
+    /// else (no review reasons, and the source keeps its last import time).
     public func importPhotos(
         selection: PhotosImportSelection,
         container: ModelContainer,
+        followingEdits: Bool = false,
         progress: @escaping @Sendable (ImportProgress) -> Void = { _ in }
     ) async throws -> ImportSummary {
         let status = await requestAccess()
@@ -114,7 +118,7 @@ public struct PhotosImporter {
         }()
         let existingPhotos = Set(existingByPhotosID.keys)
         let photosSource = ImportSources.photosSource(context: context)
-        photosSource.lastImportedAt = .now
+        if !followingEdits { photosSource.lastImportedAt = .now }
         // Choosing photos to import brings back the ones in Recently Deleted;
         // background refreshes of new or changed assets never do.
         var recoveredCount = 0
@@ -208,6 +212,7 @@ public struct PhotosImporter {
             existingPlacesByID: Dictionary(existingPlaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
             newMetadataIDs: newMetadataIDs,
             reuseExistingClusters: isIncrementalRefresh,
+            followingEdits: followingEdits,
             duplicateLocalIDs: duplicateLocalIDs,
             context: context,
             progress: progress
@@ -301,6 +306,7 @@ public struct PhotosImporter {
         existingPlacesByID: [String: Place],
         newMetadataIDs: Set<String>,
         reuseExistingClusters: Bool,
+        followingEdits: Bool,
         duplicateLocalIDs: Set<String>,
         context: ModelContext,
         progress: @escaping @Sendable (ImportProgress) -> Void
@@ -405,7 +411,7 @@ public struct PhotosImporter {
                 let existingReasons = Set((existing.importReviewReasonsRaw ?? "").split(separator: ",").map { String($0) })
                 let incomingReasons = Set(reasons.map(\.rawValue))
                 let addedReasons = incomingReasons.subtracting(existingReasons)
-                if !addedReasons.isEmpty {
+                if !addedReasons.isEmpty, !followingEdits {
                     existing.importReviewReasonsRaw = existingReasons.union(incomingReasons).sorted().joined(separator: ",")
                 }
                 // A photo taken out of a trip by hand stays out.

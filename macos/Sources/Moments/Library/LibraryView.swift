@@ -107,9 +107,12 @@ extension LibraryKeyedRows where Row == CollectionMemory {
     }
 
     /// Every day and trip memory, oldest first, as the watcher's query.
+    /// Memories written in the same instant may come in another order than
+    /// the query's; their key then moves once at the watcher's first write,
+    /// which only matches the sections' memories again.
     @MainActor
     static func sectionMemories(in context: ModelContext) -> LibraryKeyedRows<CollectionMemory> {
-        let memories: [CollectionMemory] = (try? context.fetch(FetchDescriptor<CollectionMemory>(sortBy: LibraryRowOrder.memories))) ?? []
+        let memories: [CollectionMemory] = (try? context.fetch(FetchDescriptor<CollectionMemory>(sortBy: [SortDescriptor(\CollectionMemory.createdAt)]))) ?? []
         return LibraryKeyedRows<CollectionMemory>(sectionMemories: memories)
     }
 }
@@ -135,13 +138,6 @@ extension LibraryKeyedRows where Row == UserGroup {
     }
 }
 
-/// The order of the day and trip memories the Library reads: oldest first,
-/// as before, and the id after, so memories written in the same instant come
-/// in one order and the watcher's query and a fetch key them alike.
-enum LibraryRowOrder {
-    static let memories: [SortDescriptor<CollectionMemory>] = [SortDescriptor(\CollectionMemory.createdAt), SortDescriptor(\CollectionMemory.id)]
-}
-
 /// Keeps what the Library groups and labels its sections by in
 /// `LibraryViewState`: the trips' names, the day and trip memories and the
 /// stack records. It draws nothing. These queries are fetched again after
@@ -151,7 +147,7 @@ enum LibraryRowOrder {
 struct LibraryRowsWatcher: View {
     let state: LibraryViewState
     @Query(sort: \Trip.id) private var trips: [Trip]
-    @Query(sort: LibraryRowOrder.memories) private var memories: [CollectionMemory]
+    @Query(sort: \CollectionMemory.createdAt) private var memories: [CollectionMemory]
     @Query(filter: #Predicate<UserGroup> { $0.kindRaw == "stack" }, sort: \UserGroup.id) private var stackRecords: [UserGroup]
 
     var body: some View {
@@ -174,7 +170,13 @@ struct LibraryRowsWatcher: View {
             // these, and rows deleted meanwhile (by sync) must not be read
             // when one opens again: the Library then fetches them itself
             // until this watcher writes them.
-            .onAppear { state.rowsWatcherCount += 1 }
+            .onAppear {
+                state.rowsWatcherCount += 1
+                // Put back what a window closing meanwhile dropped.
+                if state.tripNames == nil { state.tripNames = names }
+                if state.sectionMemories == nil { state.sectionMemories = sectionMemories }
+                if state.stackRecords == nil { state.stackRecords = records }
+            }
             .onDisappear {
                 state.rowsWatcherCount = max(state.rowsWatcherCount - 1, 0)
                 guard state.rowsWatcherCount == 0 else { return }

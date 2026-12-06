@@ -9,6 +9,14 @@ import XCTest
 /// version before this imported stay in the store untouched.
 @MainActor
 final class ScreenshotImportSkipTests: XCTestCase {
+    /// Settings for one test, never the app's own.
+    private func makeTestDefaults() throws -> UserDefaults {
+        let name = "Moments-ScreenshotImportSkipTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
     private let date = Date(timeIntervalSince1970: 1_767_225_600)
 
     private func photo(_ id: String, offset: TimeInterval = 0) -> PhotosAssetDescriptor {
@@ -96,7 +104,7 @@ final class ScreenshotImportSkipTests: XCTestCase {
         let source = ScreenshotSkipPhotosSource(assets: [photo("synthetic-existing")])
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let importer = PhotosImporter(source: source, geocoder: ScreenshotSkipGeocoder(), geocodeCache: ImportGeocodeCache())
-        let controller = PhotosImportController(importer: importer)
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeTestDefaults())
         controller.configure(container: container)
         controller.start(selection: .all)
         try await waitFor { controller.state == .finished }

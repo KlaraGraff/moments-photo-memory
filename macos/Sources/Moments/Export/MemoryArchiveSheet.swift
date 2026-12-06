@@ -4,14 +4,14 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings › Backup's "Written words" row: "Export All Memories…".
+/// Settings › Backup's "Written words" row: "Save Memories as Text…".
 struct MemoryArchiveSettingsRow: View {
     @Environment(\.modelContext) private var modelContext
     @State private var showingExport = false
 
     var body: some View {
         LabeledContent(String(localized: "Written words")) {
-            Button(String(localized: "Export All Memories…")) { showingExport = true }
+            Button(String(localized: "Save Memories as Text…")) { showingExport = true }
                 .accessibilityIdentifier("settings.export-memories")
         }
         .sheet(isPresented: $showingExport) {
@@ -44,7 +44,7 @@ struct MemoryArchiveSheet: View {
     }
 
     var body: some View {
-        PaperSheet(String(localized: "Export All Memories"), subtitle: String(localized: "Saves what you both wrote as one text file, without photos.")) {
+        PaperSheet(String(localized: "Save Memories as Text"), subtitle: String(localized: "Saves what you both wrote as one text file, without photos.")) {
             if input == nil, errorText == nil {
                 ProgressView()
                     .controlSize(.small)
@@ -83,9 +83,9 @@ struct MemoryArchiveSheet: View {
             GridRow {
                 PaperFormLabel(String(localized: "Include"))
                 VStack(alignment: .leading, spacing: 5) {
-                    Toggle(String(localized: "Trip and day memories"), isOn: $options.includesChapterAndDayMemories)
+                    Toggle(String(localized: "Chapter and day memories"), isOn: $options.includesChapterAndDayMemories)
                     Toggle(String(localized: "Place descriptions"), isOn: $options.includesPlaceNotes)
-                    Toggle(String(localized: "Comments on memories"), isOn: $options.includesComments)
+                    Toggle(String(localized: "Replies to memories"), isOn: $options.includesComments)
                 }
                 .toggleStyle(.checkbox)
             }
@@ -108,7 +108,7 @@ struct MemoryArchiveSheet: View {
 
     private var contents: String {
         let counts = input.map(MemoryArchive.counts) ?? MemoryArchive.counts(MemoryArchive.Input())
-        return String(localized: "Photo memories: \(counts.photoMemories) · Trip and day memories: \(counts.chapterAndDayMemories) · Place descriptions: \(counts.placeNotes) · Comments: \(counts.comments)")
+        return String(localized: "Photo memories: \(counts.photoMemories) · Chapter and day memories: \(counts.chapterAndDayMemories) · Place descriptions: \(counts.placeNotes) · Replies: \(counts.comments)")
     }
 
     @ViewBuilder
@@ -136,7 +136,7 @@ struct MemoryArchiveSheet: View {
             Button(String(localized: "Cancel")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("memoryArchive.cancel")
-            Button(String(localized: "Export…")) { export() }
+            Button(String(localized: "Save…")) { export() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(input == nil || !namesFilled || isSaving)
                 .accessibilityIdentifier("memoryArchive.export")

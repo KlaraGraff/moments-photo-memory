@@ -46,7 +46,7 @@ struct PostcardSheet: View {
             Button(savedFolder == nil ? String(localized: "Cancel") : String(localized: "Done")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("postcard.cancel")
-            Button(String(localized: "Export PDF…")) { export() }
+            Button(String(localized: "Save as PDF…")) { export() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(photo == nil || isExporting)
                 .accessibilityIdentifier("postcard.export")
@@ -198,7 +198,7 @@ struct PostcardSheet: View {
                     }
                 }
                 .frame(height: 128)
-                .background(Paper.well, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                 .paperFocusRing(false)
                 if let fitNote {
                     Text(fitNote)

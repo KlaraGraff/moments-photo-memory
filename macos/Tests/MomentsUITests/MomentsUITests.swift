@@ -535,7 +535,7 @@ final class MomentsUITests: XCTestCase {
         let more = element(in: app, identifier: "trips.more")
         XCTAssertTrue(more.waitForExistence(timeout: launchTimeout), "The chapter has no More menu")
         more.click()
-        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.exportBook", "Export Memory Book…")).firstMatch
+        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.exportBook", "Make a Memory Book…")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "More has no Export Memory Book")
         item.click()
 
@@ -908,7 +908,7 @@ final class MomentsUITests: XCTestCase {
     }
 
     /// The way maple went: the large map, a place, one of its photos looked
-    /// at, then "Show in Library". Back returns to the map with that place's
+    /// at, then "Show in Moments". Back returns to the map with that place's
     /// photos open, and once more to where the map was opened.
     func testBackFromShowInLibraryReturnsToTheMapsPlace() {
         let app = launch(language: "en")
@@ -932,13 +932,13 @@ final class MomentsUITests: XCTestCase {
 
         element(in: app, identifier: "map.panel.show-in-library").click()
         let heading = element(in: app, identifier: "library.scope")
-        XCTAssertTrue(heading.waitForExistence(timeout: launchTimeout), "Show in Library did not show the place's photos")
+        XCTAssertTrue(heading.waitForExistence(timeout: launchTimeout), "Show in Moments did not show the place's photos")
         let map = element(in: app, identifier: "map.view")
         XCTAssertTrue(map.waitForNonExistence(timeout: launchTimeout))
         capture(app, named: "back-map-01-show-in-library-evidence")
 
         let back = element(in: app, identifier: "window.back")
-        XCTAssertTrue(back.waitForExistence(timeout: launchTimeout), "The Library has no Back after Show in Library")
+        XCTAssertTrue(back.waitForExistence(timeout: launchTimeout), "The Library has no Back after Show in Moments")
         back.click()
         XCTAssertTrue(map.waitForExistence(timeout: 30), "Back did not return to the large map")
         XCTAssertTrue(panel.waitForExistence(timeout: 30), "The map came back without the place that was open")
@@ -1038,8 +1038,8 @@ final class MomentsUITests: XCTestCase {
     /// catalog in German (small window) and in Chinese.
     func testSidebarIsTranslated() {
         let cases = [
-            ("de", true, "Mediathek"),
-            ("zh-Hans", false, "图库"),
+            ("de", true, "Momente"),
+            ("zh-Hans", false, "时刻"),
         ]
         for (language, smallWindow, libraryLabel) in cases {
             let app = launch(language: language, smallWindow: smallWindow)

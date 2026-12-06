@@ -11,6 +11,15 @@ final class PhotosLibraryChangesTests: XCTestCase {
         XCTAssertEqual(net.deleted, ["synthetic-old"])
     }
 
+    func testEditedLeavesOutNewAndRemovedAssets() {
+        let edited = PhotosLibraryChanges.edited([
+            PhotosChangeBatch(inserted: ["synthetic-new"], updated: ["synthetic-cropped", "synthetic-new"]),
+            PhotosChangeBatch(updated: ["synthetic-moved", "synthetic-gone"]),
+            PhotosChangeBatch(updated: ["synthetic-cropped"], deleted: ["synthetic-gone"])
+        ])
+        XCTAssertEqual(edited, ["synthetic-cropped", "synthetic-moved"])
+    }
+
     func testPendingKeepsWaitingAssetsAndSkipsImportedOrRemovedOnes() {
         let pending = PhotosLibraryChanges.pending(
             waiting: ["synthetic-waiting", "synthetic-gone"],
@@ -81,6 +90,42 @@ final class PhotosLibraryChangesTests: XCTestCase {
         XCTAssertFalse(PhotosLibraryReconciliation.looksLikeAnotherMac(sampleCount: 50, unknownInSample: 3))
         XCTAssertFalse(PhotosLibraryReconciliation.looksLikeAnotherMac(sampleCount: 50, unknownInSample: 25))
         XCTAssertTrue(PhotosLibraryReconciliation.looksLikeAnotherMac(sampleCount: 50, unknownInSample: 26))
+    }
+
+    /// History expired: the photos taken since Moments caught up that it
+    /// does not hold are new; ones it holds, ones removed from it and old
+    /// ones are not.
+    func testMissedPhotosAreTheUnknownOnesTakenSinceMomentsCaughtUp() {
+        let caughtUp = Date(timeIntervalSince1970: 1_767_225_600)
+        let missed = PhotosLibraryChanges.missedWhileHistoryWasUnreadable(
+            [
+                candidate("synthetic-new", caughtUp.addingTimeInterval(3_600)),
+                candidate("synthetic-late-sync", caughtUp.addingTimeInterval(-3_600)),
+                candidate("synthetic-undated", nil),
+                candidate("synthetic-imported", caughtUp.addingTimeInterval(7_200)),
+                candidate("synthetic-removed", caughtUp.addingTimeInterval(7_200)),
+                candidate("synthetic-old", caughtUp.addingTimeInterval(-3 * 86_400)),
+                candidate("synthetic-new", caughtUp.addingTimeInterval(3_600))
+            ],
+            known: ["synthetic-imported"],
+            removedInMoments: ["synthetic-removed"],
+            caughtUpAt: caughtUp
+        )
+        XCTAssertEqual(missed, ["synthetic-late-sync", "synthetic-new", "synthetic-undated"])
+    }
+
+    func testWithoutACaughtUpDateNothingIsOffered() {
+        let missed = PhotosLibraryChanges.missedWhileHistoryWasUnreadable(
+            [candidate("synthetic-new", Date(timeIntervalSince1970: 1_767_225_600))],
+            known: [],
+            removedInMoments: [],
+            caughtUpAt: nil
+        )
+        XCTAssertEqual(missed, [])
+    }
+
+    private func candidate(_ id: String, _ date: Date?) -> PhotosLibraryCandidate {
+        PhotosLibraryCandidate(localIdentifier: id, creationDate: date)
     }
 
     private func entry(_ id: String, local: String, cloud: String?, missing: Bool = false) -> PhotosLibraryReconciliation.Entry {

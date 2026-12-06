@@ -35,6 +35,19 @@ public enum PhotosLibraryChanges {
         return (inserted.sorted(), deleted.sorted())
     }
 
+    /// The assets Photos edited over several batches that were there before
+    /// and still are: added ones are new photos, removed ones are gone.
+    public static func edited(_ batches: [PhotosChangeBatch]) -> [String] {
+        let net = net(batches)
+        let skipped = Set(net.inserted).union(net.deleted)
+        var edited = Set<String>()
+        for batch in batches {
+            for id in batch.deleted { edited.remove(id) }
+            for id in batch.updated where !skipped.contains(id) { edited.insert(id) }
+        }
+        return edited.sorted()
+    }
+
     /// The new assets still to offer for import: the ones already waiting and
     /// the ones just added, without those removed since or already imported.
     public static func pending(
@@ -46,6 +59,46 @@ public enum PhotosLibraryChanges {
         let removed = Set(deleted)
         let all = Set(waiting).union(inserted)
         return all.filter { !removed.contains($0) && !alreadyImported.contains($0) }.sorted()
+    }
+
+    /// The new assets, found by comparing, when Photos can no longer say
+    /// what changed since Moments last caught up (its history expired, or
+    /// the saved token is unreadable): those an import of the last selection
+    /// would bring in that the library does not hold and never removed,
+    /// taken since Moments caught up. The date keeps photos removed from
+    /// Moments before it kept a list of them from coming back; a day of slack
+    /// covers photos that reach this Mac a little after they were taken.
+    /// Without a date nothing is offered, as before.
+    public static func missedWhileHistoryWasUnreadable(
+        _ candidates: [PhotosLibraryCandidate],
+        known: Set<String>,
+        removedInMoments: Set<String>,
+        caughtUpAt: Date?,
+        slack: TimeInterval = 86_400
+    ) -> [String] {
+        guard let caughtUpAt else { return [] }
+        let earliest = caughtUpAt.addingTimeInterval(-slack)
+        var found = Set<String>()
+        for candidate in candidates {
+            let id = candidate.localIdentifier
+            guard !known.contains(id), !removedInMoments.contains(id) else { continue }
+            // Photos without a date are kept: nothing says they are old.
+            if let date = candidate.creationDate, date < earliest { continue }
+            found.insert(id)
+        }
+        return found.sorted()
+    }
+}
+
+/// An asset an import of the last selection would bring in (never a
+/// screenshot), with the date Photos gives it.
+public struct PhotosLibraryCandidate: Equatable, Sendable {
+    public let localIdentifier: String
+    public let creationDate: Date?
+
+    public init(localIdentifier: String, creationDate: Date?) {
+        self.localIdentifier = localIdentifier
+        self.creationDate = creationDate
     }
 }
 
@@ -60,12 +113,15 @@ public enum PhotosLibraryReconciliation {
         public let localIdentifier: String
         public let cloudIdentifier: String?
         public let isMarkedMissing: Bool
+        /// When the photo was taken, if known.
+        public let captureDate: Date?
 
-        public init(id: String, localIdentifier: String, cloudIdentifier: String?, isMarkedMissing: Bool) {
+        public init(id: String, localIdentifier: String, cloudIdentifier: String?, isMarkedMissing: Bool, captureDate: Date? = nil) {
             self.id = id
             self.localIdentifier = localIdentifier
             self.cloudIdentifier = cloudIdentifier
             self.isMarkedMissing = isMarkedMissing
+            self.captureDate = captureDate
         }
     }
 

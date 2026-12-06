@@ -22,7 +22,11 @@ struct MomentsApp: App {
     @State private var photoStacks = PhotoStackModel()
     @State private var stackAnalyzer = PhotoStackAnalyzer()
     @State private var libraryStore = LibraryStore()
+    #if DEBUG
+    @State private var photosImportController = PageProbe.makePhotosImportController()
+    #else
     @State private var photosImportController = PhotosImportController(importer: PhotosImporter(source: PhotoKitAssetSource()))
+    #endif
     @State private var showingPhotosImport = false
     @State private var sharing = SharingController()
     @State private var backups = BackupController()
@@ -269,12 +273,13 @@ struct MomentsApp: App {
                     .environment(libraryStore)
                     .environment(photosImportController)
                     .environment(sharing)
-                    .modelContainer(modelContainer)
                     .onAppear {
                         sharing.configure(container: modelContainer)
                         importController.configure(container: modelContainer)
                         peopleController.configure(container: modelContainer)
                         photosImportController.configure(container: modelContainer)
+                        // New photos from Apple Photos wait for a folder import.
+                        photosImportController.otherImportIsRunning = { [importController] in importController.isRunning }
                         // An import holds the main thread: decorations skip
                         // straight to their result meanwhile.
                         InkReveal.isBusy = { [importController, photosImportController] in
@@ -294,7 +299,7 @@ struct MomentsApp: App {
                         peopleController.resumeIfInterrupted()
                         photoStacks.refresh(container: modelContainer)
                         #if DEBUG
-                        PageProbe.attach(container: modelContainer, selection: selection, people: peopleController, stacks: stackAnalyzer, importer: importController)
+                        PageProbe.attach(container: modelContainer, selection: selection, people: peopleController, stacks: stackAnalyzer, importer: importController, photos: photosImportController)
                         StressLibrary.startIfRequested(container: modelContainer)
                         SharingLabRemote.startIfRequested(sharing: sharing, container: modelContainer)
                         #endif
@@ -334,6 +339,11 @@ struct MomentsApp: App {
                         PhotosImportSheet(controller: photosImportController)
                     }
                     .modifier(StoreRecoveryAlert())
+                    // Last, so the views beside the content (the people
+                    // driver in the background, the import sheet) read the
+                    // store too: an environment value reaches only what it
+                    // wraps, and a query without it is silently empty.
+                    .modelContainer(modelContainer)
                     #if DEBUG
                     .frame(width: uiTestWindowWidth ?? (isUITestSmallWindow ? 900 : nil), height: isUITestSmallWindow ? 600 : nil)
                     .onAppear {

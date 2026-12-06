@@ -353,5 +353,917 @@ class CheckDocsTests(unittest.TestCase):
             self.assertIn("--base", out.getvalue())
 
 
+
+TEMPO_SWIFT = """import Foundation
+
+public enum MotionStep: String, CaseIterable, Sendable {
+    /// Press.
+    case press
+    case pop
+    case glass
+}
+
+public struct MotionTempo: Equatable, Sendable {
+    public let duration: Double
+    public let bounce: Double
+
+    public init(duration: Double, bounce: Double) {
+        self.duration = duration
+        self.bounce = bounce
+    }
+}
+
+public enum MotionPlatform: Sendable {
+    case phone
+    case mac
+
+    public static var current: MotionPlatform {
+        #if os(macOS)
+        return .mac
+        #else
+        return .phone
+        #endif
+    }
+}
+
+extension MotionStep {
+    public func tempo(on platform: MotionPlatform) -> MotionTempo? {
+        switch (self, platform) {
+        case (.press, .phone): return MotionTempo(duration: 0.15, bounce: 0)
+        case (.press, .mac): return MotionTempo(duration: 0.12, bounce: 0)
+        case (.pop, _): return MotionTempo(duration: 0.30, bounce: 0.30)
+        case (.glass, .phone): return MotionTempo(duration: 0.40, bounce: 0.20)
+        case (.glass, .mac): return nil
+        }
+    }
+}
+
+public enum MotionTiming {
+    /// Between followers.
+    public static let staggerStep: Double = 0.04
+    public static let maxStaggered = 6
+
+    public static func inkRevealDuration(characters: Int) -> Double {
+        min(0.35 + Double(max(characters, 0)) * 0.018, 1.4)
+    }
+}
+"""
+
+PAPER_SWIFT = """import SwiftUI
+
+enum Motion {
+    static let press = Animation.tempo(.press)
+    static let pop = Animation.tempo(.pop)
+    static let settle = Animation.easeOut(duration: MotionTiming.settle)
+    static let confirmationLifetime: Duration = .seconds(MotionTiming.confirmationLifetime)
+
+    static func animation(_ animation: Animation, reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : animation
+    }
+}
+
+extension Animation {
+    static func tempo(_ step: MotionStep) -> Animation {
+        guard let tempo = step.tempo(on: MotionPlatform.current) else { return .default }
+        return .spring(duration: tempo.duration, bounce: tempo.bounce)
+    }
+}
+
+extension View {
+    func entrance(_ index: Int, after base: Double = 0.08) -> some View {
+        modifier(Entrance(delay: base))
+    }
+}
+"""
+
+PLANE_SWIFT = """public enum PaperPlaneIntro {
+    public struct Dot {
+        public static let size: Double = 9
+    }
+    public static let canvas: Double = 1024
+    public static let duration: Double = 1.0
+    static let glide: Double = 56
+}
+"""
+
+MOTION_DOC = """# 动效规范
+
+<!-- motion: tempos -->
+| 档位 | 用在哪 | iPhone | Mac | 回弹 | Mac 里写 |
+|---|---|---|---|---|---|
+| `press` | 按下 | 0.15 | 0.12 | 0 | `Motion.press` |
+| `pop` | 小勾 | 0.30 | 0.30 | 0.30 | `Motion.pop` |
+| `glass` | 玻璃 | 0.40 | 系统 | 0.20 | 用系统自己的动画 |
+<!-- end motion -->
+
+<!-- motion: numbers -->
+| 名字 | 数值 | 用在哪 |
+|---|---|---|
+| `MotionTiming.staggerStep` | 0.04 秒 | 错开 |
+| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |
+| `MotionTiming.inkRevealDuration()` | min(0.35 + 0.018 × 字数, 1.4) 秒 | 墨水 |
+| `RemovalMotion.leavingScale` | 0.7 | 离开时缩到 |
+| `ViewerZoomPath.minimumVisibleShare` | 0.5 | 格子露出多少才飞 |
+| `ViewerZoomPath.sharpRevealDelay()` | 不早于 0.15 秒 | 清晰图 |
+| `PaperPlaneIntro.duration` | 1.0 秒 | 纸飞机 |
+| `PaperPlaneIntro.glide` | 56 点 | 滑进来 |
+| `View.entrance()` | 0.08 秒 | 跟随者 |
+<!-- end motion -->
+"""
+
+CORE = "macos/MomentsCore/Sources/MomentsCore/"
+
+
+class MotionGuideTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.repo = Fixture(self.directory.name)
+        self.repo.write(CORE + "Design/MotionTempo.swift", TEMPO_SWIFT)
+        self.repo.write(CORE + "Design/RemovalMotion.swift",
+                        "public enum RemovalMotion {\n    public static let leavingScale: Double = 0.7\n}\n")
+        self.repo.write(CORE + "Design/ViewerZoomPath.swift", (
+            "public enum ViewerZoomPath {\n"
+            "    public static let minimumVisibleShare: Double = 0.5\n"
+            "    public static func sharpRevealDelay(elapsed: Double, earliest: Double = 0.15) -> Double {\n"
+            "        max(0, earliest - elapsed)\n    }\n}\n"))
+        self.repo.write(CORE + "Media/PaperPlaneIntro.swift", PLANE_SWIFT)
+        self.repo.write("macos/Sources/Moments/Design/Paper.swift", PAPER_SWIFT)
+        self.repo.write("docs/architecture.md", ARCHITECTURE.replace(
+            "| `macos/Sources/Moments/A` | the A screen |",
+            "| `macos/Sources/Moments/A` | the A screen |\n| `macos/Sources/Moments/Design` | the look |").replace(
+            "| `macos/MomentsCore/Sources/MomentsCore/B` | B logic |",
+            "| `macos/MomentsCore/Sources/MomentsCore/B` | B logic |\n"
+            "| `macos/MomentsCore/Sources/MomentsCore/Design` | motion |\n"
+            "| `macos/MomentsCore/Sources/MomentsCore/Media` | media |"))
+        self.repo.write("docs/design/motion.md", MOTION_DOC)
+        self.repo.commit("Motion")
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def problems(self, base=None, body=""):
+        return self.repo.problems(base, body)
+
+    def messages(self):
+        return [problem.message for problem in self.problems()]
+
+    def change(self, name, old, new):
+        path = self.repo.root / name
+        text = path.read_text()
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1))
+
+    def test_a_guide_that_matches_the_code_passes(self):
+        self.assertEqual([p.show() for p in self.problems()], [])
+
+    def test_a_changed_tempo_is_reported_on_its_row_with_both_numbers(self):
+        self.change(CORE + "Design/MotionTempo.swift", "(.press, .phone): return MotionTempo(duration: 0.15",
+                    "(.press, .phone): return MotionTempo(duration: 0.18")
+        problems = self.problems()
+        self.assertEqual(len(problems), 1)
+        self.assertEqual((problems[0].file, problems[0].line), ("docs/design/motion.md", 6))
+        self.assertIn("0.15", problems[0].message)
+        self.assertIn("0.18", problems[0].message)
+        self.assertIn("iPhone", problems[0].message)
+
+    def test_a_shared_tempo_and_the_bounce_are_checked_on_both_platforms(self):
+        self.change(CORE + "Design/MotionTempo.swift", "(.pop, _): return MotionTempo(duration: 0.30, bounce: 0.30)",
+                    "(.pop, _): return MotionTempo(duration: 0.30, bounce: 0.42)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("回弹", messages[0])
+        self.assertIn("0.42", messages[0])
+
+    def test_the_system_animation_is_written_without_a_number(self):
+        self.change("docs/design/motion.md", "| 0.40 | 系统 | 0.20 |", "| 0.40 | 0.34 | 0.20 |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("系统", messages[0])
+        self.change(CORE + "Design/MotionTempo.swift", "(.glass, .mac): return nil",
+                    "(.glass, .mac): return MotionTempo(duration: 0.34, bounce: 0.20)")
+        self.assertEqual(self.messages(), [])
+
+    def test_a_new_step_needs_a_row_and_a_gone_one_loses_it(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    case glass\n", "    case glass, drift\n")
+        self.change(CORE + "Design/MotionTempo.swift", "(.glass, .mac): return nil",
+                    "(.glass, .mac): return nil\n        case (.drift, _): return MotionTempo(duration: 1, bounce: 0)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`drift`", messages[0])
+        self.change(CORE + "Design/MotionTempo.swift", "    case pop\n", "")
+        self.assertTrue(any("读不懂" in m and "pop" in m for m in self.messages()))
+        self.assertFalse(any("删掉这一行" in m for m in self.messages()))
+        self.change(CORE + "Design/MotionTempo.swift",
+                    "        case (.pop, _): return MotionTempo(duration: 0.30, bounce: 0.30)\n", "")
+        self.assertTrue(any("`pop`" in m and "已经没有了" in m for m in self.messages()))
+
+    def test_a_tempo_the_code_does_not_say_is_reported(self):
+        self.change(CORE + "Design/MotionTempo.swift", "        case (.press, .mac): return MotionTempo(duration: 0.12, bounce: 0)\n", "")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("读不懂", messages[0])
+        self.assertNotIn("删掉这一行", messages[0])
+
+    def test_the_mac_name_must_be_the_one_in_paper_swift(self):
+        self.change("macos/Sources/Moments/Design/Paper.swift", "static let pop = Animation.tempo(.pop)",
+                    "static let success = Animation.tempo(.pop)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`Motion.success`", messages[0])
+        self.assertIn("名字和档位一样", messages[0])
+        self.change("macos/Sources/Moments/Design/Paper.swift", "static let success = Animation.tempo(.pop)",
+                    "static let pop = Animation.tempo(.pop)")
+        self.change("docs/design/motion.md", "| `Motion.pop` |", "| `Motion.quick` |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("应为 `Motion.pop`", messages[0])
+        self.change("docs/design/motion.md", "| `Motion.quick` |", "| `Motion.pop` |")
+        self.change("docs/design/motion.md", "| 用系统自己的动画 |", "| `Motion.glass` |")
+        self.assertTrue(any("没有 `Motion.glass`" in m for m in self.messages()))
+
+    def test_a_changed_number_is_reported(self):
+        self.change(CORE + "Design/MotionTempo.swift", "staggerStep: Double = 0.04", "staggerStep: Double = 0.05")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("0.04", messages[0])
+        self.assertIn("0.05", messages[0])
+
+    def test_a_new_motion_number_needs_a_row_but_icon_geometry_does_not(self):
+        self.change(CORE + "Design/RemovalMotion.swift", "leavingScale: Double = 0.7\n",
+                    "leavingScale: Double = 0.7\n    public static let patience: TimeInterval = 3\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("RemovalMotion.patience", messages[0])
+        self.change(CORE + "Media/PaperPlaneIntro.swift", "canvas: Double = 1024", "canvas: Double = 2048")
+        self.assertEqual(len(self.messages()), 1)
+
+    def test_a_number_inside_a_function_is_checked(self):
+        self.change(CORE + "Design/MotionTempo.swift", "* 0.018, 1.4)", "* 0.02, 1.4)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("inkRevealDuration", messages[0])
+        self.change(CORE + "Design/MotionTempo.swift", "* 0.02, 1.4)", "* 0.018, 1.4)")
+        self.change("macos/Sources/Moments/Design/Paper.swift", "base: Double = 0.08", "base: Double = 0.1")
+        self.assertEqual(len(self.messages()), 1)
+
+    def test_a_row_for_something_gone_or_unknown_is_reported(self):
+        self.change(CORE + "Media/PaperPlaneIntro.swift", "    static let glide: Double = 56\n", "")
+        self.change("docs/design/motion.md", "`View.entrance()`", "`Grid.entrance()`")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("glide" in m and "删掉这一行" in m for m in messages))
+        self.assertTrue(any("MOTION_NUMBERS" in m for m in messages))
+
+    def test_a_nested_type_and_a_comment_are_not_read_as_numbers(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    /// Between followers.\n",
+                    "    // public static let old: Double = 9\n    /* public static let staggerStep: Double = 0.9\n"
+                    "       static let older = 3 */\n    /// Between followers.\n")
+        self.assertEqual(self.messages(), [])
+
+    def test_both_tables_must_be_there_once(self):
+        self.change("docs/design/motion.md", "<!-- motion: numbers -->", "<!-- motion: tempos -->")
+        messages = self.messages()
+        self.assertTrue(any("motion: numbers" in m for m in messages))
+        self.assertTrue(any("各一次" in m for m in messages))
+
+    def test_the_guide_cannot_disappear(self):
+        (self.repo.root / "docs/design/motion.md").unlink()
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("动效规范不见了", messages[0])
+
+    def test_changing_the_tempos_needs_the_guide_on_a_pull_request(self):
+        self.repo.git("checkout", "-q", "-b", "topic")
+        self.change(CORE + "Design/MotionTempo.swift", "/// Press.", "/// Press and hold.")
+        self.repo.commit("Reword")
+        messages = [p.message for p in self.problems(base="main")]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("docs/design/motion.md", messages[0])
+        self.assertEqual([p.message for p in self.problems(base="main", body="Docs-not-needed: a comment\n")], [])
+
+    def test_code_the_check_cannot_read_never_asks_to_delete_rows(self):
+        for name, old, new in (
+            (CORE + "Design/MotionTempo.swift", "public enum MotionStep:", "public enum MotionSteps:"),
+            (CORE + "Design/MotionTempo.swift", "public enum MotionTiming {", "public enum MotionTimes {"),
+            (CORE + "Design/MotionTempo.swift", "public func tempo(on", "public func speed(on"),
+            (CORE + "Design/MotionTempo.swift", "        case (.glass, .mac): return nil\n",
+             "        case (.glass, .mac): return nil\n        default: return nil\n"),
+            (CORE + "Design/MotionTempo.swift", "case (.press, .phone): return MotionTempo(duration: 0.15, bounce: 0)",
+             "case (.press, .phone) where true: return MotionTempo(duration: 0.5, bounce: 0)"),
+            (CORE + "Design/RemovalMotion.swift", "public enum RemovalMotion {", "public enum Removal {"),
+            ("macos/Sources/Moments/Design/Paper.swift", "enum Motion {", "enum Motions {"),
+            (CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04",
+             "    public static let staggerStep: Double =\n        0.42"),
+            (CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04",
+             "    public static var staggerStep: Double { 0.42 }"),
+            (CORE + "Design/MotionTempo.swift", "    case glass\n", "    case glass // fine\n    case glass2(Double)\n"),
+            (CORE + "Design/MotionTempo.swift", "public static func inkRevealDuration",
+             "public static func\n    inkRevealDuration"),
+            ("macos/Sources/Moments/Design/Paper.swift", "static let press = Animation.tempo(.press)",
+             "static var press: Animation { .tempo(.press) }"),
+            ("macos/Sources/Moments/Design/Paper.swift", "static let press = Animation.tempo(.press)",
+             "static let press =\n        Animation.tempo(.press)"),
+            (CORE + "Design/MotionTempo.swift", "        switch (self, platform) {\n",
+             "        if self == .press, platform == .mac { return MotionTempo(duration: 0.5, bounce: 0) }\n"
+             "        switch (self, platform) {\n"),
+            (CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04\n",
+             "    #if os(macOS)\n    public static let staggerStep: Double = 0.3\n    #else\n"
+             "    public static let staggerStep: Double = 0.04\n    #endif\n"),
+            (CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
+             "    public static let staggerStep2 = 1, maxStaggered = 6\n"),
+            (CORE + "Design/MotionTempo.swift", "        return .mac\n", "        return .phone\n"),
+            ("macos/Sources/Moments/Design/Paper.swift", "return .spring(duration: tempo.duration, bounce: tempo.bounce)",
+             "return .spring(duration: tempo.duration * 1.5, bounce: tempo.bounce)"),
+        ):
+            with self.subTest(new=new):
+                self.change(name, old, new)
+                try:
+                    messages = self.messages()
+                    self.assertTrue(messages)
+                    self.assertFalse(any("删掉这一行" in m for m in messages), messages)
+                finally:
+                    self.change(name, new, old)
+                self.assertEqual(self.messages(), [])
+
+    def test_the_code_files_can_go_missing_loudly(self):
+        def guide_messages():
+            return [p.message for p in self.problems() if p.file == "docs/design/motion.md"]
+        (self.repo.root / "macos/Sources/Moments/Design/Paper.swift").unlink()
+        self.assertTrue(any("读不懂" in m and "Paper.swift" in m for m in guide_messages()))
+        (self.repo.root / CORE / "Design/MotionTempo.swift").unlink()
+        messages = guide_messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTempo.swift", messages[0])
+
+    def test_a_mac_name_that_left_its_tempo_is_reported(self):
+        self.change("macos/Sources/Moments/Design/Paper.swift", "static let press = Animation.tempo(.press)",
+                    "static let press = Animation.spring(duration: 0.2)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("不认得", messages[0])
+
+    def test_a_constant_with_attributes_is_still_read(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04",
+                    "    @available(macOS 14, *) nonisolated(unsafe) public static var staggerStep: Double = 0.42")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("0.42", messages[0])
+
+    def test_a_row_without_backticks_is_reported(self):
+        self.change("docs/design/motion.md", "| `PaperPlaneIntro.duration` | 1.0 秒 |", "| PaperPlaneIntro.duration | 9 秒 |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("反引号", messages[0])
+
+    def test_attributes_and_modifiers_on_a_declaration_are_read(self):
+        self.change(CORE + "Design/MotionTempo.swift", "public enum MotionStep:", "@frozen public enum MotionStep:")
+        self.change(CORE + "Design/MotionTempo.swift", "    case glass\n", "    @available(*, deprecated) case glass\n")
+        self.change(CORE + "Design/MotionTempo.swift", "public enum MotionTiming {", "@MainActor public enum MotionTiming {")
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6",
+                    "    nonisolated public static let maxStaggered: Int = 6")
+        self.assertEqual(self.messages(), [])
+
+    def test_a_step_with_a_raw_value_still_needs_a_row(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    case glass\n", "    case glass\n    case snap = \"snap\"\n")
+        self.change(CORE + "Design/MotionTempo.swift", "(.glass, .mac): return nil",
+                    "(.glass, .mac): return nil\n        case (.snap, _): return MotionTempo(duration: 0.1, bounce: 0.5)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`snap`", messages[0])
+
+    def test_a_tempo_for_a_step_that_is_not_declared_is_reported(self):
+        self.change(CORE + "Design/MotionTempo.swift", "(.glass, .mac): return nil",
+                    "(.glass, .mac): return nil\n        case (.drift, _): return MotionTempo(duration: 1, bounce: 0)")
+        self.assertTrue(any("drift" in m and "读不懂" in m for m in self.messages()))
+
+    def test_a_row_written_twice_is_reported(self):
+        self.change("docs/design/motion.md", "| `pop` | 小勾 |", "| `press` | 又一行 | 9 | 9 | 9 | `Motion.zzz` |\n| `pop` | 小勾 |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("两次", messages[0])
+
+    def test_bounces_that_differ_are_written_per_platform(self):
+        self.change(CORE + "Design/MotionTempo.swift", "(.press, .mac): return MotionTempo(duration: 0.12, bounce: 0)",
+                    "(.press, .mac): return MotionTempo(duration: 0.12, bounce: 0.1)")
+        self.assertEqual(len(self.messages()), 1)
+        self.change("docs/design/motion.md", "| 0.15 | 0.12 | 0 |", "| 0.15 | 0.12 | 0 / 0.1 |")
+        self.assertEqual(self.messages(), [])
+
+    def test_a_row_needs_every_cell_and_a_use(self):
+        self.change("docs/design/motion.md", "| `pop` | 小勾 | 0.30 | 0.30 | 0.30 | `Motion.pop` |", "| `pop` | 小勾 | 0.30 |")
+        self.change("docs/design/motion.md", "| `press` | 按下 |", "| `press` |  |")
+        self.change("docs/design/motion.md", "| 0.7 | 离开时缩到 |", "| 0.7 |  |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 3)
+        self.assertTrue(any("五格" in m for m in messages))
+        self.assertEqual(sum("还没写用在哪" in m for m in messages), 2)
+
+    def test_an_unknown_table_is_reported(self):
+        self.change("docs/design/motion.md", "<!-- motion: numbers -->", "<!-- motion: figures -->")
+        messages = self.messages()
+        self.assertTrue(any("motion: figures" in m for m in messages))
+        self.assertTrue(any("少了受检查的表" in m for m in messages))
+
+    def test_a_nested_type_in_a_type_whose_numbers_all_need_rows_is_loud(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
+                    "    public static let maxStaggered = 6\n    enum Wait {\n        static let indicatorDelay: Double = 0.4\n    }\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("读不懂", messages[0])
+        self.assertIn("Wait", messages[0])
+
+    def test_a_constant_that_is_not_a_plain_number_is_reported(self):
+        self.change(CORE + "Design/MotionTempo.swift", "staggerStep: Double = 0.04", "staggerStep: Double = 0.02 * 2")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("直接写在声明那一行的一个数", messages[0])
+        self.change(CORE + "Design/MotionTempo.swift", "staggerStep: Double = 0.02 * 2", "staggerStep: Double = 0_0.04")
+        self.assertEqual(self.messages(), [])
+
+    def test_the_numbers_of_a_function_are_compared_in_order(self):
+        self.change(CORE + "Design/MotionTempo.swift", "min(0.35 + Double(max(characters, 0)) * 0.018, 1.4)",
+                    "min(0.018 + Double(max(characters, 0)) * 0.35, 1.4)")
+        self.assertEqual(len(self.messages()), 1)
+        self.change(CORE + "Design/MotionTempo.swift", "min(0.018 + Double(max(characters, 0)) * 0.35, 1.4)",
+                    "min(0.35 + Double(max(characters, 0)) * 0.018, 1)")
+        self.change("docs/design/motion.md", "0.018 × 字数, 1.4)", "0.018 × 字数, 1)")
+        self.assertEqual(self.messages(), [])
+
+    def test_a_function_without_numbers_asks_for_the_constant(self):
+        self.change(CORE + "Design/MotionTempo.swift", "min(0.35 + Double(max(characters, 0)) * 0.018, 1.4)",
+                    "min(start + Double(characters) * step, longest)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("没有写死的数", messages[0])
+
+    def test_every_member_of_motion_plays_what_the_guide_shows(self):
+        paper = "macos/Sources/Moments/Design/Paper.swift"
+        for old, new in (
+            ("Animation.easeOut(duration: MotionTiming.settle)", "Animation.easeOut(duration: 0.25)"),
+            ("Animation.easeOut(duration: MotionTiming.settle)", "Animation.easeOut(duration: MotionTiming.settle * 2)"),
+            ("Animation.easeOut(duration: MotionTiming.settle)", "Animation.easeOut(duration: MotionTiming.fadeIn)"),
+            (".seconds(MotionTiming.confirmationLifetime)", ".seconds(4)"),
+            ("reduceMotion ? nil : animation", "reduceMotion ? .easeOut(duration: 0.5) : animation"),
+            ("    static let settle =", "    static let slow = Animation.easeOut(duration: 0.9)\n    static let settle ="),
+        ):
+            with self.subTest(new=new):
+                self.change(paper, old, new)
+                try:
+                    messages = self.messages()
+                    self.assertEqual(len(messages), 1, messages)
+                    self.assertIn("不认得", messages[0])
+                finally:
+                    self.change(paper, new, old)
+
+    def test_a_fade_or_tempo_pointed_elsewhere_never_blames_a_correct_row(self):
+        paper = "macos/Sources/Moments/Design/Paper.swift"
+        for old, new in (
+            ("static let settle = Animation.easeOut(duration: MotionTiming.settle)", "static let settle = Animation.tempo(.press)"),
+            ("static let press = Animation.tempo(.press)", "static let press = Animation.tempo(.pop)"),
+            ("    static let press =", "    static let slide = Animation.tempo(.pop)\n    static let press ="),
+            ("    static let settle =", "    enum Extra {\n        static let blink = Animation.easeOut(duration: 0.9)\n    }\n    static let settle ="),
+        ):
+            with self.subTest(new=new):
+                self.change(paper, old, new)
+                try:
+                    problems = self.problems()
+                    self.assertTrue(problems)
+                    self.assertTrue(all(p.line == 1 for p in problems), [p.show() for p in problems])
+                finally:
+                    self.change(paper, new, old)
+
+    def test_the_leading_dot_form_is_the_same_member(self):
+        self.change("macos/Sources/Moments/Design/Paper.swift",
+                    "static let settle = Animation.easeOut(duration: MotionTiming.settle)",
+                    "static let settle: Animation = .easeOut(duration: MotionTiming.settle)")
+        self.assertEqual(self.messages(), [])
+
+    def test_one_line_and_indented_extensions_are_read(self):
+        self.repo.write(CORE + "Design/More.swift", "extension MotionTiming { static let flightHold: Double = 0.3 }\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.flightHold", messages[0])
+        self.repo.write(CORE + "Design/More.swift",
+                        "#if os(macOS)\n    extension MotionTiming {\n        static let flightHold: Double = 0.3\n    }\n#endif\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.flightHold", messages[0])
+        self.repo.write("macos/Sources/Moments/Design/More.swift",
+                        "extension Motion { static let fadeOut = Animation.easeOut(duration: 0.4) }\n")
+        (self.repo.root / CORE / "Design/More.swift").unlink()
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Motion.fadeOut", messages[0])
+
+    def test_a_type_declared_in_a_way_the_check_cannot_read_is_loud(self):
+        self.repo.write(CORE + "Design/More.swift",
+                        "@available(*, deprecated, renamed: \"f()\") extension MotionTiming {\n    static let x = 1\n}\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("读不懂", messages[0])
+        self.assertIn("More.swift", messages[0])
+
+    def test_a_nested_type_of_the_same_name_elsewhere_is_another_type(self):
+        self.repo.write("macos/Sources/Moments/A/Board.swift",
+                        "struct Board {\n    private enum Motion {\n        static let wobble = 0.9\n    }\n"
+                        "    enum View: String { case grid, map }\n}\n")
+        self.assertEqual(self.messages(), [])
+
+    def test_renaming_paper_swift_keeps_the_check_working(self):
+        paper = self.repo.root / "macos/Sources/Moments/Design/Paper.swift"
+        self.repo.write("macos/Sources/Moments/Design/Look.swift", paper.read_text())
+        paper.unlink()
+        self.assertEqual([p.message for p in self.problems() if p.file == "docs/design/motion.md"], [])
+        self.change("macos/Sources/Moments/Design/Look.swift", "static let pop = Animation.tempo(.pop)", "")
+        self.assertTrue(any("Motion.pop" in m for m in self.messages()))
+
+    def test_a_constant_equal_to_another_or_computed_keeps_its_row(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
+                    "    public static let maxStaggered = 6\n    public static let hoverStep: Double = staggerStep\n"
+                    "    public static var lifetime: Duration { .seconds(2.5) }\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.hoverStep", messages[0])
+        self.change("docs/design/motion.md", "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |",
+                    "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |\n| `MotionTiming.hoverStep` | 0.04 秒 | 悬停 |\n"
+                    "| `MotionTiming.lifetime()` | 2.5 秒 | 停多久 |")
+        self.assertEqual(self.messages(), [])
+        self.change(CORE + "Design/MotionTempo.swift", "staggerStep: Double = 0.04", "staggerStep: Double = 0.05")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(all("0.05" in m for m in messages))
+        self.change(CORE + "Design/MotionTempo.swift", ".seconds(2.5)", ".seconds(3)")
+        self.assertEqual(len(self.messages()), 3)
+
+    def test_an_equal_constant_that_is_changed_after_all_is_loud(self):
+        tempo = CORE + "Design/MotionTempo.swift"
+        self.change(tempo, "    public static let maxStaggered = 6\n",
+                    "    public static let maxStaggered = 6\n    public static let hoverStep: Double = staggerStep\n")
+        self.change("docs/design/motion.md", "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |",
+                    "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |\n| `MotionTiming.hoverStep` | 0.04 秒 | 悬停 |")
+        self.assertEqual(self.messages(), [])
+        for old, new in (
+            ("hoverStep: Double = staggerStep\n", "hoverStep: Double = staggerStep\n        * 0.75\n"),
+            ("    public static let hoverStep: Double = staggerStep\n",
+             "    #if os(iOS)\n    public static let hoverStep: Double = staggerStep\n    #else\n"
+             "    public static let hoverStep: Double = 0.03\n    #endif\n"),
+        ):
+            with self.subTest(new=new):
+                self.change(tempo, old, new)
+                try:
+                    messages = self.messages()
+                    self.assertEqual(len(messages), 1, messages)
+                    self.assertIn("hoverStep", messages[0])
+                    self.assertIn("这一行留着", messages[0])
+                finally:
+                    self.change(tempo, new, old)
+
+    def test_a_chain_of_equal_constants_does_not_depend_on_order(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
+                    "    public static let maxStaggered = 6\n    public static let first: Double = second\n"
+                    "    public static let second: Double = staggerStep\n")
+        self.change("docs/design/motion.md", "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |",
+                    "| `MotionTiming.maxStaggered` | 6 样 | 最多几样 |\n| `MotionTiming.first` | 0.04 秒 | 一 |\n"
+                    "| `MotionTiming.second` | 0.04 秒 | 二 |")
+        self.assertEqual(self.messages(), [])
+
+    def test_a_computed_or_stored_row_with_the_wrong_brackets_says_so(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04\n",
+                    "    public static var staggerStep: Double { 0.04 }\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`MotionTiming.staggerStep()`", messages[0])
+        self.change(CORE + "Design/MotionTempo.swift", "    public static var staggerStep: Double { 0.04 }\n",
+                    "    public static let staggerStep: Double = 0.04\n")
+        self.change("docs/design/motion.md", "| `MotionTiming.maxStaggered` |", "| `MotionTiming.maxStaggered()` |")
+        messages = self.messages()
+        self.assertTrue(any("去掉括号" in m for m in messages), messages)
+        self.assertFalse(any("删掉这一行" in m for m in messages), messages)
+
+    def test_an_attribute_with_nested_parentheses_is_not_a_continuation(self):
+        self.change(CORE + "Design/MotionTempo.swift", "    public static let maxStaggered = 6\n",
+                    "    public static let maxStaggered = 6\n    @available(*, deprecated, renamed: \"inkRevealDuration(characters:)\")\n")
+        self.assertEqual(self.messages(), [])
+
+    def test_a_value_carried_on_to_the_next_line_is_loud(self):
+        paper = "macos/Sources/Moments/Design/Paper.swift"
+        for name, old, new in (
+            (paper, "    static let press = Animation.tempo(.press)\n",
+             "    static let press = Animation.tempo(.press)\n        .speed(0.5)\n"),
+            (paper, "    static let settle = Animation.easeOut(duration: MotionTiming.settle)\n",
+             "    static let settle = Animation.easeOut(duration: MotionTiming.settle)\n        .delay(0.3)\n"),
+            (CORE + "Design/MotionTempo.swift", "    public static let staggerStep: Double = 0.04\n",
+             "    public static let staggerStep: Double = 0.04\n        * 2\n"),
+        ):
+            with self.subTest(new=new):
+                self.change(name, old, new)
+                try:
+                    messages = self.messages()
+                    self.assertEqual(len(messages), 1, messages)
+                    self.assertNotIn("删掉这一行", messages[0])
+                finally:
+                    self.change(name, new, old)
+
+    def test_a_module_qualified_extension_is_read(self):
+        self.repo.write(CORE + "Design/More.swift", "extension MomentsCore.MotionTiming {\n    static let linger: Double = 0.7\n}\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.linger", messages[0])
+
+    def test_a_missing_end_marker_on_the_last_table_is_reported_once(self):
+        self.change("docs/design/motion.md", "| `View.entrance()` | 0.08 秒 | 跟随者 |\n<!-- end motion -->\n",
+                    "| `View.entrance()` | 0.08 秒 | 跟随者 |\n\n## 6. 场景\n\n| 什么 | 怎么动 |\n|---|---|\n| 照片 | `open` |\n"
+                    "| `Grid.cell` | 飞 |\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("end motion", messages[0])
+
+    def test_a_missing_end_marker_is_reported_once(self):
+        self.change("docs/design/motion.md", "<!-- end motion -->\n\n<!-- motion: numbers -->", "\n<!-- motion: numbers -->")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("end motion", messages[0])
+
+    def test_pinned_bodies_are_checked(self):
+        for old, new in (
+            ("self.duration = duration", "self.duration = duration * 0.8"),
+            ("        return .mac\n", "        return .phone\n"),
+        ):
+            with self.subTest(new=new):
+                self.change(CORE + "Design/MotionTempo.swift", old, new)
+                try:
+                    messages = self.messages()
+                    self.assertEqual(len(messages), 1)
+                    self.assertIn("改回原样", messages[0])
+                finally:
+                    self.change(CORE + "Design/MotionTempo.swift", new, old)
+
+    def test_a_motion_member_written_per_platform_is_unreadable(self):
+        self.change("macos/Sources/Moments/Design/Paper.swift", "    static let pop = Animation.tempo(.pop)\n",
+                    "    #if os(iOS)\n    static let pop = Animation.tempo(.pop)\n    #else\n"
+                    "    static let pop = Animation.spring(duration: 0.5, bounce: 0.3)\n    #endif\n")
+        messages = self.messages()
+        self.assertTrue(messages)
+        self.assertTrue(all("读不懂" in m for m in messages), messages)
+
+    def test_members_moved_to_another_file_are_still_found(self):
+        paper = "macos/Sources/Moments/Design/Paper.swift"
+        self.change(paper, "    static let pop = Animation.tempo(.pop)\n", "")
+        self.repo.write("macos/Sources/Moments/Design/MotionExtras.swift",
+                        "extension Motion {\n    static let pop = Animation.tempo(.pop)\n}\n")
+        self.assertEqual(self.messages(), [])
+        text = (self.repo.root / paper).read_text()
+        start = text.index("extension View {")
+        (self.repo.root / paper).write_text(text[:start])
+        self.repo.write("macos/Sources/Moments/Design/Entrance.swift", text[start:])
+        self.assertEqual(self.messages(), [])
+        self.change("macos/Sources/Moments/Design/Entrance.swift", "base: Double = 0.08", "base: Double = 0.2")
+        self.assertEqual(len(self.messages()), 1)
+
+    def test_a_constant_added_in_an_extension_elsewhere_needs_a_row(self):
+        self.repo.write(CORE + "Design/More.swift", "extension MotionTiming {\n    static let linger: Double = 0.7\n}\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("MotionTiming.linger", messages[0])
+
+    def test_a_row_written_twice_in_the_architecture_map_is_reported(self):
+        text = (self.repo.root / "docs/architecture.md").read_text()
+        self.repo.write("docs/architecture.md", text.replace(
+            "| `docs` | docs |", "| `docs` | docs |\n| `docs` | again |"))
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("两次", messages[0])
+
+    def test_this_repository_has_every_tempo_and_number(self):
+        repo = MODULE.Repo(ROOT)
+        text = repo.text(MODULE.MOTION_DOC)
+        blocks = {arg: rows for _, arg, _, rows, _ in MODULE.table_blocks(text, ("motion",))}
+        steps = MODULE.read_steps(repo.text(MODULE.MOTION_TEMPO))
+        self.assertGreaterEqual(len(steps), 8)
+        self.assertEqual(set(blocks["tempos"]), set(steps))
+        self.assertGreaterEqual(len(blocks["numbers"]), 15)
+        self.assertEqual(MODULE.check_motion(repo), [])
+
+
+UI_PAPER = """import SwiftUI
+
+enum Paper {
+    static let canvas = Color(red: 0.984, green: 0.945, blue: 0.918)
+    static let content = canvas
+    static let ink = Color(red: 0.227, green: 0.165, blue: 0.141)
+}
+
+enum PaperType {
+    static let title = Font.system(size: 21, weight: .medium, design: .serif)
+    static let memory = Font.system(.body, design: .serif)
+}
+
+enum PaperRadius {
+    static let photo: CGFloat = 6
+    static let card: CGFloat = 12
+}
+
+enum PaperMetrics {
+    static let screenInset: CGFloat = 34
+    static let steps: [CGFloat] = [10, 12, 16]
+}
+"""
+
+
+def ui_doc(rules):
+    rows = "\n".join(f"| `{rule}` | 拦 | 改 |" for rule in rules)
+    return f"""# 界面规范
+
+<!-- ui: colours -->
+| 名字 | 色值 | 用在哪 |
+|---|---|---|
+| `Paper.canvas` | #FBF1EA | 底色（`Paper.content` 是同一个） |
+| `Paper.ink` | #3A2A24 | 字 |
+<!-- end ui -->
+
+<!-- ui: type -->
+| 名字 | 字号 | 用在哪 |
+|---|---|---|
+| `PaperType.title` | 21 | 标题 |
+| `PaperType.memory` | 正文 13 衬线 | 回忆 |
+<!-- end ui -->
+
+<!-- ui: corners -->
+| 名字 | 圆角 | 用在哪 |
+|---|---|---|
+| `PaperRadius.photo` | 6 | 照片 |
+| `PaperRadius.card` | 12 | 卡片 |
+<!-- end ui -->
+
+- 8 点以上只用 `PaperMetrics.steps` 里的档：10、12、16。
+- 页面左右 `PaperMetrics.screenInset`（34）。
+
+<!-- ui: rules -->
+| 规则 | 拦什么 | 改成 |
+|---|---|---|
+{rows}
+<!-- end ui -->
+"""
+
+
+class UIGuideTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.repo = Fixture(self.directory.name)
+        spec = importlib.util.spec_from_file_location("check_design_for_docs", ROOT / "scripts" / "check_design.py")
+        design = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(design)
+        self.rules = design.ui_rules()
+        self.repo.write("scripts/check_design.py", (ROOT / "scripts" / "check_design.py").read_text())
+        self.repo.write("macos/Sources/Moments/Design/Paper.swift", UI_PAPER)
+        self.repo.write("docs/architecture.md", ARCHITECTURE.replace(
+            "| `macos/Sources/Moments/A` | the A screen |",
+            "| `macos/Sources/Moments/A` | the A screen |\n| `macos/Sources/Moments/Design` | the look |").replace(
+            "| `scripts/check_x.py` | x | `linux.yml` |",
+            "| `scripts/check_x.py` | x | `linux.yml` |\n| `scripts/check_design.py` | design | `linux.yml` |"))
+        self.repo.write("docs/design/ui.md", ui_doc(self.rules))
+        self.repo.commit("Look")
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def messages(self, base=None, body=""):
+        return [problem.message for problem in self.repo.problems(base, body)]
+
+    def change(self, name, old, new):
+        path = self.repo.root / name
+        text = path.read_text()
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1))
+
+    def paper(self, old, new):
+        self.change("macos/Sources/Moments/Design/Paper.swift", old, new)
+
+    def doc(self, old, new):
+        self.change("docs/design/ui.md", old, new)
+
+    def test_a_spec_that_matches_the_code_passes(self):
+        self.assertEqual([p.show() for p in self.repo.problems()], [])
+
+    def test_a_changed_colour_is_reported_on_its_row_with_both_values(self):
+        self.paper("ink = Color(red: 0.227", "ink = Color(red: 0.300")
+        problems = self.repo.problems()
+        self.assertEqual(len(problems), 1)
+        self.assertIn("#4C2A24", problems[0].message)
+        self.assertIn("#3A2A24", problems[0].message)
+        text = (self.repo.root / "docs/design/ui.md").read_text().splitlines()
+        self.assertIn("`Paper.ink`", text[problems[0].line - 1])
+
+    def test_a_new_colour_needs_a_row_but_another_name_for_one_does_not(self):
+        self.paper("    static let content = canvas\n",
+                   "    static let content = canvas\n    static let page = content\n"
+                   "    static let sage = Color(red: 0.365, green: 0.478, blue: 0.310)\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`Paper.sage`（#5D7A4F）", messages[0])
+        self.assertIn("maple", messages[0])
+
+    def test_a_renamed_colour_loses_its_row(self):
+        self.paper("static let ink =", "static let text =")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("`Paper.text`" in m for m in messages))
+        self.assertTrue(any("`Paper.ink`" in m and "找不到" in m for m in messages))
+
+    def test_type_sizes_and_text_styles_are_checked(self):
+        self.paper("Font.system(size: 21,", "Font.system(size: 20,")
+        self.paper("Font.system(.body, design: .serif)", "Font.system(.callout, design: .serif)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("`PaperType.title`" in m and "20" in m and "21" in m for m in messages))
+        self.assertTrue(any("`PaperType.memory`" in m and "12" in m and "13" in m for m in messages))
+
+    def test_a_type_the_check_cannot_measure_is_reported(self):
+        self.paper("    static let memory = Font.system(.body, design: .serif)\n",
+                   "    static let memory = Font.system(.body, design: .serif)\n"
+                   "    static let custom = Font.custom(\"Hoefler\", size: 14)\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`PaperType.custom`", messages[0])
+
+    def test_corners_are_checked_both_ways(self):
+        self.paper("static let card: CGFloat = 12", "static let card: CGFloat = 11")
+        self.paper("    static let photo: CGFloat = 6\n", "    static let photo: CGFloat = 6\n    static let sheet: CGFloat = 16\n")
+        self.doc("| `PaperRadius.card` | 12 | 卡片 |", "| `PaperRadius.card` | 12 | 卡片 |\n| `PaperRadius.gone` | 3 | 没了 |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 3)
+        self.assertTrue(any("`PaperRadius.card`" in m and "11" in m for m in messages))
+        self.assertTrue(any("`PaperRadius.sheet`（16）" in m for m in messages))
+        self.assertTrue(any("`PaperRadius.gone`" in m and "找不到" in m for m in messages))
+
+    def test_spacing_steps_and_named_insets_match_the_code(self):
+        self.paper("[10, 12, 16]", "[10, 12, 14, 16]")
+        self.doc("`PaperMetrics.screenInset`（34）", "`PaperMetrics.screenInset`（32）")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("10、12、14、16" in m and "10、12、16" in m for m in messages))
+        self.assertTrue(any("screenInset" in m and "34" in m and "32" in m for m in messages))
+        self.doc("`PaperMetrics.screenInset`（32）", "`PaperMetrics.pageInset`（34）")
+        self.assertTrue(any("pageInset" in m and "找不到" in m for m in self.messages()))
+
+    def test_the_steps_sentence_must_be_there(self):
+        self.doc("- 8 点以上只用 `PaperMetrics.steps` 里的档：10、12、16。\n", "")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("PaperMetrics.steps", messages[0])
+
+    def test_every_rule_about_the_look_has_a_row_and_no_row_is_made_up(self):
+        self.doc(f"| `{self.rules[0]}` | 拦 | 改 |\n", "| `made-up` | 拦 | 改 |\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any(f"`{self.rules[0]}`" in m and "还没写进" in m for m in messages))
+        self.assertTrue(any("`made-up`" in m for m in messages))
+
+    def test_a_rule_that_is_not_about_the_look_may_be_listed(self):
+        self.doc(f"| `{self.rules[0]}` | 拦 | 改 |\n", f"| `{self.rules[0]}` | 拦 | 改 |\n| `silent-save` | 拦 | 改 |\n")
+        self.assertEqual(self.messages(), [])
+
+    def test_markers_loose_rows_and_unknown_tables_are_reported(self):
+        self.doc("| `Paper.ink` | #3A2A24 | 字 |\n<!-- end ui -->", "| Paper.ink | #3A2A24 | 字 |\n<!-- end ui -->")
+        self.assertTrue(any("反引号" in m for m in self.messages()))
+        self.doc("| Paper.ink | #3A2A24 | 字 |\n<!-- end ui -->", "| `Paper.ink` | #3A2A24 | 字 |")
+        self.assertTrue(any("end ui" in m for m in self.messages()))
+        self.doc("<!-- ui: corners -->", "<!-- ui: shapes -->")
+        messages = self.messages()
+        self.assertTrue(any("`<!-- ui: shapes -->`" in m for m in messages))
+        self.assertTrue(any("`<!-- ui: corners -->`" in m for m in messages))
+
+    def test_a_row_written_twice_is_reported(self):
+        self.doc("| `PaperRadius.card` | 12 | 卡片 |", "| `PaperRadius.card` | 12 | 卡片 |\n| `PaperRadius.card` | 12 | 又一次 |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("两次", messages[0])
+
+    def test_the_spec_may_not_go_while_the_tiers_are_there(self):
+        (self.repo.root / "docs/design/ui.md").unlink()
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("界面规范不见了", messages[0])
+
+    def test_changing_paper_swift_needs_the_spec_on_a_pull_request(self):
+        self.repo.git("checkout", "-q", "-b", "topic")
+        self.paper("static let card: CGFloat = 12", "static let card: CGFloat = 12 // cards")
+        self.repo.commit("Touch the look")
+        messages = self.messages(base="main")
+        self.assertEqual(len(messages), 1)
+        self.assertIn("docs/design/ui.md", messages[0])
+        self.assertEqual(self.messages(base="main", body="Docs-not-needed: a comment only\n"), [])
+
+    def test_this_repository_lists_every_colour_type_corner_and_rule(self):
+        repo = MODULE.Repo(ROOT)
+        text = repo.text(MODULE.UI_DOC)
+        blocks = {arg: rows for _, arg, _, rows, _ in MODULE.table_blocks(text, ("ui",))}
+        self.assertGreaterEqual(len(blocks["colours"]), 14)
+        self.assertGreaterEqual(len(blocks["type"]), 6)
+        self.assertEqual(len(blocks["corners"]), 6)
+        self.assertTrue(set(self.rules) <= set(blocks["rules"]))
+        self.assertEqual(MODULE.check_ui(repo), [])
+
+
 if __name__ == "__main__":
     unittest.main()

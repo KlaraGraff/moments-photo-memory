@@ -156,6 +156,7 @@ final class MomentsPageProbeUITests: XCTestCase {
             "write a memory", "viewer paging", "Library scroll",
             "move 500 photos to another chapter", "undo the move", "delete 200 photos", "undo the delete",
             "regroup chapters", "move a face to another person", "undo the face move", "name a face", "undo the naming",
+            "add 20 new photos from Apple Photos",
             "sharing on: first sync", "sharing on: write a memory",
             "memory by part", "open a large library"
         ].filter { !leftOut.contains($0) }

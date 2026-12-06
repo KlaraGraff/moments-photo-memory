@@ -1,9 +1,10 @@
 name: Guard
 
-# Seconds-long checks that keep the documents true to the code (and, later,
-# the design rules). Separate from linux.yml so that editing a pull
-# request's description, for example to add "Docs-not-needed: <reason>",
-# runs only these checks again and not the package tests.
+# Seconds-long checks that keep the documents true to the code and new code
+# within the shared design and architecture. Separate from linux.yml so that
+# editing a pull request's description, for example to add
+# "Docs-not-needed: <reason>", runs only these checks again and not the
+# package tests.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
@@ -38,4 +39,41 @@ jobs:
             python3 scripts/check_docs.py --base "origin/$BASE_REF"
           else
             python3 scripts/check_docs.py
+          fi
+      # Runs even when the documents step failed, so one push shows both.
+      - name: Design rules hold
+        if: success() || failure()
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python3 scripts/check_design.py --base "origin/$BASE_REF"
+          else
+            python3 scripts/check_design.py
+          fi
+      # A new sheet, alert, popover, menu or empty state also gets a stop in
+      # the release tour, so the overview before a release shows it.
+      - name: The release tour keeps up
+        if: success() || failure()
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python3 scripts/check_tour.py --base "origin/$BASE_REF"
+          else
+            python3 scripts/check_tour.py
+          fi
+      # A change to a page the owner approved in a mock-up compares itself
+      # with that mock-up, row by row, in the pull request's description.
+      - name: Approved mock-ups are kept
+        if: success() || failure()
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python3 scripts/check_mockups.py --base "origin/$BASE_REF"
+          else
+            python3 scripts/check_mockups.py
           fi

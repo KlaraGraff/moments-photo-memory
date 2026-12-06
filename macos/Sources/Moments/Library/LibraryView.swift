@@ -21,7 +21,88 @@ private enum LibraryRegroupProbe {
     static var lastStarted: [String: Int] = [:]
 }
 
+/// What the Library page's body read differently from its last evaluation,
+/// so the page probe can say what made SwiftUI ask for it again ("nothing
+/// tracked moved": a query fetched again with the same rows, or a parent).
+/// Only values the body reads anyway, so counting adds no dependency.
+@MainActor
+private enum LibraryBodyProbe {
+    static var last: [String: Int] = [:]
+
+    static func note(_ parts: [(String, Int)]) {
+        var moved: [String] = []
+        for part in parts where last[part.0] != part.1 { moved.append(part.0) }
+        for part in parts { last[part.0] = part.1 }
+        let cause: String = moved.isEmpty ? "nothing tracked moved" : moved.joined(separator: " + ")
+        PageProbe.tally("body: library page (" + cause + ")")
+    }
+}
+
 #endif
+
+/// What a finished regroup pass needs from the store's photos, put together
+/// with the pass off the main thread: the grid's models by id and by section
+/// (looked up in a `LibraryLiveItems` snapshot, no model property read) and
+/// the id lists the page hands on. `generation` is the snapshot's, which the
+/// page compares with the store's before using any of it. Only references
+/// cross threads here, never a model's values, so the photo replica (the
+/// route for reading photo fields off the main thread) is not needed.
+private struct LibraryRegroupModels: @unchecked Sendable {
+    let itemByID: [String: MediaItem]
+    let sectionItems: [String: [MediaItem]]
+    let unfoldedSectionItems: [String: [String]]
+    let gridSections: [[String]]
+    let viewerItemIDs: [String]
+    let generation: Int
+
+    init(_ output: LibraryRegroupEngine.Output, lookup: LibraryLiveItems) {
+        var itemByID: [String: MediaItem] = [:]
+        itemByID.reserveCapacity(output.visibleIDs.count)
+        for id in output.visibleIDs {
+            if let model: MediaItem = lookup.item(id: id) { itemByID[id] = model }
+        }
+        var sectionItems: [String: [MediaItem]] = [:]
+        sectionItems.reserveCapacity(output.sections.count)
+        for section in output.sections {
+            sectionItems[section.id] = section.itemIDs.compactMap { (id: String) -> MediaItem? in itemByID[id] }
+        }
+        // The first section with an id wins, as `Dictionary(_:uniquingKeysWith:)`
+        // keeping the first did.
+        var unfolded: [String: [String]] = [:]
+        unfolded.reserveCapacity(output.unfolded.count)
+        for section in output.unfolded where unfolded[section.id] == nil { unfolded[section.id] = section.itemIDs }
+        self.itemByID = itemByID
+        self.sectionItems = sectionItems
+        self.unfoldedSectionItems = unfolded
+        self.gridSections = output.sections.map { (section: LibrarySection) -> [String] in section.itemIDs }
+        self.viewerItemIDs = output.unfolded.flatMap { (section: LibrarySection) -> [String] in section.itemIDs }
+        self.generation = lookup.generation
+    }
+}
+
+/// Lends a `LibraryLiveItems` snapshot to a background task and carries back
+/// the models it looked up: the task only reads the snapshot and leaves its
+/// result here, and the page takes both back on the main thread once the
+/// task is done. So a model is never freed off the main thread, whether
+/// the task's closure or its stored result is destroyed there.
+private final class LibraryLiveItemsLoan: @unchecked Sendable {
+    private(set) var items: LibraryLiveItems?
+    /// Set by the background task, read on the main thread after it.
+    var models: LibraryRegroupModels?
+
+    init(_ items: LibraryLiveItems) {
+        self.items = items
+    }
+
+    /// The models looked up, if any; empties the loan.
+    func end() -> LibraryRegroupModels? {
+        let found: LibraryRegroupModels? = models
+        models = nil
+        items = nil
+        return found
+    }
+}
+
 struct LibraryView: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(ImportController.self) private var importController
@@ -316,6 +397,28 @@ struct LibraryView: View {
             ("stack records", records.finalize())
         ]
     }
+
+    /// Cheap values the body itself reads on every evaluation (through
+    /// `groupingKey` and `memoriesKey`), for `LibraryBodyProbe`. Nothing read
+    /// only inside a closure or on some paths (the grid's sections, the
+    /// selection, `people`, `placeNotes`): reading it here would make the
+    /// body depend on it, and reading a query fetches it.
+    private var bodyProbeParts: [(String, Int)] {
+        var filters = Hasher()
+        combineFilters(into: &filters)
+        return [
+            ("filters", filters.finalize()),
+            ("scope", selection.libraryScope?.itemIDs.count ?? -1),
+            ("store.photoFaceRevision", store.photoFaceRevision),
+            ("store.placeOverrideRowsRevision", store.placeOverrideRowsRevision),
+            ("stacks.generation", stacks.generation),
+            ("trips query", allTrips.count),
+            ("stack records query", stackRecords.count),
+            ("collection memories query", collectionMemories.count),
+            // A static counter, observed by nobody: every new grid moves it.
+            ("grid generation", Self.gridGeneration)
+        ]
+    }
     #endif
     /// The memories a section can show, so they are matched again when one is
     /// added, edited or removed outside `regroup()`. The sections and their day
@@ -338,6 +441,11 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase, and what moved.
+        let _ = PageProbe.tally("body: library page")
+        let _ = LibraryBodyProbe.note(bodyProbeParts)
+        #endif
         Group {
             if LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {
                 FirstLaunchImportView {
@@ -448,6 +556,9 @@ struct LibraryView: View {
                 results
             }
         }
+        // New photos Moments adds by itself float over the photos rather
+        // than push them down (AutomaticPhotosImportBar).
+        .overlay(alignment: .bottom) { AutomaticPhotosImportBar() }
         // Tests read the count here; people see it in the title bar.
         .background(alignment: .topLeading) {
             Text(String(cachedVisibleCount))
@@ -473,8 +584,8 @@ struct LibraryView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
         }
-        .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, trips, years, memories and comments")))
-        .navigationTitle(String(localized: "Library"))
+        .searchable(text: $query, placement: .toolbar, prompt: Text(String(localized: "Search people, places, chapters, years, memories and replies")))
+        .navigationTitle(String(localized: "page.moments", defaultValue: "Moments"))
         .modifier(LibrarySelectionSubtitle(idle: String(localized: "\(cachedVisibleCount) photos")))
     }
 
@@ -757,7 +868,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         if result.sectionDayKeys != cachedSectionDayKeys {
             cachedSectionDayKeys = result.sectionDayKeys
@@ -771,7 +882,7 @@ struct LibraryView: View {
         applySectionMemories(memories)
         if selection.visibleItemIDs != result.publishedIDs { selection.visibleItemIDs = result.publishedIDs }
         if selection.libraryFiltersActive != criteria.isFiltered { selection.libraryFiltersActive = criteria.isFiltered }
-        selection.selectedItemIDs.formIntersection(selection.visibleItemIDs ?? [])
+        trimSelectionToVisible()
         if let focus = selection.focusedItemID,
            !result.filteredIDs.contains(focus),
            !selection.shouldRevealSelectionInLibrary {
@@ -826,7 +937,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         #if DEBUG
         step("stacks update")
@@ -860,9 +971,19 @@ struct LibraryView: View {
         let cancellation = LibraryRegroupEngine.Cancellation()
         if let running = Self.runningPass, running.baseKey != baseKey { running.cancellation.cancel() }
         Self.runningPass = (baseKey: baseKey, cancellation: cancellation)
+        // The photos the grid shows are looked up in the store's id map as
+        // it is now, off the main thread with the pass; used only if the map
+        // is the same when the pass is back (`makeResult`).
+        let lookup: LibraryLiveItemsLoan = LibraryLiveItemsLoan(store.liveItems())
         let finished: LibraryRegroupEngine.Output? = await Task.detached(priority: .userInitiated) {
-            LibraryRegroupEngine.run(input, cancellation: cancellation)
+            () -> LibraryRegroupEngine.Output? in
+            guard let output: LibraryRegroupEngine.Output = LibraryRegroupEngine.run(input, cancellation: cancellation) else { return nil }
+            if let items: LibraryLiveItems = lookup.items {
+                lookup.models = LibraryRegroupModels(output, lookup: items)
+            }
+            return output
         }.value
+        let lookedUp: LibraryRegroupModels? = lookup.end()
         if Self.runningPass?.cancellation === cancellation { Self.runningPass = nil }
         #if DEBUG
         // Wall time of the background pass; the main thread was free meanwhile.
@@ -890,7 +1011,13 @@ struct LibraryView: View {
             guard !namesRemovedPhoto else { return true }
         }
 
-        let result: LibraryRegroupResult = makeResult(output, personIndex: personIndex, baseKey: baseKey, photoFaceRevision: photoFaceRevision)
+        let result: LibraryRegroupResult = makeResult(
+            output,
+            personIndex: personIndex,
+            baseKey: baseKey,
+            photoFaceRevision: photoFaceRevision,
+            models: lookedUp
+        )
         show(result)
         Self.lastRegroup = (key: key, result: result)
         #if DEBUG
@@ -930,33 +1057,40 @@ struct LibraryView: View {
     }
 
     /// A finished facts pass as the page shows it: only the photos the grid
-    /// shows are looked up, by id, in the store.
+    /// shows are looked up, by id, in the store. `models` were looked up off
+    /// the main thread with the pass, in the store's id map as it was when
+    /// the pass started: used when that map is still the one the store
+    /// answers from, else everything is looked up again here.
     private func makeResult(
         _ output: LibraryRegroupEngine.Output,
         personIndex: [String: Set<String>],
         baseKey: Int,
-        photoFaceRevision: Int
+        photoFaceRevision: Int,
+        models offMain: LibraryRegroupModels? = nil
     ) -> LibraryRegroupResult {
-        var itemByID: [String: MediaItem] = [:]
-        itemByID.reserveCapacity(output.visibleIDs.count)
-        for id in output.visibleIDs {
-            if let model = store.liveItem(id: id) { itemByID[id] = model }
-        }
-        var sectionItemsByID: [String: [MediaItem]] = [:]
-        sectionItemsByID.reserveCapacity(output.sections.count)
-        for section in output.sections {
-            sectionItemsByID[section.id] = section.itemIDs.compactMap { itemByID[$0] }
+        let models: LibraryRegroupModels
+        if let offMain, offMain.generation == store.liveItemsGeneration {
+            models = offMain
+            #if DEBUG
+            PageProbe.tally("regroup step: photos looked up off the main thread")
+            #endif
+        } else {
+            #if DEBUG
+            let started: CFTimeInterval = CACurrentMediaTime()
+            defer { PageProbe.job("library: photos looked up on the main thread", since: started) }
+            #endif
+            models = LibraryRegroupModels(output, lookup: store.liveItems())
         }
         return LibraryRegroupResult(
             personIndex: personIndex,
-            itemByID: itemByID,
+            itemByID: models.itemByID,
             sections: output.sections,
-            unfoldedSectionItems: Dictionary(output.unfolded.map { ($0.id, $0.itemIDs) }, uniquingKeysWith: { first, _ in first }),
+            unfoldedSectionItems: models.unfoldedSectionItems,
             stackCounts: output.stackCounts,
             visibleCount: output.visibleIDs.count,
-            gridSections: output.sections.map(\.itemIDs),
-            viewerItemIDs: output.unfolded.flatMap(\.itemIDs),
-            sectionItems: sectionItemsByID,
+            gridSections: models.gridSections,
+            viewerItemIDs: models.viewerItemIDs,
+            sectionItems: models.sectionItems,
             sectionDayKeys: output.sectionDayKeys,
             publishedIDs: output.publishedIDs,
             filteredIDs: output.filteredIDs,
@@ -1009,7 +1143,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         #if DEBUG
         step("stacks update")
@@ -1102,7 +1236,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         #if DEBUG
         step("stacks update")
@@ -1166,7 +1300,7 @@ struct LibraryView: View {
         let publishedVisible = passes.publishedIDs
         if selection.visibleItemIDs != publishedVisible { selection.visibleItemIDs = publishedVisible }
         if selection.libraryFiltersActive != criteria.isFiltered { selection.libraryFiltersActive = criteria.isFiltered }
-        selection.selectedItemIDs.formIntersection(selection.visibleItemIDs ?? [])
+        trimSelectionToVisible()
         if let focus = selection.focusedItemID,
            !filtered.contains(where: { $0.id == focus }),
            !selection.shouldRevealSelectionInLibrary {
@@ -1229,7 +1363,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         guard stacks.generation == old.stackGeneration else { return false }
 
@@ -1300,7 +1434,7 @@ struct LibraryView: View {
         // filtered ids are the last regroup's.
         if selection.visibleItemIDs != old.publishedIDs { selection.visibleItemIDs = old.publishedIDs }
         if selection.libraryFiltersActive != criteria.isFiltered { selection.libraryFiltersActive = criteria.isFiltered }
-        selection.selectedItemIDs.formIntersection(selection.visibleItemIDs ?? [])
+        trimSelectionToVisible()
         if let focus = selection.focusedItemID,
            !old.filteredIDs.contains(focus),
            !selection.shouldRevealSelectionInLibrary {
@@ -1345,6 +1479,16 @@ struct LibraryView: View {
         cachedSectionMemories = memories
     }
 
+    /// Drops from the selection what the grid no longer shows. Written only
+    /// when something leaves it: the selection is observed by every photo
+    /// on screen (its frame, marks, menu), and an assignment that kept every
+    /// id still made each of them draw again after every regroup.
+    private func trimSelectionToVisible() {
+        let visible: Set<String> = selection.visibleItemIDs ?? []
+        guard !selection.selectedItemIDs.isSubset(of: visible) else { return }
+        selection.selectedItemIDs.formIntersection(visible)
+    }
+
     private func revealRequestedSelectionIfNeeded(in sections: [LibrarySection], using proxy: ScrollViewProxy) {
         guard selection.shouldRevealSelectionInLibrary,
               let focus = selection.focusedItemID else { return }
@@ -1387,16 +1531,16 @@ struct LibraryView: View {
         selection.shouldRevealSelectionInLibrary = false
     }
 
+    /// Moves when a reveal is asked for, the photo in focus changes, or a
+    /// grid is set (`gridGeneration`, moved by every write of the sections).
+    /// It hashed every section's photo ids before, on each evaluation of the
+    /// page's body: 50,000 ids on a large library, many times after an import.
     private var revealTrigger: Int {
         var hasher = Hasher()
         hasher.combine(selection.shouldRevealSelectionInLibrary)
         hasher.combine(selection.focusedItemID)
-        for section in cachedSections {
-            hasher.combine(section.id)
-            for itemID in section.itemIDs {
-                hasher.combine(itemID)
-            }
-        }
+        hasher.combine(Self.gridGeneration)
+        hasher.combine(cachedSections.count)
         return hasher.finalize()
     }
 }
@@ -1414,7 +1558,7 @@ private struct FirstLaunchImportView: View {
             Text(String(localized: "Bring your photos into Moments"))
                 .font(.system(size: 30, weight: .medium, design: .serif))
                 .foregroundStyle(LibraryPalette.ink)
-            Text(String(localized: "Import your photos, write a line under any of them, and look back on them trip by trip."))
+            Text(String(localized: "Import your photos, write a line under any of them, and look back on them chapter by chapter."))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(LibraryPalette.muted)
                 .frame(maxWidth: 400)
@@ -1451,7 +1595,7 @@ private struct JoiningShareRow: View {
     var body: some View {
         if case .failed(let reason) = sharing.joining {
             VStack(spacing: 6) {
-                Label(String(localized: "Couldn't join the shared trips"), systemImage: "exclamationmark.triangle")
+                Label(String(localized: "Couldn't join the shared chapters"), systemImage: "exclamationmark.triangle")
                     .foregroundStyle(LibraryPalette.ink)
                 if let reason {
                     Text(reason)
@@ -1473,7 +1617,7 @@ private struct JoiningShareRow: View {
         } else if isWaiting {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text(String(localized: "Joining the shared trips. The photos appear here in a moment."))
+                Text(String(localized: "Joining the shared chapters. The photos appear here in a moment."))
                     .foregroundStyle(LibraryPalette.ink)
             }
             .accessibilityElement(children: .combine)
@@ -1516,6 +1660,10 @@ private struct LibrarySectionView: View {
     /// (One HStack per row instead of a grid scrolled with several times
     /// more stalls on 2,000 photos.)
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: library section")
+        #endif
         VStack(alignment: .leading, spacing: 13) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 // Like a moment title in Photos: click selects the section's
@@ -1540,7 +1688,7 @@ private struct LibrarySectionView: View {
                 .contextMenu {
                     Button(String(localized: "Select these photos")) { selectSection() }
                     if let tripID = sectionTripID, section.id != "trip:unassigned" {
-                        Button(String(localized: "Show Trip")) { selection.showTrip(tripID) }
+                        Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
                     }
                 }
                 Text(dateSpan)
@@ -1557,8 +1705,8 @@ private struct LibrarySectionView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(String(localized: "Show Trip"))
-                    .accessibilityLabel(String(localized: "Show Trip"))
+                    .help(String(localized: "Open Chapter"))
+                    .accessibilityLabel(String(localized: "Open Chapter"))
                     .accessibilityIdentifier("library.chapter-link.\(tripID)")
                 }
                 // Who is in these photos.
@@ -1628,6 +1776,10 @@ private struct LibraryPhotoCell: View {
     var probeToken: UInt64? = nil
 
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: photo cell")
+        #endif
         VStack(alignment: .leading, spacing: 9) {
             ZStack(alignment: .topLeading) {
                 Button {
@@ -1745,6 +1897,10 @@ private struct LibraryPhotoMarks: View {
     let isCompact: Bool
 
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: photo marks")
+        #endif
         HStack(spacing: 6) {
             Button {
                 selection.click(item.id, command: true)
@@ -1775,6 +1931,10 @@ private struct LibraryPhotoSelectionFrame: View {
     let cornerRadius: CGFloat
 
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: photo selection frame")
+        #endif
         if selection.isSelected(itemID) {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(LibraryPalette.accent, lineWidth: 3)
@@ -1825,7 +1985,7 @@ private struct LibraryPhotoMenu: ViewModifier {
                     selection.setLocation(for: item.id)
                 }
                 if let tripID = item.tripID {
-                    Button(String(localized: "Show Trip")) { selection.showTrip(tripID) }
+                    Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
                 }
                 Divider()
                 Button(String(localized: "Delete from Moments"), role: .destructive) {
@@ -2039,6 +2199,10 @@ struct MemoryEditor: View {
 
     @ViewBuilder
     var body: some View {
+        #if DEBUG
+        // How often SwiftUI asks for it, per probe phase.
+        let _ = PageProbe.tally("body: memory editor")
+        #endif
         if isLarge {
             field
         } else if floats {
@@ -2139,7 +2303,7 @@ struct MemoryEditor: View {
     }
 
     private var field: some View {
-        TextField("", text: textBinding, prompt: Text(String(localized: "Add a memory…")), axis: .vertical)
+        TextField("", text: textBinding, prompt: Text(String(localized: "Write a memory…")), axis: .vertical)
             .textFieldStyle(.plain)
             .font(.system(.body, design: .serif))
             // In the grid the text under the field shows the words until

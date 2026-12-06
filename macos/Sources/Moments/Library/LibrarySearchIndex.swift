@@ -114,6 +114,8 @@ enum LibrarySearchIndex {
     #if DEBUG
     /// Photos whose fields were read, and photos whose entries changed, for tests.
     static var photosRead: Int { state?.photosRead ?? 0 }
+    /// Passes over every id to find photos added or removed.
+    static var membershipPasses: Int { state?.membershipPasses ?? 0 }
     static var entriesChanged: Int { state?.entriesChanged ?? 0 }
     /// Written rows (memories, notes, comments, trips) read so far.
     static var writtenRowsRead: Int { state?.rowsRead ?? 0 }
@@ -234,6 +236,10 @@ enum LibrarySearchIndex {
         var sliceTask: Task<Void, Never>?
 
         var photosRead = 0
+        #if DEBUG
+        /// Passes over every id to find photos added or removed, for tests.
+        var membershipPasses = 0
+        #endif
         /// Of `photosRead`, the ones read from the photo replica.
         var photosFromReplica = 0
         /// The replica generation the index's photos are current to.
@@ -290,6 +296,7 @@ enum LibrarySearchIndex {
         func syncMembership() {
             guard let store else { return }
             #if DEBUG
+            membershipPasses += 1
             let probeStarted: CFTimeInterval = CACurrentMediaTime()
             defer { PageProbe.job("search: membership", since: probeStarted) }
             #endif
@@ -596,7 +603,15 @@ enum LibrarySearchIndex {
             state.syncMembership()
         } else if state.placeKey != placeKey {
             // A place's name feeds every photo there: read them all again.
-            state.syncMembership()
+            // The photos added or removed meanwhile come first: from the
+            // store's log when it lists them (adding photos at a new place
+            // moves both), which spares a pass over every id on the main
+            // thread; else from that pass.
+            if let from = state.photoRevision, let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {
+                state.enqueue(ids)
+            } else {
+                state.syncMembership()
+            }
             state.fullReadRequested = true
         } else if let from = state.photoRevision, from != store.photoFaceRevision {
             if let ids = store.photoFieldChanges(sincePhotoFaceRevision: from) {

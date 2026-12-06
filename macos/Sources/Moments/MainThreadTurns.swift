@@ -65,6 +65,14 @@ enum MainThreadTurns {
     private nonisolated static let trackingMode: String = RunLoop.Mode.tracking.rawValue
     #endif
 
+    /// Seconds since the person last clicked, scrolled, dragged or typed in
+    /// Moments; `nil` before any input, and before `start()`.
+    static var secondsSinceInput: Double? {
+        guard let lastInput else { return nil }
+        let now: CFTimeInterval = CACurrentMediaTime()
+        return now - lastInput
+    }
+
     /// Seconds of budget the current pass has left (0 when it is used up).
     /// Before `start()` the whole budget, as there is no pass to measure.
     static var remaining: Double {

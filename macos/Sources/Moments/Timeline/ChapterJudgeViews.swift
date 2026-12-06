@@ -123,25 +123,13 @@ struct ChapterQuestionBanner: View {
     let onLater: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "questionmark.bubble")
-                .foregroundStyle(Paper.accent)
-                .accessibilityHidden(true)
-            Text(String(localized: "\(count) chapters I'm not sure about. Can I ask you?"))
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
+        PaperBanner(symbol: "questionmark.bubble", title: String(localized: "\(count) chapters I'm not sure about. Can I ask you?")) {
             Button(String(localized: "Take a look"), action: onLook)
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("chapters.judge.banner.look")
             Button(String(localized: "Not now"), action: onLater)
                 .accessibilityIdentifier("chapters.judge.banner.later")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Paper.line))
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chapters.judge.banner")
     }
 }

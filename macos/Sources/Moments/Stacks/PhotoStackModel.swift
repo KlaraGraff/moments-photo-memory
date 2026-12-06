@@ -23,6 +23,9 @@ final class PhotoStackModel {
     @ObservationIgnored private let detector: PhotoStackDetector
     /// What the last detection ran on; the analysis is added when it runs.
     @ObservationIgnored private var photos: [StackPhoto] = []
+    /// The store's list of `photos` not put together yet: the next detection
+    /// puts it together off the main thread first (see `update`).
+    @ObservationIgnored private var pendingPhotos: (@Sendable () -> [StackPhoto])?
     @ObservationIgnored private var decisions: [StackDecision] = []
     @ObservationIgnored private var photosKey: Int?
     @ObservationIgnored private var decisionsKey: Int?
@@ -105,9 +108,11 @@ final class PhotoStackModel {
     /// be folded with the full set's key.
     ///
     /// `storePhotos` hands over the store's own list of those photos' stack
-    /// fields (`LibraryStore.liveStackPhotos()`), read when the store applied
-    /// each save; with it a moved key costs no read of any model. It is only
-    /// used for the store's own list, like the key.
+    /// fields (`LibraryStore.liveStackPhotoList()`), read when the store
+    /// applied each save; with it a moved key costs no read of any model,
+    /// and the list (50,000 entries on a large library) is put together off
+    /// the main thread by the detection that follows. It is only used for
+    /// the store's own list, like the key.
     @discardableResult
     func update(
         items: [MediaItem],
@@ -115,7 +120,7 @@ final class PhotoStackModel {
         waits: Bool = false,
         photosKey storePhotosKey: Int,
         photoCount: Int,
-        storePhotos: (() -> [StackPhoto])? = nil
+        storePhotos: (@Sendable () -> [StackPhoto])? = nil
     ) -> PhotoStackIndex {
         let isStoreList: Bool = items.count == photoCount
         let photosKey: Int = isStoreList ? storePhotosKey : Self.key(of: items)
@@ -133,7 +138,7 @@ final class PhotoStackModel {
         records: [UserGroup],
         waits: Bool,
         photosKey: Int,
-        storePhotos: (() -> [StackPhoto])? = nil
+        storePhotos: (@Sendable () -> [StackPhoto])? = nil
     ) -> PhotoStackIndex {
         let decisionsKey = Self.key(of: records)
         guard photosKey != self.photosKey || decisionsKey != self.decisionsKey || analysis.revision != detectedRevision else {
@@ -142,9 +147,10 @@ final class PhotoStackModel {
         let isFirst = detectedRevision == nil
         if photosKey != self.photosKey {
             if let storePhotos {
-                photos = storePhotos()
+                pendingPhotos = storePhotos
             } else {
                 photos = Self.photos(of: items)
+                pendingPhotos = nil
             }
             self.photosKey = photosKey
             photosVersion += 1
@@ -189,6 +195,7 @@ final class PhotoStackModel {
             // Only parts nobody replaced while the store was read.
             if photosVersion == self.photosVersion, snapshot.photosKey != self.photosKey {
                 self.photos = snapshot.photos
+                self.pendingPhotos = nil
                 self.photosKey = snapshot.photosKey
                 self.photosVersion += 1
                 changed = true
@@ -211,7 +218,6 @@ final class PhotoStackModel {
     }
 
     private func detect(waits: Bool) {
-        let photos = self.photos
         let decisions = self.decisions
         let detector = self.detector
         let analysis = self.analysis
@@ -221,14 +227,35 @@ final class PhotoStackModel {
         // While the saved analysis is still being read, wait for it, so
         // stacks don't fold once by hash and again by feature print.
         if waits, analysis.isLoaded {
+            // A detection that waits (the first grid, a stack edit) folds
+            // at once: the store's list is put together here.
+            if let pending = pendingPhotos {
+                photos = pending()
+                pendingPhotos = nil
+            }
             apply(Self.detect(photos, analysis: analysis.entries, decisions: decisions, detector: detector))
             return
         }
+        let known: [StackPhoto] = photos
+        let pending: (@Sendable () -> [StackPhoto])? = pendingPhotos
+        let version: Int = photosVersion
         detection = Task { [weak self] in
+            var current: [StackPhoto] = known
+            if let pending {
+                // The store's list, put together off the main thread, and
+                // kept for later detections unless newer photos came
+                // meanwhile (a cancelled detection keeps it too).
+                current = await Task.detached(priority: .userInitiated) { () -> [StackPhoto] in pending() }.value
+                if let model = self, model.photosVersion == version {
+                    model.photos = current
+                    model.pendingPhotos = nil
+                }
+            }
             await analysis.loaded()
             guard !Task.isCancelled else { return }
             self?.detectedRevision = analysis.revision
             let entries = analysis.entries
+            let photos: [StackPhoto] = current
             let next = await Task.detached(priority: .userInitiated) {
                 Self.detect(photos, analysis: entries, decisions: decisions, detector: detector)
             }.value

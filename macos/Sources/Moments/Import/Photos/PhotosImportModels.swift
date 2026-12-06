@@ -106,19 +106,56 @@ public struct PhotosAssetDescriptor: Identifiable, Equatable, Sendable {
 public struct PhotosChangeEvent: Equatable, Sendable {
     public let insertedLocalIdentifiers: [String]
     public let changedLocalIdentifiers: [String]
+    /// Of the changed assets, the ones whose picture changed: cropped,
+    /// colors adjusted or the edit reverted.
+    public let contentChangedLocalIdentifiers: [String]
     public let deletedLocalIdentifiers: [String]
 
     public init(
         insertedLocalIdentifiers: [String] = [],
         changedLocalIdentifiers: [String] = [],
+        contentChangedLocalIdentifiers: [String] = [],
         deletedLocalIdentifiers: [String] = []
     ) {
         self.insertedLocalIdentifiers = insertedLocalIdentifiers
         self.changedLocalIdentifiers = changedLocalIdentifiers
+        self.contentChangedLocalIdentifiers = contentChangedLocalIdentifiers
         self.deletedLocalIdentifiers = deletedLocalIdentifiers
     }
 
     public var newAssetCount: Int { insertedLocalIdentifiers.count }
+}
+
+/// What following an edit made in Apple Photos needs to know of an asset.
+public struct PhotosAssetFacts: Equatable, Sendable {
+    public let localIdentifier: String
+    public let creationDate: Date?
+    public let location: GeoPoint?
+    /// Photos changes this for its own work too, not only for edits.
+    public let modificationDate: Date?
+    /// The asset was edited in Photos (and not reverted since).
+    public let hasAdjustments: Bool
+    /// The size as edited: a crop changes it.
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+
+    public init(
+        localIdentifier: String,
+        creationDate: Date?,
+        location: GeoPoint?,
+        modificationDate: Date?,
+        hasAdjustments: Bool = false,
+        pixelWidth: Int = 0,
+        pixelHeight: Int = 0
+    ) {
+        self.localIdentifier = localIdentifier
+        self.creationDate = creationDate
+        self.location = location
+        self.modificationDate = modificationDate
+        self.hasAdjustments = hasAdjustments
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+    }
 }
 
 public protocol PhotosChangeObservation: AnyObject {
@@ -150,7 +187,14 @@ public protocol PhotosAssetSource: AnyObject {
     func fetchAlbums() async throws -> [PhotosAlbumDescriptor]
     func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor]
     func filterLocalIdentifiers(_ identifiers: [String], in selection: PhotosImportSelection) async throws -> [String]
+    /// Every asset an import of `selection` would bring in (never a
+    /// screenshot), with its date: what the library is compared against when
+    /// Photos' change history cannot be read.
+    func importableAssets(in selection: PhotosImportSelection) async throws -> [PhotosLibraryCandidate]
     func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation
+    /// The date, place and edits of the assets among `identifiers` that are
+    /// in the library, without albums or cloud identifiers.
+    func assetFacts(for identifiers: [String]) async throws -> [PhotosAssetFacts]
     func thumbnailData(
         forLocalIdentifier localIdentifier: String,
         targetSize: CGSize,
@@ -196,11 +240,29 @@ public extension PhotosAssetSource {
         }
         return identifiers.filter(matches.contains)
     }
+    func importableAssets(in selection: PhotosImportSelection) async throws -> [PhotosLibraryCandidate] {
+        try await fetchAssets(selection: selection)
+            .filter { !$0.isSkippedOnImport }
+            .map { PhotosLibraryCandidate(localIdentifier: $0.localIdentifier, creationDate: $0.creationDate) }
+    }
     func thumbnailImage(
         forLocalIdentifier localIdentifier: String,
         targetSize: CGSize,
         networkAccessAllowed: Bool
     ) async -> CGImage? { nil }
+    func assetFacts(for identifiers: [String]) async throws -> [PhotosAssetFacts] {
+        guard !identifiers.isEmpty else { return [] }
+        return try await fetchAssets(selection: .identifiers(identifiers)).map { asset in
+            PhotosAssetFacts(
+                localIdentifier: asset.localIdentifier,
+                creationDate: asset.creationDate,
+                location: asset.location,
+                modificationDate: asset.modificationDate,
+                pixelWidth: asset.pixelWidth,
+                pixelHeight: asset.pixelHeight
+            )
+        }
+    }
     func currentChangeToken() -> Data? { nil }
     func history(since token: Data) async throws -> PhotosHistory { throw PhotosHistoryError.unavailable }
     func presentLocalIdentifiers(_ identifiers: [String]) async throws -> Set<String> {

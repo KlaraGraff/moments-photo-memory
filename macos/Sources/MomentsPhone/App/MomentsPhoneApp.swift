@@ -1,13 +1,39 @@
+import MomentsCore
 import SwiftUI
+import UserNotifications
 
-/// The iPhone app. It shares everything below the screens with the Mac app
+/// The iPhone app. It shares everything below the pages with the Mac app
 /// (`MomentsCore` and the files listed in `macos/ios-shared-sources.txt`);
-/// only the screens in `macos/Sources/MomentsPhone` are its own.
+/// only the pages in `macos/Sources/MomentsPhone` are its own. At launch it
+/// opens one session (`PhoneSession`): the person's library, or in Debug
+/// builds a synthetic state (`PhoneLaunch`).
 @main
 struct MomentsPhoneApp: App {
+    @State private var app: PhoneApp
+    private let notifications: PhoneNotificationDelegate?
+
+    init() {
+        // The photo replica answers the pages on the iPhone from its first
+        // release, where the Mac's Release builds keep it off until its own
+        // rollout is done (`PhotoReplica.isEnabled` reads this key; a
+        // launch argument still overrides it).
+        UserDefaults.standard.register(defaults: [PhoneLaunch.replicaKey: true])
+        let launch: PhoneLaunch = .current
+        let app = PhoneApp(launch: launch)
+        _app = State(initialValue: app)
+        if launch.isUnitTestHost {
+            notifications = nil
+        } else {
+            let delegate = PhoneNotificationDelegate { (link: PageLink) in app.open(link) }
+            UNUserNotificationCenter.current().delegate = delegate
+            notifications = delegate
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
-            PhoneRootView()
+            PhoneRootView(app: app)
+                .task { await app.start() }
         }
     }
 }

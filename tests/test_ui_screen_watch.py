@@ -36,6 +36,12 @@ class Silent(unittest.TestCase):
         self.assertTrue(watch.silent(lost))
         self.assertFalse(watch.silent(P + lost))
 
+    def test_one_test_failing_again_on_retry_is_not_a_silent_screen(self):
+        # 12-06, #390: Xcode's retry ran the first test twice; both timed out typing Command-comma.
+        again = self.failed('testA', 'Timed out while synthesizing event') * 2
+        self.assertFalse(watch.silent(again))
+        self.assertTrue(watch.silent(again + self.failed('testB', 'Moments lost focus')))
+
     def test_ordinary_failures_are_not_a_silent_screen(self):
         self.assertFalse(watch.silent(self.failed('testA', 'XCTAssertEqual failed') + self.failed('testB', 'XCTAssertTrue failed')))
 

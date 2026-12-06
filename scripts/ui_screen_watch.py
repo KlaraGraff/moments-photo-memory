@@ -32,7 +32,10 @@ def silent(text):
     if head.count(TIMEOUT) >= 2:
         return True
     tests = head.split(FAILED)[:-1]  # the output of each failed test
-    return sum(1 for t in tests if any(sign in t for sign in NO_SCREEN)) >= 2
+    # Distinct tests: Xcode's retry on the owner's Mac runs a failed test
+    # again, and one test failing twice is not a silent session (12-06).
+    names = {t[t.rfind("Test Case '"):] for t in tests if any(sign in t for sign in NO_SCREEN)}
+    return len(names) >= 2
 
 
 def alive(pid):

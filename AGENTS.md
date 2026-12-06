@@ -165,6 +165,7 @@ The reviewer is read-only: it checks the diff against `main`, the acceptance cri
   The page probe stays on GitHub's Macs unless a manual run asks for `self`, because earlier probe results were measured there.
   UI tests run there since Lantern's install command granted `macci` UI automation (12-04; a single test passed).
   There the first keystroke or click of a run often waits 30 seconds and fails ("Timed out while synthesizing event"), while every later test passes (12-06), so the UI suite runs there with Xcode's `-retry-tests-on-failure -test-iterations 2`; "Print test failures" says when a run passed that way.
+  A Command-comma typed right after launch failed there on the retry too (12-06), so UI tests open Settings with `app.openSettings()` (the sidebar's gear) rather than the shortcut.
   The runner account (`macci`) is not the account the owner works in: its login session runs in the background, and UI tests need that session logged in and unlocked, whatever the owner's own screen shows.
   `scripts/ui_screen_watch.py` stops a run there whose session does not answer (two query timeouts, or two failed tests that lost the app's focus or timed out on input, before any test passed), and UI tests then go to GitHub's Macs for two hours; `scripts/mac_session_state.py` prints that session's state before the suite and after such a stop.
   Do not report this as the owner's screen being locked: on 12-06 it was not, while the runner session stopped answering from 07:07 to 09:47 UTC.

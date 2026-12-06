@@ -13,12 +13,14 @@ import Observation
 final class PhoneStatus {
     /// Whether this launch could connect sharing yet (`PhoneSession`).
     enum Connection: Equatable {
-        /// iCloud has not said who is signed in: the library shows, nothing
-        /// syncs, and the question is asked again when the network or the
-        /// account changes.
+        /// iCloud has not said who is signed in, or no one is: the library
+        /// (or the welcome, signed out) shows, nothing syncs, and the
+        /// question is asked again when the network or the account changes.
         case unknown
-        /// iCloud names an account the library here does not belong to:
-        /// nothing shows or syncs, and the next launch moves it aside.
+        /// iCloud names an account the library here does not belong to
+        /// (it answered late, after the library opened on the last account
+        /// seen): the library shows but nothing syncs, and the next launch
+        /// moves it aside.
         case otherAccount
         /// Sharing is connected and says how things stand.
         case connected
@@ -87,7 +89,7 @@ final class PhoneStatus {
         case .unknown:
             return SyncStatusFacts(account: accountHint, isOnline: isOnline)
         case .otherAccount:
-            return SyncStatusFacts(account: .checking, isOnline: isOnline)
+            return SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: isOnline)
         case .connected:
             break
         }

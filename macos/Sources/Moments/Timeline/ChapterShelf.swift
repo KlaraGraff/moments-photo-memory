@@ -72,6 +72,9 @@ final class ChapterShelf {
     /// Each photo on the shelf, with the chapter it is in.
     @ObservationIgnored private var photos: [String: (chapterID: String, photo: TimelineItemSnapshot)] = [:]
     @ObservationIgnored private var builtKey: Int?
+    /// Counts the builds begun, so one that ends after a newer one began
+    /// never overwrites it.
+    @ObservationIgnored private var buildsBegun = 0
     @ObservationIgnored private let calendar: Calendar
 
     init(store: LibraryStore, calendar: Calendar = .autoupdatingCurrent) {
@@ -114,6 +117,8 @@ final class ChapterShelf {
     func refresh() async -> Bool {
         let key: Int = buildKey
         if key == builtKey { return true }
+        buildsBegun += 1
+        let build: Int = buildsBegun
         guard let photos: ChaptersPhotoSource.Photos = await ChaptersPhotoSource.photos(from: store),
               let trips: [String: TripRecord] = store.photoReplica.trips() else { return false }
         let sourceTrips: [TimelineSourceTrip] = trips.values
@@ -136,6 +141,8 @@ final class ChapterShelf {
             }
             return TimelineBuilder(calendar: calendar).build(items: hinted, trips: sourceTrips)
         }.value
+        // A newer build began meanwhile: it has the newer library.
+        guard build == buildsBegun else { return false }
         let shelved: [TimelineTrip] = Self.shelved(document)
         chapters = Dictionary(shelved.map { (chapter: TimelineTrip) -> (String, TimelineTrip) in (chapter.id, chapter) }, uniquingKeysWith: { (first: TimelineTrip, _: TimelineTrip) -> TimelineTrip in first })
         var byPhoto: [String: (chapterID: String, photo: TimelineItemSnapshot)] = [:]

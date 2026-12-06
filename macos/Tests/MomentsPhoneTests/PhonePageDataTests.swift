@@ -156,6 +156,20 @@ final class PhonePageDataTests: XCTestCase {
         XCTAssertEqual(router.chaptersPath, [.chapter(card.id), .photo(photoID, memoryID: nil)], "a link that cannot be placed leaves the page as it is")
     }
 
+    func testALinkThatNeverArrivesStopsWaiting() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built: Bool = await built(session)
+        XCTAssertTrue(built)
+        let router: PhoneRouter = PhoneRouter()
+        let start: Date = Date()
+        XCTAssertFalse(router.open(.chapter("not-here-yet"), in: session.shelf, now: start))
+        router.retryPending(in: session.shelf, now: start.addingTimeInterval(PhoneRouter.pendingLife / 2))
+        XCTAssertEqual(router.pending, .chapter("not-here-yet"))
+        router.retryPending(in: session.shelf, now: start.addingTimeInterval(PhoneRouter.pendingLife + 1))
+        XCTAssertNil(router.pending)
+        XCTAssertEqual(router.chaptersPath, [])
+    }
+
     func testTheAppHoldsALinkUntilItsSessionIsOpen() async throws {
         let app: PhoneApp = PhoneApp(launch: PhoneLaunch(library: .inMemory, scenario: .threeChapters, link: .chapter(DemoSeeder.thirdDemoTripID), isUnitTestHost: false))
         XCTAssertEqual(app.router.pending, .chapter(DemoSeeder.thirdDemoTripID))
@@ -180,7 +194,8 @@ final class PhonePageDataTests: XCTestCase {
         XCTAssertEqual(facts(.notShared, joining: .inProgress).sharing, .joining)
         XCTAssertEqual(facts(.invited).sharing, .invited)
         XCTAssertEqual(facts(.shared(isOwner: false), online: false, pending: 3), SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: false, unsent: 3))
-        XCTAssertEqual(facts(.shared(isOwner: true), .otherAccount).account, .checking, "another account's library shows nothing")
+        XCTAssertEqual(facts(.shared(isOwner: true), .otherAccount), SyncStatusFacts(account: .signedIn, sharing: .none), "another account's library shows, unshared, until the next launch")
+        XCTAssertEqual(facts(.checking, .unknown, hint: .signedOut).account, .signedOut, "signed out, the welcome shows before sharing connects")
         XCTAssertEqual(facts(.checking, .unknown).account, .signedIn, "a phone iCloud cannot answer for shows its library")
 
         XCTAssertEqual(PhoneStatusRule.entry(facts(.signedOut)), .signInToICloud)
@@ -209,6 +224,10 @@ final class PhonePageDataTests: XCTestCase {
         let syncFolder: URL = library.syncStateURL.appending(path: "account-a", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: syncFolder, withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: syncFolder.appending(path: "settings.json"))
+        let previews: URL = library.folder.appending(path: "SharedPreviews", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: previews, withIntermediateDirectories: true)
+        try Data("synthetic".utf8).write(to: previews.appending(path: "preview.jpg"))
+        try Data("synthetic".utf8).write(to: library.folder.appending(path: "Moments.store.replica"))
 
         XCTAssertEqual(LibraryOwnership.decide(owner: library.owner, account: "account-a"), .keep)
         let decision: LibraryOwnership.Decision = LibraryOwnership.decide(owner: library.owner, account: "account-b")
@@ -220,6 +239,11 @@ final class PhonePageDataTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appending(path: "Moments.store").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appending(path: "Moments.store-owner").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appending(path: "Sync/account-a/settings.json").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appending(path: "SharedPreviews/preview.jpg").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appending(path: "Moments.store.replica").path))
+        for companion in library.companionURLs {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: companion.path), companion.lastPathComponent)
+        }
         let second: ModelContainer = try library.open()
         XCTAssertEqual(try second.mainContext.fetchCount(FetchDescriptor<Trip>()), 0, "the new account starts a new library")
     }

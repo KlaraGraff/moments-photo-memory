@@ -14,7 +14,8 @@ enum PhoneRoute: Hashable {
 /// Which tab shows, what each tab has pushed, and the settings sheet. Links
 /// from notifications and launch arguments go through `open(_:in:)`, which
 /// finds the chapter around a photo or a memory; a link the library cannot
-/// place yet waits until the next build of the chapters.
+/// place yet waits for the next builds of the chapters, for a minute at
+/// most, so it never takes over a page the person has moved on to.
 @MainActor
 @Observable
 final class PhoneRouter {
@@ -25,17 +26,21 @@ final class PhoneRouter {
     var isShowingSettings = false
     /// A link that could not be placed yet.
     private(set) var pending: PageLink?
+    @ObservationIgnored private var pendingSince: Date?
+    /// How long a link waits for the chapters to hold it.
+    static let pendingLife: TimeInterval = 60
 
     /// Opens a link on the Chapters tab: the chapter, then the photo when
     /// the link names one. Returns false and keeps the link when the
     /// chapters built so far do not hold it.
     @discardableResult
-    func open(_ link: PageLink, in shelf: ChapterShelf) -> Bool {
+    func open(_ link: PageLink, in shelf: ChapterShelf, now: Date = Date()) -> Bool {
         guard let path: [PhoneRoute] = Self.path(to: link, in: shelf) else {
-            pending = link
+            hold(link, now: now)
             return false
         }
         pending = nil
+        pendingSince = nil
         isShowingSettings = false
         tab = .chapters
         chaptersPath = path
@@ -43,14 +48,21 @@ final class PhoneRouter {
     }
 
     /// Keeps a link until there is a shelf to place it in.
-    func hold(_ link: PageLink) {
+    func hold(_ link: PageLink, now: Date = Date()) {
+        if pending != link { pendingSince = now }
         pending = link
     }
 
-    /// Tries the waiting link again, after the chapters were built again.
-    func retryPending(in shelf: ChapterShelf) {
+    /// Tries the waiting link again, after the chapters were built again;
+    /// drops it once it has waited `pendingLife`.
+    func retryPending(in shelf: ChapterShelf, now: Date = Date()) {
         guard let pending else { return }
-        open(pending, in: shelf)
+        if let pendingSince, now.timeIntervalSince(pendingSince) > Self.pendingLife {
+            self.pending = nil
+            self.pendingSince = nil
+            return
+        }
+        open(pending, in: shelf, now: now)
     }
 
     func showSettings() {

@@ -50,14 +50,24 @@ struct PhoneLibrary {
     }
 
     /// The sync state of every account, kept beside the store
-    /// (`SharingController.stateRoot`). It describes what this library has
-    /// sent and fetched, so it moves aside together with the library.
+    /// (`SharingController.stateRoot`).
     var syncStateURL: URL { SharingController.stateRoot(storeFolder: folder) }
 
+    /// What belongs to this library besides the store set: its sync state
+    /// (what it has sent and fetched), the previews of the shared photos,
+    /// and the photo replica's launch snapshot. They move aside with it.
+    var companionURLs: [URL] {
+        [
+            syncStateURL,
+            folder.appending(path: "SharedPreviews", directoryHint: .isDirectory),
+            folder.appending(path: storeURL.lastPathComponent + ".replica"),
+        ]
+    }
+
     /// Carries out the decision before the store opens. Moving aside puts
-    /// the store set and the sync state in `Backups/<time>/` beside them, so
-    /// the new library fetches everything afresh; returns that folder, or
-    /// nil when nothing was there to move.
+    /// the store set and its companions in `Backups/<time>/` beside them,
+    /// so the new library fetches everything afresh; returns that folder,
+    /// or nil when nothing was there to move.
     @discardableResult
     func apply(_ decision: LibraryOwnership.Decision, now: Date = .now) throws -> URL? {
         switch decision {
@@ -68,16 +78,14 @@ struct PhoneLibrary {
             return nil
         case .moveAside(let account):
             let fileManager = FileManager.default
-            let hasStore = fileManager.fileExists(atPath: storeURL.path) || fileManager.fileExists(atPath: ownerURL.path)
-            let hasSyncState = fileManager.fileExists(atPath: syncStateURL.path)
+            let present: [URL] = ([storeURL, ownerURL] + companionURLs).filter { (url: URL) -> Bool in fileManager.fileExists(atPath: url.path) }
             var moved: URL?
-            if hasStore || hasSyncState {
-                // Takes the store, its companions and the owner mark; makes
-                // the folder even when only the sync state is left.
-                let backup = try MomentsPersistence.backUpStoreSet(at: storeURL, now: now)
-                if hasSyncState {
-                    try fileManager.moveItem(at: syncStateURL, to: backup.appending(path: syncStateURL.lastPathComponent, directoryHint: .isDirectory))
-                }
+            if !present.isEmpty {
+                // Takes the store, its -wal/-shm, its external storage and
+                // the owner mark; makes the folder even when only
+                // companions are left.
+                let backup: URL = try MomentsPersistence.backUpStoreSet(at: storeURL, now: now)
+                try moveCompanions(into: backup)
                 moved = backup
             }
             try mark(owner: account)
@@ -85,9 +93,27 @@ struct PhoneLibrary {
         }
     }
 
-    /// Opens the store; one SQLite says is damaged is moved aside, never
-    /// deleted, and a new one starts (`openWithRecovery`).
-    func open() throws -> ModelContainer {
-        try MomentsPersistence.openWithRecovery(url: storeURL).container
+    /// Opens the store. One SQLite says is damaged is moved aside, never
+    /// deleted, and a new one starts (`openWithRecovery`, which records
+    /// where it went); its companions follow it, so the new store fetches
+    /// everything again instead of trusting the old one's sync state.
+    func open(notices: UserDefaults = .standard) throws -> ModelContainer {
+        let opened = try MomentsPersistence.openWithRecovery(url: storeURL, notices: notices)
+        if let recovery = opened.recovery {
+            MomentsLog.notice(.backup, "phone-store-recovered")
+            do {
+                try moveCompanions(into: recovery.backupFolder)
+            } catch {
+                MomentsLog.error(.backup, "phone-store-companions-not-moved", error: error)
+            }
+        }
+        return opened.container
+    }
+
+    private func moveCompanions(into backup: URL) throws {
+        let fileManager = FileManager.default
+        for url in companionURLs where fileManager.fileExists(atPath: url.path) {
+            try fileManager.moveItem(at: url, to: backup.appending(path: url.lastPathComponent))
+        }
     }
 }

@@ -29,7 +29,9 @@ final class PhoneSession {
     private var library: PhoneLibrary?
     private var network: NetworkWatch?
     private var accountObserver: NSObjectProtocol?
-    private var isAsking = false
+    private var lookUp: @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
+    /// A question to iCloud is out.
+    private(set) var isAsking = false
 
     #if DEBUG
     private init(container: ModelContainer, store: LibraryStore, notes: PhotoNoteService, status: PhoneStatus, sharing: SharingController?, demo: DemoSeeder.SharedChapters?) {
@@ -76,9 +78,13 @@ final class PhoneSession {
     /// belongs to another iCloud account is moved aside and a new one
     /// starts; sharing connects only once iCloud confirms the library is
     /// the signed-in account's (`LibraryOwnership`).
-    static func openOwn(library: PhoneLibrary, defaults: UserDefaults = .standard) async throws -> PhoneSession {
+    static func openOwn(
+        library: PhoneLibrary,
+        defaults: UserDefaults = .standard,
+        lookUp: @escaping @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
+    ) async throws -> PhoneSession {
         try library.prepare()
-        let lookup: Task<PhoneAccount.Check, Never> = Task { @MainActor in await PhoneAccount.lookUp(defaults: defaults) }
+        let lookup: Task<PhoneAccount.Check, Never> = Task { @MainActor in await lookUp() }
         let early: PhoneAccount.Check = await PhoneAccount.first(of: lookup, within: accountWait)
         let account: String?
         switch early {
@@ -110,6 +116,7 @@ final class PhoneSession {
         #endif
         session.library = library
         session.network = network
+        session.lookUp = lookUp
         session.connectSharing(after: lookup)
         return session
     }
@@ -133,8 +140,9 @@ final class PhoneSession {
     private func askAgain() {
         guard status.connection != .connected, !isAsking else { return }
         isAsking = true
+        let ask: @MainActor () async -> PhoneAccount.Check = self.lookUp
         Task { @MainActor [weak self] in
-            let check: PhoneAccount.Check = await PhoneAccount.lookUp()
+            let check: PhoneAccount.Check = await ask()
             self?.isAsking = false
             self?.settle(check)
         }
@@ -142,13 +150,15 @@ final class PhoneSession {
 
     /// Sharing connects once and stays: when the account changes later, the
     /// sync engine stops on its own, and the next launch moves the library
-    /// aside.
+    /// aside. Signed out, it waits for a sign-in (the account changing asks
+    /// again), so the welcome gives way to the library without a relaunch.
     func settle(_ check: PhoneAccount.Check) {
         guard let sharing, let library, status.connection != .connected else { return }
-        status.accountHint = Self.hint(check)
+        // An answer that says nothing keeps what the last one said.
+        if check != .unknown { status.accountHint = Self.hint(check) }
         switch check {
-        case .noICloudInThisBuild, .signedOut:
-            // Nothing syncs: sharing only says so.
+        case .noICloudInThisBuild:
+            // Nothing can sync: sharing only says so.
             status.connection = .connected
             sharing.configure(container: container)
         case .signedIn(let mark):
@@ -163,10 +173,14 @@ final class PhoneSession {
             if LibraryOwnership.maySync(owner: library.owner, account: mark) {
                 status.connection = .connected
                 sharing.configure(container: container)
-            } else {
+            } else if status.connection != .otherAccount {
                 status.connection = .otherAccount
                 MomentsLog.notice(.sharing, "phone-library-of-another-account")
             }
+        case .signedOut:
+            // Another account's library waits for the next launch either
+            // way; signed out, the welcome shows.
+            if status.connection == .otherAccount { status.connection = .unknown }
         case .unknown:
             break
         }

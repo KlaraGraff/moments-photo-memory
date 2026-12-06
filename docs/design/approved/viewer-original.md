@@ -1,6 +1,8 @@
 # 大图取不到原图时说原因（整体审查第 13 条）
 
-maple 2026-12-05 整体审查第 13 条「按推荐」：清晰图取不到时，在图上说原因，配「再试一次」，视频同理。样稿是审查报告的改后图（13 那一行右边）；句子照报告的推荐写，「照片」App 的写法照 `docs/design/copy.md`。「原图被删或挪走」那一句早已定稿，在 `joining-and-original.md`，不在这里。
+maple 2026-12-05 整体审查第 13 条「按推荐」：清晰图取不到时，在图上说原因，配「再试一次」，视频同理。
+样稿是审查报告的改后图（13 那一行右边）；句子照报告的推荐写，「照片」App 的写法照 `docs/design/copy.md`。
+「原图被删或挪走」那一句早已定稿，在 `joining-and-original.md`，不在这里。
 
 <!-- approved: macos/Sources/Moments/Library/PhotoViewer.swift -->
 

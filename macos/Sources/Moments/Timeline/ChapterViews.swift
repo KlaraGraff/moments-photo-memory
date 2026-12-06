@@ -13,10 +13,10 @@ struct ChapterAnniversary: View {
     var body: some View {
         VStack(spacing: 4) {
             Text(date, format: .dateTime.day().locale(locale))
-                .font(.system(size: 44, weight: .medium, design: .serif))
+                .font(PaperType.numeral)
                 .foregroundStyle(Paper.ink)
             Text(date, format: .dateTime.month(.wide).year().locale(locale))
-                .font(.footnote)
+                .font(.caption)
                 .foregroundStyle(Paper.muted)
             Text(yearsAgo > 0 ? String(localized: "\(yearsAgo) years ago") : String(localized: "This year"))
                 .font(.caption.weight(.medium))
@@ -24,7 +24,7 @@ struct ChapterAnniversary: View {
                 .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Paper.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
@@ -72,7 +72,7 @@ struct ChapterDensityStrip: View {
                 .foregroundStyle(Paper.muted)
         }
         .padding(14)
-        .background(Paper.well, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
@@ -113,77 +113,22 @@ struct ChapterNewSheet: View {
 
     var body: some View {
         let preview = self.preview
-        VStack(alignment: .leading, spacing: 16) {
-            Text("New chapter")
-                .font(.system(size: 20, weight: .medium, design: .serif))
-                .foregroundStyle(Paper.ink)
-            typePicker
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
-                if isCustom {
-                    GridRow {
-                        PaperFormLabel(String(localized: "Tag"))
-                        HStack(spacing: 8) {
-                            TextField("", text: $customLabel, prompt: Text("Moving house, Exams, Baby's first year…"))
-                                .textFieldStyle(.roundedBorder)
-                                .accessibilityIdentifier("chapters.new.tag")
-                            Picker("", selection: $customSymbol) {
-                                ForEach(ChapterType.customSymbols, id: \.self) { symbol in
-                                    Image(systemName: symbol).tag(symbol)
-                                }
-                            }
-                            .labelsHidden()
-                            .fixedSize()
-                            .help(String(localized: "Icon"))
-                        }
-                    }
-                }
-                GridRow {
-                    PaperFormLabel(String(localized: "Name"))
-                    TextField("", text: $name, prompt: Text(chosenType == .trip ? LocalizedStringKey("Named after its places if left empty") : LocalizedStringKey("Optional")))
-                        .textFieldStyle(.roundedBorder)
-                        .frame(minWidth: 260)
-                        .accessibilityIdentifier("trips.new.name")
-                }
-                GridRow {
-                    PaperFormLabel(String(localized: "Starts"))
-                    DatePicker("", selection: $start, displayedComponents: .date)
-                        .labelsHidden()
-                        .accessibilityIdentifier("trips.new.start")
-                }
-                GridRow {
-                    PaperFormLabel(String(localized: "Ends"))
-                    DatePicker("", selection: $end, in: start..., displayedComponents: .date)
-                        .labelsHidden()
-                        .accessibilityIdentifier("trips.new.end")
-                }
+        PaperSheet(String(localized: "New chapter")) {
+            VStack(alignment: .leading, spacing: 16) {
+                form(preview: preview)
             }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(String(localized: "Will add \(preview.joining) · will take out \(0)"))
-                if preview.elsewhere > 0 {
-                    Text(String(localized: "\(preview.elsewhere) in other chapters stay there"))
-                        .foregroundStyle(Paper.muted)
-                }
+        } footer: {
+            Button(String(localized: "Cancel")) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button(String(localized: "Create")) {
+                onCreate(name, chosenType, isCustom ? customSymbol : nil, start, max(start, end))
+                dismiss()
             }
-            .font(.callout.monospacedDigit())
-            .foregroundStyle(Paper.ink)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("trips.new.preview")
-            HStack {
-                Spacer()
-                Button(String(localized: "Cancel")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(String(localized: "Create")) {
-                    onCreate(name, chosenType, isCustom ? customSymbol : nil, start, max(start, end))
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(isCustom && customLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("trips.new.create")
-            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(isCustom && customLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityIdentifier("trips.new.create")
         }
-        .padding(PaperMetrics.sheetInset)
         .frame(minWidth: 440)
-        .background(Paper.canvas)
         .onAppear {
             members = TripEdits.members(context: modelContext)
             if case let .custom(label) = initialType {
@@ -193,6 +138,61 @@ struct ChapterNewSheet: View {
                 type = initialType
             }
         }
+    }
+
+    @ViewBuilder
+    private func form(preview: (joining: Int, elsewhere: Int)) -> some View {
+        typePicker
+        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+            if isCustom {
+                GridRow {
+                    PaperFormLabel(String(localized: "Tag"))
+                    HStack(spacing: 8) {
+                        TextField("", text: $customLabel, prompt: Text("Moving house, Exams, Baby's first year…"))
+                            .textFieldStyle(.paper)
+                            .accessibilityIdentifier("chapters.new.tag")
+                        Picker("", selection: $customSymbol) {
+                            ForEach(ChapterType.customSymbols, id: \.self) { symbol in
+                                Image(systemName: symbol).tag(symbol)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .help(String(localized: "Icon"))
+                    }
+                }
+            }
+            GridRow {
+                PaperFormLabel(String(localized: "Name"))
+                TextField("", text: $name, prompt: Text(chosenType == .trip ? LocalizedStringKey("Named after its places if left empty") : LocalizedStringKey("Optional")))
+                    .textFieldStyle(.paper)
+                    .frame(minWidth: 260)
+                    .accessibilityIdentifier("trips.new.name")
+            }
+            GridRow {
+                PaperFormLabel(String(localized: "Starts"))
+                DatePicker("", selection: $start, displayedComponents: .date)
+                    .labelsHidden()
+                    .accessibilityIdentifier("trips.new.start")
+            }
+            GridRow {
+                PaperFormLabel(String(localized: "Ends"))
+                DatePicker("", selection: $end, in: start..., displayedComponents: .date)
+                    .labelsHidden()
+                    .accessibilityIdentifier("trips.new.end")
+            }
+        }
+        VStack(alignment: .leading, spacing: 3) {
+            Text(String(localized: "Will add \(preview.joining) · will take out \(0)"))
+            if preview.elsewhere > 0 {
+                Text(String(localized: "\(preview.elsewhere) in other chapters stay there"))
+                    .foregroundStyle(Paper.muted)
+            }
+        }
+        .font(.callout.monospacedDigit())
+        .foregroundStyle(Paper.ink)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("trips.new.preview")
     }
 
     /// The preset kinds, the tags already used, and "Other…" for a new tag.
@@ -248,10 +248,8 @@ struct FlowChips: View {
                 Button(action: chip.action) {
                     Label(chip.label, systemImage: chip.symbol)
                         .font(.callout)
-                        .foregroundStyle(chip.isOn ? Paper.raised : Paper.ink)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background(chip.isOn ? Paper.accent : Paper.well, in: Capsule())
+                        .foregroundStyle(chip.isOn ? Paper.accent : Paper.ink)
+                        .paperChip(selected: chip.isOn)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)

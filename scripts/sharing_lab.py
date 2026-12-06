@@ -135,14 +135,25 @@ class Device:
             return False
 
     def wait_hello(self, timeout: float) -> dict:
+        """The app's hello. Stops at once when the app is gone (two looks,
+        10 s apart), and otherwise says where to look."""
         deadline = self.clock() + timeout
+        next_look = self.clock() + 10
+        gone_twice = 0
         while self.clock() < deadline:
             hello = self.read_hello()
             if hello is not None:
                 return hello
+            if self.gone is not None and self.clock() >= next_look:
+                next_look = self.clock() + 10
+                gone_twice = gone_twice + 1 if self.gone() else 0
+                if gone_twice >= 2:
+                    raise LabError(f"{self.name}: Moments quit before it started listening (see the crash "
+                                   f"reports and {self.name}-system.log in the results)")
             self.sleep(self.poll)
-        raise LabError(f"{self.name}: the app did not start listening within {timeout:.0f} s. If this keeps "
-                       "happening, a prompt may be waiting in that test user: switch to it once and look.")
+        raise LabError(f"{self.name}: Moments did not start listening within {timeout:.0f} s (see "
+                       f"{self.name}-system.log, and {self.name}-stuck.log if the results have one). If this "
+                       "keeps happening, a prompt may be waiting in that test user: switch to it once and look.")
 
     def send(self, op: str, *, wait: float | None = None, **args: str) -> dict:
         """Sends one command and waits for its answer (`wait` seconds, or
@@ -860,6 +871,42 @@ class Lab:
             if raw.exists():
                 raw.unlink()
 
+    def collect_system_log(self, role: str, folder: Path, minutes: int) -> None:
+        """What macOS logged for the lab's app in that test user over the
+        last minutes, read by this user: the test user may not read the
+        system log, and an app that never started listening cannot save its
+        own. Into `folder` as `<role>-system.log`."""
+        user = self.user(role)
+        target = folder / f"{role}-system.log"
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", user):
+            target.write_text(f"not read: unexpected user name {user!r}\n")
+            return
+        try:
+            home = pwd.getpwnam(user).pw_dir
+        except KeyError:
+            home = f"/Users/{user}"
+        command = ["/usr/bin/log", "show", "--last", f"{max(minutes, 1)}m", "--style", "compact",
+                   "--predicate", f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"']
+        try:
+            result = run(command, check=False, capture=True, timeout=300)
+            target.write_text(result.stdout + result.stderr)
+        except (OSError, subprocess.SubprocessError) as error:
+            target.write_text(f"log show failed: {error}\n")
+
+    def collect_stuck(self, role: str, folder: Path) -> str | None:
+        """Where the app's main thread was when it stopped answering for 3 s
+        (the app writes it, see StuckWatchdog), into `folder` as
+        `<role>-stuck.log`. Returns the name, or None when it never stuck."""
+        raw = self.mailbox(role) / "logs" / "stuck.log"
+        if not raw.exists():
+            return None
+        try:
+            target = folder / f"{role}-stuck.log"
+            shutil.copyfile(raw, target)
+            return target.name
+        finally:
+            raw.unlink()
+
     def stop(self, role: str) -> None:
         self.ask(role, "quit", timeout=60)
 
@@ -1056,9 +1103,17 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
                 names = lab.collect_crashes(role, out, log_minutes)
             except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 report.notes.append(f"{role}: crash reports could not be collected: {error}")
-                continue
+                names = []
             if names:
                 report.notes.append(f"{role}: Moments crashed or hung during the run: {', '.join(names)}")
+            try:
+                stuck = lab.collect_stuck(role, out)
+            except OSError as error:
+                report.notes.append(f"{role}: the main thread's stall log could not be collected: {error}")
+                stuck = None
+            if stuck:
+                report.notes.append(f"{role}: the app's main thread stopped answering for over 3 s; where it "
+                                    f"was is in {stuck}")
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
     (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
@@ -1069,6 +1124,7 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
                 lab.collect_logs(role, out, log_minutes, devices[role])
             except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 (out / f"{role}-app.log").write_text(f"log collection failed: {error}\n")
+            lab.collect_system_log(role, out, log_minutes)
     redactor.folder(out)
     copy_to = lab.config.get("results_copy")
     if copy_to:

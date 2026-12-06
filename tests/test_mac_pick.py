@@ -208,7 +208,7 @@ class Rescue(unittest.TestCase):
 
     def test_a_busy_lane_is_not_stuck(self):
         hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
-                      jobs={7: [mac_job(minutes=60, lane='window')],
+                      jobs={7: [mac_job(minutes=25, lane='window')],
                             8: [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, [])
@@ -237,6 +237,23 @@ class Rescue(unittest.TestCase):
         self.assertEqual(hub.posts, [])
 
 
+    def test_moves_runs_off_a_busy_lane_that_has_fallen_behind(self):
+        hub = FakeHub(runs=[run(7), run(9), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=45, lane='window')], 9: [mac_job(minutes=31, lane='window')],
+                            8: [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/9/cancel',
+                                     'actions/runs/7/rerun', 'actions/runs/9/rerun'])
+        self.assertEqual(out.getvalue(), '')
+
+    def test_never_moves_a_run_with_a_job_running_on_the_mac(self):
+        running = mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')
+        hub = FakeHub(runs=[run(8, status='in_progress')], jobs={8: [running, mac_job(minutes=90, lane='window')]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+
+
 class LanePick(unittest.TestCase):
     def pick(self, hub, lane):
         out = io.StringIO()
@@ -255,6 +272,15 @@ class LanePick(unittest.TestCase):
         self.assertIn('macos-latest', self.pick(hub, 'window'))
         self.assertIn('mac-build', self.pick(hub, 'build'))
         hub.rescues[0]['updated_at'] = ago(70)
+        self.assertIn('mac-window', self.pick(hub, 'window'))
+
+
+    def test_a_lane_that_has_fallen_behind_sends_new_jobs_to_github(self):
+        running = mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')
+        hub = FakeHub([beat(1)], runs=[run(8, status='in_progress')], jobs={8: [running, mac_job(minutes=31, lane='window')]})
+        self.assertIn('macos-latest', self.pick(hub, 'window'))
+        self.assertIn('mac-build', self.pick(hub, 'build'))
+        hub.jobs[8][1] = mac_job(minutes=25, lane='window')
         self.assertIn('mac-window', self.pick(hub, 'window'))
 
 

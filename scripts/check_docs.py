@@ -1070,21 +1070,32 @@ def rgb_hex(value: str) -> str | None:
 
 def check_ui_colours(repo: Repo, begin: int, rows) -> list[Problem]:
     values = stored_values(repo, 'Paper')
-    colours = {}
+    colours, problems = {}, []
     for name, value in values.items():
         target, seen = value, {name}
         while target in values and target not in seen:  # `static let content = canvas`
             seen.add(target)
             target = values[target]
-        paired = PAIRED.match(target)
+        paired = PAIRED.match(target) or (re.match(r'^pair\(', target) and target)
+        alias = value in values
+        if paired is target:  # `pair(` written some way this check cannot read
+            if not alias:
+                problems.append(ui_unreadable(f'`Paper.{name}` 的色值（要写成 `pair(light: Color(red:green:blue:), dark: Color(…))`）'))
+            colours[name] = (None, None, alias)
+            continue
         light, dark = (rgb_hex(paired.group(1)), rgb_hex(paired.group(2))) if paired else (rgb_hex(target), None)
-        if light and (dark or not paired):
-            colours[name] = (light, dark, value in values)
+        if paired and not (light and dark):
+            if not alias:
+                problems.append(ui_unreadable(f'`Paper.{name}` 的色值（`Color(red:green:blue:)`，一个浅色一个深色）'))
+            colours[name] = (None, None, alias)
+        elif light:
+            colours[name] = (light, dark, alias)
     if not colours:
         raise Unreadable('`Paper` 的颜色（`static let 名字 = pair(light: Color(red:green:blue:), dark: Color(…))`）')
-    problems = []
     for name, (light, dark, alias) in colours.items():
         key = f'Paper.{name}'
+        if light is None:
+            continue  # reported above as unreadable; its row is not stale
         if key not in rows:
             if not alias:
                 shown_ = f'{light}，深色 {dark}' if dark else light
@@ -1121,8 +1132,7 @@ def check_ui_type(repo: Repo, begin: int, rows) -> list[Problem]:
             if not phone:
                 problems.append(ui_unreadable(
                     f'`{key}` 在 iPhone 上的字（要写成 `Font.system(.文字档, …)`，跟着系统的字号设置走）'))
-                continue
-            phone = phone.group(1)
+            phone = phone.group(1) if phone else None
         sized, styled = SIZED_FONT.match(value), STYLED_FONT.match(value)
         size = number(sized.group(1)) if sized else MAC_TEXT_SIZES.get(styled.group(1)) if styled else None
         if size is None:

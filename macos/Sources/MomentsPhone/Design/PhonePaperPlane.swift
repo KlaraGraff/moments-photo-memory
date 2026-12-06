@@ -14,7 +14,8 @@ import SwiftUI
 /// Lay it over the full-screen photo (the same frame as the photo, safe
 /// area ignored). It never takes a touch.
 struct PhonePaperPlaneSent: View {
-    /// Plays once each time it goes up.
+    /// Plays once each time it changes (not when the view appears again:
+    /// coming back to the photo does not send the memory again).
     let trigger: Int
     /// The photo's mean luminance under the drawing, 0 to 1; nil when not
     /// known (counts as bright).
@@ -33,12 +34,15 @@ struct PhonePaperPlaneSent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .task(id: trigger) {
-            guard trigger > 0 else { return }
+        .onChange(of: trigger) {
             startedAt = .now
-            try? await Task.sleep(for: .seconds(PaperPlaneIntro.sentLength))
+        }
+        .task(id: startedAt) {
+            guard let startedAt else { return }
+            let left: Double = PaperPlaneIntro.sentLength - Date.now.timeIntervalSince(startedAt)
+            try? await Task.sleep(for: .seconds(max(0, left)))
             guard !Task.isCancelled else { return }
-            startedAt = nil
+            self.startedAt = nil
         }
     }
 }

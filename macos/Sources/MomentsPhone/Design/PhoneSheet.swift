@@ -45,7 +45,9 @@ struct PhoneSheet<Content: View, Leading: View, Trailing: View>: View {
                 title
                     .font(PaperType.title)
                     .foregroundStyle(Paper.ink)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, PhoneMetrics.control + 8)
                     .accessibilityAddTraits(.isHeader)
                 HStack {

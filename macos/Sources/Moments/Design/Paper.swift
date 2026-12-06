@@ -7,8 +7,9 @@ import UIKit
 /// The B1 warm-paper palette, shared by every screen and sheet.
 ///
 /// Layers are told apart by tone, not by lines: each surface differs from the
-/// one it sits on by only 1-3% lightness. Nothing is pure black; separators
-/// are ink at a few percent, used only where a tone change can't do the job.
+/// one it sits on by only 1-3% lightness. Nothing you see is pure black
+/// (only the night shadow is, as in the mock-up); separators are ink at a
+/// few percent, used only where a tone change can't do the job.
 ///
 /// Every colour comes in a pair: its light value, and its value for the
 /// iPhone app's dark appearance ("paper at night", from the approved iPhone

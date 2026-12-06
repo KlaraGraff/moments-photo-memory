@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Glass is only for what floats over the content: buttons, the tab bar,
 /// small labels, the panel over a photo (approved iPhone mock-up, 12-03).
@@ -24,10 +25,18 @@ enum PhoneGlass {
         let base: Glass
         switch self {
         case .regular: base = .regular
-        case .prominent: base = .regular.tint(Paper.accent)
+        case .prominent: base = .regular.tint(Self.accentFill)
         case .onPhoto: base = .clear.tint(Paper.shadow.opacity(0.30))
         }
         return interactive ? base.interactive() : base
+    }
+
+    /// The accent glass under white words: the day terracotta in both
+    /// appearances. The approved mock-up keeps it at night (`.night
+    /// .glass.acc`) instead of the lighter night accent, which white words
+    /// would not stand out on.
+    static var accentFill: Color {
+        Color(uiColor: UIColor(Paper.accent).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)))
     }
 }
 
@@ -70,13 +79,17 @@ struct PhoneGlassButton: View {
                         .accessibilityHidden(true)
                 }
                 if !iconOnly {
+                    // Two lines at the largest text sizes rather than cut off.
                     title
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .font(.subheadline.weight(iconOnly ? .semibold : .medium))
             .foregroundStyle(glass.foreground)
             .padding(.horizontal, iconOnly ? 0 : 15)
+            .padding(.vertical, iconOnly ? 0 : 4)
             .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
             .contentShape(Capsule())
         }
@@ -137,7 +150,9 @@ struct PhoneActionButton: View {
                 .foregroundStyle(kind == .prominent ? Color.white : Paper.accent)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, large ? 20 : 18)
+                .padding(.vertical, 6)
                 .frame(maxWidth: large ? .infinity : nil, minHeight: large ? 52 : 40)
                 .contentShape(Capsule())
         }
@@ -191,8 +206,11 @@ struct PhoneGlassChip<Leading: View>: View {
                 Image(systemName: symbol)
                     .accessibilityHidden(true)
             }
+            // A label stays on one line; at the largest text sizes it
+            // shrinks a little before it is cut off.
             title
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .font(size == .regular ? Font.footnote.weight(.medium) : Font.caption2.weight(.medium))
         .foregroundStyle(glass.foreground)

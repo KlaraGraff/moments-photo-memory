@@ -52,7 +52,7 @@ jobs:
           set -o pipefail
           xcodebuild -project macos/Moments.xcodeproj -scheme MomentsPhone -destination "id=$UDID" \
             -derivedDataPath macos/.dd CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-            build 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|\*\* BUILD"
+            build test 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "^Test Case .* failed|Executed [0-9]+ test|error:|\*\* (BUILD|TEST)"
       - name: Errors from the build
         if: failure() && steps.build.outcome == 'failure'
         run: grep -E "error:" -A3 "$RUNNER_TEMP/build.log" | head -150

@@ -253,7 +253,7 @@ LINE_RULES = [
     Rule('text-style', 'phone-ui',
          r'\.font\(\s*(?:Font)?\.(?:largeTitle|title|title2|title3)\b|'
          r'\.system\(\s*\.(?:largeTitle|title|title2|title3)\b|'
-         r'\.system\(\s*\.\w+\s*,\s*design\s*:\s*\.serif\b|\bdesign\s*:\s*\.serif\b',
+         r'\.system\(\s*\.\w+\s*,\s*design\s*:\s*\.serif\b|\bdesign\s*:\s*\.serif\b|\.fontDesign\(\s*\.serif\b',
          '字的档位不在规范里。iPhone 的无衬线用系统文字档：.body（正文、行）、.callout（说明）、.subheadline'
          '（按钮、次要的行）、.footnote（分组标题、灰色说明）、.caption（日期、张数，数字加 .monospacedDigit()）、'
          '.caption2（小徽章）、.headline（无衬线小标题），都会跟着系统的字号设置走。标题和衬线字只用 PaperType：'

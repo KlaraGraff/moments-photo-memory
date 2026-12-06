@@ -14,7 +14,7 @@
 
 ## 2. 气质：暖纸
 
-- 照片是纸，控件是玻璃。整个 App 像一叠暖色的纸：底色是米色，没有纯黑、没有纯白。Mac 只有浅色模式；iPhone 浅色深色都有（深色是「夜里的纸」，见第 11 节）。
+- 照片是纸，控件是玻璃。整个 App 像一叠暖色的纸：底色是米色，看得见的地方没有纯黑、没有纯白（只有 iPhone 夜里的阴影是黑的）。Mac 只有浅色模式；iPhone 浅色深色都有（深色是「夜里的纸」，见第 11 节）。
 - **层次靠深浅和柔和的暖色阴影，不靠线。** 每一层和它下面那层只差 1–3% 的亮度；卡片、提示条不描边。细线（`Paper.line`）只用作分隔线。
 - **衬线字只给标题和人写的话**（回忆、留言），其余都是系统字。
 - 强调色（赤陶）只有一个，用在主按钮、选中、链接和需要注意的地方；出错也用它，配警示三角（第 3 节）。
@@ -194,9 +194,11 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 - **颜色成对。** `Paper` 里每个颜色一个浅色值、一个深色值（第 3 节的表），iPhone 跟着系统的外观换。
   Mac 锁定浅色：`Paper.swift` 在 Mac 上直接用浅色那个值，Mac 的样子一点不变。
   颜色仍然只在 `Paper.swift` 里定义，iPhone 的 `Design/` 也不另加颜色。
-  样稿里没有的四个深色值：`sidebar`（只有 Mac 有，等于底色）、`wellHover`（按浅色那一对的差距推出来）、`shadow`（样稿夜里的阴影是黑的）、`printPaper`（样稿夜里照片的纸边）。
+  深色值都来自样稿：底、字、强调色这些在「夜里的纸」的色板里，`shadow` 是样稿夜里的黑阴影，`printPaper` 是样稿夜里照片的纸边。
+  两个是推出来的，iPhone 上看不到：`sidebar`（只有 Mac 有侧栏，等于底色）、`wellHover`（指针悬停用，iPhone 没有指针；按浅色那一对的差距推）。
+  强调色的玻璃（`PhoneGlass.prominent`、`PhoneActionButton` 的主回答）夜里照样稿仍是白天的赤陶，白字才看得清（`PhoneGlass.accentFill`）。
 - **字号跟随系统设置。** iPhone 上 `PaperType` 和无衬线的字都是系统文字档（第 4 节两张表的 iPhone 一列），跟着「设置 › 显示与亮度 › 文字大小」变大变小，不写死字号。
-  共用件在最大的非辅助字号下不破版：字换行，按钮跟着长高。
+  共用件在最大的非辅助字号下不破版：按钮和弹出面板标题的字最多换成两行，按钮跟着长高；小标只有一行，太长时字稍微缩小。
 - **两种外观都要看。** 新页面和改了的共用件，浅色、深色各截一张图；改了共用件再看一眼最大字号。
 - **减弱动态效果**照 `docs/design/motion.md` 第 9 节：位移换成淡入淡出，纸飞机不飞只淡入淡出。
 - **iPhone 特有的共用件**都放 `macos/Sources/MomentsPhone/Design/`，页面只用它们，不自己画玻璃、按钮或卡片（见下面的表）。
@@ -234,7 +236,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 
 页面只用这些。
 除了注明在 `Paper.swift` 的（两端共用），都在 `macos/Sources/MomentsPhone/Design/`。
-调试版里的「共用件展示」页（`macos/Sources/MomentsPhone/Debug/PhoneShowcase.swift`，启动参数 `-MomentsPhoneShowcase`，后面跟一节的名字只看那一节）把它们都摆出来。
+调试版里的「共用件展示」页（`macos/Sources/MomentsPhone/Debug/PhoneShowcase.swift`）把它们都摆出来：启动参数 `-MomentsPhoneShowcase`，后面跟一节的名字只看那一节；`App/` 启动时用 `PhoneShowcase.isRequested` 认这个参数。
 改了共用件，在那一页浅色、深色、最大字号下各看一眼。
 
 | 要做的 | 用 | 说明 |
@@ -252,7 +254,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 等待 | `WaitingIndicator`（`Paper.swift`） | 和 Mac 一样的三档；iPhone 上小圆底是系统的玻璃 |
 | 空页面、出错或成功的一行 | `PaperEmptyState`、`PaperStatus`（`Paper.swift`） | 和 Mac 一样；空页面的图标在 iPhone 上跟着字号变 |
 | 首次打开的纸飞机 | `PaperPlaneMark`（`macos/Sources/Moments/Design/PaperPlaneMark.swift`） | 和 Mac 一样；深色外观下用深色图标的配色（`PaperPlaneArtwork`） |
-| 写完回忆的纸飞机 | `PhonePaperPlaneSent` | 直接画在这张照片上，不装框（maple 12-04）：左右居中，中心在屏幕高 40%，宽是屏幕的 61%；照片亮用浅色图标的配色，暗用深色图标的，带一圈很淡的光晕；淡入、飞完停一会儿、淡出。数在 `docs/design/motion.md` 第 4 节 |
+| 写完回忆的纸飞机 | `PhonePaperPlaneSent` | `trigger` 变一次播一次，页面再出现不重播。直接画在这张照片上，不装框（maple 12-04）：左右居中，中心在屏幕高 40%，宽是屏幕的 61%；照片亮用浅色图标的配色，暗用深色图标的，带一圈很淡的光晕；淡入、飞完停一会儿、淡出。数在 `docs/design/motion.md` 第 4 节 |
 | 两处轻震 | `phoneFeedback(_:trigger:)`、`phoneFeedback(_:crossed:)` | 只有这两处：回忆写完发出去（`.memorySent`）；往下拉照片，过了松手就关的那一点（`.closeThreshold`） |
 
 Mac 的 `PaperSheet`、`paperCard`、`paperWell`、`paperChip`、`paperFloatingPanel`、`PaperBanner` 是 Mac 的样子。

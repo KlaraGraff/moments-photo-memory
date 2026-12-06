@@ -1362,6 +1362,25 @@ class PhoneUIGuideTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("文字档", messages[0])
 
+    def test_the_mac_size_of_a_tier_written_per_platform_is_still_checked(self):
+        self.paper("platform(mac: Font.system(size: 21,", "platform(mac: Font.system(size: 22,")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("22", messages[0])
+        self.assertIn("21", messages[0])
+        self.paper("phone: Font.system(.title3, design: .serif, weight: .semibold)", "phone: Font.custom(\"X\", size: 20)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2, messages)
+        self.assertTrue(any("iPhone" in m and "文字档" in m for m in messages))
+        self.assertTrue(any("22" in m and "21" in m for m in messages))
+
+    def test_a_pair_the_check_cannot_read_is_said_plainly(self):
+        self.paper("dark: Color(red: 0.122, green: 0.102, blue: 0.090))", "dark: Paper.night(0.122))")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("`Paper.canvas`", messages[0])
+        self.assertIn("读不懂", messages[0])
+
     def test_iphone_corners_and_distances_are_checked(self):
         self.change("macos/Sources/MomentsPhone/Design/PhoneMetrics.swift", "card: CGFloat = 26", "card: CGFloat = 24")
         self.change("macos/Sources/MomentsPhone/Design/PhoneMetrics.swift", "screenInset: CGFloat = 16", "screenInset: CGFloat = 20")

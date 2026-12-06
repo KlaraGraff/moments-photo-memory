@@ -978,7 +978,7 @@ class PhoneTests(unittest.TestCase):
         for source in ("Text(t).font(.largeTitle)\n", "Text(t).font(.title3)\n",
                        "Text(t).font(.system(.title2, weight: .bold))\n",
                        "Text(t).font(.system(.body, design: .serif))\n",
-                       "Text(t).fontDesign(design: .serif)\n"):
+                       "Text(t).fontDesign(.serif)\n", "Text(t).font(.system(.body, design: .serif, weight: .bold))\n"):
             with self.subTest(source=source):
                 self.assertIn("text-style", phone_rules(PHONE_PAGE, source))
         # The Mac keeps its four tiers.

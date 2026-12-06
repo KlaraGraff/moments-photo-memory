@@ -6,7 +6,8 @@ import SwiftUI
 ///
 /// These are the icon's own colours, not the palette's: they must match
 /// `AppIcon.icon` (`art-light.svg`, `art-dark.svg`) exactly, so they live here
-/// beside the drawing instead of in `Paper`. Nothing else uses them. Every
+/// beside the drawing instead of in `Paper`, with the faint halo the approved
+/// motion design draws around the plane on a photo. Nothing else uses them. Every
 /// paper plane is drawn through this one function: the first-launch screen
 /// on both apps (`PaperPlaneMark`) and the iPhone's sent memory
 /// (`PhonePaperPlaneSent`).

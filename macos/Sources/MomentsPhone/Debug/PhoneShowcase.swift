@@ -358,9 +358,8 @@ private struct ShowcasePlane: View {
                         .overlay {
                             if plays == 0 {
                                 PhonePaperPlaneFrame(time: PaperPlaneIntro.duration, brightness: bright ? 0.8 : 0.2)
-                            } else {
-                                PhonePaperPlaneSent(trigger: plays, brightness: bright ? 0.8 : 0.2)
                             }
+                            PhonePaperPlaneSent(trigger: plays, brightness: bright ? 0.8 : 0.2)
                         }
                         .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous))
                 }

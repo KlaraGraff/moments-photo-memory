@@ -42,6 +42,11 @@ struct ContentView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        // Why the window's root ran again, per probe phase: it builds the page
+        // inside it anew each time.
+        let _ = PageProbe.noteBodyChanges { () -> Void in Self._printChanges() }
+        #endif
         NavigationSplitView {
             VStack(spacing: 0) {
                 List(selection: sidebarSelection) {
@@ -176,6 +181,9 @@ struct ContentView: View {
             .toolbarBackground(MomentsPalette.content, for: .windowToolbar)
             .toolbarBackground(.visible, for: .windowToolbar)
         }
+        // The trips' names, day and trip memories and stack records the
+        // Library groups by, kept here so they are current whenever it opens.
+        .background { LibraryRowsWatcher(state: libraryState) }
         // Folders and photos dragged in from Finder are imported.
         .modifier(ImportDropTarget())
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in

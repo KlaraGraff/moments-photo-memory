@@ -248,8 +248,10 @@ final class SyncModelCodingTests: XCTestCase {
             SyncRecordKey(.tag, "tg1"), SyncRecordKey(.place, "p-spot"), SyncRecordKey(.place, "p-area"),
             SyncRecordKey(.place, "p-city"), SyncRecordKey(.userGroup, "g1"), SyncRecordKey(.tag, "tg2")
         ]
-        for key in gone { receiver.applyDeletion(key) }
+        var left = Set<SyncRecordKey>()
+        for key in gone { left.formUnion(receiver.applyDeletion(key)) }
         try receiver.save()
+        XCTAssertEqual(left, [SyncRecordKey(.tag, "tg2")], "only what left this Mac is said to have left")
 
         let tags: [String] = try context.fetch(FetchDescriptor<Tag>()).map(\.id).sorted()
         XCTAssertEqual(tags, ["tg1"], "the tag on this Mac's photo stays; the other Mac's goes")
@@ -258,6 +260,30 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<Place>()).first { $0.id == "p-spot" }?.parent?.id, "p-area")
         XCTAssertEqual(try context.fetch(FetchDescriptor<UserGroup>()).map(\.id), ["g1"])
         XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "m1" }?.tags.map(\.id), ["tg1"])
+    }
+
+    /// A preview is only a file here: its deletion says it left when the
+    /// file was here, and nothing once it is gone.
+    func testAPreviewDeletionSaysItLeftOnlyWhenItsFileWasHere() throws {
+        let context: ModelContext = try makeContext()
+        let folder: URL = FileManager.default.temporaryDirectory
+            .appending(path: "moments-previews-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = SharedPreviewFiles(folder: folder)
+        let receiver = SwiftDataSyncStore(
+            context: context,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            previews: files
+        )
+        _ = try files.write(Data([1, 2, 3]), mediaID: "shared-1")
+        let key = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: "shared-1"))
+        XCTAssertNotNil(receiver.record(for: key))
+
+        XCTAssertEqual(receiver.applyDeletion(key), [key])
+        XCTAssertNil(files.data(mediaID: "shared-1"))
+        XCTAssertNil(receiver.record(for: key))
+        XCTAssertEqual(receiver.applyDeletion(key), [], "gone already")
     }
 
     /// The same file she joined to his trip was his photo in the zone. When

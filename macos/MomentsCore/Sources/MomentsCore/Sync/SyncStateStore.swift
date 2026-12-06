@@ -325,8 +325,7 @@ public final class SyncStateStore {
     }
 
     /// While catching up after a restore: the records deleted here while
-    /// what they hang off was in the zone and here, as a reconcile found
-    /// them. Their deletes go out once the catch-up is done, even when the
+    /// what they hang off was here, as a reconcile found them. Their deletes go out once the catch-up is done, even when the
     /// zone has taken out what they hung off since (``SyncCoordinator``).
     /// Gone with the catch-up.
     public func loadDeletedHereSinceRestore() -> Set<SyncRecordKey> {

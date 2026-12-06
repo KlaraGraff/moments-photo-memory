@@ -2187,6 +2187,60 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertTrue(mac.coordinator.pending.isEmpty)
     }
 
+    /// He deletes his words on her photo after the zone brought them but
+    /// before it brought the photo (she changed it after his backup, so it
+    /// comes later): the photo is here from the backup, so the delete
+    /// counts as made while it was here. She then takes the photo out of
+    /// the share and leaves it out: his words still leave the zone and her
+    /// Mac.
+    func testHisWordsDeletedBeforeHerPhotoCameLeaveTheZoneWhenSheTakesItOut() throws {
+        let (owner, partner) = try shareThenBackUp()
+        partner.device.local.write(SyncFixtures.trip("her-trip", name: "A trip of hers"))
+        partner.device.edit(SyncFixtures.media("h1", trip: "t1"))
+        try partnerSyncs(partner.device)
+        write(partner.device, "her-on-h1", on: "h1", "her words on her photo", at: 60)
+        try partnerSyncs(partner.device)
+        try ownerSyncs(owner.device)
+        write(owner.device, "his-on-h1", on: "h1", "his words on her photo", at: 70)
+        try ownerSyncs(owner.device)
+        try partnerSyncs(partner.device)
+        let backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+        var touched: SyncRecord = try XCTUnwrap(photo(partner.device, "h1"))
+        touched["updatedAt"] = .date(SyncFixtures.at(75))
+        touched["localDayKey"] = .string("2023-11-15")
+        partner.device.edit(touched)
+        try partnerSyncs(partner.device)
+
+        let mac: SimulatedDevice = try restored(owner.device, root: owner.root, backup: backup, role: .owner)
+        mac.local.deletesAlongAsTheAppDoes = true
+        try reconciles(mac)
+        let hisWords = SyncRecordKey(.memory, "his-on-h1")
+        mac.driver.fetch(limit: try position(of: hisWords) + 1)
+        XCTAssertTrue(mac.coordinator.isInZone(hisWords))
+        XCTAssertFalse(mac.coordinator.isInZone(SyncRecordKey(.mediaItem, "h1")), "the zone has not shown her photo yet")
+        XCTAssertNotNil(photo(mac, "h1"), "it is here from the backup")
+        mac.local.remove(hisWords)
+        try reconciles(mac)
+        mac.driver.send()
+        try mac.coordinator.flush()
+        XCTAssertEqual(mac.coordinator.state.loadDeletedHereSinceRestore(), [hisWords])
+
+        try move(partner.device, "h1", to: "her-trip", at: 1_100)
+        try partnerSyncs(partner.device)
+        XCTAssertTrue(zoneHas(.memory, "his-on-h1"), "his words wait in the zone")
+        try ownerSyncs(mac)
+        try ownerSyncs(mac)
+        XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+        try partnerSyncs(partner.device)
+
+        XCTAssertNil(photo(mac, "h1"), "her photo leaves his Mac")
+        XCTAssertNil(mac.text(of: "his-on-h1"), "his words stay off it")
+        XCTAssertFalse(zoneHas(.memory, "his-on-h1"), "and leave the zone")
+        XCTAssertNil(partner.device.text(of: "his-on-h1"), "and her Mac")
+        XCTAssertEqual(partner.device.text(of: "her-on-h1"), "her words on her photo", "her words stay with her photo")
+        XCTAssertTrue(mac.coordinator.pending.isEmpty)
+    }
+
     /// While catching up he deletes her photo on his Mac, which only lets it
     /// go here (the app deletes the memories on it with it), as when he
     /// deletes it while sharing. Nothing of it leaves the zone: her photo,

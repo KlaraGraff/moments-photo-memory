@@ -528,8 +528,8 @@ public final class SyncCoordinator {
         // it is. Until then its zone copy stays out
         // (``fetched(_:recordName:systemFields:)``), and nothing leaves the
         // zone; a delete made here meanwhile goes out then. One made while
-        // what it hangs off is in the zone and here is noted now, so it goes
-        // out even when the zone takes that out first (``deletedHere``).
+        // what it hangs off is here is noted now, so it goes out even when
+        // the zone takes that out first (``deletedHere``).
         if state.isCatchingUpAfterRestore {
             noteDeletedHere(present: present)
             return
@@ -749,7 +749,7 @@ public final class SyncCoordinator {
     /// What of ``takenOutByTheZone`` is on disk.
     private var takenOutOnDisk = Set<SyncRecordKey>()
     /// While catching up after a restore: what was deleted here while what
-    /// it hangs off was in the zone and here, as a reconcile found it
+    /// it hangs off was here, as a reconcile found it
     /// (``noteDeletedHere(present:)``). A reconcile with the whole zone
     /// here would have sent its delete then; it goes out once the catch-up
     /// is done, even when the zone has taken out what it hung off since.
@@ -873,13 +873,13 @@ public final class SyncCoordinator {
     }
 
     /// While catching up after a restore, on each reconcile: notes what has
-    /// been deleted here while what it hangs off is in the zone and here
-    /// (``deletedHere``), as a reconcile with the whole zone here would send
-    /// its delete now. The other person's photo is only let go here, and so
-    /// is what went with it, or with something the zone took out; one of
-    /// this person's things whose photo or memory is not in the zone (yet)
-    /// is decided once the zone is all here. What is here again is no
-    /// longer deleted.
+    /// been deleted here while what it hangs off is here (``deletedHere``),
+    /// as a reconcile with the whole zone here would send its delete now,
+    /// whether or not the zone has shown this Mac that photo yet. The other
+    /// person's photo is only let go here, and so is what went with it, or
+    /// with something the zone took out; one of this person's things whose
+    /// photo or memory is not here either is decided once the zone is all
+    /// here. What is here again is no longer deleted.
     private func noteDeletedHere(present: Set<SyncRecordKey>) {
         let before: Set<SyncRecordKey> = deletedHereSinceRestore()
         var noted: Set<SyncRecordKey> = before.filter { (key: SyncRecordKey) -> Bool in !present.contains(key) }
@@ -904,8 +904,10 @@ public final class SyncCoordinator {
     }
 
     /// What a record hangs off (its photo; for a comment or an earlier
-    /// version, the memory and then its photo) is in the zone and here, or
-    /// was deleted here while it was (`deleted`). Nothing to hang off counts.
+    /// version, the memory and then its photo) is here, or was deleted here
+    /// while it was (`deleted`), as reconcile asks once the zone is all here
+    /// (``lostWhatItHangsOff(_:isHere:)``): here from the backup counts, even
+    /// before the zone has shown it. Nothing to hang off counts.
     private func hangsOffWhatIsHere(_ record: SyncRecord, present: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) -> Bool {
         var current: SyncRecord = record
         for _ in 0..<8 {
@@ -913,7 +915,7 @@ public final class SyncCoordinator {
             guard !up.isEmpty else { return true }
             if up.contains(where: { (key: SyncRecordKey) -> Bool in deleted.contains(key) }) { return true }
             let next: SyncRecord? = up.lazy.filter { (key: SyncRecordKey) -> Bool in present.contains(key) }
-                .compactMap { (key: SyncRecordKey) -> SyncRecord? in self.state.base(for: key) }.first
+                .compactMap { (key: SyncRecordKey) -> SyncRecord? in self.state.base(for: key) ?? self.local.record(for: key) }.first
             guard let next else { return false }
             current = next
         }

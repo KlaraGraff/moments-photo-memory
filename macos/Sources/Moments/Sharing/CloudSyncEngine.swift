@@ -70,6 +70,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Counts reconciles: one that waited for previews while a newer one
     /// started (a trip unshared meanwhile) leaves the queue to the newer.
     private var reconciles = 0
+    /// The library holds changes from sync that could not be saved yet.
+    /// Until a save succeeds, no sync state that must not be ahead of the
+    /// library is saved (server versions, the queue, what the zone took
+    /// out, how far the engine got), so after a crash the engine fetches
+    /// those changes again instead of reading them as deleted here.
+    private var libraryOwesASave = false
     /// Holds sending back while iCloud storage is full, and the wake-up
     /// that tries again.
     private var storageHold = SyncStorageHold()
@@ -214,7 +220,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // trip merged away meanwhile is gone by then, and its photos
             // follow it.
             if coordinator.putBackMoves(in: records) {
-                try store.save()
+                try saveLibrary()
                 records = try allRecords()
                 retake = true
             }
@@ -223,7 +229,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // person's photos that left the share since the backup leave
             // this Mac too, and the catch-up ends.
             if state.isCatchingUpAfterRestore {
-                if try coordinator.finishCatchingUpAfterRestore(localRecords: records, sharedKeys: keys, saveLibrary: { try store.save() }) {
+                if try coordinator.finishCatchingUpAfterRestore(localRecords: records, sharedKeys: keys, saveLibrary: { try self.saveLibrary() }) {
                     records = try allRecords()
                     keys = sharedKeys(sharingScope: sharingScope, records: records)
                 }
@@ -238,7 +244,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // Reconcile puts back what this Mac may not change: the other
             // person's photo moved or deleted here, the owner's trip deleted
             // on the partner's Mac.
-            try store.save()
+            try saveLibrary()
             try coordinator.flush()
         } catch {
             report(error: error)
@@ -367,6 +373,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard syncEngine === engine else { return }
         switch event {
         case .stateUpdate(let update):
+            // Never ahead of the library: a save it still owes is tried
+            // first, and while it fails the old state stays on disk.
+            if libraryOwesASave { saveLocal() }
+            guard !libraryOwesASave else { return }
             do {
                 try coordinator.flush()
                 let data = try JSONEncoder().encode(update.stateSerialization)
@@ -722,12 +732,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         do {
             // What the zone took out is on disk before the library goes
             // without it (see `SyncCoordinator.saveWhatTheZoneTookOut()`).
+            libraryOwesASave = true
             try coordinator.saveWhatTheZoneTookOut()
-            try store.save()
+            try saveLibrary()
             try coordinator.flush()
         } catch {
             report(error: error)
         }
+    }
+
+    /// Saves the library; until a save succeeds, it owes one
+    /// (``libraryOwesASave``).
+    private func saveLibrary() throws {
+        libraryOwesASave = true
+        try store.save()
+        libraryOwesASave = false
     }
 
     private func report(error: Error, file: StaticString = #fileID, line: UInt = #line) {

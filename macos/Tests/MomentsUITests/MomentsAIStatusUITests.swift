@@ -58,9 +58,10 @@ final class MomentsAIStatusUITests: XCTestCase {
             if name == "e401" { expectDetails(["HTTP 401", "Incorrect API key provided: sk-•••."], hiding: "revie") }
         }
 
-        // A service that takes the question and never answers is told within half a minute.
+        // A service that takes the question and never answers is told within
+        // half a minute, with how long it really waited.
         replace(model, with: "slow")
-        expectStatus("No answer from the service after 30 seconds; it may be stuck. Moments tries again later.", "slow", timeout: 50)
+        expectStatus("No answer from the service after 30 seconds", "slow", timeout: 50)
 
         // Nothing listening at the address.
         replace(model, with: "ok")
@@ -86,6 +87,9 @@ final class MomentsAIStatusUITests: XCTestCase {
         while Date() < deadline {
             seen = texts(of: "settings.ai-status")
             if seen.contains(where: { (text: String) -> Bool in text.contains(expected) }) { return }
+            // The words themselves, in case this macOS hangs the identifier
+            // on an element that doesn't carry them.
+            if showsText(expected) { return }
             settle(0.5)
         }
         XCTFail("\(name): the status never said “\(expected)”; it says \(seen)", file: file, line: line)
@@ -100,15 +104,31 @@ final class MomentsAIStatusUITests: XCTestCase {
         reveal(toggle)
         let triangle: XCUIElement = toggle.elementType == .disclosureTriangle ? toggle : toggle.disclosureTriangles.firstMatch
         (triangle.exists ? triangle : toggle).click()
-        guard find("settings.ai-details", timeout: 5) != nil else {
+        var words: String = ""
+        let deadline = Date().addingTimeInterval(5)
+        while Date() < deadline, !parts.allSatisfy({ (part: String) -> Bool in words.contains(part) }) {
+            words = texts(of: "settings.ai-details").joined(separator: " | ")
+            if words.isEmpty, let first = parts.first {
+                // The words themselves, if the identifier isn't on them.
+                words = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", first, first))
+                    .allElementsBoundByIndex
+                    .flatMap { (part: XCUIElement) -> [String] in [part.label, part.value as? String ?? ""] }
+                    .joined(separator: " | ")
+            }
+            if !parts.allSatisfy({ (part: String) -> Bool in words.contains(part) }) { settle(0.5) }
+        }
+        guard !words.isEmpty else {
             XCTFail("Details did not open", file: file, line: line)
             return
         }
-        let words: String = texts(of: "settings.ai-details").joined(separator: " | ")
         for part in parts {
             XCTAssertTrue(words.contains(part), "Details lack “\(part)”: \(words)", file: file, line: line)
         }
         XCTAssertFalse(words.contains(secret), "Details show part of the key: \(words)", file: file, line: line)
+    }
+
+    private func showsText(_ text: String) -> Bool {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch.exists
     }
 
     private func texts(of identifier: String) -> [String] {

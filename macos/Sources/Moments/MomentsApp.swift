@@ -91,11 +91,7 @@ struct MomentsApp: App {
         if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") {
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.storageKey)
             UserDefaults.standard.removeObject(forKey: LibraryThumbnailSize.legacyLevelKey)
-            // And at the default AI setup, whatever address or model an
-            // earlier test typed (its key was only ever kept in memory).
-            for key in [AISettings.enabledKey, AISettings.engineKey, AISettings.providerKey, AISettings.modelKey, AISettings.baseURLKey] {
-                UserDefaults.standard.removeObject(forKey: key)
-            }
+            AISettings.emptyTestStore()
         }
         #endif
         LibraryThumbnailSize.migrateLegacyLevel()

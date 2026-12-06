@@ -65,7 +65,7 @@ public struct AIQuestion: Equatable, Sendable {
     /// A JSON schema as JSON text.
     public var schemaJSON: String?
     public var maxTokens: Int
-    /// Seconds to wait for the answer.
+    /// Seconds the question may go without a byte back.
     public var timeout: Double
 
     public init(system: String, user: String, schemaJSON: String? = nil, maxTokens: Int, timeout: Double) {
@@ -194,23 +194,28 @@ public enum AIService {
             }
         }
         if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
-        throw unreadable(object, status: status, endpoint: endpoint)
+        throw unreadable(object, body: body, status: status, endpoint: endpoint)
     }
 
     /// A success status without the model's text. Some gateways answer an
     /// error with 200: read its words the way a failure's are read.
-    private static func unreadable(_ object: [String: Any], status: Int, endpoint: AIEndpoint) -> AIFailure {
-        guard object["error"] != nil, let data = try? JSONSerialization.data(withJSONObject: object) else {
-            return AIFailure(.badAnswer, status: status, model: endpoint.model, detail: "no text in the answer")
+    private static func unreadable(_ object: [String: Any], body: Data, status: Int, endpoint: AIEndpoint) -> AIFailure {
+        guard object["error"] != nil else {
+            return .badAnswer("No text in the answer", answer: body, status: status, model: endpoint.model)
         }
-        let words = ServiceErrorWords.read(data)
-        let said = [words.message, words.type, words.code].compactMap { $0 }.joined(separator: " ").lowercased()
+        let words = ServiceErrorWords.read(body)
         var failure = AIFailure(.badAnswer, status: status, model: endpoint.model, detail: words.detail(status: status, key: endpoint.apiKey))
-        switch AIFailure.kind(status: 429, text: said) {
-        case .quotaUsedUp: failure.kind = .quotaUsedUp
-        case .noBalance: failure.kind = .noBalance
-        default:
-            if AIFailure.kind(status: 400, text: said) == .badKey { failure.kind = .badKey }
+        let said = words.signs
+        switch said.reason {
+        case .quota: failure.kind = .quotaUsedUp
+        case .balance: failure.kind = .noBalance
+        case .pace: failure.kind = .rateLimited
+        case nil:
+            if said.key {
+                failure.kind = .badKey
+            } else if said.modelMissing {
+                failure.kind = .modelNotFound
+            }
         }
         return failure
     }
@@ -224,10 +229,13 @@ public enum AIService {
     ) async throws -> String {
         let data: Data
         let response: URLResponse
+        let asked = Date()
         do {
             (data, response) = try await send(request(question, for: endpoint))
         } catch {
-            throw try AIFailure.reading(error, waited: question.timeout)
+            // How long it really waited: a busy service's keep-alive lines
+            // can hold a question past its own time limit.
+            throw try AIFailure.reading(error, waited: Date().timeIntervalSince(asked).rounded(.down))
         }
         let answer = response as? HTTPURLResponse
         var headers: [String: String] = [:]

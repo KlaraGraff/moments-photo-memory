@@ -105,6 +105,47 @@ final class AIFailureTests: XCTestCase {
         XCTAssertEqual(AIFailure.http(status: 408, body: Data()).kind, .timedOut)
     }
 
+    func testTheErrorCodeCountsBeforeTheWords() {
+        // OpenAI's free tier: a pace limit whose message also says "billing".
+        let freeTier = openAI(
+            "Rate limit reached for gpt-test in organization org-test on requests per min (RPM): Limit 3, Used 3, Requested 1. Please try again in 20s. Visit https://platform.openai.com/account/rate-limits to learn more. You can increase your rate limit by adding a payment method to your account at https://platform.openai.com/account/billing.",
+            type: "requests",
+            code: "rate_limit_exceeded"
+        )
+        let paced = AIFailure.http(status: 429, body: freeTier)
+        XCTAssertEqual(paced.kind, .rateLimited)
+        XCTAssertEqual(paced.retryAfter, 20)
+        // Anthropic: a ramp limit is a pace; the spend cap shares its type but not its code.
+        XCTAssertEqual(kind(429, anthropic("rate_limit_error", "Your organization's usage increased too quickly.", errorCode: "ramp_limit_exceeded")), .rateLimited)
+        XCTAssertEqual(kind(429, anthropic("rate_limit_error", "You have reached your API usage limits: your organization has crossed its monthly API usage threshold.", errorCode: "enforced_spend_limit_reached")), .quotaUsedUp)
+        // Anthropic: a spend limit the person set comes as a 400.
+        XCTAssertEqual(kind(400, anthropic("invalid_request_error", "You have reached your specified API usage limits. You will regain access on 2026-12-31 at 00:00 UTC.")), .quotaUsedUp)
+        // OpenAI: a key without the scope for the request.
+        XCTAssertEqual(kind(401, openAI("You have insufficient permissions for this operation. Missing scopes: model.request.", type: "invalid_request_error")), .forbidden)
+        // No code: a pace message counts before a quota one, since a wrong
+        // guess of pace costs one more try and a wrong guess of quota stops
+        // the work until the person acts.
+        XCTAssertEqual(kind(429, openAI("Too many requests, please slow down")), .rateLimited)
+        XCTAssertEqual(kind(429, openAI("You exceeded your current quota, please check your plan and billing details.")), .quotaUsedUp)
+        let perMinute = json([["error": ["code": 429, "message": "You exceeded your current quota. See https://ai.google.dev/gemini-api/docs/rate-limits. Please retry in 36s.", "status": "RESOURCE_EXHAUSTED"]]])
+        let gemini = AIFailure.http(status: 429, body: perMinute)
+        XCTAssertEqual(gemini.kind, .rateLimited)
+        XCTAssertEqual(gemini.retryAfter, 36)
+    }
+
+    func testGatewaysByWhatToDo() {
+        // new-api and one-api answer a spent allowance with 403, a spent key with 401.
+        XCTAssertEqual(kind(403, openAI("用户额度不足, 剩余额度: ＄0.000000", type: "new_api_error", code: "insufficient_user_quota")), .quotaUsedUp)
+        XCTAssertEqual(kind(403, openAI("预扣费额度失败", type: "new_api_error", code: "pre_consume_token_quota_failed")), .quotaUsedUp)
+        XCTAssertEqual(kind(401, openAI("该令牌额度已用尽", type: "one_api_error")), .quotaUsedUp)
+        XCTAssertEqual(kind(401, openAI("无效的令牌", type: "one_api_error")), .badKey)
+        // No route for the model: a 503 that names it.
+        XCTAssertEqual(kind(503, openAI("当前分组 default 下对于模型 test-model 无可用渠道", type: "new_api_error", code: "model_not_found")), .modelNotFound)
+        XCTAssertEqual(kind(503, openAI("当前分组上游负载已饱和，请稍后再试", type: "new_api_error")), .overloaded)
+        // A gateway's own pace limit, in Chinese.
+        XCTAssertEqual(kind(429, openAI("您已达到请求数限制：1分钟内最多请求60次")), .rateLimited)
+    }
+
     func testDetailNeverHoldsTheKey() {
         // OpenAI quotes a half-hidden key; another service may repeat it whole.
         let quoted = AIFailure.http(status: 401, body: openAI("Incorrect API key provided: sk-revie************0000. You can find your API key at https://platform.openai.com/account/api-keys."))
@@ -173,6 +214,9 @@ final class AIFailureTests: XCTestCase {
         XCTAssertEqual(AIFailure.network(code: -1202).kind, .cannotConnect)
         XCTAssertEqual(AIFailure.network(code: -1011).kind, .serverError)
         XCTAssertEqual(AIFailure.network(code: -1017).kind, .badAnswer)
+        // A login the system was asked for (a proxy's too) says nothing about the key.
+        XCTAssertEqual(AIFailure.network(code: -1012).kind, .cannotConnect)
+        XCTAssertEqual(AIFailure.network(code: -1013).kind, .cannotConnect)
         XCTAssertEqual(AIFailure.network(code: -1009).networkCode, -1009)
     }
 
@@ -197,6 +241,18 @@ final class AIFailureTests: XCTestCase {
         for kind in AIFailure.Kind.allCases {
             XCTAssertEqual(AIFailure(kind).fixesItself, byThemselves.contains(kind), "\(kind)")
         }
+    }
+
+    func testThePauseBeforeAskingAgain() {
+        XCTAssertEqual(AIFailure(.rateLimited, retryAfter: 20).pauseBeforeAskingAgain(), 20)
+        XCTAssertEqual(AIFailure(.rateLimited, retryAfter: 0.3).pauseBeforeAskingAgain(), 1)
+        XCTAssertEqual(AIFailure(.rateLimited, retryAfter: 1.5).pauseBeforeAskingAgain(), 2)
+        XCTAssertEqual(AIFailure(.serverError).pauseBeforeAskingAgain(), 20, "No wait named: the usual one")
+        XCTAssertEqual(AIFailure(.offline).pauseBeforeAskingAgain(usual: 5), 5)
+        XCTAssertNil(AIFailure(.rateLimited, retryAfter: 3_600).pauseBeforeAskingAgain(), "Longer than anyone waits with a screen open")
+        XCTAssertEqual(AIFailure(.rateLimited, retryAfter: 3_600).pauseBeforeAskingAgain(longest: 86_400), 3_600)
+        XCTAssertNil(AIFailure(.badKey).pauseBeforeAskingAgain())
+        XCTAssertNil(AIFailure(.quotaUsedUp, retryAfter: 20).pauseBeforeAskingAgain(), "Only the person can fix it")
     }
 
     func testLogsCarryOnlyTheCode() {

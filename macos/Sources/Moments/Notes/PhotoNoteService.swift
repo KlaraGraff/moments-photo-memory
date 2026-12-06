@@ -170,8 +170,11 @@ final class PhotoNoteService {
 
     /// A model that isn't set up (no key, no address), can't run on this
     /// Mac, or can't be reached is no model for this note: the next one is
-    /// tried. Cancelling is treated the same way.
+    /// tried. Any error of the system's network counts as not reached, as
+    /// before; the service's own answers are failures to keep. Cancelling is
+    /// treated the same way.
     static func triesTheNextModel(after failure: AIFailure) -> Bool {
+        if failure.networkCode != nil { return true }
         switch failure.kind {
         case .notSetUp, .unavailable, .offline, .cannotConnect, .timedOut, .insecureAddress:
             return true

@@ -260,17 +260,22 @@ enum ChapterJudgeModel {
             throw AIFailure(.unavailable)
         case .cloud:
             let endpoint = try NoteOrganizerFactory.cloudEndpoint(settings: settings).get()
-            let question = AIQuestion(
-                system: prompt.system,
-                user: prompt.user,
-                schemaJSON: prompt.responseSchemaJSON,
-                maxTokens: 1_000,
-                timeout: AIConnection.judgingWait
-            )
-            return try await AIService.ask(question, of: endpoint) { request in
+            return try await AIService.ask(question(for: prompt), of: endpoint) { request in
                 try await AIConnection.judging.data(for: request)
             }
         }
+    }
+
+    /// The question for a cloud model: the prompt and the verdict's JSON
+    /// shape, a short answer, a minute without a byte back at most.
+    static func question(for prompt: JudgePrompt) -> AIQuestion {
+        AIQuestion(
+            system: prompt.system,
+            user: prompt.user,
+            schemaJSON: prompt.responseSchemaJSON,
+            maxTokens: 1_000,
+            timeout: AIConnection.judgingWait
+        )
     }
 }
 

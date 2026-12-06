@@ -97,6 +97,17 @@ public struct AIFailure: Error, Hashable, Sendable, Codable {
             return false
         }
     }
+
+    /// Whole seconds to wait before asking again: the wait the service asked
+    /// for, or `usual` when it named none. Nil when only the person can fix
+    /// it, or when the service asked for longer than `longest`, which is
+    /// longer than anyone waits with a screen open.
+    public func pauseBeforeAskingAgain(usual: Int = 20, longest: Double = 120) -> Int? {
+        guard fixesItself else { return nil }
+        guard let retryAfter else { return usual }
+        guard retryAfter <= longest else { return nil }
+        return max(1, Int(retryAfter.rounded(.up)))
+    }
 }
 
 // MARK: - Reading a service's error
@@ -113,9 +124,7 @@ extension AIFailure {
         now: Date = Date()
     ) -> AIFailure {
         let words = ServiceErrorWords.read(body)
-        let text = [words.message, words.type, words.code].compactMap { $0 }.joined(separator: " ").lowercased()
-        let kind = kind(status: status, text: text)
-        var failure = AIFailure(kind, status: status, model: model, detail: words.detail(status: status, key: key))
+        var failure = AIFailure(kind(status: status, words: words), status: status, model: model, detail: words.detail(status: status, key: key))
         if failure.fixesItself {
             failure.retryAfter = retryAfter(headers: headers, message: words.message, now: now)
         }
@@ -123,39 +132,35 @@ extension AIFailure {
     }
 
     /// The service's status read with its words: the same status can mean a
-    /// spent balance or a fast pace (429), a missing model or a wrong address
-    /// (404), depending on what the service says.
-    static func kind(status: Int, text: String) -> Kind {
-        func mentions(_ words: [String]) -> Bool { words.contains { text.contains($0) } }
-        // Quota first: OpenAI's quota message also says "billing".
-        let quota = mentions([
-            "insufficient_quota", "exceeded your current quota", "exceeded_current_quota", "quota exceeded",
-            "spend limit", "spend_limit", "usage limit", "usage_limit",
-        ])
-        let balance = mentions([
-            "insufficient balance", "insufficient_balance", "credit balance", "credit_balance", "billing",
-            "payment required", "arrearage", "余额", "欠费",
-        ])
-        let key = mentions(["api key", "api_key", "apikey", "invalid key", "authentication", "unauthorized"])
-        let model = text.contains("model")
+    /// spent balance or a fast pace (429), a spent allowance or a region
+    /// (403), a missing model or a wrong address (404), depending on what the
+    /// service says. Its error code counts before its message.
+    static func kind(status: Int, words: ServiceErrorWords) -> Kind {
+        let said = words.signs
         switch status {
         case 401:
-            return .badKey
+            // A gateway's spent key ("该令牌额度已用尽") and OpenAI's key without
+            // the scope ("insufficient permissions") come as 401 too.
+            if said.reason == .quota { return .quotaUsedUp }
+            if said.reason == .balance { return .noBalance }
+            return said.permission ? .forbidden : .badKey
         case 402:
             return .noBalance
         case 400:
-            if quota { return .quotaUsedUp }
-            if balance { return .noBalance }
-            if key { return .badKey }
-            if model && mentions(["not found", "not exist", "no such", "unknown model", "invalid model"]) { return .modelNotFound }
+            if said.reason == .quota { return .quotaUsedUp }
+            if said.reason == .balance { return .noBalance }
+            if said.key { return .badKey }
+            if said.modelMissing { return .modelNotFound }
             return .badRequest
         case 403:
-            if quota { return .quotaUsedUp }
-            if balance { return .noBalance }
-            if mentions(["permission", "not have access", "access to this model", "not allowed to use"]) { return .forbidden }
+            // new-api and one-api gateways answer a spent allowance with 403.
+            if said.reason == .quota { return .quotaUsedUp }
+            if said.reason == .balance { return .noBalance }
+            if said.permission { return .forbidden }
+            if said.modelMissing { return .modelNotFound }
             return .regionNotServed
         case 404:
-            return model ? .modelNotFound : .addressNotFound
+            return said.modelMissing || said.namesModel ? .modelNotFound : .addressNotFound
         case 405:
             return .addressNotFound
         case 408:
@@ -165,13 +170,14 @@ extension AIFailure {
         case 413, 422:
             return .badRequest
         case 429:
-            if quota { return .quotaUsedUp }
-            if balance { return .noBalance }
+            if said.reason == .quota { return .quotaUsedUp }
+            if said.reason == .balance { return .noBalance }
             return .rateLimited
         case 503, 529:
-            return .overloaded
+            // A gateway with no route for the model says so with 503.
+            return said.modelMissing ? .modelNotFound : .overloaded
         case 500...599:
-            return .serverError
+            return said.modelMissing ? .modelNotFound : .serverError
         default:
             return .other
         }
@@ -192,10 +198,11 @@ extension AIFailure {
         return nil
     }
 
-    /// "try again in 20s", "in 1.5s", "in 300ms", "in 1m30s", "retry after 20 seconds".
+    /// "try again in 20s", "in 1.5s", "in 300ms", "in 1m30s", "retry in 36s",
+    /// "retry after 20 seconds".
     static func secondsToWait(in message: String) -> Double? {
         let patterns = [
-            #"try again in\s+(?:(\d+)m)?(\d+(?:\.\d+)?)(ms|s)\b"#,
+            #"(?:try again|retry) in\s+(?:(\d+)m)?(\d+(?:\.\d+)?)(ms|s)\b"#,
             #"retry after\s+()(\d+(?:\.\d+)?)\s*(seconds?|s)\b"#,
         ]
         for pattern in patterns {
@@ -223,6 +230,20 @@ extension AIFailure {
     }
 }
 
+extension AIFailure {
+    /// An answer that came back but can't be used: `why`, and the start of
+    /// what came back, for "Details".
+    public static func badAnswer(_ why: String, answer: String, status: Int? = nil, model: String? = nil) -> AIFailure {
+        let said = ServiceErrorWords.plainText(answer) ?? ""
+        let start = said.count <= 200 ? said : String(said.prefix(199)) + "…"
+        return AIFailure(.badAnswer, status: status, model: model, detail: start.isEmpty ? why : "\(why): “\(start)”")
+    }
+
+    static func badAnswer(_ why: String, answer: Data, status: Int? = nil, model: String? = nil) -> AIFailure {
+        badAnswer(why, answer: String(decoding: answer.prefix(8_192), as: UTF8.self), status: status, model: model)
+    }
+}
+
 // MARK: - Reading the system's network error
 
 extension AIFailure {
@@ -244,10 +265,10 @@ extension AIFailure {
         case -1015, -1016, -1017, -1103:
             // Can't decode or parse the answer, or it's too long.
             return AIFailure(.badAnswer, networkCode: code, detail: detail)
-        case -1012, -1013:
-            return AIFailure(.badKey, networkCode: code, detail: detail)
         default:
-            // No such host, refused, bad address, TLS and certificate trouble.
+            // No such host, refused, bad address, TLS and certificate trouble,
+            // and a login the system was asked for (a proxy's, too): the
+            // service's own verdict on the key comes as a status instead.
             return AIFailure(.cannotConnect, networkCode: code, detail: detail)
         }
     }
@@ -314,6 +335,80 @@ struct ServiceErrorWords: Equatable {
         let parts = [type, code].compactMap { $0 }
         return parts.isEmpty ? "HTTP \(status)" : "HTTP \(status): " + parts.joined(separator: ", ")
     }
+
+    /// What the words say about the error, apart from the status.
+    struct Signs: Equatable {
+        enum Reason: Equatable {
+            /// The allowance, a spend limit or a gateway's quota is used up.
+            case quota
+            /// The account has no credit or no way to pay.
+            case balance
+            /// Too many requests or tokens too quickly.
+            case pace
+        }
+
+        var reason: Reason?
+        var key = false
+        var permission = false
+        var modelMissing = false
+        var namesModel = false
+    }
+
+    /// Read from the error's code and type first, as each service documents
+    /// them, and from its message only when the code says nothing: OpenAI's
+    /// free-tier pace message also says "billing", Anthropic's spend cap
+    /// comes as a `rate_limit_error`, and gateways copy messages loosely.
+    var signs: Signs {
+        let code = [type, code].compactMap { $0 }.joined(separator: " ").lowercased()
+        let message = (message ?? "").lowercased()
+        func says(_ words: [String], _ text: String) -> Bool { words.contains { text.contains($0) } }
+        var signs = Signs()
+        if says(Self.quotaCodes, code) {
+            signs.reason = .quota
+        } else if says(Self.balanceCodes, code) {
+            signs.reason = .balance
+        } else if says(Self.paceCodes, code) || type?.lowercased() == "requests" || type?.lowercased() == "tokens" {
+            signs.reason = .pace
+        } else if says(Self.pacePhrases, message) {
+            signs.reason = .pace
+        } else if says(Self.quotaPhrases, message) {
+            signs.reason = .quota
+        } else if says(Self.balancePhrases, message) {
+            signs.reason = .balance
+        }
+        let text = code + " " + message
+        signs.key = says(["invalid_api_key", "api key", "api_key", "apikey", "invalid key", "authentication", "unauthorized", "无效的令牌", "令牌已过期"], text)
+        signs.permission = says(["permission", "not have access", "access to this model", "not allowed to use", "missing scopes"], text)
+        signs.namesModel = text.contains("model") || text.contains("模型")
+        signs.modelMissing = code.contains("model_not_found")
+            || (signs.namesModel && says(["not found", "not exist", "no such", "unknown model", "invalid model", "无可用渠道", "不存在"], message))
+        return signs
+    }
+
+    /// Codes for a used-up allowance: OpenAI's, Anthropic's spend cap
+    /// (`enforced_spend_limit_reached`), new-api and one-api gateways'.
+    static let quotaCodes = [
+        "insufficient_quota", "insufficient_user_quota", "pre_consume_token_quota_failed", "quota_exceeded",
+        "billing_hard_limit", "spend_limit", "usage_limit",
+    ]
+    static let balanceCodes = [
+        "insufficient_balance", "credit_balance", "insufficient_funds", "billing_not_active", "payment_required", "arrearage",
+    ]
+    /// OpenAI's `rate_limit_exceeded`, Anthropic's `rate_limit_error` and
+    /// `ramp_limit_exceeded`.
+    static let paceCodes = ["rate_limit", "ramp_limit", "slow_down", "too_many_requests"]
+    static let pacePhrases = [
+        "rate limit", "rate-limit", "ratelimit", "too many requests", "requests per", "tokens per", "per minute", "slow down",
+        "请求过于频繁", "请求数限制", "限流", "频率",
+    ]
+    static let quotaPhrases = [
+        "exceeded your current quota", "quota exceeded", "insufficient quota", "quota is not enough", "quota not enough",
+        "spend limit", "usage limit", "额度不足", "额度已用尽", "额度用尽", "额度已用完", "配额",
+    ]
+    static let balancePhrases = [
+        "insufficient balance", "credit balance", "insufficient credit", "insufficient funds", "out of credits",
+        "payment required", "billing", "余额", "欠费", "充值",
+    ]
 
     /// One line of at most 300 characters, with anything that looks like a
     /// key taken out: the key itself when a service repeats it, and the

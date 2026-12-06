@@ -773,25 +773,26 @@ final class PhotoNoteTests: XCTestCase {
         let regionAnswer = await failure(answering(403, ["type": "error", "error": ["type": "forbidden", "message": "Request not allowed"]]))
         let region = try XCTUnwrap(regionAnswer)
         XCTAssertEqual(region.kind, .regionNotServed)
-        XCTAssertTrue(region.message.contains("proxy"), region.message)
+        // Compared through the app's own strings, so the test reads the same in any language.
+        XCTAssertEqual(region.message, String(localized: "The service doesn't accept requests from this network (a regional limit). Turn on a proxy or use another service."))
         XCTAssertEqual(region.details, "HTTP 403 · Request not allowed")
 
         let keyAnswer = await failure(answering(401, ["type": "error", "error": ["type": "authentication_error", "message": "invalid x-api-key"]]))
         let key = try XCTUnwrap(keyAnswer)
         XCTAssertEqual(key.kind, .badKey)
-        XCTAssertTrue(key.message.contains("website"), key.message)
+        XCTAssertEqual(key.message, String(localized: "The API key is wrong or no longer valid. Copy it again from the service's website."))
         XCTAssertFalse(key.fixesItself)
 
         let busyAnswer = await failure(answering(429, ["type": "error", "error": ["type": "rate_limit_error", "message": "Please try again in 20s."]]))
         let busy = try XCTUnwrap(busyAnswer)
         XCTAssertEqual(busy.kind, .rateLimited)
         XCTAssertEqual(busy.secondsToWait, 20)
-        XCTAssertEqual(busy.message, "Too many requests too quickly. Trying again in 20 seconds.")
+        XCTAssertEqual(busy.message, String(localized: "Too many requests too quickly. Trying again in \(20) seconds."))
         XCTAssertTrue(busy.fixesItself)
 
         let missingAnswer = await failure(answering(404, ["type": "error", "error": ["type": "not_found_error", "message": "model: claude-opus-5-5"]]))
         let missing = try XCTUnwrap(missingAnswer)
-        XCTAssertEqual(missing.message, "This service has no model called “claude-opus-5-5”. Check the model name.")
+        XCTAssertEqual(missing.message, String(localized: "This service has no model called “\("claude-opus-5-5")”. Check the model name."))
 
         // Offline: the note waits for the next model instead of failing.
         let offlineAnswer = await failure { _ in throw URLError(.notConnectedToInternet) }
@@ -803,11 +804,56 @@ final class PhotoNoteTests: XCTestCase {
         // An http:// address to a domain says so, not "check the network".
         let insecureAnswer = await failure { _ in throw URLError(.appTransportSecurityRequiresSecureConnection) }
         let insecure = try XCTUnwrap(insecureAnswer)
-        XCTAssertEqual(insecure.message, "This address starts with http://, and macOS doesn't let apps use an unencrypted connection.")
+        XCTAssertEqual(insecure.message, String(localized: "This address starts with http://, and macOS doesn't let apps use an unencrypted connection."))
 
+        // A time-out says how long it really waited.
         let stuckAnswer = await failure { _ in throw URLError(.timedOut) }
         let stuck = try XCTUnwrap(stuckAnswer)
-        XCTAssertEqual(stuck.message, "No answer from the service after 120 seconds; it may be stuck. Moments tries again later.")
+        XCTAssertEqual(stuck.kind, .timedOut)
+        XCTAssertEqual(stuck.message, String(localized: "The service took too long to answer. Moments tries again later."), "Under a second is no wait worth naming")
+        XCTAssertEqual(AIFailure(.timedOut, waited: 120).message, String(localized: "No answer from the service after \(120) seconds; it may be stuck. Moments tries again later."))
+        // Waits too long to show, and no wait named, promise no countdown.
+        XCTAssertEqual(AIFailure(.rateLimited, retryAfter: 3_600).message, String(localized: "Too many requests too quickly. Moments tries again later."))
+        XCTAssertEqual(AIFailure(.rateLimited).message, String(localized: "Too many requests too quickly. Moments tries again later."))
+    }
+
+    func testOnlyNoModelOrNoNetworkTriesTheNextModel() {
+        let nextModel: Set<AIFailure.Kind> = [.notSetUp, .unavailable, .offline, .cannotConnect, .timedOut, .insecureAddress]
+        for kind in AIFailure.Kind.allCases {
+            XCTAssertEqual(PhotoNoteService.triesTheNextModel(after: AIFailure(kind, status: 400)), nextModel.contains(kind), "\(kind)")
+        }
+        // Any error of the system's network is no answer from the service,
+        // whatever it is read as: the next model is tried, as before.
+        for code in [-1011, -1012, -1013, -1015, -1016, -1017, -1103] {
+            XCTAssertTrue(PhotoNoteService.triesTheNextModel(after: AIFailure.network(code: code)), "\(code)")
+        }
+        // The service's own answer is kept as a failure.
+        XCTAssertFalse(PhotoNoteService.triesTheNextModel(after: AIFailure.http(status: 500)))
+        XCTAssertFalse(PhotoNoteService.triesTheNextModel(after: AIFailure.http(status: 429)))
+    }
+
+    func testTheQuestionsCarryTheirAnswersShape() throws {
+        // A note: its JSON shape as text that reads back the same.
+        let schemaText = try XCTUnwrap(NotePrompt.jsonSchemaText)
+        let schema = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(schemaText.utf8)) as? NSDictionary)
+        XCTAssertEqual(schema, NotePrompt.jsonSchema as NSDictionary)
+        let note = NotePrompt.question(for: NoteOrganizerContext(noteText: "x"), wait: AIConnection.organizingWait)
+        XCTAssertEqual(note.schemaJSON, schemaText)
+        XCTAssertEqual(note.maxTokens, 8_000)
+        XCTAssertEqual(note.timeout, 120)
+
+        // A chapter: the verdict's shape, a short answer, a minute without a byte.
+        let prompt = JudgePrompt(system: "Judge the trip.", user: "Facts.", allowedKeys: ["trip", "outing"])
+        let chapter = ChapterJudgeModel.question(for: prompt)
+        XCTAssertEqual(chapter.system, "Judge the trip.")
+        XCTAssertEqual(chapter.user, "Facts.")
+        XCTAssertEqual(chapter.schemaJSON, prompt.responseSchemaJSON)
+        XCTAssertEqual(chapter.maxTokens, 1_000)
+        XCTAssertEqual(chapter.timeout, 60)
+        let request = AIService.request(chapter, for: .anthropic(apiKey: "k", model: ClaudeModel.haiku.rawValue))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["max_tokens"] as? Int, 1_000)
+        XCTAssertEqual(request.timeoutInterval, 60)
     }
 
     // MARK: Migration

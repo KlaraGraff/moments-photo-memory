@@ -6,10 +6,10 @@ import SwiftUI
 /// a custom model is whatever service the person points it at. Only
 /// sections, so it can sit in any settings Form.
 struct AISettingsSections: View {
-    @AppStorage(AISettings.enabledKey) private var enabled = true
-    @AppStorage(AISettings.engineKey) private var engineRaw = AISettings.defaultEngine.rawValue
-    @AppStorage(AISettings.modelKey) private var model = ""
-    @AppStorage(AISettings.baseURLKey) private var baseURL = ""
+    @AppStorage(AISettings.enabledKey, store: AISettings.store) private var enabled = true
+    @AppStorage(AISettings.engineKey, store: AISettings.store) private var engineRaw = AISettings.defaultEngine.rawValue
+    @AppStorage(AISettings.modelKey, store: AISettings.store) private var model = ""
+    @AppStorage(AISettings.baseURLKey, store: AISettings.store) private var baseURL = ""
     @State private var apiKey = ""
     /// Only a key the person typed is ever written, so a failed keychain read
     /// can't erase the stored key.
@@ -109,7 +109,7 @@ struct AISettingsSections: View {
     /// an old Anthropic setup could not be moved over yet.
     private func markEdited() {
         fieldsEdited = true
-        UserDefaults.standard.set(CloudProvider.openAICompatible.rawValue, forKey: AISettings.providerKey)
+        AISettings.store.set(CloudProvider.openAICompatible.rawValue, forKey: AISettings.providerKey)
     }
 
     private var footer: String {
@@ -182,15 +182,16 @@ struct AISettingsSections: View {
         for attempt in 1...Self.attempts {
             let failure = await testOnce()
             guard !Task.isCancelled else { return }
-            guard let failure else {
+            guard var failure else {
                 status = .connected
                 return
             }
+            MomentsLog.error(.ai, "connection-test-failed", error: failure)
+            let pause = attempt < Self.attempts ? failure.pauseBeforeAskingAgain() : nil
+            // "Trying again in 20 seconds" only when this test does.
+            if pause == nil { failure.retryAfter = nil }
             if status != .failed(failure) { showsDetails = false }
             status = .failed(failure)
-            MomentsLog.error(.ai, "connection-test-failed", error: failure)
-            guard failure.fixesItself, attempt < Self.attempts else { return }
-            let pause: Int? = failure.retryAfter == nil ? 20 : failure.secondsToWait
             guard let pause else { return }
             do { try await Task.sleep(for: .seconds(pause)) } catch { return }
         }

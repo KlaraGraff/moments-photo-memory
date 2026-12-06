@@ -42,6 +42,29 @@ public struct AISettings: Equatable, Sendable {
     /// way; AI only adds next to them, marked and undoable.
     public static let enabledKey = "moments.ai.enabled"
 
+    /// Where the choice is kept. UI tests keep theirs in a suite of their
+    /// own, emptied at each launch, so no test changes the Mac's real setup.
+    public static let store: UserDefaults = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting"),
+           let suite = UserDefaults(suiteName: testSuiteName) {
+            return suite
+        }
+        #endif
+        return .standard
+    }()
+
+    #if DEBUG
+    static let testSuiteName = "com.momentsphotomemory.Moments.ui-testing.ai"
+
+    /// Each UI test starts at the default AI setup, whatever address or
+    /// model an earlier test typed (its key was only ever kept in memory).
+    static func emptyTestStore() {
+        guard store !== UserDefaults.standard else { return }
+        store.removePersistentDomain(forName: testSuiteName)
+    }
+    #endif
+
     public var enabled = true
     public var engine: AIEngine = .onDevice
     /// `.claude` only for a key saved before the custom model; a custom
@@ -63,7 +86,7 @@ public struct AISettings: Equatable, Sendable {
     /// Nothing changes when the Keychain can't be read (it is tried again
     /// next time), so a working setup is never dropped.
     public static func moveOldAnthropicSetup(
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = AISettings.store,
         lookup: (CloudProvider) -> AIKeychain.Lookup = AIKeychain.lookup(for:),
         store: (String, CloudProvider) -> Bool = AIKeychain.setKey(_:for:)
     ) {
@@ -85,7 +108,7 @@ public struct AISettings: Equatable, Sendable {
 
     static let anthropicAddress = "https://api.anthropic.com/v1"
 
-    public static func load(from defaults: UserDefaults = .standard) -> AISettings {
+    public static func load(from defaults: UserDefaults = AISettings.store) -> AISettings {
         var settings = AISettings()
         settings.enabled = defaults.object(forKey: enabledKey) as? Bool ?? true
         settings.engine = defaults.string(forKey: engineKey).flatMap(AIEngine.init(rawValue:)) ?? defaultEngine
@@ -316,24 +339,27 @@ struct CloudOrganizer: NoteOrganizing {
     }
 }
 
-/// The connections questions to a cloud model go through, one for each
-/// wait, so the whole answer has to come within it: a request's own time
-/// limit starts again with every bit of data that arrives.
+/// The connections questions to a cloud model go through. A question may
+/// go `…Wait` seconds without a byte back. A busy service may hold it longer
+/// while it sends keep-alive blank lines (DeepSeek does, and closes a
+/// question it hasn't started within ten minutes), up to `longest` in all.
+/// Settings' test is told within half a minute either way.
 enum AIConnection {
     static let organizingWait: Double = 120
     static let judgingWait: Double = 60
-    /// Settings' "Status": a service that takes the question and never
-    /// answers is told within half a minute.
     static let testingWait: Double = 30
+    /// The longest a whole answer may take: ten minutes in a queue, then
+    /// the answer itself.
+    static let longest: Double = 15 * 60
 
-    static let organizing = session(waiting: organizingWait)
-    static let judging = session(waiting: judgingWait)
-    static let testing = session(waiting: testingWait)
+    static let organizing = session(silence: organizingWait, whole: longest)
+    static let judging = session(silence: judgingWait, whole: longest)
+    static let testing = session(silence: testingWait, whole: testingWait)
 
-    private static func session(waiting seconds: Double) -> URLSession {
+    private static func session(silence: Double, whole: Double) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = seconds
-        configuration.timeoutIntervalForResource = seconds
+        configuration.timeoutIntervalForRequest = silence
+        configuration.timeoutIntervalForResource = whole
         return URLSession(configuration: configuration)
     }
 }

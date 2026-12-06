@@ -161,7 +161,7 @@ public enum NoteOrganizerParser {
         guard let start = reply.firstIndex(of: "{"), let end = reply.lastIndex(of: "}"), start < end,
               let data = String(reply[start...end]).data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw AIFailure(.badAnswer, detail: "The answer has no JSON object with the note's fields.")
+            throw AIFailure.badAnswer("The answer has no JSON object with the note's fields", answer: reply)
         }
         func field(_ name: String) -> String? {
             guard let value = object[name] as? String else { return nil }

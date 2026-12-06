@@ -110,8 +110,9 @@ and `MainThreadSampler.swift` measure; `UnitTestHost.swift` keeps the unit-test
 host windowless; `macos/Sources/Moments/Sharing/SharingLab.swift` lets the
 sharing lab (`docs/sharing-lab.md`) drive the app. Under UI testing, AI keys
 are kept in memory instead of the keychain (`AIKeychain` in
-`macos/Sources/Moments/Notes/NoteOrganizers.swift`) and the AI settings start
-from their defaults.
+`macos/Sources/Moments/Notes/NoteOrganizers.swift`), and the AI settings live
+in a defaults suite of their own (`AISettings.store`), emptied at each launch,
+so a test never changes the Mac's real AI setup.
 
 ## Directories of the app
 

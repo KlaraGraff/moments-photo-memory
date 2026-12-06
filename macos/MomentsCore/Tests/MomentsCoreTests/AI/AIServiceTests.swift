@@ -134,14 +134,25 @@ final class AIServiceTests: XCTestCase {
         XCTAssertThrowsError(try AIService.text(status: 200, body: filtered, endpoint: chat)) { error in
             XCTAssertEqual((error as? AIFailure)?.kind, .refused)
         }
-        XCTAssertThrowsError(try AIService.text(status: 200, body: Data("<html>ok</html>".utf8), endpoint: chat)) { error in
+        // A web page where the service should be: its title says what it is.
+        let page = Data("<html><head><title>Sign in to the network</title></head><body>…</body></html>".utf8)
+        XCTAssertThrowsError(try AIService.text(status: 200, body: page, endpoint: chat)) { error in
             XCTAssertEqual((error as? AIFailure)?.kind, .badAnswer)
             XCTAssertEqual((error as? AIFailure)?.status, 200)
+            XCTAssertEqual((error as? AIFailure)?.detail, "No text in the answer: “Sign in to the network”")
         }
+        // DeepSeek sends blank lines while a busy question waits its turn.
+        var waited = Data("\n\n\n".utf8)
+        waited.append(answer)
+        XCTAssertEqual(try AIService.text(status: 200, body: waited, endpoint: chat), "Sure! The cafe sounds lovely.")
         // A gateway that answers an error with 200.
         let quota = json(["error": ["message": "You exceeded your current quota.", "type": "insufficient_quota"]])
         XCTAssertThrowsError(try AIService.text(status: 200, body: quota, endpoint: chat)) { error in
             XCTAssertEqual((error as? AIFailure)?.kind, .quotaUsedUp)
+        }
+        let paced = json(["error": ["message": "Rate limit reached", "type": "requests", "code": "rate_limit_exceeded"]])
+        XCTAssertThrowsError(try AIService.text(status: 200, body: paced, endpoint: chat)) { error in
+            XCTAssertEqual((error as? AIFailure)?.kind, .rateLimited)
         }
         let key = json(["error": ["message": "Invalid API key"]])
         XCTAssertThrowsError(try AIService.text(status: 200, body: key, endpoint: chat)) { error in
@@ -192,7 +203,9 @@ final class AIServiceTests: XCTestCase {
         XCTAssertEqual(offline?.kind, .offline)
         let slow = await failure { _ in throw URLError(.timedOut) }
         XCTAssertEqual(slow?.kind, .timedOut)
-        XCTAssertEqual(slow?.waited, 30)
+        // How long it really waited, not the question's limit: a busy
+        // service's blank lines can hold a question past it.
+        XCTAssertEqual(slow?.waited, 0)
         let insecure = await failure { _ in throw NSError(domain: NSURLErrorDomain, code: -1022) }
         XCTAssertEqual(insecure?.kind, .insecureAddress)
         let nobody = await failure { _ in throw URLError(.cannotConnectToHost) }

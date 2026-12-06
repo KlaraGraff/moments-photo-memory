@@ -62,12 +62,12 @@ extension AIFailure {
     /// The wait the service asked for, in whole seconds, when it is short
     /// enough to wait for here (two minutes at most).
     var secondsToWait: Int? {
-        guard let retryAfter, retryAfter <= 120 else { return nil }
-        return max(1, Int(retryAfter.rounded(.up)))
+        retryAfter == nil ? nil : pauseBeforeAskingAgain()
     }
 
     /// The service's or the system's own words, with its status or error
-    /// code, as they came: for "Details" and for sending diagnostics.
+    /// code, as they came, for "Details". Never logged: they can name an
+    /// account.
     var details: String {
         var parts: [String] = []
         if let status, !detail.hasPrefix("HTTP \(status)") { parts.append("HTTP \(status)") }

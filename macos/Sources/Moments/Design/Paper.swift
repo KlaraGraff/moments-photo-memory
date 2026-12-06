@@ -37,6 +37,12 @@ enum Paper {
     static let partner = Color(red: 0.541, green: 0.353, blue: 0.549)
     /// The white border of a printed photo, the only near-white surface.
     static let printPaper = Color(red: 0.998, green: 0.996, blue: 0.992)
+
+    /// One of the colours above for drawing with Core Graphics (a PDF, a
+    /// postcard), so drawn pages use the same tones as the screen.
+    static func cgColor(_ color: Color, opacity: Double = 1) -> CGColor {
+        color.opacity(opacity).resolve(in: EnvironmentValues()).cgColor
+    }
 }
 
 // MARK: - Type

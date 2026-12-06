@@ -188,7 +188,7 @@ sharing lab (`docs/sharing-lab.md`) drive the app.
 <!-- directories: . -->
 | Directory | What lives here |
 |---|---|
-| `.github` | CI workflows and a shared setup action (see CI in `AGENTS.md`) |
+| `.github` | CI workflows and their shared setup actions (see CI in `AGENTS.md`) |
 | `demo` | The web prototype's synthetic sample data |
 | `docs` | This map, design rules and the sharing lab; `docs/archive/` keeps finished plans and records (history, never a reason to change code) |
 | `macos` | The app, its package, tests, configuration and project spec (`macos/project.yml`) |

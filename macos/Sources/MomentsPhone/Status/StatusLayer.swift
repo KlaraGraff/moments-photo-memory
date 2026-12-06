@@ -28,15 +28,18 @@ private extension StatusNotice {
                 Text("Update Moments to keep syncing")
                 Text("A device is using a newer version of Moments. What you wrote is still on this iPhone and syncs after the update.")
             }
+        // Counts go through String(localized:), as on the Mac: written as a
+        // counted Text key, the translation export read them as "%@" and
+        // missed the catalog's "%lld" entries.
         case .offline(let unsent):
             VStack(alignment: .leading) {
                 Text("No connection")
                 if unsent > 0 {
-                    Text("\(unsent) memories are saved on this iPhone and sync once you're online.")
+                    Text(String(localized: "\(unsent) memories are saved on this iPhone and sync once you're online."))
                 }
             }
         case .syncing(let remaining):
-            Text("Syncing, \(remaining) left")
+            Text(String(localized: "Syncing, \(remaining) left"))
         }
     }
 

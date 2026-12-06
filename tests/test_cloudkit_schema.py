@@ -8,18 +8,72 @@ SPEC = importlib.util.spec_from_file_location("cloudkit_schema", ROOT / "scripts
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+DEPLOYED = """DEFINE SCHEMA
+
+RECORD TYPE Trip (
+    "___recordID" REFERENCE QUERYABLE,
+    "name" STRING,
+    "updatedAt" TIMESTAMP,
+    "roles" LIST<INT64>,
+    GRANT READ TO "_world"
+);
+"""
+
 
 class CloudKitSchemaTests(unittest.TestCase):
-    def test_the_deployed_schema_matches_the_sync_layer(self):
+    def test_the_schema_matches_the_sync_layer_and_keeps_what_is_deployed(self):
         """A failure means SyncSchema.swift changed: regenerate the schema and
-        deploy it to Production before shipping (see the script)."""
-        self.assertEqual(MODULE.main(), 0)
+        deploy it to Production before shipping (see the script), or put back
+        what Production already has."""
+        self.assertEqual(MODULE.main([]), 0)
 
     def test_every_field_kind_has_a_cloudkit_type(self):
         swift = MODULE.SWIFT.read_text()
         kinds = set(MODULE.re.findall(r'SyncFieldSpec\("\w+", \.(\w+)', swift))
         self.assertTrue(kinds)
         self.assertLessEqual(kinds, set(MODULE.KINDS))
+
+    def test_every_library_record_carries_its_id_and_format_and_the_device_list_does_not(self):
+        types = MODULE.parse(MODULE.CKDB.read_text())
+        self.assertIn("SyncDevice", types)
+        self.assertEqual(set(types["SyncDevice"]) - {f for f in types["SyncDevice"] if f.startswith("___")},
+                         {"platform", "appVersion", "reads", "writes", "lastSeenAt"})
+        for name, fields in types.items():
+            if name in ("Users", "SyncDevice"):
+                continue
+            self.assertEqual(fields.get("mid"), "STRING", name)
+            self.assertEqual(fields.get("fmt"), "INT64", name)
+
+    def test_the_deployed_file_is_a_real_schema(self):
+        deployed = MODULE.parse(MODULE.DEPLOYED.read_text())
+        self.assertGreaterEqual(len(deployed), 17, "Users plus the 16 library types deployed on 2026-11-29")
+        self.assertEqual(deployed["Trip"]["name"], "STRING")
+
+    def test_parse_reads_types_fields_and_lists_but_not_indexes_or_grants(self):
+        self.assertEqual(MODULE.parse(DEPLOYED), {
+            "Trip": {"___recordID": "REFERENCE", "name": "STRING", "updatedAt": "TIMESTAMP", "roles": "LIST<INT64>"}
+        })
+
+    def test_adding_is_fine_but_waits_for_a_deploy(self):
+        deployed = MODULE.parse(DEPLOYED)
+        needed = MODULE.parse(DEPLOYED.replace('"name" STRING,', '"name" STRING,\n    "fmt" INT64,')
+                              + 'RECORD TYPE SyncDevice (\n    "reads" INT64\n);\n')
+        self.assertEqual(MODULE.lost(deployed, needed), [])
+        self.assertEqual(MODULE.pending(deployed, needed), ["Trip.fmt INT64", "record type SyncDevice"])
+        self.assertEqual(MODULE.pending(deployed, deployed), [])
+
+    def test_removing_or_retyping_what_is_deployed_fails(self):
+        deployed = MODULE.parse(DEPLOYED)
+        removed_field = MODULE.parse(DEPLOYED.replace('    "name" STRING,\n', ''))
+        self.assertEqual(MODULE.lost(deployed, removed_field), ["Trip.name is deployed but no longer in the schema"])
+        retyped = MODULE.parse(DEPLOYED.replace('"updatedAt" TIMESTAMP', '"updatedAt" STRING'))
+        self.assertEqual(MODULE.lost(deployed, retyped),
+                         ["Trip.updatedAt is deployed as TIMESTAMP but the schema now says STRING"])
+        self.assertEqual(MODULE.lost(deployed, {}), ["record type Trip is deployed but no longer in the schema"])
+
+    def test_the_release_check_fails_while_something_waits_for_a_deploy(self):
+        waiting = MODULE.pending(MODULE.parse(MODULE.DEPLOYED.read_text()), MODULE.parse(MODULE.CKDB.read_text()))
+        self.assertEqual(MODULE.main(["--release"]), 1 if waiting else 0)
 
 
 if __name__ == "__main__":

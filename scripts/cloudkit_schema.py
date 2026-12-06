@@ -1,15 +1,29 @@
 #!/usr/bin/env python3
 """The CloudKit schema the sync layer needs, generated from SyncSchema.swift.
 
-macos/Config/CloudKitSchema.ckdb is the schema deployed to the container's
-Production environment. A Production schema only grows: a record type or
-field can be added, never removed or retyped. So when SyncSchema.swift adds
-a type or field, regenerate the file, import it into Development in the
-CloudKit Console (Import Schema), deploy it to Production with the owner's
-go-ahead, and only then ship a build that writes the new field.
+Two files:
 
-    python3 scripts/cloudkit_schema.py          # check the file is current
-    python3 scripts/cloudkit_schema.py --write  # regenerate it
+- macos/Config/CloudKitSchema.ckdb: the schema the code needs, generated
+  from SyncSchema.swift (every library record type, the "mid" and "fmt"
+  fields every record carries, and the device list's record type).
+- macos/Config/CloudKitSchema.deployed.ckdb: what the container's
+  Production environment holds now. It changes only when the owner has
+  agreed to a deploy and it is done (--mark-deployed).
+
+A Production schema only grows: a record type or field can be added, never
+removed or retyped. So the needed schema must always contain the deployed
+one. When SyncSchema.swift adds a type or field: regenerate, import it into
+Development in the CloudKit Console (Import Schema; the development
+environment also adds what a debug build writes), deploy it to Production
+with the owner's go-ahead, run --mark-deployed, and only then ship a build
+that writes it. The release check (--release, run by scripts/preflight.py)
+fails while anything is still waiting to be deployed.
+
+    python3 scripts/cloudkit_schema.py                 # check both files
+    python3 scripts/cloudkit_schema.py --write         # regenerate the needed schema
+    python3 scripts/cloudkit_schema.py --pending       # list what Production lacks
+    python3 scripts/cloudkit_schema.py --release       # fail unless Production has it all
+    python3 scripts/cloudkit_schema.py --mark-deployed # after the owner's go-ahead and the deploy
 """
 import pathlib
 import re
@@ -18,6 +32,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SWIFT = ROOT / "macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift"
 CKDB = ROOT / "macos/Config/CloudKitSchema.ckdb"
+DEPLOYED = ROOT / "macos/Config/CloudKitSchema.deployed.ckdb"
 
 # References are stored as plain ID strings and Bools as integers (see
 # CloudKitRecordCoding.swift).
@@ -26,16 +41,29 @@ KINDS = {"string": "STRING", "reference": "STRING", "int": "INT64", "double": "D
 SYSTEM = ['"___createTime" TIMESTAMP', '"___createdBy" REFERENCE', '"___etag" STRING',
           '"___modTime" TIMESTAMP', '"___modifiedBy" REFERENCE', '"___recordID" REFERENCE QUERYABLE']
 GRANTS = ['GRANT WRITE TO "_creator"', 'GRANT CREATE TO "_icloud"', 'GRANT READ TO "_world"']
+FIELD = re.compile(r'SyncFieldSpec\("(\w+)", \.(\w+)')
+
+
+def constant(swift: str, name: str) -> str:
+    return re.search(rf'static let {name} = "(\w+)"', swift).group(1)
 
 
 def record_types(swift: str) -> dict:
     names = dict(re.findall(r'case (\w+) = "(\w+)"', swift))
+    id_field = constant(swift, "idField")
+    format_field = constant(swift, "formatField")
     types = {}
     for case, body in re.findall(r'\.(\w+): SyncTypeSpec\(\s*fields: \[(.*?)\]', swift, re.S):
-        fields = [(name, KINDS[kind]) for name, kind in re.findall(r'SyncFieldSpec\("(\w+)", \.(\w+)', body)]
-        id_field = re.search(r'static let idField = "(\w+)"', swift).group(1)
-        types[names[case]] = fields + [(id_field, "STRING")]
+        fields = [(name, KINDS[kind]) for name, kind in FIELD.findall(body)]
+        types[names[case]] = fields + [(id_field, "STRING"), (format_field, "INT64")]
+    # The device list: not a library record, so no ID or format stamp.
+    device_body = re.search(r'static let deviceFields: \[SyncFieldSpec\] = \[(.*?)\]', swift, re.S).group(1)
+    types[constant(swift, "deviceRecordType")] = [(name, KINDS[kind]) for name, kind in FIELD.findall(device_body)]
     return types
+
+
+def library_case_count(swift: str) -> int:
+    return len(re.findall(r'^\s+case \w+ = "\w+"$', swift.split("public enum SyncSchema")[0], re.M))
 
 
 def render(types: dict) -> str:
@@ -49,15 +77,58 @@ def render(types: dict) -> str:
     return "\n".join(out)
 
 
-def main() -> int:
+def parse(text: str) -> dict:
+    """{record type: {field: type}} of a .ckdb file. Index markers such as
+    QUERYABLE and the grants are left out: only types and fields are
+    fixed once deployed."""
+    types = {}
+    for name, body in re.findall(r'RECORD TYPE (\w+) \((.*?)\n\);', text, re.S):
+        fields = {}
+        for line in body.splitlines():
+            found = re.match(r'\s*"(\w+)" ([A-Z0-9]+(?:<[A-Z0-9]+>)?)', line)
+            if found:
+                fields[found.group(1)] = found.group(2)
+        types[name] = fields
+    return types
+
+
+def lost(deployed: dict, needed: dict) -> list:
+    """What the needed schema drops or retypes from the deployed one. A
+    Production schema cannot lose either, so this must stay empty."""
+    problems = []
+    for name, fields in deployed.items():
+        if name not in needed:
+            problems.append(f"record type {name} is deployed but no longer in the schema")
+            continue
+        for field, kind in fields.items():
+            if field not in needed[name]:
+                problems.append(f"{name}.{field} is deployed but no longer in the schema")
+            elif needed[name][field] != kind:
+                problems.append(f"{name}.{field} is deployed as {kind} but the schema now says {needed[name][field]}")
+    return problems
+
+
+def pending(deployed: dict, needed: dict) -> list:
+    """What the needed schema adds to the deployed one: waits for a deploy."""
+    waiting = []
+    for name, fields in needed.items():
+        if name not in deployed:
+            waiting.append(f"record type {name}")
+            continue
+        waiting += [f"{name}.{field} {kind}" for field, kind in fields.items() if field not in deployed[name]]
+    return waiting
+
+
+def main(argv: list | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     swift = SWIFT.read_text()
     types = record_types(swift)
-    expected_cases = len(re.findall(r'^\s+case \w+ = "\w+"$', swift.split("public enum SyncSchema")[0], re.M))
-    if len(types) != expected_cases:
-        print(f"parsed {len(types)} record types but SyncRecordType has {expected_cases} cases", file=sys.stderr)
+    if len(types) != library_case_count(swift) + 1:
+        print(f"parsed {len(types) - 1} library record types but SyncRecordType has "
+              f"{library_case_count(swift)} cases", file=sys.stderr)
         return 1
     text = render(types)
-    if "--write" in sys.argv:
+    if "--write" in argv:
         CKDB.write_text(text)
         print(f"wrote {CKDB.relative_to(ROOT)} ({len(types)} record types)")
         return 0
@@ -66,7 +137,32 @@ def main() -> int:
               "python3 scripts/cloudkit_schema.py --write, then import it into Development "
               "and deploy it to Production (owner's go-ahead) before shipping.", file=sys.stderr)
         return 1
-    print(f"CloudKit schema matches SyncSchema.swift ({len(types)} record types)")
+    needed = parse(text)
+    deployed = parse(DEPLOYED.read_text())
+    problems = lost(deployed, needed)
+    if problems:
+        print("The Production schema only grows, but SyncSchema.swift no longer has what "
+              f"{DEPLOYED.relative_to(ROOT)} says is deployed:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        print("Put it back (a field can stop being written, never be removed or retyped).", file=sys.stderr)
+        return 1
+    waiting = pending(deployed, needed)
+    if "--mark-deployed" in argv:
+        DEPLOYED.write_text(text)
+        print(f"wrote {DEPLOYED.relative_to(ROOT)}: Production now has {len(types)} record types")
+        return 0
+    if "--pending" in argv:
+        print("\n".join(waiting) if waiting else "Production has everything the schema needs")
+        return 0
+    if "--release" in argv and waiting:
+        print("Not deployed to Production yet: " + ", ".join(waiting) + ". A build that writes it "
+              "fails to sync for real users. Ask the owner, deploy it (CloudKit Console › "
+              "Deploy Schema Changes), then run python3 scripts/cloudkit_schema.py --mark-deployed.",
+              file=sys.stderr)
+        return 1
+    print(f"CloudKit schema matches SyncSchema.swift ({len(types)} record types) and keeps "
+          f"everything deployed; {len(waiting)} additions wait for a deploy")
     return 0
 
 

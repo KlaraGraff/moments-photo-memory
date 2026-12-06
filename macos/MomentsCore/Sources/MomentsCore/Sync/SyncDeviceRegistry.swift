@@ -1,0 +1,311 @@
+import Foundation
+
+/// One device's entry in a zone's device list (``SyncSchema/deviceRecordType``).
+/// Each device writes only its own entry, in every zone it syncs, and never
+/// deletes one; the others read the list to decide which format to write
+/// (``SyncFormatGate``).
+public struct SyncDeviceRegistration: Equatable, Sendable, Codable {
+    /// A random ID made once per install (``SyncDeviceIdentity``).
+    public var deviceID: String
+    /// `macOS` or `iOS`.
+    public var platform: String
+    /// The app's version and build, for diagnostics.
+    public var appVersion: String
+    /// The newest sync format this device reads.
+    public var reads: Int
+    /// The sync format it writes now.
+    public var writes: Int
+    /// When it last listed itself, which it does at least daily while in use.
+    public var lastSeen: Date
+
+    public init(deviceID: String, platform: String, appVersion: String, reads: Int, writes: Int, lastSeen: Date) {
+        self.deviceID = deviceID
+        self.platform = platform
+        self.appVersion = appVersion
+        self.reads = reads
+        self.writes = writes
+        self.lastSeen = SyncRecord.normalizedDate(lastSeen)
+    }
+
+    static let recordNamePrefix = "device-"
+
+    /// The entry's record name: one per device, the same in every zone.
+    public var recordName: String { Self.recordNamePrefix + deviceID }
+
+    /// The record's fields (``SyncSchema/deviceFields``).
+    public var fields: [String: SyncValue] {
+        [
+            "platform": .string(platform),
+            "appVersion": .string(appVersion),
+            "reads": .int(reads),
+            "writes": .int(writes),
+            "lastSeenAt": .date(lastSeen)
+        ]
+    }
+
+    /// Reads an entry from the zone. Nil for anything that is not a whole,
+    /// sensible entry, which is then ignored.
+    public init?(recordName: String, fields: [String: SyncValue]) {
+        guard recordName.hasPrefix(Self.recordNamePrefix) else { return nil }
+        let id = String(recordName.dropFirst(Self.recordNamePrefix.count))
+        guard !id.isEmpty,
+              case .string(let platform)? = fields["platform"],
+              case .string(let appVersion)? = fields["appVersion"],
+              case .int(let reads)? = fields["reads"],
+              case .int(let writes)? = fields["writes"],
+              case .date(let lastSeen)? = fields["lastSeenAt"],
+              reads > 0, writes > 0 else { return nil }
+        self.init(deviceID: id, platform: platform, appVersion: appVersion, reads: reads, writes: writes, lastSeen: lastSeen)
+    }
+
+    /// Whether the device synced within `window` of `now`. One whose clock
+    /// runs ahead counts as in use.
+    public func isActive(now: Date, window: TimeInterval = SyncFormat.activeWindow) -> Bool {
+        now.timeIntervalSince(lastSeen) < window
+    }
+
+    /// The platform this build runs on.
+    public static var currentPlatform: String {
+        #if os(iOS)
+        return "iOS"
+        #elseif os(macOS)
+        return "macOS"
+        #else
+        return "other"
+        #endif
+    }
+}
+
+/// This install's device ID: random, made once, kept in a file the app
+/// chooses. It says nothing about the device or its person.
+public enum SyncDeviceIdentity {
+    public static func load(file: URL) throws -> String {
+        if let data = try? Data(contentsOf: file) {
+            let saved = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if UUID(uuidString: saved) != nil { return saved }
+        }
+        let made = UUID().uuidString
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(made.utf8).write(to: file, options: .atomic)
+        return made
+    }
+}
+
+/// What one device knows about the sync format of one zone: the zone's
+/// device list, the newest format it has met, and its own entry. Kept in a
+/// file next to the zone's other sync state.
+///
+/// Whatever talks to the server uses it in four places:
+/// - every device entry fetched goes to ``fetchedDevice(recordName:fields:systemFields:)``;
+/// - every library record fetched (or handed back by a conflict) is checked
+///   with ``admits(_:)`` first. A record in a format this build cannot read
+///   is refused: it is not applied, the fetch stops there, and the device
+///   stops syncing until it is updated (``needsUpdate``). The server's
+///   change token must not move past a refused record, so that an updated
+///   build fetches it again;
+/// - nothing is sent unless ``maySend`` (a fetch since launch, and no
+///   newer format met); records leave stamped with ``writeFormat(now:)``;
+/// - this device's own entry is saved whenever ``registrationToSend(now:)``
+///   returns one.
+public final class SyncDeviceRegistry {
+    private struct Saved: Codable, Equatable {
+        /// The zone's device list as last fetched, by device ID.
+        var devices: [String: SyncDeviceRegistration] = [:]
+        /// The newest format met in the zone: in a record's stamp or a
+        /// device's entry, read or refused. Never goes down.
+        var highestFormatSeen = 1
+        /// This device's entry as the zone holds it after its last save.
+        var ownEntry: SyncDeviceRegistration?
+        /// The server's bookkeeping for that entry (CloudKit's archived
+        /// system fields), quoted by the next save.
+        var ownSystemFields: Data?
+    }
+
+    public let deviceID: String
+    public let platform: String
+    public let appVersion: String
+    /// The newest format this build reads and writes.
+    public let reads: Int
+    /// The oldest format this build can still write.
+    public let oldestWritable: Int
+    private let file: URL
+    private var saved: Saved
+    private var dirty = false
+    /// Whether a whole fetch has completed since this registry was made
+    /// (the app makes one per launch).
+    public private(set) var hasFetchedSinceLaunch = false
+
+    public init(
+        file: URL,
+        deviceID: String,
+        platform: String = SyncDeviceRegistration.currentPlatform,
+        appVersion: String,
+        reads: Int = SyncFormat.current,
+        oldestWritable: Int = SyncFormat.oldestWritable
+    ) {
+        self.file = file
+        self.deviceID = deviceID
+        self.platform = platform
+        self.appVersion = appVersion
+        self.reads = reads
+        self.oldestWritable = oldestWritable
+        self.saved = (try? Data(contentsOf: file)).flatMap { try? Self.decoder.decode(Saved.self, from: $0) } ?? Saved()
+    }
+
+    // MARK: Receiving
+
+    /// A device entry fetched from the zone, this device's own included
+    /// (the echo of its last save, whose bookkeeping is kept for the next).
+    public func fetchedDevice(recordName: String, fields: [String: SyncValue], systemFields: Data?) {
+        guard let entry = SyncDeviceRegistration(recordName: recordName, fields: fields) else { return }
+        if saved.devices[entry.deviceID] != entry {
+            saved.devices[entry.deviceID] = entry
+            dirty = true
+        }
+        noteFormat(entry.writes)
+        if entry.deviceID == deviceID {
+            saved.ownEntry = entry
+            saved.ownSystemFields = systemFields
+            dirty = true
+        }
+    }
+
+    /// Whether this build can read a library record from the zone, given
+    /// in its wire spelling. A record in a newer format is refused, and
+    /// from then on this device needs updating.
+    public func admits(_ wireRecord: SyncRecord) -> Bool {
+        admits(format: SyncFormat.format(of: wireRecord))
+    }
+
+    public func admits(format: Int) -> Bool {
+        noteFormat(format)
+        return format <= reads
+    }
+
+    /// A whole fetch is done. Until one is, nothing goes out: the zone may
+    /// have moved on to a format this build does not read while it was away.
+    public func fetchCompleted() {
+        hasFetchedSinceLaunch = true
+    }
+
+    private func noteFormat(_ format: Int) {
+        guard format > saved.highestFormatSeen else { return }
+        saved.highestFormatSeen = format
+        dirty = true
+    }
+
+    // MARK: Deciding
+
+    /// The zone's device list as this device knows it.
+    public var devices: [SyncDeviceRegistration] {
+        saved.devices.values.sorted { $0.deviceID < $1.deviceID }
+    }
+
+    public var highestFormatSeen: Int { saved.highestFormatSeen }
+
+    public func decision(now: Date) -> SyncFormatDecision {
+        SyncFormatGate.decide(
+            reads: reads,
+            oldestWritable: oldestWritable,
+            ownDeviceID: deviceID,
+            devices: devices,
+            highestFormatSeen: saved.highestFormatSeen,
+            now: now
+        )
+    }
+
+    /// The newest format written in the zone, as far as this device knows.
+    public var zoneFormat: Int {
+        saved.devices.values.reduce(max(1, saved.highestFormatSeen)) { max($0, $1.writes) }
+    }
+
+    /// This device met a format it cannot read: it must be updated before
+    /// it syncs again. What the person writes meanwhile waits here.
+    public var needsUpdate: Bool {
+        zoneFormat > reads
+    }
+
+    /// Whether anything may be sent now.
+    public var maySend: Bool {
+        hasFetchedSinceLaunch && !needsUpdate
+    }
+
+    /// The format to stamp on records sent now; nil while nothing may go out.
+    public func writeFormat(now: Date) -> Int? {
+        guard hasFetchedSinceLaunch else { return nil }
+        return decision(now: now).writeFormat
+    }
+
+    // MARK: This device's entry
+
+    /// This device's entry to save in the zone now, and the server's
+    /// bookkeeping to quote; nil when the zone's copy is current or nothing
+    /// may go out. It is due when the zone has none, when this build or the
+    /// format it writes changed, and once a day while in use.
+    public func registrationToSend(now: Date) -> (entry: SyncDeviceRegistration, systemFields: Data?)? {
+        guard let writes = writeFormat(now: now) else { return nil }
+        let entry = SyncDeviceRegistration(
+            deviceID: deviceID, platform: platform, appVersion: appVersion,
+            reads: reads, writes: writes, lastSeen: now
+        )
+        if let current = saved.ownEntry,
+           current.platform == entry.platform, current.appVersion == entry.appVersion,
+           current.reads == entry.reads, current.writes == entry.writes,
+           now.timeIntervalSince(current.lastSeen) < SyncFormat.registrationRefresh {
+            return nil
+        }
+        return (entry, saved.ownSystemFields)
+    }
+
+    /// The zone took this device's entry.
+    public func didSendRegistration(_ entry: SyncDeviceRegistration, systemFields: Data?) {
+        saved.ownEntry = entry
+        saved.ownSystemFields = systemFields
+        saved.devices[entry.deviceID] = entry
+        noteFormat(entry.writes)
+        dirty = true
+    }
+
+    /// The save met another copy of this device's entry (a stale change
+    /// tag): keep the server's bookkeeping, so the next save replaces it.
+    public func registrationConflicted(serverSystemFields: Data?) {
+        saved.ownEntry = nil
+        saved.ownSystemFields = serverSystemFields
+        dirty = true
+    }
+
+    /// The zone no longer has this device's entry (it was deleted): the
+    /// next save makes it afresh.
+    public func registrationIsGone() {
+        saved.ownEntry = nil
+        saved.ownSystemFields = nil
+        saved.devices[deviceID] = nil
+        dirty = true
+    }
+
+    // MARK: Files
+
+    /// Writes what changed since the last flush. Call it with the zone's
+    /// other sync state, before the engine state that acknowledges a fetch.
+    public func flush() throws {
+        guard dirty else { return }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Self.encoder.encode(saved).write(to: file, options: .atomic)
+        dirty = false
+    }
+
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .secondsSince1970
+        encoder.dataEncodingStrategy = .base64
+        return encoder
+    }()
+
+    private static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        decoder.dataDecodingStrategy = .base64
+        return decoder
+    }()
+}

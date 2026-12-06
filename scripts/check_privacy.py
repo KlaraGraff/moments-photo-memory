@@ -21,6 +21,8 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archiv
        'scripts/design_baseline.json',
        'macos/Config/Signing.xcconfig','macos/Config/Local.xcconfig.example',
        'macos/Config/Moments.entitlements','macos/Config/Moments-Info.plist',
+       # The UI test runner may listen on 127.0.0.1 (a fake AI service).
+       'macos/Tests/MomentsUITests/MomentsUITests.entitlements',
        'macos/Config/CloudKitSchema.ckdb',
        # What the container's Production environment holds (type and field names only).
        'macos/Config/CloudKitSchema.deployed.ckdb',

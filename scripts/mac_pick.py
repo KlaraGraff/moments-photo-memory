@@ -46,6 +46,11 @@ LANE_PAUSE_MINUTES = 60
 # Macs too (12-06: the window lane, shared with two other repositories, ran
 # one UI job about every 50 minutes while 15 of ours waited up to 5 hours).
 BACKLOG_MINUTES = 30
+# ...unless GitHub's Macs are behind too (12-06: a UI part sent there waited
+# 110 minutes; the account runs 5 macOS jobs at a time). A job queued longer
+# than STRAGGLER_MINUTES is left out of both measures: it is waiting for
+# something else (a run moved twice, or a lost job).
+STRAGGLER_MINUTES = 240
 # Jobs of these workflows can run on the Mac; only their runs are read, and a
 # rescue scans at most every RESCUE_EVERY_MINUTES. The workflows' token may
 # make 1,000 API calls an hour for the whole repository (12-06: a rescue on
@@ -308,12 +313,26 @@ def stuck_lanes(pairs, now=None):
     return stuck
 
 
+def hosted_behind(pairs, now=None):
+    """Minutes our oldest job has waited for GitHub's Macs, if
+    BACKLOG_MINUTES or more."""
+    now = now or datetime.now(timezone.utc)
+    waits = [minutes_since(job['created_at'], now) for _, job in pairs
+             if job['status'] == 'queued' and any(l.startswith('macos-') for l in job.get('labels', []))]
+    waits = [w for w in waits if w < STRAGGLER_MINUTES]
+    longest = max(waits, default=0)
+    return longest if longest >= BACKLOG_MINUTES else None
+
+
 def crowded_lanes(pairs, now=None):
     """{lane: (minutes, runs)} for each Mac lane where one of our jobs has
     waited BACKLOG_MINUTES, even while the lane runs our jobs. runs leaves out
     every run with a job running on the Mac, so moving one never stops work
-    in progress."""
+    in progress. Empty while GitHub's Macs are behind too: then the Mac,
+    which maple prefers, keeps its queue."""
     now = now or datetime.now(timezone.utc)
+    if hosted_behind(pairs, now):
+        return {}
     on_mac = {run['id'] for run, job in pairs
               if job['status'] == 'in_progress' and lane_of_runner(job.get('runner_name'))}
     crowded = {}
@@ -322,7 +341,7 @@ def crowded_lanes(pairs, now=None):
         if job['status'] != 'queued' or not lane:
             continue
         waited = minutes_since(job['created_at'], now)
-        if waited >= BACKLOG_MINUTES:
+        if BACKLOG_MINUTES <= waited < STRAGGLER_MINUTES:
             longest, runs = crowded.get(lane, (0, []))
             if run['id'] not in on_mac and all(r['id'] != run['id'] for r in runs):
                 runs.append(run)
@@ -384,7 +403,9 @@ def rescue(hub, sleep=time.sleep, out=None):
     pairs = open_jobs(hub)
     stuck, crowded = stuck_lanes(pairs), crowded_lanes(pairs)
     if not stuck and not crowded:
-        print("No Mac lane is stuck or behind.")
+        behind = hosted_behind(pairs)
+        print("No Mac lane is stuck or behind." if not behind else
+              f"No Mac lane is stuck; GitHub's Macs are behind too ({behind:.0f} minutes), so waiting runs stay.")
     moving = []
     for lane, (waited, runs) in stuck.items():
         print(f"The owner's Mac took none of our jobs on its {lane} lane for {waited:.0f} minutes")

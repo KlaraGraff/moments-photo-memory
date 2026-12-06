@@ -33,6 +33,7 @@ struct SettingsView: View {
 enum SettingsLayout {
     static let width: CGFloat = 600
     /// Tall enough for the whole page with sharing unavailable and AI on
-    /// with a custom model's fields, its longest form. A longer page scrolls.
+    /// with a custom model's fields and a one-line status. A longer page
+    /// (a failure's two-line status, its Details opened) scrolls.
     static let height: CGFloat = 750
 }

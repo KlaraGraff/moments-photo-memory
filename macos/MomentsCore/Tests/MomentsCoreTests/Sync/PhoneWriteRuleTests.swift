@@ -112,6 +112,10 @@ final class PhoneWriteRuleTests: XCTestCase {
         XCTAssertTrue(rule.maySend(SyncFixtures.memory("mem", media: "m1", text: "edited"), in: zone))
         XCTAssertFalse(rule.maySend(SyncFixtures.memory("her", media: "m1", text: "tampered", author: partner), in: zone))
         XCTAssertFalse(rule.maySend(SyncFixtures.trip("t1", name: "renamed on a phone"), in: zone))
+        var lostItsAuthor: SyncRecord = SyncFixtures.memory("her", media: "m1", text: "hers")
+        lostItsAuthor["authorAccountID"] = nil
+        XCTAssertTrue(rule.isOwnWords(lostItsAuthor), "on the phone, no author reads as this person's")
+        XCTAssertFalse(rule.maySend(lostItsAuthor, in: zone), "the zone's copy says whose words they are")
     }
 
     func testTheOwnZoneTakesWhatItsScopeSays() {

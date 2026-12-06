@@ -403,7 +403,38 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         XCTAssertTrue(hisMac.has(.collectionMemory, "dn2"))
     }
 
-    // MARK: Known gap
+    /// An earlier version sorts before a place note, and both have the
+    /// same upload rank: written in one save, both still go in that pass.
+    func testAPlaceNoteAndItsEarlierVersionWrittenTogetherGoUpTogether() {
+        hisPhone.phoneSave(writing: [
+            PhoneRuleFixtures.placeNote("pl", placeKey: "synthetic spot"),
+            PhoneRuleFixtures.revision("plr", of: "pl", by: SyncAccountMap.localAlias)
+        ])
+        XCTAssertEqual(hisPhone.coordinator.pending.count, 2)
+        settle()
+        XCTAssertTrue(herMac.has(.placeNote, "pl"))
+        XCTAssertTrue(herMac.has(.memoryRevision, "plr"))
+    }
+
+    /// A phone store older than its sync state (restored apart from it)
+    /// holds older words than the zone: catching up leaves the newer ones.
+    func testCatchingUpNeverSendsOlderWordsOverNewerOnes() {
+        var newer: SyncRecord = hisMac.record(.memory, "mem1")!
+        newer["text"] = .string("newer words")
+        newer["updatedAt"] = .date(SyncFixtures.at(300))
+        hisMac.macEdit(newer)
+        settle()
+        XCTAssertEqual(hisPhone.text(of: "mem1"), "newer words")
+        var older: SyncRecord = newer
+        older["text"] = .string("his words")
+        older["updatedAt"] = .date(SyncFixtures.at(0))
+        hisPhone.local.write(older)
+        settle()
+        XCTAssertEqual(hisMac.text(of: "mem1"), "newer words")
+        XCTAssertEqual(herPhone.text(of: "mem1"), "newer words")
+    }
+
+    // MARK: Known gaps
 
     /// Her memory on his photo, deleted by hand on her phone while his photo
     /// is missing there (cleared to save space). The rule sends the
@@ -421,5 +452,48 @@ final class PhoneWriteRuleModelTests: XCTestCase {
         settle()
         XCTAssertTrue(inZone(.memory, "her-mem"), "known gap: the deletion did not go out")
         XCTAssertEqual(hisMac.text(of: "her-mem"), "her words", "known gap")
+    }
+
+    /// Her comment is on its way up (the engine took the batch) when she
+    /// deletes it by hand. The phone forgets the unsent save, the save
+    /// then lands, and nothing on the phone ever sends the deletion (on a
+    /// Mac a reconcile would). Part 2's coordinator guard turns a deletion
+    /// of words on their way up into one sent after the save; then these
+    /// assertions turn round.
+    func testKnownGapADeletionWhileTheFirstSaveIsOnItsWayIsNotSent() {
+        herPhone.phoneSave(writing: [SyncFixtures.comment("typo", memory: "mem1", text: "typo", at: 70)])
+        let batch: [SyncOutgoing] = herPhone.coordinator.outgoingBatch()
+        XCTAssertEqual(batch.count, 1)
+        herPhone.phoneSave(deleting: [SyncRecordKey(.comment, "typo")])
+        guard case .save(let record, let name, let fields, let change) = batch[0],
+              case .saved(let stored, let systemFields)? = zone.save(record, recordName: name, systemFields: fields) else {
+            return XCTFail("the comment was sent and saved")
+        }
+        herPhone.coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: systemFields)
+        settle()
+        XCTAssertFalse(herPhone.has(.comment, "typo"))
+        XCTAssertTrue(inZone(.comment, "typo"), "known gap: the deletion did not go out")
+        XCTAssertTrue(hisMac.has(.comment, "typo"), "known gap")
+    }
+
+    /// His phone, offline, writes a memory on a photo of a chapter his Mac
+    /// shares; his Mac stops sharing that chapter before the phone is back.
+    /// The phone checked the rule when it queued the memory, so it still
+    /// sends it, and his Mac leaves his own words it did not place. Part 2
+    /// checks the rule again when a batch leaves and fetches before it
+    /// sends; then these assertions turn round.
+    func testKnownGapWordsQueuedBeforeHisMacStopsSharingTheChapterStillGoUp() {
+        hisMac.sharedTrips = ["t1", "t2"]
+        settle()
+        XCTAssertTrue(hisPhone.has(.mediaItem, "m2"))
+        hisPhone.driver.server.isReachable = false
+        hisPhone.phoneSave(writing: [SyncFixtures.memory("late", media: "m2", text: "written while t2 was shared", at: 90)])
+        hisPhone.driver.server.isReachable = true
+        hisMac.sharedTrips = ["t1"]
+        hisMac.macSync()
+        XCTAssertFalse(inZone(.mediaItem, "m2"))
+        settle()
+        XCTAssertTrue(inZone(.memory, "late"), "known gap: it reached the shared zone after the chapter left it")
+        XCTAssertTrue(herMac.has(.memory, "late"), "known gap")
     }
 }

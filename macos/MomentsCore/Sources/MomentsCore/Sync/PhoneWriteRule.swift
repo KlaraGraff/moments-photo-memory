@@ -24,12 +24,12 @@ import Foundation
 ///   unless it left the phone with something they may not take out of the
 ///   zone (a photo leaving the phone takes its memories with it, and those
 ///   stay in the zone).
-/// - It must never compare its library with a zone or work out what is
-///   shared (``SyncCoordinator/reconcile(localRecords:)``,
+/// - It must never work out what is shared or read a difference between
+///   its library and a zone as a deletion
+///   (``SyncCoordinator/reconcile(localRecords:)``,
 ///   ``SyncCoordinator/updateSharedKeys(_:)``), so a record missing on the
 ///   phone (still downloading, cleared to save space, restored from an old
-///   backup) is never read as deleted, and it must never create or delete a
-///   zone. ``PhoneSyncWriter`` is the phone's only way in; the coordinator's
+///   backup) stays in the zone, and it must never create or delete a zone. ``PhoneSyncWriter`` is the phone's only way in; the coordinator's
 ///   own guard against the rest comes with the app wiring.
 ///
 /// This is how sync tools keep a device that may hold only part of the data
@@ -59,6 +59,16 @@ public struct PhoneWriteRule {
         self.zone = zone
     }
 
+    /// The order the phone considers records in: words on other words (a
+    /// comment, an earlier version) after the words they rest on, so both
+    /// go in the same pass.
+    static func wordsFirst(_ a: SyncRecordKey, _ b: SyncRecordKey) -> Bool {
+        func onWords(_ key: SyncRecordKey) -> Int {
+            key.type == .comment || key.type == .memoryRevision ? 1 : 0
+        }
+        return (onWords(a), a) < (onWords(b), b)
+    }
+
     /// Words or a choice this device's person made: the only records the
     /// phone ever sends or deletes.
     public func isOwnWords(_ record: SyncRecord) -> Bool {
@@ -69,10 +79,12 @@ public struct PhoneWriteRule {
     }
 
     /// Whether the phone may send `record` to the zone: a save of it, or,
-    /// with the zone's copy, its deletion.
+    /// with the zone's copy, its deletion. A record the zone holds must be
+    /// this person's there too, so a copy on the phone that lost its author
+    /// never sends the other person's words as theirs.
     public func maySend(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
         guard isOwnWords(record) else { return false }
-        if zoneCopy.isInZone(record.key) { return true }
+        if let held = zoneCopy.zoneRecord(for: record.key) { return isOwnWords(held) }
         if zoneCopy.isQueuedToSave(record.key) { return true }
         switch zone {
         case .own(let belongs): return belongs(record)
@@ -133,8 +145,8 @@ public struct PhoneWriteRule {
     /// record off, so the Mac that shares the chapter would put it there
     /// too (``SharingScopeResolver/includedKeys(scope:records:)``). What
     /// this phone has queued to save counts: it passed this rule, and goes
-    /// up first (``SyncRecordType/uploadRank``). Only words count that way:
-    /// a photo or chapter is never the phone's to send.
+    /// up no later (``SyncRecordType/uploadRank``). Only words count that
+    /// way: a photo or chapter is never the phone's to send.
     private func restsOnSharedRecord(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
         func there(_ key: SyncRecordKey) -> Bool {
             if zoneCopy.isInZone(key) { return true }
@@ -215,8 +227,9 @@ public final class PhoneSyncWriter {
     public let rule: PhoneWriteRule
     public let coordinator: SyncCoordinator
     /// The zone's days and places for one pass, so a pass over many notes
-    /// reads the zone copy once. Nothing changes the zone copy during a
-    /// pass: it only queues.
+    /// reads the zone copy once. A pass queues saves and deletions of words
+    /// and may let go of the zone copy of words; the zone's photos and
+    /// places stay as they were until the next fetch.
     private var pass: PassZoneView?
 
     public init(coordinator: SyncCoordinator, zone: PhoneWriteRule.Zone) {
@@ -234,9 +247,15 @@ public final class PhoneSyncWriter {
     /// takes a photo's memories with it on the phone too): only the person
     /// acted here. Parents go first, so words written together with what
     /// they rest on go up together.
+    ///
+    /// Known gaps that part 2's coordinator guard closes (each pinned by a
+    /// model test): a deletion of words whose first save is on its way up
+    /// is dropped; words queued before the Mac stops sharing what they rest
+    /// on still go up; a hand deletion of words on a photo the phone does
+    /// not hold is dropped.
     public func saved(_ saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) {
         inPass {
-            for key in saved.sorted() where !deleted.contains(key) {
+            for key in saved.sorted(by: PhoneWriteRule.wordsFirst) where !deleted.contains(key) {
                 coordinator.localRecordChanged(key)
             }
             let sent = Set(rule.deletionsToSend(deleted, in: coordinator))
@@ -256,18 +275,29 @@ public final class PhoneSyncWriter {
     /// now lets out (a note about a day the zone did not hold when it was
     /// written, an edit made while sync was off), are queued. Like a
     /// reconcile, but it only ever sends: nothing missing on the phone is
-    /// read as deleted.
+    /// read as deleted. A copy older than the zone's (a phone store older
+    /// than its sync state) is not sent over newer words.
     public func catchUp(localRecords: [SyncRecord]) {
         inPass {
-            for record in localRecords.sorted(by: { $0.key < $1.key }) where rule.isOwnWords(record) {
+            let ordered = localRecords.sorted { (a: SyncRecord, b: SyncRecord) -> Bool in
+                PhoneWriteRule.wordsFirst(a.key, b.key)
+            }
+            for record in ordered where rule.isOwnWords(record) {
                 guard coordinator.pending.pending(record.key) == nil else { continue }
-                if let base = coordinator.state.base(for: record.key),
-                   SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest {
-                    continue
+                if let base = coordinator.state.base(for: record.key) {
+                    if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }
+                    if Self.isOlder(record, than: base) { continue }
                 }
                 coordinator.localRecordChanged(record.key)
             }
         }
+    }
+
+    private static func isOlder(_ record: SyncRecord, than base: SyncRecord) -> Bool {
+        let field = record.type.spec.stampField
+        guard let mine = record.fields[field]?.dateValue,
+              let zones = base.fields[field]?.dateValue else { return false }
+        return mine < zones
     }
 
     private func inPass(_ work: () -> Void) {

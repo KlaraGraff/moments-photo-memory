@@ -466,8 +466,9 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "zh-Hans") -> list[str]:
     """Each mock-up the owner approved (docs/design/approved/) beside the
     tour's shot of it, in DIR/mockups/, and DIR/mockups.md listing them, for
-    the thread running the release check to compare one by one. Returns the
-    report's lines."""
+    the thread running the release check to compare one by one. A mock-up
+    that is not an image on this machine (an HTML sample, a link) is listed
+    by path beside the shot instead. Returns the report's lines."""
     rows = check_mockups.pairs(ROOT) if rows is None else rows
     if not rows:
         return []
@@ -475,14 +476,28 @@ def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "
     shots = {path.name.split(" ", 1)[0].removesuffix(".jpg"): path for path in folder.glob("*.jpg")} if folder.exists() else {}
     page = ["# 定过的样稿和这次巡检的截图", "",
             "每张对照图左边是 maple 定的样稿，右边是这次巡检截到的样子。逐张对，样稿上有、截图里没有或不一样的，列给 maple。", ""]
+    try:
+        import PIL  # noqa: F401  (scripts/tour-requirements.txt)
+        can_draw = True
+    except ImportError:
+        can_draw = False
+        page += ["没装 Pillow（`pip install -r scripts/tour-requirements.txt`），这次只列出样稿和截图在哪，没拼对照图。", ""]
     side_by_side_made = 0
     for row in rows:
         found = [shots[stop] for stop in row["stops"] if stop in shots]
         mockup = Path(row["mockup"])
+        if not mockup.is_absolute():
+            mockup = ROOT / mockup
         page += [f"## {row['id']}：{row['page']}", "", f"- 样稿上有的：{row['approved']}（{row['date']} 定）"]
-        if found and mockup.suffix.lower() in IMAGE_SUFFIXES and mockup.is_file():
+        drawn = False
+        if can_draw and found and mockup.suffix.lower() in IMAGE_SUFFIXES and mockup.is_file():
             target = out / "mockups" / f"{row['id']}.jpg"
-            side_by_side(mockup, found, target)
+            try:
+                side_by_side(mockup, found, target)
+                drawn = True
+            except Exception as error:  # one bad image must not cost the rest
+                page.append(f"- 没能拼这张（{type(error).__name__}：{error}）")
+        if drawn:
             side_by_side_made += 1
             page.append(f"- 对照图：`{target}`")
         else:
@@ -497,7 +512,7 @@ def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "
 
 
 def side_by_side(mockup: Path, shots: list[Path], target: Path, height: int = 900) -> None:
-    from PIL import Image  # the tour job and the release check install Pillow
+    from PIL import Image  # scripts/tour-requirements.txt
 
     images = []
     for path in [mockup, *shots]:
@@ -585,8 +600,8 @@ def remote(report: Report, args, out: Path, state: dict) -> None:
                 report.tour, report.images = summary, images
                 try:
                     report.mockups = compare_mockups(out)
-                except (OSError, ValueError, ImportError) as error:
-                    report.mockups = [f"- 没能拼出样稿对照图：{error}"]
+                except Exception as error:  # the comparison must never cost the release report
+                    report.mockups = [f"- 没能把样稿和截图放在一起（{type(error).__name__}：{error}），要人对照"]
                 gone = sum(len(info.get("missing", [])) for info in summary.values())
                 if not summary:
                     detail = "日志里没找到总览图"

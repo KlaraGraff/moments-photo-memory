@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -130,6 +131,7 @@ class ListTests(unittest.TestCase):
             '样稿图在哪': APPROVED.replace('https://example.invalid/mock', ''),
             '巡检站 12-09': APPROVED.replace('| 12-02 |', '| 12-09 |'),
             '巡检截不到就写': APPROVED.replace('| 12-01 |', '| |'),
+            '巡检截不到就写「': APPROVED.replace('| 12-01 |', '| — |'),
             'testGone 找不到': APPROVED.replace('testFirstImportShowsProgress', 'testGone'),
             '自动测不了就写': APPROVED.replace('— 只能人看：说明的语气', ''),
             '都要写': APPROVED.replace('两个导入按钮并排，中间一句说明', ''),
@@ -264,6 +266,77 @@ class PullRequestTests(unittest.TestCase):
         code, out = self.fixture.run('--base', 'main', body='')
         self.assertEqual(code, 0, out)
 
+    def test_narrowing_the_files_does_not_hide_a_changed_page(self):
+        self.fixture.write(LIST, APPROVED.replace('Library/First*.swift', 'Library/Other.swift'))
+        self.fixture.write(APP + 'Library/FirstLaunch.swift', 'struct FirstLaunch { let x = 1 }\n')
+        self.fixture.commit('narrow and change')
+        code, out = self.fixture.run('--base', 'main', body='')
+        self.assertEqual(code, 1)
+        self.assertIn('FirstLaunch.swift', out)
+
+    def test_a_page_moved_out_of_the_list_still_counts(self):
+        page = ''.join(f'    let line{n} = {n}\n' for n in range(20))
+        self.fixture.git('checkout', '-q', 'main')
+        self.fixture.write(APP + 'Library/FirstRun.swift', 'struct FirstRun {}\n')
+        self.fixture.write(APP + 'Library/FirstLaunch.swift', 'struct FirstLaunch {\n' + page + '}\n')
+        self.fixture.commit('second page')
+        self.fixture.git('checkout', '-q', '-B', 'work', 'main')
+        self.fixture.git('mv', APP + 'Library/FirstLaunch.swift', APP + 'Onboarding.swift')
+        self.fixture.write(APP + 'Onboarding.swift', 'struct FirstLaunch {\n' + page + '    let more = 1\n}\n')
+        self.fixture.commit('move the page')
+        self.assertIn('R0', subprocess.run(['git', 'diff', '--name-status', 'main...HEAD'], cwd=self.fixture.root,
+                                          capture_output=True, text=True).stdout)  # git sees a rename
+        code, out = self.fixture.run('--base', 'main', body='')
+        self.assertEqual(code, 1)
+        self.assertIn('FirstLaunch.swift', out)
+
+    def test_the_list_change_needs_a_link_to_the_answer(self):
+        self.fixture.write(LIST, APPROVED.replace(ROWS.split('\n')[1] + '\n', ''))
+        self.fixture.commit('drop a row')
+        for body in ('Approved-list-change: <link to the owner\'s answer>\n', 'Approved-list-change: I think it is fine\n',
+                     '<!--\nApproved-list-change: https://claude.ai/answer\n-->\n'):
+            with self.subTest(body=body):
+                code, out = self.fixture.run('--base', 'main', body=body)
+                self.assertEqual(code, 1, out)
+        code, out = self.fixture.run('--base', 'main', body='样稿清单改动：他同意了 cmsg_0123abc\n')
+        self.assertEqual(code, 0, out)
+
+    def test_a_template_screenshot_is_not_a_screenshot(self):
+        self.change_page()
+        done = ('first-launch.empty', '做了', 'https://example.invalid/b.png', '')
+        for shot in ('![导入中](截图链接)', '![](screenshot link)', '![](https://<截图>.png)'):
+            with self.subTest(shot=shot):
+                code, out = self.fixture.run('--base', 'main', body=table(('first-launch.importing', '做了', shot, ''), done))
+                self.assertEqual(code, 1, out)
+                self.assertIn('https://', out)
+
+    def test_english_results_and_the_description_from_the_environment(self):
+        self.change_page()
+        body = table(('first-launch.importing', 'Done', '<img src="https://example.invalid/a.png">', ''),
+                     ('first-launch.empty', 'not done', 'next PR', 'https://claude.ai/answer'))
+        with mock.patch.dict(os.environ, {'PR_BODY': body}):
+            code, out = self.fixture.run('--base', 'main')
+        self.assertEqual(code, 0, out)
+
+    def test_a_commented_out_reason_does_not_count(self):
+        self.change_page()
+        code, out = self.fixture.run('--base', 'main', body='<!--\nMockups-not-affected: only renames a helper\n-->\n')
+        self.assertEqual(code, 1, out)
+
+    def test_every_list_the_change_touches_needs_its_rows(self):
+        self.fixture.git('checkout', '-q', 'main')
+        self.fixture.write('docs/design/approved/library.md',
+                           APPROVED.replace('first-launch.', 'library.').replace('Library/First*.swift', 'Library/*.swift'))
+        self.fixture.commit('second list')
+        self.fixture.git('checkout', '-q', '-B', 'work', 'main')
+        self.change_page()
+        body = table(('first-launch.importing', '做了', 'https://example.invalid/a.png', ''),
+                     ('first-launch.empty', '做了', 'https://example.invalid/b.png', ''))
+        code, out = self.fixture.run('--base', 'main', body=body)
+        self.assertEqual(code, 1)
+        self.assertIn('library.importing', out)
+        self.assertNotIn('first-launch.empty（', out)
+
     def test_unknown_base(self):
         code, out = self.fixture.run('--base', 'origin/nowhere', body='')
         self.assertEqual(code, 2)
@@ -296,6 +369,39 @@ class ReleaseCheckTests(unittest.TestCase):
             self.assertIn('https://example.invalid/mock', text)
             self.assertIn('巡检没截到这一站', text)
             self.assertIn('巡检里没有这一站，要人看', text)
+
+    def test_without_pillow_it_lists_the_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / 'shots' / 'zh-Hans').mkdir(parents=True)
+            (out / 'shots' / 'zh-Hans' / '12-02 空的时候 · 导入中.jpg').write_bytes(b'jpg')
+            mockup = out / 'mock.png'
+            mockup.write_bytes(b'png')
+            with mock.patch.dict(sys.modules, {'PIL': None}):
+                lines = preflight.compare_mockups(out, self.rows(mockup))
+            self.assertIn('拼好 0 张对照图', lines[0])
+            text = (out / 'mockups.md').read_text()
+            self.assertIn('没装 Pillow', text)
+            self.assertIn(str(mockup), text)
+            self.assertIn('12-02 空的时候 · 导入中.jpg', text)
+
+    @unittest.skipUnless(HAVE_PIL, 'Pillow lays the images side by side; the release check installs it')
+    def test_a_broken_image_costs_only_its_own_pair(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / 'shots' / 'zh-Hans').mkdir(parents=True)
+            Image.new('RGB', (300, 200)).save(out / 'shots' / 'zh-Hans' / '12-02 导入中.jpg')
+            Image.new('RGB', (300, 200)).save(out / 'shots' / 'zh-Hans' / '12-01 空图库.jpg')
+            broken, good = out / 'broken.png', out / 'good.png'
+            broken.write_bytes(b'not an image')
+            Image.new('RGB', (400, 300)).save(good)
+            rows = self.rows(broken)
+            rows[1]['mockup'] = str(good)
+            lines = preflight.compare_mockups(out, rows)
+            self.assertIn('拼好 1 张对照图', lines[0])
+            self.assertIn('没能拼这张', (out / 'mockups.md').read_text())
+            self.assertTrue((out / 'mockups' / 'first-launch.empty.jpg').exists())
 
     def test_no_lists_no_section(self):
         with tempfile.TemporaryDirectory() as tmp:

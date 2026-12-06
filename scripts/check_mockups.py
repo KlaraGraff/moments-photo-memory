@@ -19,15 +19,16 @@ The PR description gets this table (rows of every list the PR touches):
 
   | 编号 | 结果 | 截图或原因 | maple 确认 |
   |---|---|---|---|
-  | first-launch.importing | 做了 | ![](screenshot link) | |
-  | first-launch.done | 没做 | why | link to his answer |
+  | first-launch.importing | 做了 | ![](https://…screenshot.png) | |
+  | first-launch.done | 没做 | why | https://… link to his answer |
 
 结果 is 做了 (with a screenshot from a GitHub Mac), 改了 or 没做 (with the
 reason and the link to the owner's answer on the decision card). A PR that
 touches those files without changing anything the owner approved says so in
 one line instead: `Mockups-not-affected: <reason>`. A PR that drops a row
 from a list or rewrites what the owner approved in it carries
-`Approved-list-change: <link to the owner's answer>`.
+`Approved-list-change: <link to the owner's answer>`. Lists change only
+through a pull request, never by a push straight to main.
 """
 from __future__ import annotations
 
@@ -55,7 +56,9 @@ NOT_AFFECTED = re.compile(r'^[ \t]*(?:Mockups-not-affected|样稿不受影响)[ 
                           re.I | re.M)
 LIST_CHANGE = re.compile(r'^[ \t]*(?:Approved-list-change|样稿清单改动)[ \t]*[:：][ \t]*(\S.{2,}?)\s*$',
                          re.I | re.M)
-LINK = re.compile(r'https?://\S+|cmsg_\w+')
+LINK = re.compile(r'https?://[^\s<>)]+|cmsg_\w+')
+SCREENSHOT = re.compile(r'https?://[^\s<>)]+')
+COMMENT = re.compile(r'<!--.*?-->', re.S)
 
 
 class Problem:
@@ -190,7 +193,7 @@ def check_lists(root: Path, files: list[str], lists: list[ApprovedList]) -> list
             for stop in row.stops():
                 if stops and stop not in stops:
                     problems.append(Problem(p, row.line, f'{where}：巡检站 {stop} 在 {TOUR} 里没有。用巡检里截这个状态的那一站（组号-站号），没有就先加一站。'))
-            if not row.stops() and not row.tour.startswith('—'):
+            if not row.stops() and (not row.tour.startswith('—') or len(row.tour.strip('— ')) < 2):
                 problems.append(Problem(p, row.line, f'{where}：「巡检站」写截这个状态的那一站（如 04-02），巡检截不到就写「— 原因」。'))
             tests = TEST_ID.findall(row.test)
             if tests:
@@ -206,7 +209,8 @@ def check_lists(root: Path, files: list[str], lists: list[ApprovedList]) -> list
 # ---------------------------------------------------------------- a pull request
 
 def changed(root: Path, base: str) -> list[str]:
-    out = git(root, 'diff', '--name-only', '--no-color', f'{base}...HEAD')
+    # --no-renames: a covered file moved elsewhere still counts as changed.
+    out = git(root, 'diff', '--name-only', '--no-color', '--no-renames', f'{base}...HEAD')
     return [line for line in out.split('\n') if line]
 
 
@@ -237,6 +241,7 @@ def comparison(body: str) -> dict[str, list[str]]:
 def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedList]) -> tuple[list[Problem], list[str]]:
     problems, notes = [], []
     touched_files = changed(root, base)
+    body = COMMENT.sub('', body)  # a template's hints are not the author's answer
     text = body + '\n' + commit_messages(root, base)
     before = base_lists(root, base)
 
@@ -248,15 +253,21 @@ def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedLis
             mine = now.get(row.id)
             if mine is None or (mine.page, mine.approved) != (row.page, row.approved):
                 dropped.append(row)
-    if dropped and not LIST_CHANGE.search(text):
+    answer = next((m.group(1) for m in LIST_CHANGE.finditer(text) if LINK.search(m.group(1))), None)
+    if dropped and not answer:
         for row in dropped:
             problems.append(Problem(row.path, row.line, (
                 f'这个 PR 删掉或改写了 maple 定过的一行（{row.id}：{row.approved}）。只有他同意才能改：先发决定卡问他，'
-                '再在 PR 描述里加一行 `Approved-list-change: <他回答的链接>`。')))
+                '再在 PR 描述里加一行 `Approved-list-change: <他回答的链接>`（要有链接）。')))
 
-    # Files a list covers: one comparison row per list row.
+    # Files a list covers, before or after this PR (narrowing a list's files
+    # does not take a changed page out of it): one comparison row per list row.
+    def covers(approved: ApprovedList, name: str) -> bool:
+        old = before.get(approved.path)
+        return approved.covers(name) or bool(old and old.covers(name))
+
     touched = [approved for approved in lists
-               if any(approved.covers(name) for name in touched_files if not name.startswith(LISTS))]
+               if any(covers(approved, name) for name in touched_files if not name.startswith(LISTS))]
     if not touched:
         return problems, notes
     reason = NOT_AFFECTED.search(text)
@@ -266,7 +277,7 @@ def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedLis
         return problems, notes
     table = comparison(body)
     for approved in touched:
-        files = sorted(name for name in touched_files if approved.covers(name))
+        files = sorted(name for name in touched_files if covers(approved, name) and not name.startswith(LISTS))
         for row in approved.rows:
             cells = table.get(row.id)
             head = f'{row.id}（{row.page}：{row.approved}）'
@@ -282,10 +293,10 @@ def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedLis
             if result not in RESULTS:
                 problems.append(Problem(approved.path, row.line, f'对照表里 {row.id} 的「结果」写 做了、改了 或 没做。'))
             elif result in (DONE, 'done'):
-                if not re.search(r'!\[[^\]]*\]\([^)]+\)|https?://', rest):
+                if not SCREENSHOT.search(rest):
                     problems.append(Problem(approved.path, row.line, (
                         f'对照表里 {head} 写了「做了」，要附 GitHub 托管 Mac 上的截图（图片或链接），'
-                        '让人能对着样稿看。')))
+                        '让人能对着样稿看：截图要是 https:// 开头的图片或链接。')))
             else:
                 reason_cell = cells[2] if len(cells) > 2 else ''
                 confirm = cells[3] if len(cells) > 3 else ''

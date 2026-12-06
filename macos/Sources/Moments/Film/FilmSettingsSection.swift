@@ -101,7 +101,6 @@ struct FilmSettingsSection: View {
         )
         LabeledContent(String(localized: "Status")) { statusLine }
             .font(.callout)
-            .accessibilityIdentifier("settings.film.status")
         if link.isOwner {
             partnerRows
         }
@@ -109,6 +108,7 @@ struct FilmSettingsSection: View {
             HStack(spacing: 8) {
                 Text(link.isOwner ? String(localized: "Set up the relay") : String(localized: "Invited by your partner"))
                     .foregroundStyle(Paper.muted)
+                    .accessibilityIdentifier(link.isOwner ? "settings.film.this-mac" : "settings.film.invited")
                 Button(String(localized: "Disconnect…")) { confirmDisconnect = true }
                     .accessibilityIdentifier("settings.film.disconnect")
             }
@@ -119,12 +119,15 @@ struct FilmSettingsSection: View {
     private var statusLine: some View {
         if let problem = studio.problem {
             PaperStatus(.problem, FilmStudio.message(for: problem))
+                .accessibilityIdentifier("settings.film.status")
         } else if let status = studio.status {
             // Only the owner hears that the relay paused itself; the
             // partner's Mac just says it is connected (maple, 12-06).
             if let pause = status.pause, status.isOwner {
                 HStack(spacing: 8) {
                     PaperStatus(.problem, FilmStudio.pauseLine(pause))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("settings.film.paused")
                     if pause.reason != "admin" {
                         Button(String(localized: "Resume")) { Task { await studio.resume() } }
                             .accessibilityIdentifier("settings.film.resume")
@@ -132,9 +135,12 @@ struct FilmSettingsSection: View {
                 }
             } else {
                 PaperStatus(.done, String(localized: "Connected"))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("settings.film.connected")
             }
         } else {
             WaitingIndicator()
+                .accessibilityIdentifier("settings.film.status")
         }
     }
 
@@ -165,6 +171,7 @@ struct FilmSettingsSection: View {
             HStack(spacing: 8) {
                 if let inviteFile {
                     Text(String(localized: "Valid for 24 hours, once")).foregroundStyle(Paper.muted)
+                        .accessibilityIdentifier("settings.film.invite.valid")
                     ShareLink(item: inviteFile) {
                         Text(String(localized: "Send Invite…"))
                     }

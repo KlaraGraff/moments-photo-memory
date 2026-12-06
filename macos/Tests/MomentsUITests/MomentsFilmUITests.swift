@@ -16,9 +16,8 @@ final class MomentsFilmUITests: XCTestCase {
     func testTheOwnerInvitesRemovesAndDisconnectsInSettings() {
         let app = launch(["-MomentsUITestFilm", "owner"])
         let page = openSettings(app)
-        let status = element(app, "settings.film.status", scrolling: page)
-        XCTAssertTrue(waitForText(app, "已连上"), "Settings does not say the relay is connected")
-        _ = status
+        _ = element(app, "settings.film.relay", scrolling: page)
+        XCTAssertTrue(exists(app, "settings.film.connected"), "Settings does not say the relay is connected")
         capture(app, named: "film-settings-owner-evidence")
 
         XCTAssertTrue(element(app, "settings.film.auto", scrolling: page).exists, "No auto-confirm switch for the partner's Mac")
@@ -29,7 +28,7 @@ final class MomentsFilmUITests: XCTestCase {
         make.click()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "settings.film.send-invite").firstMatch.waitForExistence(timeout: launchTimeout),
                       "No invite to send after Invite Partner")
-        XCTAssertTrue(waitForText(app, "24 小时内有效"))
+        XCTAssertTrue(exists(app, "settings.film.invite.valid"))
 
         element(app, "settings.film.remove", scrolling: page).click()
         let confirm = app.descendants(matching: .any).matching(identifier: "settings.film.remove.confirm").firstMatch
@@ -53,11 +52,11 @@ final class MomentsFilmUITests: XCTestCase {
     func testThePausedRelayIsResumedFromTheOwnersSettings() {
         let app = launch(["-MomentsUITestFilm", "owner", "-MomentsUITestFilmPaused"])
         let page = openSettings(app)
-        _ = element(app, "settings.film.status", scrolling: page)
-        XCTAssertTrue(waitForText(app, "短时间里被叫醒太多次"), "The owner isn't told why the relay paused")
+        _ = element(app, "settings.film.relay", scrolling: page)
+        XCTAssertTrue(exists(app, "settings.film.paused"), "The owner isn't told why the relay paused")
         capture(app, named: "film-settings-paused-evidence")
         element(app, "settings.film.resume", scrolling: page).click()
-        XCTAssertTrue(waitForText(app, "已连上"), "Resume didn't bring the relay back")
+        XCTAssertTrue(exists(app, "settings.film.connected"), "Resume didn't bring the relay back")
         app.terminate()
     }
 
@@ -65,9 +64,9 @@ final class MomentsFilmUITests: XCTestCase {
     func testThePartnersMacHasNoInvite() {
         let app = launch(["-MomentsUITestFilm", "partner"])
         let page = openSettings(app)
-        _ = element(app, "settings.film.status", scrolling: page)
-        XCTAssertTrue(waitForText(app, "对方邀请的"))
-        XCTAssertTrue(waitForText(app, "已连上"))
+        _ = element(app, "settings.film.relay", scrolling: page)
+        XCTAssertTrue(exists(app, "settings.film.invited"), "The partner's Mac doesn't say who invited it")
+        XCTAssertTrue(exists(app, "settings.film.connected"))
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "settings.film.invite").firstMatch.exists)
         capture(app, named: "film-settings-partner-evidence")
         app.terminate()
@@ -185,11 +184,6 @@ final class MomentsFilmUITests: XCTestCase {
         }
         XCTAssertTrue(element.waitForExistence(timeout: launchTimeout), "Settings has no \(identifier)")
         return element
-    }
-
-    private func waitForText(_ app: XCUIApplication, _ text: String) -> Bool {
-        let match = NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
-        return app.descendants(matching: .any).matching(match).firstMatch.waitForExistence(timeout: launchTimeout)
     }
 
     private func capture(_ app: XCUIApplication, named name: String) {

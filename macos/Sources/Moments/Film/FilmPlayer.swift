@@ -26,6 +26,7 @@ struct FilmPlayerSheet: View {
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("film.player")
         } footer: {
             Spacer(minLength: 12)

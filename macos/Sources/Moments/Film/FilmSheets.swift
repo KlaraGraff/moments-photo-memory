@@ -150,6 +150,10 @@ struct FilmCharacterSheet: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
+                    // A decorative image is not an accessibility element; the card is.
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(String(localized: "Character card"))
+                    .accessibilityAddTraits(.isImage)
                     .accessibilityIdentifier("film.characters.card")
             } else {
                 PaperEmptyState(symbol: "person.2", title: String(localized: "The card couldn't be shown"))

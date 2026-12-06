@@ -812,7 +812,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         begin("09b", "做动画设置", arguments: ["-MomentsUITestFilm", "owner"])
         guard let settings = openSettings() else { return finish() }
         let page = find("settings.page", timeout: 2)
-        let status = app.descendants(matching: .any).matching(identifier: "settings.film.status").firstMatch
+        let status = app.descendants(matching: .any).matching(identifier: "settings.film.relay").firstMatch
         for _ in 0..<10 where !(status.exists && status.isHittable) { page?.scroll(byDeltaX: 0, deltaY: -300) }
         guard status.waitForExistence(timeout: timeout) else {
             missing("01", "做动画：已连上", "设置里没有「做动画」")
@@ -889,7 +889,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         }
         guard let settings = openSettings() else { return finish() }
         let page = find("settings.page", timeout: 2)
-        let status = app.descendants(matching: .any).matching(identifier: "settings.film.status").firstMatch
+        let status = app.descendants(matching: .any).matching(identifier: "settings.film.relay").firstMatch
         for _ in 0..<10 where !(status.exists && status.isHittable) { page?.scroll(byDeltaX: 0, deltaY: -300) }
         if find("settings.film.resume", timeout: 10) != nil {
             settle(0.6)

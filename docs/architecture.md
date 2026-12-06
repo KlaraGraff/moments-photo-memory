@@ -53,6 +53,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | Comparing dates | `<` only, or `isOnOrAfter` / `isOnOrBefore` | `macos/Sources/Moments/Design/DateOrder.swift`, checked by `scripts/check_date_operators.sh` |
 | Sharing with the partner | sync rules and the record schema in the package; CloudKit and SwiftData in the app; the CloudKit schema generated from the package, beside what Production holds | `macos/MomentsCore/Sources/MomentsCore/Sync/`, `macos/Sources/Moments/Sharing/`, `macos/Config/CloudKitSchema.ckdb` from `scripts/cloudkit_schema.py`, `macos/Config/CloudKitSchema.deployed.ckdb` |
 | Old and new app versions in one zone | the sync format, the zone's device list and when a device writes a newer format or stops | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift`, `SyncDeviceRegistry.swift` |
+| What the iPhone may send to iCloud | one rule for the app and its tests: only its person's own words and choices, deletions only of what they deleted by hand, never a clean-up from what is missing on the phone | `macos/MomentsCore/Sources/MomentsCore/Sync/PhoneWriteRule.swift` |
 | App identity and signing | fixed identifiers; signing only on the Mac | `macos/Config/`, `scripts/release_mac.sh` |
 
 ## Where iPhone code goes

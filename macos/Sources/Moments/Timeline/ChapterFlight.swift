@@ -127,8 +127,11 @@ final class ChapterFlight {
             coverUnderTitleBar = under
             Self.note(under == nil ? "bar:paper" : "bar:cover")
         }
-        // The cover the open flight is waiting for has been laid out.
-        if var shot, shot.direction == .open, shot.tripID == tripID, shot.to == nil {
+        // The cover the open flight is waiting for has been laid out, or
+        // has settled somewhere else since (the page's scroller came in
+        // once its days were laid out): the photo heads there instead.
+        if var shot, shot.direction == .open, shot.tripID == tripID,
+           shot.to.map({ (to: CGRect) -> Bool in !Self.isClose(to, frame) }) ?? true {
             shot.to = frame
             self.shot = shot
         }
@@ -272,6 +275,11 @@ final class ChapterFlight {
             guard let self, !Task.isCancelled, let id else { return }
             self.finished(id, how: "expired")
         }
+    }
+
+    /// Within half a point.
+    static func isClose(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 0.5 && abs(a.minY - b.minY) < 0.5 && abs(a.width - b.width) < 0.5 && abs(a.height - b.height) < 0.5
     }
 
     static func placements(count: Int, lifted: Bool, scale: CGFloat) -> [TripPrints.Placement] {
@@ -443,7 +451,7 @@ private struct ChapterFlightShot: View {
             try? await Task.sleep(for: .milliseconds(16))
             guard !Task.isCancelled else { return }
             if let card = flight?.settledPrints(of: shot.tripID, since: started) {
-                if let last, Self.isClose(card.frame, last) {
+                if let last, ChapterFlight.isClose(card.frame, last) {
                     if flight?.land(card, for: shot.id) != true { giveUp() }
                     return
                 }
@@ -461,11 +469,6 @@ private struct ChapterFlightShot: View {
         } completion: {
             flight?.finished(shot.id, how: "faded")
         }
-    }
-
-    /// Still to within half a point.
-    private static func isClose(_ a: CGRect, _ b: CGRect) -> Bool {
-        abs(a.minX - b.minX) < 0.5 && abs(a.minY - b.minY) < 0.5 && abs(a.width - b.width) < 0.5 && abs(a.height - b.height) < 0.5
     }
 
     /// "x,y,w,h", whole points.

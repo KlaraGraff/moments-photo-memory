@@ -781,6 +781,14 @@ final class MomentsUITests: XCTestCase {
             if !leftAt.isEmpty, leftAt != "section:" + firstSectionID.dropFirst("library.section.".count) { break }
         }
         let leftSectionID: String = String(leftAt.dropFirst("section:".count))
+        let diagGeo = element(in: app, identifier: "library.diagGeometry")
+        func diag(_ tag: String) {
+            let header = element(in: app, identifier: "library.section." + String(leftAt.dropFirst("section:".count)))
+            print("DIAG \(tag): window=\(app.windows.firstMatch.frame) top=\(topSection.value ?? "nil") geo=\(diagGeo.value ?? "nil") header.exists=\(header.exists) header.frame=\(header.frame) hittable=\(header.exists && header.isHittable)")
+            let all = sections.allElementsBoundByIndex
+            for s in all { print("DIAG \(tag):   \(s.identifier) \(s.frame)") }
+        }
+        diag("left")
         XCTAssertFalse(leftSectionID.isEmpty, "No section reached the top while scrolling")
         XCTAssertNotEqual("library.section." + leftSectionID, firstSectionID, "Scrolling never left the first section")
 
@@ -807,6 +815,9 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(returned.waitForExistence(timeout: launchTimeout), "The section that was at the top is gone")
         Thread.sleep(forTimeInterval: 0.5)
         capture(app, named: "scope-back-02-returned-evidence")
+        diag("returned")
+        Thread.sleep(forTimeInterval: 2)
+        diag("returned+2s")
         XCTAssertTrue(returned.isHittable, "All photos did not come back at the section that was at the top (top is now \(topSection.value ?? "nil"))")
         // Still that section, so the next way back returns there too.
         XCTAssertEqual(topSection.value as? String, leftAt, "Coming back moved where all photos were left")

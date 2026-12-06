@@ -718,6 +718,9 @@ final class LibraryViewState {
     /// How much of the grid's top sits under the window's see-through
     /// toolbar (the scroll view's top content inset).
     var gridTopInset: CGFloat = 0
+    #if DEBUG
+    var diagScrollGeometry: String = ""
+    #endif
     /// The photo whose memory is being typed in.
     var focusedMemoryItemID: String?
     /// The grid photo whose memory is typed in the floating card. The card

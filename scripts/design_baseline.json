@@ -14,14 +14,9 @@
   "copy-punctuation": {},
   "core-import": {},
   "corner-radius": {
-   "macos/Sources/Moments/Backup/BackupViews.swift": 1,
-   "macos/Sources/Moments/Import/FolderImportViews.swift": 2,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 11
   },
-  "corner-style": {
-   "macos/Sources/Moments/Backup/BackupViews.swift": 1,
-   "macos/Sources/Moments/Import/FolderImportViews.swift": 2
-  },
+  "corner-style": {},
   "empty-state": {
    "macos/Sources/Moments/MomentsApp.swift": 1,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
@@ -48,9 +43,7 @@
   "phone-copy": {},
   "phone-data": {},
   "raw-spinner": {
-   "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
-   "macos/Sources/Moments/Import/Photos/PhotosImportStatusRows.swift": 1,
    "macos/Sources/Moments/Notes/AISettingsView.swift": 1,
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 2,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 1

@@ -122,6 +122,7 @@
 | 页面顶上的提示条 | `PaperBanner` | 强调色图标、一句话和说明、回答按钮、可选的关闭（`.closable`） |
 | 空页面 | `PaperEmptyState` | 淡棕图标、衬线标题、一句说明、需要时带按钮。不用系统的 `ContentUnavailableView` |
 | 等待 | `WaitingIndicator` | 0.4 秒内不显示，之后是居中的小圆底转圈，2 秒后说明在等什么（动效规范）。带进度的用进度条 `ProgressView(value:)` |
+| 一行字里的等待 | `WaitingLine`（在 `Design/WaitingLine.swift`） | 设置行、状态行这种一行高的地方：0.4 秒内不显示，之后是小转圈加一句淡棕色的话。浮在页面上的等待仍用 `WaitingIndicator` |
 | 出错、成功的一行 | `PaperStatus(.problem, …)` / `PaperStatus(.done, …)` / `PaperStatus(.waiting, …)` | 见第 3 节：要你动手是三角，会自己再试是钟 |
 | 一闪而过的确认 | `TransientCheckmark` | 小勾轻弹一下，2.5 秒后自己消失 |
 | AI 写出来的字 | `InkRevealText` | 墨水落纸，只播一次 |
@@ -158,7 +159,7 @@
 | `empty-state` | 系统的 `ContentUnavailableView` | `PaperEmptyState` |
 | `sheet-shell` | 名字叫 `…Sheet` 的弹窗却没用 `PaperSheet` | `PaperSheet` |
 | `rounded-field` | 系统圆角输入框 | `.textFieldStyle(.paper)` |
-| `raw-spinner` | 裸的转圈 `ProgressView()` | `WaitingIndicator` |
+| `raw-spinner` | 裸的转圈 `ProgressView()` | `WaitingIndicator`，一行字里用 `WaitingLine` |
 | `ns-alert` | `NSAlert` | `.alert`、`.confirmationDialog` |
 | `ui-alert` | iPhone 上的 `UIAlertController` | `.alert`、`.confirmationDialog` |
 | `animation-literal` | 自带时长或曲线的动画 | `Motion` 的八档 |

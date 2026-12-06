@@ -42,8 +42,7 @@ struct PhotosImportStatusRows: View {
                         ProgressView(value: fraction)
                             .frame(width: 120)
                     } else {
-                        ProgressView()
-                            .controlSize(.small)
+                        WaitingLine()
                     }
                     Text(photos.progress.message)
                         .lineLimit(1)

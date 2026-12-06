@@ -273,7 +273,6 @@ struct MomentsApp: App {
                     .environment(libraryStore)
                     .environment(photosImportController)
                     .environment(sharing)
-                    .modelContainer(modelContainer)
                     .onAppear {
                         sharing.configure(container: modelContainer)
                         importController.configure(container: modelContainer)
@@ -340,6 +339,11 @@ struct MomentsApp: App {
                         PhotosImportSheet(controller: photosImportController)
                     }
                     .modifier(StoreRecoveryAlert())
+                    // Last, so the views beside the content (the people
+                    // driver in the background, the import sheet) read the
+                    // store too: an environment value reaches only what it
+                    // wraps, and a query without it is silently empty.
+                    .modelContainer(modelContainer)
                     #if DEBUG
                     .frame(width: uiTestWindowWidth ?? (isUITestSmallWindow ? 900 : nil), height: isUITestSmallWindow ? 600 : nil)
                     .onAppear {

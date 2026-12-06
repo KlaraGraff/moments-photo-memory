@@ -2,9 +2,9 @@ import Foundation
 
 /// Why asking an AI service gave no answer, sorted by what the person can do
 /// about it. Every caller (organizing a memory, judging a chapter, testing the
-/// connection in Settings) reads a failure the same way: from the service's
-/// own status and words, as OpenAI, DeepSeek and Anthropic document them, or
-/// from the system's network error.
+/// connection in Settings, choosing a chapter's cover) reads a failure the
+/// same way: from the service's own status and words, as OpenAI, DeepSeek and
+/// Anthropic document them, or from the system's network error.
 public struct AIFailure: Error, Hashable, Sendable, Codable {
     public enum Kind: String, Codable, Sendable, CaseIterable {
         /// No key, address or model is set up.
@@ -27,7 +27,7 @@ public struct AIFailure: Error, Hashable, Sendable, Codable {
         case modelNotFound
         /// A 404 or 405 that doesn't name a model: no AI service at that address.
         case addressNotFound
-        /// 400, 413 or 422: the service didn't accept the request as sent.
+        /// 400, 413, 415 or 422: the service didn't accept the request as sent.
         case badRequest
         /// It answered, but not in the form asked for.
         case badAnswer
@@ -167,7 +167,7 @@ extension AIFailure {
             return .timedOut
         case 409:
             return .serverError
-        case 413, 422:
+        case 413, 415, 422:
             return .badRequest
         case 429:
             if said.reason == .quota { return .quotaUsedUp }

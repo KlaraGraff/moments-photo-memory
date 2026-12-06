@@ -58,6 +58,8 @@ final class AIFailureTests: XCTestCase {
         XCTAssertEqual(kind(401, openAI("Authentication Fails, Your api key is invalid", type: "authentication_error", code: "invalid_request_error")), .badKey)
         XCTAssertEqual(kind(402, openAI("Insufficient Balance", type: "unknown_error", code: "invalid_request_error")), .noBalance)
         XCTAssertEqual(kind(422, openAI("Invalid Parameters", type: "invalid_request_error")), .badRequest)
+        // A body the service doesn't take at all (Unsupported Media Type).
+        XCTAssertEqual(kind(415, Data("Unsupported Media Type".utf8)), .badRequest)
         XCTAssertEqual(kind(429, openAI("Rate Limit Reached", type: "rate_limit_error")), .rateLimited)
         XCTAssertEqual(kind(500, openAI("Server Error")), .serverError)
         XCTAssertEqual(kind(503, openAI("Server Overloaded")), .overloaded)

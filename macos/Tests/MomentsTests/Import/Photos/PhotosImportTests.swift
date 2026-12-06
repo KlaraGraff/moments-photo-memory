@@ -485,6 +485,52 @@ final class PhotosImportTests: XCTestCase {
         XCTAssertFalse(summary.flags.contains { $0.reasons.contains(.nearDuplicate) })
     }
 
+    /// The count in the import window belongs to the selection it counted:
+    /// after another selection is picked, Import is not offered with the old
+    /// number (it would import the new selection).
+    func testACountIsOnlyShownForTheSelectionItCounted() async throws {
+        let date = Date(timeIntervalSince1970: 1_767_225_600)
+        let source = SyntheticPhotosSource(assets: [
+            PhotosAssetDescriptor(localIdentifier: "synthetic-count-a", creationDate: date, mediaType: .image, pixelWidth: 10, pixelHeight: 10, albumIdentifiers: ["synthetic-count-album"]),
+            PhotosAssetDescriptor(localIdentifier: "synthetic-count-b", creationDate: date.addingTimeInterval(60), mediaType: .image, pixelWidth: 10, pixelHeight: 10)
+        ])
+        let importer = PhotosImporter(source: source, geocoder: SyntheticPhotosGeocoder(), geocodeCache: ImportGeocodeCache())
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeTestDefaults())
+        let album = PhotosImportSelection.albums(["synthetic-count-album"])
+        controller.preview(selection: album)
+        try await waitForController(controller) { $0.state == .idle }
+        XCTAssertEqual(controller.preview(for: album)?.count, 1)
+        XCTAssertNil(controller.preview(for: .all), "another selection is counted first")
+
+        controller.preview(selection: .all)
+        try await waitForController(controller) { $0.state == .idle && $0.preview(for: .all) != nil }
+        XCTAssertEqual(controller.preview(for: .all)?.count, 2)
+        XCTAssertNil(controller.preview(for: album))
+    }
+
+    /// Access given in System Settings after it was refused is seen when
+    /// the import window opens or Moments comes back to the front, without
+    /// reopening Moments; a change of access asks for a new count.
+    func testAccessGivenInSystemSettingsIsSeenWithoutReopening() async throws {
+        let source = SyntheticPhotosSource(assets: [], status: .denied)
+        let importer = PhotosImporter(source: source, geocoder: SyntheticPhotosGeocoder(), geocodeCache: ImportGeocodeCache())
+        let controller = PhotosImportController(importer: importer, userDefaults: try makeTestDefaults())
+        await controller.requestAccess()
+        XCTAssertEqual(controller.authorizationStatus, .denied)
+
+        source.status = .limited
+        controller.refreshAccess()
+        XCTAssertEqual(controller.authorizationStatus, .limited)
+        controller.preview(selection: .all)
+        try await waitForController(controller) { $0.state == .idle }
+        XCTAssertNotNil(controller.preview(for: .all))
+
+        source.status = .authorized
+        controller.refreshAccess()
+        XCTAssertEqual(controller.authorizationStatus, .authorized)
+        XCTAssertNil(controller.preview(for: .all), "more photos may be visible now: counted again")
+    }
+
     func testDeletedAssetIsMarkedMissingWithoutDeletingTheMediaItem() throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let context = container.mainContext

@@ -124,6 +124,30 @@ public enum SyncSchema {
     /// not a valid CloudKit record name still round-trips.
     public static let idField = "mid"
 
+    /// The field every record carries with the sync format it was written in
+    /// (``SyncFormat``), so a device that cannot read that format stops
+    /// instead of misreading it. Like ``idField`` it exists only on the
+    /// wire: it is added as a record leaves and dropped as one arrives
+    /// (``sanitized(_:)``), never kept in a local record or a merge base.
+    public static let formatField = "fmt"
+
+    /// The record type of the zone's device list (``SyncDeviceRegistration``).
+    /// It is not a ``SyncRecordType``: it is bookkeeping about the zone, not
+    /// part of anyone's library, so it never goes through the scope, the
+    /// merge or the pending queue. Versions that do not know it skip it.
+    public static let deviceRecordType = "SyncDevice"
+
+    /// What a device says about itself in each zone it syncs. Nothing about
+    /// the person or their library: a random ID (the record name), the
+    /// platform, the app version, the formats, and when it last synced.
+    public static let deviceFields: [SyncFieldSpec] = [
+        SyncFieldSpec("platform", .string),
+        SyncFieldSpec("appVersion", .string),
+        SyncFieldSpec("reads", .int),
+        SyncFieldSpec("writes", .int),
+        SyncFieldSpec("lastSeenAt", .date, .stamp)
+    ]
+
     static let specs: [SyncRecordType: SyncTypeSpec] = [
         .place: SyncTypeSpec(
             fields: [

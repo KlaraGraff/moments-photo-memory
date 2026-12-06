@@ -78,9 +78,9 @@ public struct AIQuestion: Equatable, Sendable {
 }
 
 /// The one way the app asks a cloud model anything (organizing a memory,
-/// judging a chapter, testing the connection): how the request is written
-/// for each kind of service, how the answer's text is read, and what a
-/// failure means (`AIFailure`).
+/// judging a chapter, testing the connection, choosing a chapter's cover):
+/// how the request is written for each kind of service, how the answer's
+/// text is read, and what a failure means (`AIFailure`).
 public enum AIService {
     public static let anthropicMessagesURL = URL(string: "https://api.anthropic.com/v1/messages")!
     public static let anthropicVersion = "2026-10-21"
@@ -232,11 +232,22 @@ public enum AIService {
         of endpoint: AIEndpoint,
         send: (URLRequest) async throws -> (Data, URLResponse)
     ) async throws -> String {
+        try await answer(to: request(question, for: endpoint), of: endpoint, send: send)
+    }
+
+    /// Sends a request already written for `endpoint` (one that carries
+    /// pictures, say) and returns the model's text, read the way `ask`
+    /// reads it: every failure an `AIFailure`.
+    public static func answer(
+        to request: URLRequest,
+        of endpoint: AIEndpoint,
+        send: (URLRequest) async throws -> (Data, URLResponse)
+    ) async throws -> String {
         let data: Data
         let response: URLResponse
         let asked = Date()
         do {
-            (data, response) = try await send(request(question, for: endpoint))
+            (data, response) = try await send(request)
         } catch {
             // How long it really waited: a busy service's keep-alive lines
             // can hold a question past its own time limit.

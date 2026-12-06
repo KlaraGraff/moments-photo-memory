@@ -80,6 +80,8 @@ public final class PhotosImportController {
     public private(set) var pendingNewAssetIdentifiers: [String] = []
     public private(set) var pendingDeletedAssetCount = 0
     public private(set) var preview: PhotosImportPreview?
+    /// The selection `preview` counted.
+    private var previewSelection: PhotosImportSelection?
     public private(set) var progress = ImportProgress(phase: .scanning, completed: 0, total: 0, message: "")
     public private(set) var summary: ImportSummary?
     /// How the last import ended is showing: for one Moments started by
@@ -328,6 +330,32 @@ public final class PhotosImportController {
         if status.canRead { registerChangeObservationIfNeeded() }
     }
 
+    /// The count for this selection, or `nil` when the last count was for
+    /// another one: after the selection changes, the window asks to count
+    /// again rather than show the old number next to Import.
+    public func preview(for selection: PhotosImportSelection) -> PhotosImportPreview? {
+        previewSelection == selection ? preview : nil
+    }
+
+    /// Reads Photos access again, without asking: it may have been given or
+    /// taken away in System Settings since. Asked when the import window
+    /// opens and whenever Moments comes back to the front.
+    public func refreshAccess() {
+        let status = importer.source.authorizationStatus
+        guard status != authorizationStatus else { return }
+        let couldRead = authorizationStatus.canRead
+        authorizationStatus = status
+        // What Photos lets Moments see changed: count again.
+        preview = nil
+        previewSelection = nil
+        guard status.canRead else { return }
+        registerChangeObservationIfNeeded()
+        if !couldRead {
+            loadAlbums()
+            scheduleAutomaticImport()
+        }
+    }
+
     public func loadAlbums() {
         albumTask?.cancel()
         albumTask = Task { [weak self] in
@@ -349,6 +377,7 @@ public final class PhotosImportController {
         let run = taskRun
         state = .previewing
         preview = nil
+        previewSelection = nil
         task = Task { [weak self] in
             guard let self else { return }
             // Waiting photos are looked at again once counting ends.
@@ -365,6 +394,7 @@ public final class PhotosImportController {
                 if authorizationStatus.canRead { registerChangeObservationIfNeeded() }
                 guard run == taskRun else { return }
                 preview = value
+                previewSelection = selection
                 state = .idle
             } catch is CancellationError {
                 guard run == taskRun else { return }
@@ -1207,7 +1237,7 @@ public struct PhotosImportStatusView: View {
                         .foregroundStyle(Paper.muted)
                 case .limited:
                     VStack(alignment: .leading, spacing: 4) {
-                        if let preview = controller.preview {
+                        if let preview = controller.preview(for: selection) {
                             Text(String(localized: "\(preview.count) photos or videos selected"))
                                 .monospacedDigit()
                         }
@@ -1215,7 +1245,7 @@ public struct PhotosImportStatusView: View {
                             .foregroundStyle(Paper.muted)
                     }
                 default:
-                    if let preview = controller.preview {
+                    if let preview = controller.preview(for: selection) {
                         Text(String(localized: "\(preview.count) photos or videos selected"))
                             .monospacedDigit()
                     } else {
@@ -1231,7 +1261,9 @@ public struct PhotosImportStatusView: View {
                 default:
                     // An import running (also one Moments started for new
                     // photos) finishes first.
-                    if controller.preview != nil {
+                    // Only for the selection that was counted: a new one is
+                    // counted first.
+                    if controller.preview(for: selection) != nil {
                         Button("Import") { onImport() }
                             .keyboardShortcut(.defaultAction)
                             .buttonStyle(.borderedProminent)
@@ -1356,8 +1388,14 @@ public struct PhotosImportSheet: View {
         .frame(width: 520)
         .frame(minHeight: 340)
         .task {
+            // Given or taken away in System Settings since the last look.
+            controller.refreshAccess()
             if controller.authorizationStatus == .notDetermined { await controller.requestAccess() }
             controller.loadAlbums()
+        }
+        // Back from System Settings with access given: no need to reopen.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            controller.refreshAccess()
         }
     }
 }

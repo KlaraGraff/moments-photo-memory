@@ -223,4 +223,37 @@ final class AIServiceTests: XCTestCase {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
     }
+
+    func testARequestWrittenElsewhereIsSentAsIsAndReadTheSameWay() async throws {
+        // A question with pictures (a chapter's cover) writes its own body.
+        let endpoint = AIEndpoint.anthropic(apiKey: "k", model: ClaudeModel.haiku.rawValue)
+        var written = URLRequest(url: endpoint.url)
+        written.httpMethod = "POST"
+        written.httpBody = Data(#"{"pictures":2}"#.utf8)
+        var sent: [URLRequest] = []
+        let answer = json(["content": [["type": "text", "text": "{\"photo\":2}"]], "stop_reason": "end_turn"])
+        let text = try await AIService.answer(to: written, of: endpoint) { (request: URLRequest) async throws -> (Data, URLResponse) in
+            sent.append(request)
+            return (answer, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!)
+        }
+        XCTAssertEqual(text, #"{"photo":2}"#)
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertEqual(sent.first?.httpBody, written.httpBody)
+
+        func failure(status: Int, _ body: Data) async -> AIFailure? {
+            do {
+                _ = try await AIService.answer(to: written, of: endpoint) { (request: URLRequest) async throws -> (Data, URLResponse) in
+                    (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: [:])!)
+                }
+                return nil
+            } catch {
+                return error as? AIFailure
+            }
+        }
+        let tooBig = await failure(status: 413, json(["type": "error", "error": ["type": "request_too_large", "message": "Request exceeds the maximum allowed number of bytes."]]))
+        XCTAssertEqual(tooBig?.kind, .badRequest)
+        XCTAssertEqual(tooBig?.model, ClaudeModel.haiku.rawValue)
+        let declined = await failure(status: 200, json(["content": [], "stop_reason": "refusal"]))
+        XCTAssertEqual(declined?.kind, .refused)
+    }
 }

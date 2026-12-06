@@ -377,9 +377,10 @@ final class MomentsUITests: XCTestCase {
 
         // Down to the days, scrolling over the page under the cover: the
         // cover scrolls away and the title bar is paper.
-        let page: XCUIElement = element(in: app, identifier: "trips.memory.trip")
+        let page: XCUIElement = app.scrollViews.containing(.any, identifier: "trips.chapterCover").firstMatch
+        let scrolled: XCUIElement = page.exists ? page : element(in: app, identifier: "trips.memory.trip")
         for _ in 0..<6 where lastBarState(trace.label) != "bar:paper" {
-            (page.exists ? page : window).scroll(byDeltaX: 0, deltaY: -400)
+            scrolled.scroll(byDeltaX: 0, deltaY: -400)
             Thread.sleep(forTimeInterval: 0.5)
         }
         Thread.sleep(forTimeInterval: 0.6)
@@ -387,7 +388,7 @@ final class MomentsUITests: XCTestCase {
         XCTAssertEqual(lastBarState(trace.label), "bar:paper", "Scrolled down, the title bar is not paper: \(trace.label)")
         // Back to the top: the cover again, under a see-through bar.
         for _ in 0..<6 where lastBarState(trace.label) != "bar:cover" {
-            window.scroll(byDeltaX: 0, deltaY: 1000)
+            (page.exists ? page : window).scroll(byDeltaX: 0, deltaY: 1000)
             Thread.sleep(forTimeInterval: 0.5)
         }
         XCTAssertEqual(lastBarState(trace.label), "bar:cover", "Back at the top, the title bar is not see-through: \(trace.label)")

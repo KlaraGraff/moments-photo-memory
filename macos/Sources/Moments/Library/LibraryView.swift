@@ -698,18 +698,15 @@ struct LibraryView: View {
 
     private var emptyState: some View {
         let isFiltered = criteria.isFiltered || selection.libraryScope != nil
-        return VStack(spacing: 12) {
-            // design-allow: empty-state 诊断
-            ContentUnavailableView(
-                isFiltered ? String(localized: "No matching photos") : String(localized: "No photos yet"),
-                systemImage: isFiltered ? "magnifyingglass" : "photo.on.rectangle",
-                description: Text(
-                    !isFiltered ? String(localized: "Add a photo or import a folder to begin.")
-                        : hasChipFilters ? String(localized: "Try changing your filters.")
-                        : String(localized: "Try other words.")
-                )
-            )
+        return PaperEmptyState(
+            symbol: isFiltered ? "magnifyingglass" : "photo.on.rectangle",
+            title: isFiltered ? String(localized: "No matching photos") : String(localized: "No photos yet"),
+            message: !isFiltered ? String(localized: "Add a photo or import a folder to begin.")
+                : hasChipFilters ? String(localized: "Try changing your filters.")
+                : String(localized: "Try other words.")
+        ) {
             if !isFiltered {
+                VStack(spacing: 12) {
                 Button {
                     importController.chooseFolder()
                 } label: {
@@ -725,6 +722,7 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("library.importPhotos")
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

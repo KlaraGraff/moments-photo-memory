@@ -553,12 +553,12 @@ public final class SyncCoordinator {
     public func updateSharedKeys(_ keys: Set<SyncRecordKey>) {
         if state.isCatchingUpAfterRestore {
             // After a restore: the zone is not all here yet, and the restored
-            // library may hold what the other person took out of it since
-            // the backup. Edits to what the zone has shown this Mac go out;
-            // nothing else goes in and nothing leaves until the catch-up is
-            // done (``finishCatchingUpAfterRestore(localRecords:)``). The
-            // scope is then worked out afresh against the whole zone, as at
-            // launch, so a trip unshared before the restore still leaves.
+            // library may hold what was taken out of it since the backup.
+            // Edits to what the zone has shown this Mac go out; nothing else
+            // goes in and nothing leaves until the catch-up is done
+            // (``finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
+            // The scope is then worked out afresh against the whole zone, as
+            // at launch, so a trip unshared before the restore still leaves.
             sharedKeys = keys.union(state.allBaseKeys())
             waitedForWholeZone = true
             return
@@ -674,7 +674,7 @@ public final class SyncCoordinator {
     /// While catching up after a restore, a record the zone has not shown
     /// this Mac waits: it is not sent until the whole zone is here. The zone
     /// may hold a newer copy of it, or the other person may have taken it
-    /// out since the backup (``finishCatchingUpAfterRestore(localRecords:)``).
+    /// out since the backup (``finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
     private func waitsForCatchUp(_ key: SyncRecordKey) -> Bool {
         state.isCatchingUpAfterRestore && state.baseEntry(for: key) == nil
     }
@@ -683,22 +683,35 @@ public final class SyncCoordinator {
     /// (``zoneIsComplete``); does nothing before. `localRecords` is the
     /// library as it is now, `keys` the scope worked out from it.
     ///
-    /// The restored library may still hold photos the other person took out
-    /// of the share after the backup was made (deleted, or moved out of it),
-    /// with all that was on them, and on the partner's Mac trips the owner
-    /// no longer shares. They are not this Mac's to send, and the zone no
-    /// longer has them, so they are let go here, as when the other person's
-    /// deletion arrives. On the owner's Mac only what is still in the scope:
-    /// the partner's photos outside it are left as they are (her photos stay
-    /// on his Mac when sharing stops, and a new share may never hold them).
-    /// What the other person wrote on this person's things stays too: it is
-    /// never sent from here, and after a share that stopped and started
-    /// again this Mac may be the only one that still has it. This person's
-    /// own records the zone does not hold stay, and the next reconcile sends
-    /// them: the restored library is theirs as it was when the backup was
-    /// made. `saveLibrary` keeps what was let go before the catch-up is
-    /// marked as done. Returns whether anything was let go (take the
-    /// snapshot again).
+    /// The restored library is as it was when the backup was made; the
+    /// zone has what both did since. In the shared set, what the zone no
+    /// longer has is let go here, as when its deletion arrives, unless it is
+    /// this person's own:
+    /// - the other person's photos (deleted, or moved out of the share),
+    ///   and on the partner's Mac the owner's trips that hold his photos
+    ///   (no longer shared). On the owner's Mac only what is in the scope:
+    ///   her photos outside it stay (her photos stay on his Mac when sharing
+    ///   stops, and a new share may never hold them);
+    /// - a tag or chapter row on a photo the zone still has: either person
+    ///   may change those, and the zone's copy is the newer;
+    /// - what the other person wrote or chose (memories, comments, notes,
+    ///   favourites, place names) that the zone no longer has: they took it
+    ///   back. On the owner's Mac only what rests on her photos that the zone
+    ///   has: what she wrote on his photos or about a place, day or trip may
+    ///   be all that is left of an earlier share (her Mac lost it when that
+    ///   share ended, and his Mac never sends it), so it stays;
+    /// - what rests on any of these, however far down, except this person's
+    ///   own words and choices (the app keeps a photo of theirs that was
+    ///   also the other person's, and what they wrote on it).
+    ///
+    /// What of it the zone still holds stays there. This person's own
+    /// records the zone does not hold stay, and the next reconcile sends
+    /// them: their words and photos go back to the backup. The server
+    /// versions and the queue are saved before the library, and both before
+    /// the catch-up is marked done, so a crash in between does it again.
+    /// On the partner's Mac the share is then still to be confirmed
+    /// (``SyncStateStore/isConfirmingShareAfterRestore``). Returns whether
+    /// anything was let go (take the snapshot again).
     @discardableResult
     public func finishCatchingUpAfterRestore(
         localRecords: [SyncRecord],
@@ -706,26 +719,30 @@ public final class SyncCoordinator {
         saveLibrary: () throws -> Void = {}
     ) throws -> Bool {
         guard state.isCatchingUpAfterRestore, zoneIsComplete else { return false }
-        let unknown = localRecords.filter { state.baseEntry(for: $0.key) == nil }
-        let theirPhotos = localRecords.filter { $0.type == .mediaItem && isOtherPersons($0) }
         var lettingGo = Set<SyncRecordKey>()
-        for photo in theirPhotos where state.baseEntry(for: photo.key) == nil {
-            if database == .sharedDatabase || keys.contains(photo.key) { lettingGo.insert(photo.key) }
+        var theirTrips = Set<String>()
+        for record in localRecords {
+            let theirPhoto: Bool = record.type == .mediaItem && isPartners(record.fields["ownerAccountID"]?.stringValue)
+            if theirPhoto, let trip = ref(record, "tripID") { theirTrips.insert(trip) }
+            guard state.baseEntry(for: record.key) == nil else { continue }
+            if theirPhoto {
+                if database == .sharedDatabase || keys.contains(record.key) { lettingGo.insert(record.key) }
+            } else if keys.contains(record.key), takenOffAPhotoTheZoneHas(record) || takenBackByThem(record) {
+                lettingGo.insert(record.key)
+            }
         }
         if database == .sharedDatabase {
             // The owner's trips are the ones that hold his photos. One that
             // now holds only hers can't be told from her own, and stays.
-            let theirTrips = Set(theirPhotos.compactMap { ref($0, "tripID") })
-            for record in unknown where record.type == .trip && theirTrips.contains(record.id) {
+            for record in localRecords where record.type == .trip && theirTrips.contains(record.id) && state.baseEntry(for: record.key) == nil {
                 lettingGo.insert(record.key)
             }
         }
-        // Then all that rests on them, however far down. What of it the zone
-        // still holds stays there, as when the photo's owner takes it out.
+        // Then all that rests on them, however far down.
         var grew = !lettingGo.isEmpty
         while grew {
             grew = false
-            for record in localRecords where !lettingGo.contains(record.key) {
+            for record in localRecords where !lettingGo.contains(record.key) && !isOwnWriting(record) {
                 guard restsOn(record).contains(where: { lettingGo.contains($0) }) else { continue }
                 lettingGo.insert(record.key)
                 grew = true
@@ -736,14 +753,50 @@ public final class SyncCoordinator {
             lhs.type.uploadRank != rhs.type.uploadRank ? lhs.type.uploadRank > rhs.type.uploadRank : lhs < rhs
         }
         for key in ordered { letGo(key) }
+        try flush()
         try saveLibrary()
-        try state.finishCatchingUpAfterRestore()
+        try state.finishCatchingUpAfterRestore(confirmingShare: database == .sharedDatabase)
         return !lettingGo.isEmpty
     }
 
-    /// The other person's photo, by who added it.
-    private func isOtherPersons(_ record: SyncRecord) -> Bool {
-        accounts.role(of: record.fields["ownerAccountID"]?.stringValue) == .partner
+    /// The other person on the share, once known: with nobody on it yet,
+    /// nothing in the library is theirs to let go.
+    private func isPartners(_ account: String?) -> Bool {
+        guard let account, accounts.partnerAccountID != nil else { return false }
+        return accounts.role(of: account) == .partner
+    }
+
+    /// A tag or chapter row on a photo the zone has, which the zone no
+    /// longer has: taken off since the backup. Either person may change
+    /// those, so the zone's copy wins, as for any newer copy.
+    private func takenOffAPhotoTheZoneHas(_ record: SyncRecord) -> Bool {
+        guard record.type == .mediaTag || record.type == .userGroupItem, let mediaID = ref(record, "mediaID") else { return false }
+        return state.baseEntry(for: SyncRecordKey(.mediaItem, mediaID)) != nil
+    }
+
+    /// What the other person wrote or chose that the zone no longer has:
+    /// their Mac would have sent it again had they kept it. On the owner's
+    /// Mac only what rests on her photos that the zone has (see
+    /// ``finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
+    private func takenBackByThem(_ record: SyncRecord) -> Bool {
+        guard isPartners(writer(of: record)) else { return false }
+        if database == .sharedDatabase { return true }
+        guard let photo = photoKey(of: record), photo != record.key,
+              let zoneCopy = state.base(for: photo) else { return false }
+        return isPartners(zoneCopy.fields["ownerAccountID"]?.stringValue)
+    }
+
+    /// Whose words or choices a record is: its author, its person, or for
+    /// an earlier version who wrote it. Nil for what both may change.
+    private func writer(of record: SyncRecord) -> String? {
+        switch record.type.spec.ownership {
+        case .shared:
+            return nil
+        case .appendOnly:
+            return record.editor
+        case .perAccount(let field), .authored(let field):
+            return record.fields[field]?.stringValue
+        }
     }
 
     /// The records a record rests on and goes with: a photo for what is on
@@ -841,12 +894,11 @@ public final class SyncCoordinator {
 
     public func outgoingBatch(limit: Int = 200) -> [SyncOutgoing] {
         var batch: [SyncOutgoing] = []
-        for change in pending.nextBatch(limit: limit) {
+        // A save waiting for the catch-up after a restore stays queued
+        // (``waitsForCatchUp(_:)``).
+        for change in pending.nextBatch(limit: limit, holding: { waitsForCatchUp($0) }) {
             switch change.operation {
             case .save:
-                // Waits for the catch-up after a restore (``waitsForCatchUp(_:)``);
-                // the change stays queued.
-                if waitsForCatchUp(change.key) { continue }
                 guard var record = local.record(for: change.key) else {
                     pending.discard(change.key)
                     // His trip vanished here with an edit still queued: it comes back.

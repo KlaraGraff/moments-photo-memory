@@ -92,6 +92,26 @@ enum SyncFixtures {
         ])
     }
 
+    static func group(_ id: String, name: String, owner: String = SyncAccountMap.localAlias) -> SyncRecord {
+        SyncRecord(type: .userGroup, id: id, fields: [
+            "name": .string(name),
+            "kindRaw": .string("manual"),
+            "ownerAccountID": .string(owner),
+            "createdAt": .date(t0),
+            "updatedAt": .date(t0)
+        ])
+    }
+
+    static func groupItem(group: String, media: String, by account: String = SyncAccountMap.localAlias) -> SyncRecord {
+        SyncRecord(type: .userGroupItem, id: "\(group):\(media)", fields: [
+            "groupID": .reference(group),
+            "mediaID": .reference(media),
+            "addedBy": .string(account),
+            "excluded": .bool(false),
+            "addedAt": .date(t0)
+        ])
+    }
+
     /// A record as CloudKit hands it back: named by its record name, holding
     /// only schema fields and the Moments ID, with dates kept to the
     /// millisecond the way the server stores them.

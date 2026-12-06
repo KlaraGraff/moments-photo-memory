@@ -83,8 +83,16 @@ public final class SyncStateStore {
     private var names: [String: SyncRecordKey]?
     private var namesDirty = false
     private var dirtyShards = Set<Int>()
-    /// ``isCatchingUpAfterRestore`` once read.
-    private var catchingUp: Bool?
+    /// Where this engine is after a restore, once read.
+    private var restoreStage: RestoreStage?
+
+    private enum RestoreStage {
+        case none
+        /// ``isCatchingUpAfterRestore``
+        case catchingUp
+        /// ``isConfirmingShareAfterRestore``
+        case confirmingShare
+    }
 
     /// `folder` should be account-specific, so signing in with another
     /// iCloud account never reuses this account's state.
@@ -117,6 +125,9 @@ public final class SyncStateStore {
         /// unset first, so a forget that stops partway leaves a mark that
         /// says so, and is finished the next time the folder is opened.
         var forgotten: Bool
+        /// Set once the engine has caught up, on the partner's Mac, where
+        /// the share is still to be confirmed.
+        var caughtUp: Bool?
     }
 
     /// After the library under `root`'s parent was restored from a backup.
@@ -182,19 +193,55 @@ public final class SyncStateStore {
     /// The library was restored from a backup and this engine has not caught
     /// up since: it has not yet fetched the whole zone and let go of what the
     /// other person took out of it meanwhile
-    /// (``SyncCoordinator/finishCatchingUpAfterRestore(localRecords:)``).
-    /// Read once: the sync layer asks for every record it fetches.
+    /// (``SyncCoordinator/finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
+    /// Read once: the sync layer asks for every record it fetches. A mark
+    /// that cannot be read counts as catching up.
     public var isCatchingUpAfterRestore: Bool {
-        if let catchingUp { return catchingUp }
-        let marked = fileManager.fileExists(atPath: folder.appendingPathComponent(Self.restoredFileName).path)
-        catchingUp = marked
-        return marked
+        stageAfterRestore == .catchingUp
     }
 
-    /// Catching up after the restore is done.
-    public func finishCatchingUpAfterRestore() throws {
+    /// The partner's Mac has caught up after a restore, and has not yet
+    /// heard whether the share is still there: an engine that starts from
+    /// nothing is never told that the owner stopped sharing meanwhile (a
+    /// zone that is gone is simply not listed). Asked again until there is
+    /// an answer (``finishConfirmingShareAfterRestore()``).
+    public var isConfirmingShareAfterRestore: Bool {
+        stageAfterRestore == .confirmingShare
+    }
+
+    private var stageAfterRestore: RestoreStage {
+        if let restoreStage { return restoreStage }
+        let url = folder.appendingPathComponent(Self.restoredFileName)
+        let stage: RestoreStage
+        if !fileManager.fileExists(atPath: url.path) {
+            stage = .none
+        } else if let mark = (try? Data(contentsOf: url)).flatMap({ try? Self.decoder.decode(RestoreMark.self, from: $0) }), mark.caughtUp == true {
+            stage = .confirmingShare
+        } else {
+            stage = .catchingUp
+        }
+        restoreStage = stage
+        return stage
+    }
+
+    /// Catching up after the restore is done. On the partner's Mac
+    /// (`confirmingShare`) the share is still to be confirmed.
+    public func finishCatchingUpAfterRestore(confirmingShare: Bool = false) throws {
+        let url = folder.appendingPathComponent(Self.restoredFileName)
+        if confirmingShare {
+            let mark = (try? Data(contentsOf: url)).flatMap { try? Self.decoder.decode(RestoreMark.self, from: $0) }
+            try Self.writeMark(RestoreMark(restoredAt: mark?.restoredAt ?? Date(), forgotten: true, caughtUp: true), in: folder)
+            restoreStage = .confirmingShare
+        } else {
+            try removeIfPresent(url)
+            restoreStage = RestoreStage.none
+        }
+    }
+
+    /// The share is still there after the restore.
+    public func finishConfirmingShareAfterRestore() throws {
         try removeIfPresent(folder.appendingPathComponent(Self.restoredFileName))
-        catchingUp = false
+        restoreStage = RestoreStage.none
     }
 
     /// What the saved sync settings under `root` say about sharing on this
@@ -363,7 +410,7 @@ public final class SyncStateStore {
         dirtyShards.removeAll()
         names = nil
         namesDirty = false
-        catchingUp = false
+        restoreStage = RestoreStage.none
         if fileManager.fileExists(atPath: folder.path) {
             try fileManager.removeItem(at: folder)
         }

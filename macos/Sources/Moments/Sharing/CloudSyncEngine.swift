@@ -55,8 +55,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// brought this zone's share record (on the owner's Mac: the partner
     /// joined or left).
     private var onFetchCompleted: (@Sendable (_ broughtShare: Bool) -> Void)?
-    /// Called once this Mac has caught up after a restore from a backup.
-    private var onCaughtUp: (@Sendable () -> Void)?
+    /// On the partner's Mac after a restore from a backup, until the share
+    /// is confirmed (``SyncStateStore/isConfirmingShareAfterRestore``): once
+    /// caught up, then after every fetch that brought the whole zone.
+    private var onConfirmShare: (@Sendable () -> Void)?
     private var fetchBroughtShare = false
     private var fetchedSinceStart = false
     private var fetchBroughtDeletions = false
@@ -136,8 +138,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         onFetchCompleted = handler
     }
 
-    func setCaughtUpHandler(_ handler: @escaping @Sendable () -> Void) {
-        onCaughtUp = handler
+    func setConfirmShareHandler(_ handler: @escaping @Sendable () -> Void) {
+        onConfirmShare = handler
+    }
+
+    /// The partner's Mac found the share still there after a restore.
+    func shareConfirmedAfterRestore() {
+        do {
+            try state.finishConfirmingShareAfterRestore()
+        } catch {
+            MomentsLog.error(.sharing, "share-confirm-not-saved", error: error)
+        }
     }
 
     /// Whether a fetched change is this zone's share record. Its
@@ -219,7 +230,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if !state.isCatchingUpAfterRestore {
                     status.catchingUp = false
                     publish()
-                    onCaughtUp?()
+                    if state.isConfirmingShareAfterRestore { onConfirmShare?() }
                 }
             }
             coordinator.updateSharedKeys(keys)
@@ -496,9 +507,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 fetchBroughtShare = false
                 // After a restore, the reconcile this fetch asked for
                 // (`onFetchSettled`) ends the catch-up.
+                if state.isConfirmingShareAfterRestore { onConfirmShare?() }
+                // The first download is done; from now on new words are
+                // news. Not after one that stopped partway: what the next
+                // fetch brings may have been in the zone all along.
+                announcesArrivals = true
             }
-            // The first download is done; from now on new words are news.
-            announcesArrivals = true
             status.lastSync = .now
             publish()
 

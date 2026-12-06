@@ -74,6 +74,9 @@ final class SharingController {
     private var unsyncedChanges = SyncLocalChanges()
     /// The sync under way, if any.
     private var runningSync: Task<Void, Never>?
+    /// Asking whether the share is still there after a restore: one
+    /// question at a time.
+    private var confirmingShare = false
 
     /// The container identifier from Info.plist, if this build has a real one.
     static var configuredContainerIdentifier: String? {
@@ -417,13 +420,17 @@ final class SharingController {
     /// After a restore from a backup the partner's Mac fetched the zone
     /// without its saved state, which is what would have told it that the
     /// owner stopped sharing meanwhile: a zone that is gone is simply not
-    /// listed. So it asks once whether the share is still there. Offline or
-    /// busy, it stays as it is; a send then finds out.
-    private func caughtUpAfterRestore() async {
-        guard settings.role == .participant, let cloud, let owner = settings.zoneOwnerName else { return }
+    /// listed. So once caught up it asks whether the share is still there,
+    /// and asks again after each fetch until it gets an answer (offline or
+    /// busy, nothing changes meanwhile).
+    private func confirmShareAfterRestore() async {
+        guard settings.role == .participant, let cloud, let owner = settings.zoneOwnerName, let engine, !confirmingShare else { return }
+        confirmingShare = true
+        defer { confirmingShare = false }
         let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: owner)
         do {
             _ = try await cloud.sharedCloudDatabase.record(for: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
+            await engine.shareConfirmedAfterRestore()
         } catch let error as CKError where Self.meansShareIsGone(error.code) {
             await shareEnded()
         } catch {
@@ -565,8 +572,8 @@ final class SharingController {
         let completed: @Sendable (Bool) -> Void = { [weak self] broughtShare in
             Task { @MainActor in await self?.fetchCompleted(broughtShare: broughtShare) }
         }
-        let caughtUp: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in await self?.caughtUpAfterRestore() }
+        let confirmShare: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in await self?.confirmShareAfterRestore() }
         }
         Task {
             await engine.setStatusHandler(handler)
@@ -574,7 +581,7 @@ final class SharingController {
             await engine.setArrivalsHandler(arrivals)
             await engine.setFetchSettledHandler(settled)
             await engine.setFetchCompletedHandler(completed)
-            await engine.setCaughtUpHandler(caughtUp)
+            await engine.setConfirmShareHandler(confirmShare)
             // A full iCloud's wait is over: one more pass tries the send.
             await engine.setStorageRetryHandler(settled)
             await engine.start()

@@ -83,6 +83,7 @@ final class MomentsAIStatusUITests: XCTestCase {
     /// GitHub Mac, printed in the log): each failure's line, for comparing
     /// with the approved after-image row by row.
     private func keepShot(_ name: String) {
+        showAISection()
         let window = app.windows.containing(.any, identifier: "settings.page").firstMatch
         let attachment = XCTAttachment(screenshot: window.exists ? window.screenshot() : app.screenshot())
         attachment.name = "ai-status-\(name)-evidence"
@@ -108,34 +109,77 @@ final class MomentsAIStatusUITests: XCTestCase {
 
     /// Opens "Details" and checks the service's own words, without the key.
     private func expectDetails(_ parts: [String], hiding secret: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard let first = parts.first else { return }
+        showAISection()
         guard let toggle = find("settings.ai-details-toggle") else {
             XCTFail("No Details under the status", file: file, line: line)
             return
         }
-        reveal(toggle)
         let triangle: XCUIElement = toggle.elementType == .disclosureTriangle ? toggle : toggle.disclosureTriangles.firstMatch
-        (triangle.exists ? triangle : toggle).click()
-        var words: String = ""
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline, !parts.allSatisfy({ (part: String) -> Bool in words.contains(part) }) {
-            words = texts(of: "settings.ai-details").joined(separator: " | ")
-            if words.isEmpty, let first = parts.first {
-                // The words themselves, if the identifier isn't on them.
-                words = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", first, first))
-                    .allElementsBoundByIndex
-                    .flatMap { (part: XCUIElement) -> [String] in [part.label, part.value as? String ?? ""] }
-                    .joined(separator: " | ")
-            }
-            if !parts.allSatisfy({ (part: String) -> Bool in words.contains(part) }) { settle(0.5) }
+        let target: XCUIElement = triangle.exists ? triangle : toggle
+        // The middle of the row, then either end, where a grouped Form may
+        // draw the triangle; the words are looked for in every kind of
+        // element, as the identifier may not reach the text that shows them.
+        let spots: [CGVector] = [CGVector(dx: 0.5, dy: 0.5), CGVector(dx: 0.03, dy: 0.5), CGVector(dx: 0.97, dy: 0.5)]
+        var words: [String] = []
+        for spot in spots {
+            reveal(target)
+            target.coordinate(withNormalizedOffset: spot).click()
+            words = settingsTexts(containing: first, timeout: 3)
+            if !words.isEmpty { break }
         }
         guard !words.isEmpty else {
+            print("AI-SECTION-BEGIN\n\(aiSectionTree())\nAI-SECTION-END")
             XCTFail("Details did not open", file: file, line: line)
             return
         }
+        let joined: String = words.joined(separator: " | ")
         for part in parts {
-            XCTAssertTrue(words.contains(part), "Details lack “\(part)”: \(words)", file: file, line: line)
+            XCTAssertTrue(joined.contains(part), "Details lack “\(part)”: \(joined)", file: file, line: line)
         }
-        XCTAssertFalse(words.contains(secret), "Details show part of the key: \(words)", file: file, line: line)
+        XCTAssertFalse(joined.contains(secret), "Details show part of the key: \(joined)", file: file, line: line)
+    }
+
+    /// Every text in the Settings window that contains `text`, whatever kind
+    /// of element carries it, read from one snapshot of the window at a time.
+    private func settingsTexts(containing text: String, timeout wait: TimeInterval) -> [String] {
+        let deadline = Date().addingTimeInterval(wait)
+        repeat {
+            let found: [String] = settingsSnapshots()
+                .flatMap { (node: XCUIElementSnapshot) -> [String] in [node.label, node.title, node.value as? String ?? ""] }
+                .filter { (words: String) -> Bool in words.contains(text) }
+            if !found.isEmpty { return found }
+            settle(0.5)
+        } while Date() < deadline
+        return []
+    }
+
+    private func settingsSnapshots() -> [XCUIElementSnapshot] {
+        let window: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+        guard let root = try? window.snapshot() else { return [] }
+        var nodes: [XCUIElementSnapshot] = []
+        var stack: [XCUIElementSnapshot] = [root]
+        while let node = stack.popLast() {
+            nodes.append(node)
+            stack.append(contentsOf: node.children)
+        }
+        return nodes
+    }
+
+    /// The AI section's elements, one per line, for the log when Details
+    /// can't be read: what kind each is, where, and what it says.
+    private func aiSectionTree() -> String {
+        let nodes: [XCUIElementSnapshot] = settingsSnapshots()
+        let top: CGFloat = nodes.first(where: { (node: XCUIElementSnapshot) -> Bool in node.identifier == "settings.ai-enabled" })?.frame.minY ?? 0
+        let lines: [String] = nodes
+            .filter { (node: XCUIElementSnapshot) -> Bool in node.frame.minY >= top - 4 }
+            .sorted { (a: XCUIElementSnapshot, b: XCUIElementSnapshot) -> Bool in a.frame.minY < b.frame.minY }
+            .prefix(150)
+            .map { (node: XCUIElementSnapshot) -> String in
+                let value: String = node.value.map { (value: Any) -> String in String(describing: value) } ?? ""
+                return "type=\(node.elementType.rawValue) id=\(node.identifier) label=\(node.label) value=\(value.prefix(120)) frame=\(node.frame)"
+            }
+        return lines.joined(separator: "\n")
     }
 
     private func showsText(_ text: String) -> Bool {
@@ -166,6 +210,20 @@ final class MomentsAIStatusUITests: XCTestCase {
     private func find(_ identifier: String, timeout wait: TimeInterval? = nil) -> XCUIElement? {
         let element: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         return element.waitForExistence(timeout: wait ?? timeout) ? element : nil
+    }
+
+    /// Scrolls until the AI section starts near the top of the page, so its
+    /// status and Details are on the screen as well: a GitHub Mac's screen is
+    /// shorter than the Settings window, and its Dock covers the bottom.
+    private func showAISection() {
+        guard let page = find("settings.page", timeout: 5), let toggle = find("settings.ai-enabled", timeout: 5) else { return }
+        for _ in 0..<14 {
+            app.assertForeground()
+            let offset: CGFloat = toggle.frame.minY - page.frame.minY
+            if offset >= 0 && offset <= 160 { return }
+            page.scroll(byDeltaX: 0, deltaY: offset < 0 ? 120 : -120)
+            settle(0.3)
+        }
     }
 
     /// Scrolls the Settings page, up or down, until the control can be clicked.

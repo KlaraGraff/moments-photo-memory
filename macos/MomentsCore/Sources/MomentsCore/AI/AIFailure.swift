@@ -300,6 +300,34 @@ extension AIFailure: CustomNSError {
     public var errorCode: Int { status ?? networkCode ?? 0 }
 }
 
+// MARK: - For the diagnostics file
+
+extension AIFailure {
+    /// What the service said, for the diagnostics file: the words under
+    /// "Details", with what could be the person's own taken out. Keys, file
+    /// paths, email and IP addresses and account IDs go, and so does any
+    /// stretch of what was sent (`sent`: a memory's words, its date and
+    /// place) that the service repeats. A model's own words never go, since
+    /// they can retell what was sent: a refusal is left out, and an answer
+    /// in the wrong form keeps only why it can't be used. `nil` when nothing
+    /// is left.
+    public func diagnosticWords(sent: [String] = []) -> String? {
+        var words = detail
+        switch kind {
+        case .refused:
+            return nil
+        case .badAnswer:
+            // `badAnswer` writes "why: “the start of the answer”".
+            if let quote = words.range(of: ": “") { words = String(words[..<quote.lowerBound]) }
+        default:
+            break
+        }
+        words = ServiceErrorWords.withoutPersonalShapes(ServiceErrorWords.shortened(words))
+        words = ServiceErrorWords.without(sent, in: words).trimmingCharacters(in: .whitespaces)
+        return words.isEmpty || words == "…" ? nil : words
+    }
+}
+
 /// What a service said about an error: its message, type and code, from the
 /// error shapes in use (OpenAI and the services that copy it, Anthropic, a
 /// gateway's web page, plain text).
@@ -434,6 +462,52 @@ struct ServiceErrorWords: Equatable {
         }
         let line = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         return line.count <= 300 ? line : String(line.prefix(299)) + "…"
+    }
+
+    /// `text` without file paths, email and IP addresses, account IDs
+    /// (OpenAI's `org-…`, `proj_…`) and text a service escaped (`湖`,
+    /// which in an error can only be a repeat of what was sent).
+    static func withoutPersonalShapes(_ text: String) -> String {
+        let shapes: [(pattern: String, replacement: String)] = [
+            (#"(?:\\u[0-9A-Fa-f]{4})+"#, "…"),
+            (#"(?:file://|~/|/(?:Users|private|var|Volumes|tmp|Library|System|Applications|home)/)[^\s"'”’)\]]*"#, "…"),
+            (#"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#, "•••@•••"),
+            (#"\b\d{1,3}(?:\.\d{1,3}){3}\b"#, "•••"),
+            (#"\b(org|proj)[-_][A-Za-z0-9]{8,}"#, "$1-•••"),
+        ]
+        var text = text
+        for shape in shapes {
+            text = text.replacingOccurrences(of: shape.pattern, with: shape.replacement, options: .regularExpression)
+        }
+        return text
+    }
+
+    /// `text` with what was sent taken out, ignoring case and spacing: a
+    /// sent text shorter than 8 characters wherever it appears whole, and of
+    /// a longer one every stretch of 8 characters or more. Each stretch
+    /// taken out becomes "…".
+    static func without(_ sent: [String], in text: String) -> String {
+        let characters = Array(text)
+        let folded = characters.map { String($0).lowercased() }
+        var hidden = [Bool](repeating: false, count: characters.count)
+        for item in sent {
+            let piece = item.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").map { String($0).lowercased() }
+            let size = min(8, piece.count)
+            guard size >= 2, folded.count >= size else { continue }
+            let stretches = Set((0...(piece.count - size)).map { piece[$0..<$0 + size].joined() })
+            for start in 0...(folded.count - size) where stretches.contains(folded[start..<start + size].joined()) {
+                for index in start..<start + size { hidden[index] = true }
+            }
+        }
+        var kept = ""
+        for (index, character) in characters.enumerated() {
+            if !hidden[index] {
+                kept.append(character)
+            } else if index == 0 || !hidden[index - 1] {
+                kept.append("…")
+            }
+        }
+        return kept
     }
 
     /// A web page's title, or its text without tags.

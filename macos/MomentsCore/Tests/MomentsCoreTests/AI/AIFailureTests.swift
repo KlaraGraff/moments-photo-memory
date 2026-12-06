@@ -268,6 +268,42 @@ final class AIFailureTests: XCTestCase {
         let event = DiagnosticEvent(.ai, "ai-request-failed", error: key)
         XCTAssertEqual(event.errorText, "AI/401")
         XCTAssertFalse(event.line.contains("sk-"))
+        XCTAssertNil(event.said, "Only an AI failure's own event carries words")
+    }
+
+    func testDiagnosticsGetTheServicesWordsWithNothingOfThePersons() {
+        // OpenAI's wrong key: the half-hidden key goes, the page to fix it stays.
+        let key = AIFailure.http(status: 401, body: openAI(
+            "Incorrect API key provided: sk-test****0000. You can find your API key at https://platform.openai.com/account/api-keys.",
+            type: "invalid_request_error", code: "invalid_api_key"
+        ))
+        XCTAssertEqual(
+            key.diagnosticWords(),
+            "Incorrect API key provided: sk-•••. You can find your API key at https://platform.openai.com/account/api-keys."
+        )
+
+        // A gateway that repeats the question, with a path, addresses and an account.
+        let echo = AIFailure(.badRequest, status: 400, detail: "Can't read “Dinner by the lake” for org-AbCdEf123456 (someone@example.com, 203.0.113.7) in /Users/Synthetic/Moments/x.log")
+        XCTAssertEqual(
+            echo.diagnosticWords(sent: ["Dinner by the lake", "Harbor"]),
+            "Can't read “…” for org-••• (•••@•••, •••) in …"
+        )
+        // A short place goes wherever it stands; escaped text can only be a repeat.
+        let place = AIFailure(.badRequest, status: 400, detail: #"Unknown field in {"place": "Rome", "text": "\u6e56\u8fb9"}"#)
+        XCTAssertEqual(place.diagnosticWords(sent: ["Rome"]), #"Unknown field in {"place": "…", "text": "…"}"#)
+        // Part of a longer memory, in Chinese.
+        let partly = AIFailure(.badRequest, status: 400, detail: "输入内容不合规：湖边的晚饭，风很大")
+        XCTAssertEqual(partly.diagnosticWords(sent: ["湖边的晚饭，风很大，大家都很开心"]), "输入内容不合规：…")
+
+        // A model's own words never go: they can retell what was sent.
+        XCTAssertNil(AIFailure(.refused, status: 200, detail: "I can't help with the dinner by the lake").diagnosticWords())
+        XCTAssertEqual(
+            AIFailure.badAnswer("The answer has no JSON object with the note's fields", answer: "Sure! Dinner by the lake sounds lovely").diagnosticWords(),
+            "The answer has no JSON object with the note's fields"
+        )
+        // Nothing left to say.
+        XCTAssertNil(AIFailure(.notSetUp).diagnosticWords())
+        XCTAssertNil(AIFailure(.badRequest, status: 400, detail: "Dinner by the lake").diagnosticWords(sent: ["Dinner by the lake"]))
     }
 
     func testAFailureIsKeptAndReadBack() throws {

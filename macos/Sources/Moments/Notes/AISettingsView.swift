@@ -186,7 +186,7 @@ struct AISettingsSections: View {
                 status = .connected
                 return
             }
-            MomentsLog.error(.ai, "connection-test-failed", error: failure)
+            MomentsLog.aiFailure("connection-test-failed", failure)
             let pause = attempt < Self.attempts ? failure.pauseBeforeAskingAgain() : nil
             // "Trying again in 20 seconds" only when this test does.
             if pause == nil { failure.retryAfter = nil }

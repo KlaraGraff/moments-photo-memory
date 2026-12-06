@@ -3,7 +3,8 @@ import XCTest
 @testable import MomentsCore
 
 /// What may be logged and exported: codes, counts and short ID prefixes,
-/// never words from the library, places, coordinates or paths.
+/// never words from the library, places, coordinates or paths; an AI
+/// failure also what the service said, with all of those taken out.
 final class DiagnosticsTests: XCTestCase {
     private let marker = "ZZSECRET"
 
@@ -33,6 +34,26 @@ final class DiagnosticsTests: XCTestCase {
         ])
         let event = DiagnosticEvent(.saving, "save-failed", site: "TripEdits.swift:358", error: error, id: "1a2b3c4d-5e6f", count: 3)
         XCTAssertEqual(event.line, "saving save-failed site=TripEdits.swift:358 error=NSCocoaErrorDomain/134030 id=1A2B3C4D count=3")
+    }
+
+    func testAnAIFailureKeepsWhatTheServiceSaidButNothingPersonal() {
+        let body = Data(#"""
+        {"error":{"message":"Incorrect API key provided: sk-test****0000. Request: ZZSECRET 湖边的晚饭 from /Users/Synthetic/ZZSECRET.log","type":"invalid_request_error","code":"invalid_api_key"}}
+        """#.utf8)
+        let failure = AIFailure.http(status: 401, body: body)
+        let event = DiagnosticEvent(.ai, "organize-failed", site: "PhotoNoteService.swift:223", failure: failure, sent: ["ZZSECRET 湖边的晚饭"], date: Date(timeIntervalSince1970: 1_790_000_000))
+        XCTAssertEqual(event.line, #"ai organize-failed site=PhotoNoteService.swift:223 error=AI/401 said="Incorrect API key provided: sk-•••. Request: … from …""#)
+        // The system log gets the code only.
+        XCTAssertEqual(event.codeLine, "ai organize-failed site=PhotoNoteService.swift:223 error=AI/401")
+        XCTAssertNil(DiagnosticEvent(.ai, "organize-failed", error: failure).said)
+
+        let text = DiagnosticsReport(appVersion: "0.9.0", buildNumber: "1", systemVersion: "14.6", architecture: "arm64", counts: [], events: [event]).text
+        XCTAssertTrue(text.contains("  AI/401"))
+        XCTAssertTrue(text.contains(#"said="Incorrect API key provided: sk-•••."#))
+        XCTAssertFalse(text.contains(marker))
+        XCTAssertFalse(text.contains("湖边"))
+        XCTAssertFalse(text.contains("/Users"))
+        XCTAssertFalse(text.contains("sk-test"))
     }
 
     func testTheJournalKeepsOnlyTheNewestEvents() {

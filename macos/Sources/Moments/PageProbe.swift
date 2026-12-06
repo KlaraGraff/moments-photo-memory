@@ -4,6 +4,7 @@ import Darwin
 import MomentsCore
 import QuartzCore
 import SwiftData
+import SwiftUI
 
 /// UI-test-only, `-MomentsUITestPageProbe <folder>`: how long the main thread
 /// is blocked during a first big import (with `-MomentsUITestStressLibrary`)
@@ -523,8 +524,9 @@ enum PageProbe {
         }
         await measure("Chapters again") { selection?.requestedDestination = .trips }
         if let trip = largestTripID() {
-            await measure("chapter with most photos") { selection?.openTripID = trip }
-            await measure("back to chapters", waitsForContent: ran("chapter with most photos")) { selection?.openTripID = nil }
+            // As a click does: the chapter's page rises in with its animation.
+            await measure("chapter with most photos") { withAnimation(Motion.open) { selection?.openTripID = trip } }
+            await measure("back to chapters", waitsForContent: ran("chapter with most photos")) { withAnimation(Motion.close) { selection?.openTripID = nil } }
         }
         await measure("Library again") { selection?.requestedDestination = .library }
         // People: one person's photos, as a click on a face in the people row

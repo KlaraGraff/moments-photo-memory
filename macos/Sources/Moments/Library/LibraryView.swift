@@ -39,6 +39,70 @@ private enum LibraryBodyProbe {
 }
 
 #endif
+
+/// What a finished regroup pass needs from the store's photos, put together
+/// with the pass off the main thread: the grid's models by id and by section
+/// (looked up in a `LibraryLiveItems` snapshot, no model property read) and
+/// the id lists the page hands on. `generation` is the snapshot's, which the
+/// page compares with the store's before using any of it. Only references
+/// cross threads here, never a model's values, so the photo replica (the
+/// route for reading photo fields off the main thread) is not needed.
+private struct LibraryRegroupModels: @unchecked Sendable {
+    let itemByID: [String: MediaItem]
+    let sectionItems: [String: [MediaItem]]
+    let unfoldedSectionItems: [String: [String]]
+    let gridSections: [[String]]
+    let viewerItemIDs: [String]
+    let generation: Int
+
+    init(_ output: LibraryRegroupEngine.Output, lookup: LibraryLiveItems) {
+        var itemByID: [String: MediaItem] = [:]
+        itemByID.reserveCapacity(output.visibleIDs.count)
+        for id in output.visibleIDs {
+            if let model: MediaItem = lookup.item(id: id) { itemByID[id] = model }
+        }
+        var sectionItems: [String: [MediaItem]] = [:]
+        sectionItems.reserveCapacity(output.sections.count)
+        for section in output.sections {
+            sectionItems[section.id] = section.itemIDs.compactMap { (id: String) -> MediaItem? in itemByID[id] }
+        }
+        // The first section with an id wins, as `Dictionary(_:uniquingKeysWith:)`
+        // keeping the first did.
+        var unfolded: [String: [String]] = [:]
+        unfolded.reserveCapacity(output.unfolded.count)
+        for section in output.unfolded where unfolded[section.id] == nil { unfolded[section.id] = section.itemIDs }
+        self.itemByID = itemByID
+        self.sectionItems = sectionItems
+        self.unfoldedSectionItems = unfolded
+        self.gridSections = output.sections.map { (section: LibrarySection) -> [String] in section.itemIDs }
+        self.viewerItemIDs = output.unfolded.flatMap { (section: LibrarySection) -> [String] in section.itemIDs }
+        self.generation = lookup.generation
+    }
+}
+
+/// Lends a `LibraryLiveItems` snapshot to a background task and carries back
+/// the models it looked up: the task only reads the snapshot and leaves its
+/// result here, and the page takes both back on the main thread once the
+/// task is done. So a model is never freed off the main thread, whether
+/// the task's closure or its stored result is destroyed there.
+private final class LibraryLiveItemsLoan: @unchecked Sendable {
+    private(set) var items: LibraryLiveItems?
+    /// Set by the background task, read on the main thread after it.
+    var models: LibraryRegroupModels?
+
+    init(_ items: LibraryLiveItems) {
+        self.items = items
+    }
+
+    /// The models looked up, if any; empties the loan.
+    func end() -> LibraryRegroupModels? {
+        let found: LibraryRegroupModels? = models
+        models = nil
+        items = nil
+        return found
+    }
+}
+
 struct LibraryView: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(ImportController.self) private var importController
@@ -804,7 +868,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         if result.sectionDayKeys != cachedSectionDayKeys {
             cachedSectionDayKeys = result.sectionDayKeys
@@ -873,7 +937,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         #if DEBUG
         step("stacks update")
@@ -907,9 +971,19 @@ struct LibraryView: View {
         let cancellation = LibraryRegroupEngine.Cancellation()
         if let running = Self.runningPass, running.baseKey != baseKey { running.cancellation.cancel() }
         Self.runningPass = (baseKey: baseKey, cancellation: cancellation)
+        // The photos the grid shows are looked up in the store's id map as
+        // it is now, off the main thread with the pass; used only if the map
+        // is the same when the pass is back (`makeResult`).
+        let lookup: LibraryLiveItemsLoan = LibraryLiveItemsLoan(store.liveItems())
         let finished: LibraryRegroupEngine.Output? = await Task.detached(priority: .userInitiated) {
-            LibraryRegroupEngine.run(input, cancellation: cancellation)
+            () -> LibraryRegroupEngine.Output? in
+            guard let output: LibraryRegroupEngine.Output = LibraryRegroupEngine.run(input, cancellation: cancellation) else { return nil }
+            if let items: LibraryLiveItems = lookup.items {
+                lookup.models = LibraryRegroupModels(output, lookup: items)
+            }
+            return output
         }.value
+        let lookedUp: LibraryRegroupModels? = lookup.end()
         if Self.runningPass?.cancellation === cancellation { Self.runningPass = nil }
         #if DEBUG
         // Wall time of the background pass; the main thread was free meanwhile.
@@ -937,7 +1011,13 @@ struct LibraryView: View {
             guard !namesRemovedPhoto else { return true }
         }
 
-        let result: LibraryRegroupResult = makeResult(output, personIndex: personIndex, baseKey: baseKey, photoFaceRevision: photoFaceRevision)
+        let result: LibraryRegroupResult = makeResult(
+            output,
+            personIndex: personIndex,
+            baseKey: baseKey,
+            photoFaceRevision: photoFaceRevision,
+            models: lookedUp
+        )
         show(result)
         Self.lastRegroup = (key: key, result: result)
         #if DEBUG
@@ -977,33 +1057,40 @@ struct LibraryView: View {
     }
 
     /// A finished facts pass as the page shows it: only the photos the grid
-    /// shows are looked up, by id, in the store.
+    /// shows are looked up, by id, in the store. `models` were looked up off
+    /// the main thread with the pass, in the store's id map as it was when
+    /// the pass started: used when that map is still the one the store
+    /// answers from, else everything is looked up again here.
     private func makeResult(
         _ output: LibraryRegroupEngine.Output,
         personIndex: [String: Set<String>],
         baseKey: Int,
-        photoFaceRevision: Int
+        photoFaceRevision: Int,
+        models offMain: LibraryRegroupModels? = nil
     ) -> LibraryRegroupResult {
-        var itemByID: [String: MediaItem] = [:]
-        itemByID.reserveCapacity(output.visibleIDs.count)
-        for id in output.visibleIDs {
-            if let model = store.liveItem(id: id) { itemByID[id] = model }
-        }
-        var sectionItemsByID: [String: [MediaItem]] = [:]
-        sectionItemsByID.reserveCapacity(output.sections.count)
-        for section in output.sections {
-            sectionItemsByID[section.id] = section.itemIDs.compactMap { itemByID[$0] }
+        let models: LibraryRegroupModels
+        if let offMain, offMain.generation == store.liveItemsGeneration {
+            models = offMain
+            #if DEBUG
+            PageProbe.tally("regroup step: photos looked up off the main thread")
+            #endif
+        } else {
+            #if DEBUG
+            let started: CFTimeInterval = CACurrentMediaTime()
+            defer { PageProbe.job("library: photos looked up on the main thread", since: started) }
+            #endif
+            models = LibraryRegroupModels(output, lookup: store.liveItems())
         }
         return LibraryRegroupResult(
             personIndex: personIndex,
-            itemByID: itemByID,
+            itemByID: models.itemByID,
             sections: output.sections,
-            unfoldedSectionItems: Dictionary(output.unfolded.map { ($0.id, $0.itemIDs) }, uniquingKeysWith: { first, _ in first }),
+            unfoldedSectionItems: models.unfoldedSectionItems,
             stackCounts: output.stackCounts,
             visibleCount: output.visibleIDs.count,
-            gridSections: output.sections.map(\.itemIDs),
-            viewerItemIDs: output.unfolded.flatMap(\.itemIDs),
-            sectionItems: sectionItemsByID,
+            gridSections: models.gridSections,
+            viewerItemIDs: models.viewerItemIDs,
+            sectionItems: models.sectionItems,
             sectionDayKeys: output.sectionDayKeys,
             publishedIDs: output.publishedIDs,
             filteredIDs: output.filteredIDs,
@@ -1056,7 +1143,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         #if DEBUG
         step("stacks update")
@@ -1149,7 +1236,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         #if DEBUG
         step("stacks update")
@@ -1276,7 +1363,7 @@ struct LibraryView: View {
             decisions: stackRecords,
             photosKey: stackPhotosKey,
             photoCount: stackPhotoCount,
-            storePhotos: store.liveStackPhotos
+            storePhotos: store.liveStackPhotoList()
         )
         guard stacks.generation == old.stackGeneration else { return false }
 

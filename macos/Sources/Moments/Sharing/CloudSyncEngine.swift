@@ -256,8 +256,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         status.isSyncing = true
         publish()
         do {
-            try await engine.fetchChanges()
-            try await engine.sendChanges()
+            try await Self.runPass(on: engine)
             status.lastSync = .now
             status.lastError = nil
             status.lastErrorCode = nil
@@ -267,6 +266,45 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         status.isSyncing = false
         publish()
+    }
+
+    /// One sync pass: fetch, then send. Every awaited call into the engine
+    /// goes through `outsideDelegateCallbacks` (tests/test_sync_engine_calls.py
+    /// checks that).
+    static func runPass(on engine: CKSyncEngine) async throws {
+        try await outsideDelegateCallbacks {
+            try await engine.fetchChanges()
+            try await engine.sendChanges()
+        }
+    }
+
+    /// Runs calls into `CKSyncEngine` in a detached task. Since macOS 27 the
+    /// engine traps ("cannot guarantee serial delegate callbacks if you
+    /// recurse … Try a detached Task instead") when a task that descends
+    /// from one of its delegate callbacks awaits it: both sharing-lab apps
+    /// crashed that way in `syncNow`. The app's passes start in plain
+    /// `Task`s made by handlers those callbacks call (a fetch that settled,
+    /// a full iCloud's retry). Apple doesn't say how the engine tells that
+    /// lineage; a plain `Task` copies the callback's task-locals and a
+    /// detached one copies none, so detaching drops whatever it looks at.
+    ///
+    /// This also hides the trap from real recursion, which would now hang
+    /// instead: never await `syncNow()` or the engine inside
+    /// `handleEvent` or `nextRecordZoneChangeBatch` (the engine waits for
+    /// the callback to return before it delivers the events that call
+    /// waits for). Start a pass from a handler, as today.
+    ///
+    /// Cancelling the caller cancels the detached task too, as it cancelled
+    /// the calls before, and the caller always waits for it to end.
+    static func outsideDelegateCallbacks<T: Sendable>(
+        _ work: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let task = Task.detached(priority: Task.currentPriority) { try await work() }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     /// Stops syncing and forgets this database's sync state. Local photos
@@ -281,6 +319,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     // MARK: CKSyncEngineDelegate
 
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
+        // An engine that `stopAndForget()` dropped can still deliver events
+        // while a pass it began finishes; they must not touch the reset state.
+        guard syncEngine === engine else { return }
         switch event {
         case .stateUpdate(let update):
             do {
@@ -437,6 +478,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     func nextRecordZoneChangeBatch(_ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine) async -> CKSyncEngine.RecordZoneChangeBatch? {
+        guard syncEngine === engine else { return nil }
         // iCloud is full: nothing goes until the next try.
         guard !storageHold.holds(now: .now) else { return nil }
         let outgoing = coordinator.outgoingBatch(limit: 300)

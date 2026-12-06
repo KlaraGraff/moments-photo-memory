@@ -176,6 +176,98 @@ final class PhotoStackKeyTests: XCTestCase {
         withExtendedLifetime(container) {}
     }
 
+    /// Handed the store's list after the first detection, the model puts
+    /// it together once, off the main thread, and folds the same stacks as
+    /// from the photos' models.
+    func testTheStoreListPutTogetherOffTheMainThreadFoldsTheSame() async throws {
+        let context: ModelContext = try makeContext()
+        _ = try insertSyntheticPhotos(context)
+        let store: LibraryStore = makeStore(context: context)
+        let stacks: PhotoStackModel = makeStacks()
+        let fromModels: PhotoStackIndex = makeStacks().update(items: store.items, decisions: [], waits: true)
+        XCTAssertFalse(fromModels.stacks.isEmpty, "the fixture folds a stack")
+
+        // A first detection on another list, so the next runs in the background.
+        let video: [MediaItem] = store.items.filter { (item: MediaItem) -> Bool in item.id == "stack-key-video" }
+        _ = stacks.update(items: video, decisions: [], waits: true)
+        let before: Int = stacks.generation
+        let calls: StoreListCalls = StoreListCalls()
+        let list: @Sendable () -> [StackPhoto] = store.liveStackPhotoList()
+        _ = stacks.update(
+            items: store.items,
+            decisions: [],
+            photosKey: store.stackFieldsKey,
+            photoCount: store.items.count,
+            storePhotos: { () -> [StackPhoto] in
+                calls.started(onMainThread: Thread.isMainThread)
+                defer { calls.finished() }
+                return list()
+            }
+        )
+        XCTAssertEqual(calls.threads, [], "not put together in the update itself")
+        let detected: Bool = await waitUntil(timeout: 5) { () -> Bool in stacks.generation != before }
+        XCTAssertTrue(detected, "detected again in the background")
+        XCTAssertEqual(calls.threads, [false], "put together once, off the main thread")
+        XCTAssertEqual(Self.members(stacks.index), Self.members(fromModels))
+        withExtendedLifetime(container) {}
+    }
+
+    /// Photos handed in while the store's list is still being put together
+    /// win: the list, once ready, is not kept, so a later detection folds
+    /// the photos handed in last.
+    func testPhotosHandedInWhileTheStoreListIsPutTogetherWin() async throws {
+        let context: ModelContext = try makeContext()
+        _ = try insertSyntheticPhotos(context)
+        let store: LibraryStore = makeStore(context: context)
+        let analysis: PhotoStackAnalysisStore = PhotoStackAnalysisStore(fileURL: nil)
+        let stacks: PhotoStackModel = PhotoStackModel(analysis: analysis)
+        let few: [MediaItem] = store.items.filter { (item: MediaItem) -> Bool in
+            ["stack-key-0", "stack-key-1", "stack-key-2"].contains(item.id)
+        }
+        let expected: PhotoStackIndex = makeStacks().update(items: few, decisions: [], waits: true)
+        let full: PhotoStackIndex = makeStacks().update(items: store.items, decisions: [], waits: true)
+        XCTAssertFalse(expected.stacks.isEmpty, "the few photos fold a stack")
+        XCTAssertNotEqual(Self.members(expected), Self.members(full), "the two lists fold differently")
+
+        let video: [MediaItem] = store.items.filter { (item: MediaItem) -> Bool in item.id == "stack-key-video" }
+        _ = stacks.update(items: video, decisions: [], waits: true)
+        let calls: StoreListCalls = StoreListCalls()
+        let list: @Sendable () -> [StackPhoto] = store.liveStackPhotoList()
+        _ = stacks.update(
+            items: store.items,
+            decisions: [],
+            photosKey: store.stackFieldsKey,
+            photoCount: store.items.count,
+            storePhotos: { () -> [StackPhoto] in
+                calls.started(onMainThread: Thread.isMainThread)
+                defer { calls.finished() }
+                // Slow, so the next update comes while it runs.
+                Thread.sleep(forTimeInterval: 0.3)
+                return list()
+            }
+        )
+        // While the list is being put together, a page hands in fewer photos.
+        let building: Bool = await waitUntil(timeout: 5) { () -> Bool in calls.threads.count == 1 }
+        XCTAssertTrue(building, "the store's list is being put together")
+        _ = stacks.update(items: few, decisions: [])
+        let folded: Bool = await waitUntil(timeout: 5) { () -> Bool in Self.members(stacks.index) == Self.members(expected) }
+        XCTAssertTrue(folded, "the photos handed in last are folded")
+        let built: Bool = await waitUntil(timeout: 5) { () -> Bool in calls.finishedCount > 0 }
+        XCTAssertTrue(built, "the store's list was put together meanwhile")
+        try? await Task.sleep(for: .milliseconds(200))
+
+        // A new analysis result detects again on the photos the model kept.
+        analysis.merge(["stack-key-elsewhere": PhotoStackAnalysis(featurePrint: nil, quality: StackQuality(sharpness: 1))])
+        stacks.analysisChanged()
+        let refolded: Bool = await waitUntil(timeout: 1) { () -> Bool in Self.members(stacks.index) != Self.members(expected) }
+        XCTAssertFalse(refolded, "the store's list, ready after newer photos came, must not be kept")
+        withExtendedLifetime(container) {}
+    }
+
+    private static func members(_ index: PhotoStackIndex) -> [String] {
+        index.stacks.values.map { (stack: PhotoStack) -> String in stack.memberIDs.joined(separator: ",") }.sorted()
+    }
+
     /// The store's own list of stack photos is the list the model would read
     /// from the store's photos itself, after inserts, edits and deletes, and
     /// folds the same way.
@@ -205,7 +297,7 @@ final class PhotoStackKeyTests: XCTestCase {
                 waits: true,
                 photosKey: store.stackFieldsKey,
                 photoCount: store.items.count,
-                storePhotos: store.liveStackPhotos
+                storePhotos: store.liveStackPhotoList()
             )
             let fromModels: PhotoStackIndex = makeStacks().update(items: store.items, decisions: [], waits: true)
             XCTAssertEqual(members(fromStore), members(fromModels), label)
@@ -283,5 +375,37 @@ final class PhotoStackKeyTests: XCTestCase {
             try? await Task.sleep(for: .milliseconds(50))
         }
         return condition()
+    }
+}
+
+/// Where and how often a test's store-list closure ran.
+private final class StoreListCalls: @unchecked Sendable {
+    private let lock: NSLock = NSLock()
+    private var startedOnMain: [Bool] = []
+    private var finishes: Int = 0
+
+    func started(onMainThread: Bool) {
+        lock.lock()
+        startedOnMain.append(onMainThread)
+        lock.unlock()
+    }
+
+    func finished() {
+        lock.lock()
+        finishes += 1
+        lock.unlock()
+    }
+
+    /// For each call, whether it ran on the main thread.
+    var threads: [Bool] {
+        lock.lock()
+        defer { lock.unlock() }
+        return startedOnMain
+    }
+
+    var finishedCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return finishes
     }
 }

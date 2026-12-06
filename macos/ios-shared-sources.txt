@@ -5,7 +5,8 @@
 #
 # Add a file once it and everything it uses type-check for iOS; take one off
 # only with a reason in the pull request. Screens, the page probe and other
-# Mac-only tools stay off the list.
+# Mac-only tools stay off the list; on the iPhone, ProbeStandIns.swift takes
+# the probe calls that shared files make inside `#if DEBUG`.
 
 # Top level
 AppIdentityMigration.swift

@@ -899,6 +899,11 @@ def known_rules() -> list[str]:
     return sorted({r.id for r in LINE_RULES} | OTHER_RULES)
 
 
+def ui_rules() -> list[str]:
+    """The rules about how the app looks; docs/design/ui.md lists each one."""
+    return sorted({r.id for r in LINE_RULES if r.scope == 'app-ui'} | {'sheet-shell'})
+
+
 def write_baseline(root: Path, table) -> None:
     # Every rule is written, an empty one too, so a rule missing from a list
     # can only be one the check did not have yet (see `allowance`).

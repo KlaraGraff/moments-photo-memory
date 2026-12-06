@@ -75,6 +75,7 @@ Paper design layer, motion, and the boundary of `MomentsCore`.
 | A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese; the words to use in `docs/design/copy.md` |
 | A file the iPhone app will share | `macos/ios-shared-sources.txt` |
 | A UI test that every PR runs | `scripts/ui_core_tests.txt` |
+| What the owner approved in a mock-up, row by row | `docs/design/approved/` (one list per mock-up; how in its `README.md`) |
 | A stop in the release tour (a new page, sheet, menu or empty state) | `macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift`; `scripts/preflight.py` runs it before a release and `scripts/contact_sheet.py` lays out its overview |
 | A CI job | `.github/workflows/`, and the CI table in `AGENTS.md` |
 | A page probe phase or measurement | `macos/Sources/Moments/PageProbe.swift`, `scripts/page_probe_summary.py` |
@@ -87,7 +88,7 @@ gets a row here (checked).
 <!-- checks: scripts/check_* -->
 | Check | Stops | Runs in |
 |---|---|---|
-| `scripts/check_docs.py` | a current document naming a path, file or test that is gone; a CI table, a table here or a motion table in `docs/design/motion.md` that no longer matches the code; code a document describes changing without that document | `guard.yml`, every PR and `main` |
+| `scripts/check_docs.py` | a current document naming a path, file or test that is gone; a CI table, a table here, a motion table in `docs/design/motion.md` or a table in `docs/design/ui.md` that no longer matches the code; code a document describes changing without that document | `guard.yml`, every PR and `main` |
 | `scripts/check_design.py` | new hard-coded colours, font sizes and animations; text styles, corners and spacing off the tiers in `docs/design/ui.md`, white surfaces and outlines; bypassing the shared spinner, text field, sheet shell, empty state, alerts and shadows; logging, saving, image decoding, whole-table photo queries, `MomentsCore` imports and shared-with-iPhone files going around the shared paths above; catalog entries without German or Chinese, words and marks the glossary in `docs/design/copy.md` rules out, half-width punctuation or missing spaces in Chinese. Older cases are listed in `scripts/design_baseline.json` and may only go down | `guard.yml`, every PR and `main` |
 | `scripts/check_privacy.py` | a file outside the source allowlist, real paths, credentials, embedded media, a changed pinned binary | `linux.yml` |
 | `scripts/check_date_operators.sh` | `>=` or `<=` between two `Date`s in source (it runs `scripts/check_date_operators.py` on the type-checked syntax tree) | `linux.yml` for the package, `macos.yml` for the app |
@@ -98,6 +99,7 @@ gets a row here (checked).
 | `scripts/check_localization.py` | a user-visible string without German or Chinese, a key listed twice in a catalog | `macos.yml` |
 | `scripts/check_ui_core_tests.py` | a test in `scripts/ui_core_tests.txt` that no longer exists | `ui-tests.yml` |
 | `scripts/check_tour.py` | a pull request that adds a page, sheet, alert, popover, menu, file panel, inspector or empty state to the app without a stop for it in the release tour | `guard.yml`, every PR |
+| `scripts/check_mockups.py` | a list in `docs/design/approved/` that is malformed or names files, tour stops or tests that are gone; a pull request that changes a file such a list covers without a row-by-row comparison with the owner's approved mock-up in its description (a changed or dropped row needs the owner's answer linked), or that drops or rewrites an approved row without the owner's answer | `guard.yml`, every PR and `main` |
 <!-- end checks -->
 
 ## Test-only code inside the app

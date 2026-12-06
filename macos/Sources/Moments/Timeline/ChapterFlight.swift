@@ -538,6 +538,8 @@ struct ChapterCover<DateLine: View>: View {
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     @State private var titleShown: Bool
     @State private var sharp: NSImage?
+    /// Where the photo's subject is (0–1 from the top left), so a wide crop keeps it.
+    @State private var focus: CoverFocus?
 
     /// The sharp image fades in no earlier than this after the page opens.
     static var sharpNotBefore: Double { MotionTiming.chapterSharpNotBefore }
@@ -608,6 +610,7 @@ struct ChapterCover<DateLine: View>: View {
         }
         .onDisappear { flight?.coverGone(tripID) }
         .task(id: item.id) {
+            focus = ChapterCoverStore.book().focus[item.id]
             let width = Int(Self.sharpSize.width), height = Int(Self.sharpSize.height)
             if let cached = ThumbnailCache.shared.cachedImage(for: item.id, width: width, height: height) {
                 sharp = cached
@@ -631,9 +634,7 @@ struct ChapterCover<DateLine: View>: View {
         ZStack {
             ThumbnailView(item: item, width: TripPrints.thumbnailSize.width, height: TripPrints.thumbnailSize.height)
             if let sharp {
-                Image(nsImage: sharp)
-                    .resizable()
-                    .scaledToFill()
+                FocusedFill(image: sharp, focus: focus ?? CoverFocus(x: 0.5, y: 0.5))
                     .transition(.opacity)
             }
         }
@@ -659,6 +660,35 @@ struct ChapterCover<DateLine: View>: View {
 
     /// Wide enough for a full-width cover on a large window.
     static var sharpSize: CGSize { CGSize(width: 1600, height: 720) }
+}
+
+/// A photo filling its frame, cropped around `focus` rather than its middle.
+struct FocusedFill: View {
+    let image: NSImage
+    let focus: CoverFocus
+
+    var body: some View {
+        GeometryReader { (proxy: GeometryProxy) in
+            let size: CGSize = image.size
+            let box: CGSize = proxy.size
+            let scale: CGFloat = size.width > 0 && size.height > 0 ? max(box.width / size.width, box.height / size.height) : 1
+            let drawn = CGSize(width: size.width * scale, height: size.height * scale)
+            Image(nsImage: image)
+                .resizable()
+                .frame(width: drawn.width, height: drawn.height)
+                .offset(
+                    x: Self.offset(box: box.width, drawn: drawn.width, focus: CGFloat(focus.x)),
+                    y: Self.offset(box: box.height, drawn: drawn.height, focus: CGFloat(focus.y))
+                )
+        }
+        .clipped()
+    }
+
+    /// Puts the focus in the middle of the box, without showing past the photo's edge.
+    static func offset(box: CGFloat, drawn: CGFloat, focus: CGFloat) -> CGFloat {
+        let centred: CGFloat = box / 2 - focus * drawn
+        return min(0, max(box - drawn, centred))
+    }
 }
 
 /// On a chapter recorded together: both people, and "Shared".

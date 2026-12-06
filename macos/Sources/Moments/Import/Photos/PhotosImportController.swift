@@ -322,7 +322,8 @@ public final class PhotosImportController {
         await Task.detached(priority: .utility) {
             Self.followPhotos(deleted: deleted, restored: restored, trashing: trashes, in: container)
         }.value
-        await refreshMissingCount()
+        // Not waited for: the next change from Photos goes on meanwhile.
+        Task { await self.refreshMissingCount() }
     }
 
     public func requestAccess() async {
@@ -974,9 +975,14 @@ public final class PhotosImportController {
     /// was given; this never asks for it. Runs off the main thread.
     public func catchUpAtLaunch() async {
         guard let container else { return }
-        await refreshMissingCount()
         let source = importer.source
-        guard lastImportSelection != nil, source.authorizationStatus.canRead else { return }
+        guard lastImportSelection != nil, source.authorizationStatus.canRead else {
+            await refreshMissingCount()
+            return
+        }
+        // The notice from last time shows while Photos is read; counted
+        // again once the catch-up has marked what it found.
+        Task { await self.refreshMissingCount() }
         authorizationStatus = source.authorizationStatus
         isCatchingUp = true
         defer {
@@ -1123,7 +1129,9 @@ public final class PhotosImportController {
 
     /// Counts the photos no longer in Apple Photos off the main thread:
     /// with 50,000 photos the count took tens of milliseconds on it, right
-    /// as an import ended. Only the newest count is kept.
+    /// as an import ended. Only the newest count is kept. It reads the
+    /// saved store in a context of its own, so whatever marks photos as
+    /// missing or found again saves before asking for a count.
     private func refreshMissingCount() async {
         guard let container else { return }
         missingCountRun += 1

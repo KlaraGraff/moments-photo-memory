@@ -438,6 +438,41 @@ final class PhotosAutoImportTests: XCTestCase {
         XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-follow-off"))
     }
 
+    /// The count of photos no longer in Photos is worked out off the main
+    /// thread. It still lands after an import that found a marked photo
+    /// again, and a notice closed before shows again at the next deletion.
+    func testTheMissingCountFollowsAnImportThatFindsAPhotoAgain() async throws {
+        let defaults = try makeDefaults()
+        let kept = [asset("synthetic-count-back"), asset("synthetic-count-other", offset: 60)]
+        let source = AutoPhotosSource(assets: kept)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let controller = makeController(source, defaults: defaults, container: container)
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        // Only marked, not followed into Recently Deleted.
+        controller.addsNewPhotosAutomatically = false
+
+        source.assets = [kept[1]]
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-count-back"]))
+        try await wait(controller) { $0.missingAssetCount == 1 }
+        XCTAssertTrue(controller.showsMissingNotice)
+        controller.dismissMissingNotice()
+        XCTAssertFalse(controller.showsMissingNotice)
+
+        // Back in Photos and imported again by hand.
+        source.assets = kept
+        controller.start(selection: .all)
+        try await wait(controller) { $0.state == .finished }
+        try await wait(controller) { $0.missingAssetCount == 0 }
+        XCTAssertFalse(controller.showsMissingNotice)
+
+        // Gone again: the notice closed at one shows again.
+        source.assets = [kept[1]]
+        source.emit(PhotosChangeEvent(deletedLocalIdentifiers: ["synthetic-count-back"]))
+        try await wait(controller) { $0.missingAssetCount == 1 }
+        XCTAssertTrue(controller.showsMissingNotice, "the count went to zero and back")
+    }
+
     /// With access to only some photos, a photo taken out of that selection
     /// looks deleted: it is only marked.
     func testWithAccessToSomePhotosADeletedPhotoIsOnlyMarked() async throws {

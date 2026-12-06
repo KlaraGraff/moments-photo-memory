@@ -292,6 +292,34 @@ final class LibrarySearchIndexTests: XCTestCase {
         XCTAssertEqual(found("harbor", in: fixture), ["day1-a", "day1-b", "late"])
     }
 
+    /// Photos added at a new place move the store's places too: the new
+    /// photos are found, and are known from the store's log of changed
+    /// photos, not from a pass over every id.
+    func testPhotosAddedAtANewPlaceAreFoundWithoutAPassOverEveryID() async throws {
+        let fixture = try makeFixture()
+        XCTAssertEqual(found("harbor", in: fixture), ["day1-a", "day1-b"])
+        #if DEBUG
+        LibrarySearchIndex.finishReading()
+        let passes: Int = LibrarySearchIndex.membershipPasses
+        #endif
+        let cove = Place(id: "place-cove", name: "Synthetic Cove", kind: .city, latitude: 0.03, longitude: 0.03)
+        fixture.context.insert(cove)
+        let late = MediaItem(id: "late-cove", captureDate: Date(timeIntervalSince1970: 1_715_947_200), localDayKey: "2024-05-17")
+        fixture.context.insert(late)
+        late.place = cove
+        try fixture.context.save()
+        let listed: Bool = await waitUntil(timeout: 5) { fixture.store.itemsByID["late-cove"] != nil }
+        XCTAssertTrue(listed)
+        XCTAssertEqual(found("cove", in: fixture), ["late-cove"])
+        XCTAssertEqual(found("harbor", in: fixture), ["day1-a", "day1-b"])
+        #if DEBUG
+        XCTAssertEqual(LibrarySearchIndex.membershipPasses, passes, "the store's log named the new photo")
+        // Places moved: every photo is still read again later.
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(found("cove", in: fixture), ["late-cove"])
+        #endif
+    }
+
     /// Trashing a photo takes it out of the index and restoring it puts it
     /// back, each by reading that one photo: no read of every photo.
     func testTrashingAndRestoringReadOnlyThatPhoto() async throws {

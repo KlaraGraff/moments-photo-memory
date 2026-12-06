@@ -5,7 +5,8 @@ name: macOS UI tests
 # Synthetic data only: demo seed plus generated fixture photos.
 # Pull requests run the core list in scripts/ui_core_tests.txt; main runs the
 # whole suite in batches (main-batch.yml), as two jobs (see `plan`). A pull
-# request touching the UI tests (other than the page probe's), the core list
+# request touching the UI tests (other than the page probe's or the release
+# tour's), the core list
 # or this workflow, or a high-risk one (stored data and its migrations, the
 # sync format and CloudKit schema, backups, entitlements, signing, a version
 # bump), also runs the whole suite.
@@ -18,6 +19,12 @@ name: macOS UI tests
 # progress (scripts/page_probe_watchdog.py). Compare two runs with
 # scripts/page_probe_summary.py --compare. measure_ref measures another
 # branch or commit with this branch's probe, without pushing a branch.
+#
+# The release tour (MomentsVisualTourUITests: every page, sheet, menu and
+# empty state, in Chinese and English) is its own job too and runs only by
+# hand, suite "tour", usually from scripts/preflight.py before a release. It
+# always runs on a GitHub Mac, lays the shots out on one overview image per
+# language (scripts/contact_sheet.py) and prints them in its log.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -50,12 +57,12 @@ on:
         required: false
         default: ''
       suite:
-        description: 'smoke: the UI suite; probe: the page probe only; both'
+        description: 'smoke: the UI suite; probe: the page probe only; both; tour: the release tour and its overview image (GitHub Mac)'
         type: choice
-        options: [smoke, probe, both]
+        options: [smoke, probe, both, tour]
         default: smoke
       only_testing:
-        description: 'Optional, smoke suite: run only these tests, e.g. MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace (space-separated)'
+        description: 'Optional, smoke suite or tour: run only these tests, e.g. MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace (space-separated)'
         required: false
         default: ''
       page_stress_count:
@@ -100,7 +107,7 @@ jobs:
     name: Choose the UI tests
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-      && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
+      && (github.event_name != 'workflow_dispatch' || inputs.suite == 'smoke' || inputs.suite == 'both')
     runs-on: ubuntu-latest
     # Up to 4 minutes waiting for a fresh heartbeat (scripts/mac_pick.py).
     timeout-minutes: 15
@@ -144,7 +151,7 @@ jobs:
             mode=core
             reason="pull request leaves the UI tests, core list, and workflow unchanged"
             if changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA"); then
-              if printf '%s\n' "$changed" | grep -v '^macos/Tests/MomentsUITests/MomentsPageProbeUITests\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
+              if printf '%s\n' "$changed" | grep -Ev '^macos/Tests/MomentsUITests/(MomentsPageProbeUITests|MomentsVisualTourUITests)\.swift$' | grep -Eq '^(macos/Tests/MomentsUITests/|scripts/ui_core_tests\.txt$|\.github/workflows/ui-tests\.yml$)'; then
                 mode=full
                 reason="pull request changes the UI tests, core list, or workflow"
               fi
@@ -189,7 +196,7 @@ jobs:
     needs: plan
     if: >-
       (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-      && (github.event_name != 'workflow_dispatch' || inputs.suite != 'probe')
+      && (github.event_name != 'workflow_dispatch' || inputs.suite == 'smoke' || inputs.suite == 'both')
     # maple's Mac, window lane (one window job on the whole Mac at a time),
     # or a GitHub Mac: see "Pick the Mac" in plan.
     runs-on: ${{ fromJSON(needs.plan.outputs.runs-on) }}
@@ -312,6 +319,7 @@ jobs:
             CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
             ${only[@]+"${only[@]}"} \
             -skip-testing:MomentsUITests/MomentsPageProbeUITests \
+            -skip-testing:MomentsUITests/MomentsVisualTourUITests \
             test > >(tee -a "$log") 2>&1 &
           pid=$!
           # On the owner's Mac, stop early when its screen does not answer
@@ -448,7 +456,7 @@ jobs:
 
   page-probe:
     name: Page probe (synthetic library)
-    if: github.event_name == 'workflow_dispatch' && inputs.suite != 'smoke'
+    if: github.event_name == 'workflow_dispatch' && (inputs.suite == 'probe' || inputs.suite == 'both')
     # A GitHub Mac unless the run asks for "self": earlier probe results were
     # measured there, and a probe holds the owner's Mac for up to 100 minutes.
     runs-on: ${{ fromJSON(inputs.runner == 'self' && '["self-hosted","macOS","ARM64","moments-photo-memory-mac-window"]' || '"macos-latest"') }}
@@ -630,3 +638,135 @@ jobs:
             echo
             python3 scripts/page_probe_summary.py --markdown "$report"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The release tour: every page, sheet, menu, popover, alert and empty
+  # state once, on synthetic data, in Chinese and then English, laid out on
+  # one overview image per language for the owner to look over before a
+  # release. Only by hand (suite "tour"; only_testing narrows it to some of
+  # its groups), and always on a GitHub Mac: its shots go into the public
+  # log and artifacts, and nothing captured on the owner's Mac may.
+  # scripts/preflight.py starts it and reads the images back from the log.
+  # The PR paths above leave out scripts/contact_sheet.py and
+  # scripts/tour-requirements.txt on purpose: no pull request runs this job.
+  tour:
+    name: Release tour (every page and sheet)
+    if: github.event_name == 'workflow_dispatch' && inputs.suite == 'tour'
+    runs-on: macos-latest
+    # It only reads the code and writes its own log and artifact.
+    permissions:
+      contents: read
+    # Build about 6 minutes, each language about 10 to 15.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up XcodeGen
+        id: xcodegen
+        uses: ./.github/actions/setup-xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate --spec macos/project.yml
+      - name: Build the app and UI tests
+        run: |
+          xcodebuild \
+            -project macos/Moments.xcodeproj \
+            -scheme MomentsUITests \
+            -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
+            build-for-testing
+      - name: Run the tour in Chinese and English
+        env:
+          ONLY_TESTING: ${{ inputs.only_testing }}
+        run: |
+          set -f  # test IDs are words, never file globs
+          only=()
+          for t in $ONLY_TESTING; do only+=("-only-testing:$t"); done
+          if ((${#only[@]} == 0)); then only=("-only-testing:MomentsUITests/MomentsVisualTourUITests"); fi
+          printf 'tour selection:'; printf ' %s' "${only[@]}"; printf '\n'
+          status=0
+          for language in zh-Hans en; do
+            echo "TOUR-LANGUAGE $language"
+            # The variable reaches the tests without its TEST_RUNNER_ prefix.
+            TEST_RUNNER_MOMENTS_TOUR_LANGUAGE="$language" xcodebuild \
+              -project macos/Moments.xcodeproj \
+              -scheme MomentsUITests \
+              -destination 'platform=macOS' \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              -resultBundlePath "$RUNNER_TEMP/tour-$language.xcresult" \
+              CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=- \
+              "${only[@]}" \
+              test-without-building || status=1
+            # A system question the last group left open (Photos access)
+            # would cover the next language's first shots.
+            killall UserNotificationCenter 2>/dev/null || true
+          done
+          exit $status
+      - name: Export the shots
+        if: always()
+        run: |
+          for language in zh-Hans en; do
+            result="$RUNNER_TEMP/tour-$language.xcresult"
+            [ -d "$result" ] || { echo "no result bundle for $language"; continue; }
+            mkdir -p "$RUNNER_TEMP/tour-shots/$language"
+            # One language that cannot be exported still leaves the other.
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/tour-shots/$language" \
+              || { echo "::warning::could not export the $language shots"; rm -rf "$RUNNER_TEMP/tour-shots/$language"; }
+          done
+      # Pillow draws the overview. The wheel is downloaded once per version
+      # and kept in the Actions cache (keyed on the requirements file).
+      - name: Set up Python
+        id: python
+        if: always()
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: scripts/tour-requirements.txt
+      - name: Lay out the overview
+        if: always()
+        run: |
+          python -m pip install --disable-pip-version-check -q -r scripts/tour-requirements.txt
+          folders=("$RUNNER_TEMP"/tour-shots/*)
+          [ -d "${folders[0]}" ] || { echo "the tour left no shots"; exit 1; }
+          python scripts/contact_sheet.py --out "$RUNNER_TEMP/tour-overview" \
+            --label "$(git rev-parse --short HEAD) · $(date -u +%Y-%m-%d)" "${folders[@]}"
+      - name: Upload the overview and shots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tour
+          path: |
+            ${{ runner.temp }}/tour-overview
+            ${{ runner.temp }}/tour-shots
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Cache report
+        if: always()
+        env:
+          XCODEGEN_HIT: ${{ steps.xcodegen.outputs.cache-hit }}
+          PIP_HIT: ${{ steps.python.outputs.cache-hit }}
+        run: |
+          echo "RUNNER $RUNNER_NAME ($RUNNER_ENVIRONMENT)"
+          echo "CACHE xcodegen: $([ "$XCODEGEN_HIT" = true ] && echo hit || echo miss)"
+          echo "CACHE pip: $([ "$PIP_HIT" = true ] && echo hit || echo miss)"
+      - name: Print test failures
+        if: always()
+        run: |
+          for language in zh-Hans en; do
+            result="$RUNNER_TEMP/tour-$language.xcresult"
+            [ -d "$result" ] || continue
+            xcrun xcresulttool get test-results summary --path "$result" --compact > "$RUNNER_TEMP/summary-$language.json" || continue
+            python3 - "$RUNNER_TEMP/summary-$language.json" "$language" <<'PY'
+          import json, sys
+          summary = json.load(open(sys.argv[1]))
+          failures = summary.get("testFailures", [])
+          print(f"FAILURES-BEGIN {sys.argv[2]} {len(failures)}")
+          for failure in failures:
+              print(f"{failure.get('testIdentifierString') or failure.get('testName')}: {failure.get('failureText')}")
+          print("FAILURES-END")
+          PY
+          done
+      - name: Print the overview
+        # Last, so scripts/preflight.py and a reader without artifact access
+        # find the images at the end of the job log.
+        if: always()
+        run: python3 scripts/contact_sheet.py --print "$RUNNER_TEMP/tour-overview"

@@ -236,7 +236,7 @@ final class MemoryBookTests: XCTestCase {
         XCTAssertEqual(output.pictures.last?.fileName, "1200.jpg")
     }
 
-    // MARK: - Export All Memories
+    // MARK: - Save Memories as Text
 
     private func archiveInput() -> MemoryArchive.Input {
         MemoryArchive.Input(

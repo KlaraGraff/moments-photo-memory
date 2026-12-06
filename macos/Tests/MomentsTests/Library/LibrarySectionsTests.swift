@@ -271,7 +271,7 @@ final class LibrarySectionsTests: XCTestCase {
     }
 
     /// Two photos in one section key but with different titles: one carries the
-    /// trip id without the trip relationship (the "Unsorted" fallback, shown as "Not in a trip"), the other has the
+    /// trip id without the trip relationship (the "Unsorted" fallback, shown as "Not in a chapter"), the other has the
     /// trip. The section keeps the title of the photo that comes first.
     func testSectionsKeepTheFirstPhotosTitle() throws {
         let context = try makeContext()

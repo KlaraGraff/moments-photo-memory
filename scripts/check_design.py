@@ -4,15 +4,22 @@
 Reads the Swift sources and String Catalogs (comments and string contents
 are ignored) and fails, in about a second, when code adds:
 
-  UI            a hard-coded colour, system colour, font size or animation;
-                a bare spinner, a system text field or a sheet without the
-                shared shell; an NSAlert; a shadow that is not Paper's
+  UI            a hard-coded colour, system colour, font size, corner radius
+                or animation; a text style or spacing off the scale in
+                docs/design/ui.md; a square-cornered rounded rectangle; white
+                as a surface; an outline in Paper.line; colours defined
+                outside Paper.swift; a bare spinner, a system text field, the
+                system's empty page or a sheet without the shared shell; an
+                NSAlert; a shadow that is not Paper's
   architecture  logging around MomentsLog, a save that can fail silently,
                 image decoding outside the shared decoders, a whole-table
                 @Query of photos or faces in a view, UI or Apple-only
                 frameworks in MomentsCore, AppKit in a file the iPhone app
                 shares
-  copy          a catalog entry without German or Chinese, 章节 for Chapters
+  copy          a catalog entry without German or Chinese; a word or mark
+                that the glossary in docs/design/copy.md rules out (章节
+                for Chapters…); half-width punctuation, or no space
+                between Chinese and Latin letters or digits, in Chinese
 
 Code that broke a rule before the rule existed is listed per rule and file
 in scripts/design_baseline.json. A file may only go down on that list:
@@ -30,6 +37,9 @@ Usage:
                                  list to REF's
   check_design.py --update       lower the list to what is left (never raises
                                  a rule's total)
+  check_design.py --update --add-rule RULE
+                                 also list the cases of a rule just added to
+                                 the check (only a rule the list has no entry for)
   check_design.py --list RULE    print every listed case of one rule
 """
 from __future__ import annotations
@@ -47,9 +57,10 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = 'macos/Sources/Moments/'
 CORE = 'macos/MomentsCore/Sources/MomentsCore/'
 DESIGN = APP + 'Design/'
+PAPER = DESIGN + 'Paper.swift'
 BASELINE = 'scripts/design_baseline.json'
 SHARED_LIST = 'macos/ios-shared-sources.txt'
-UI_SPEC = 'docs/ui-quality-principles.md'
+UI_SPEC = 'docs/design/ui.md'
 
 SYSTEM_COLORS = r'(?:red|green|blue|orange|yellow|purple|pink|gray|grey|teal|mint|indigo|brown|cyan)'
 
@@ -99,6 +110,47 @@ class SpinnerCall:
         return None
 
 
+def paper_steps(root: Path = ROOT) -> frozenset[float]:
+    """The spacing steps above 8 points, read from `PaperMetrics.steps` in
+    Paper.swift so the check and the design layer cannot disagree."""
+    text = (root / PAPER).read_text(encoding='utf-8')
+    match = re.search(r'static\s+let\s+steps\s*:\s*\[CGFloat\]\s*=\s*\[([^\]]*)\]', text)
+    if not match:
+        raise SystemExit(f'{PAPER} 里找不到 `PaperMetrics.steps`（间距档位），规范检查要读它。请恢复。')
+    return frozenset(float(v) for v in re.findall(r'\d+(?:\.\d+)?', match.group(1)))
+
+
+class OffScaleSpacing:
+    """Finds a padding or stack spacing written as a number above 8 points
+    that is not one of `PaperMetrics.steps`. Small values fit small things
+    and are free; a value worked out in code is not a literal."""
+
+    LIMIT = 8
+    PADDING = re.compile(r'\.padding\(\s*(?:\.\w+\s*,\s*|\[[^\]]*\]\s*,\s*)?(\d+(?:\.\d+)?)\s*\)')
+    SPACING = re.compile(r'\b(?:spacing|horizontalSpacing|verticalSpacing)\s*:\s*(\d+(?:\.\d+)?)\b(?!\s*[-+*/.])')
+    INSETS = re.compile(r'\bEdgeInsets\(([^()]*)\)')
+
+    def __init__(self):
+        self._steps = None
+
+    @property
+    def steps(self) -> frozenset[float]:
+        if self._steps is None:
+            self._steps = paper_steps()
+        return self._steps
+
+    def off(self, value: str) -> bool:
+        number = float(value)
+        return number > self.LIMIT and number not in self.steps
+
+    def search(self, text: str):
+        found = [m for m in self.PADDING.finditer(text) if self.off(m.group(1))]
+        found += [m for m in self.SPACING.finditer(text) if self.off(m.group(1))]
+        found += [m for m in self.INSETS.finditer(text)
+                  if any(self.off(v) for v in re.findall(r':\s*(\d+(?:\.\d+)?)\b(?!\s*[-+*/.])', m.group(1)))]
+        return min(found, key=lambda m: m.start()) if found else None
+
+
 LINE_RULES = [
     Rule('color-literal', 'app-ui',
          # Numbers written in; a colour computed from values (a synthetic
@@ -111,15 +163,17 @@ LINE_RULES = [
     Rule('system-color', 'app-ui',
          rf'\b(?:Color|NSColor)\.(?:{SYSTEM_COLORS}|system[A-Z]\w*)\b|'
          rf'\b(?:foregroundStyle|foregroundColor|fill|tint|background|stroke|strokeBorder|border)\(\s*\.{SYSTEM_COLORS}\b',
-         '用了系统颜色（.red、.green…），它不在 Paper 色板里，和暖纸配色不搭。换成 Paper 里的颜色；'
-         '表示出错、成功这类状态的颜色还没进色板，先问 maple 定。压在照片或强调色上的白字可以用 .white。'),
+         '用了系统颜色（.red、.green…），它不在 Paper 色板里，和暖纸配色不搭。换成 Paper 里的颜色。'
+         '出错、成功用 PaperStatus（出错是强调色的警示三角 + 墨色字，不用红；成功是 Paper.positive 的鼠尾草绿），'
+         '对方用 Paper.partner。压在照片或强调色上的白字可以用 .white。见 docs/design/ui.md。'),
     Rule('font-size', 'app-ui',
          r'\.system\(\s*size\s*:|\bFont\.custom\(|\.custom\(\s*"|\bNSFont\.(?:systemFont|boldSystemFont|'
          r'monospacedSystemFont)\(\s*ofSize|\bNSFont\(\s*name\s*:',
-         '字号写死了。正文和说明用系统文字档（.body、.callout、.subheadline、.caption…，会跟着系统的字号'
-         '设置走）；页面标题用 PaperScreenHeader，弹窗标题用 PaperSheet；SF Symbols 图标也用文字档或 '
-         '.imageScale。需要一档新的字号，先在 Paper 里加一个有名字的档位。画进 PDF、明信片这类固定尺寸'
-         '的图，或看不见的占位按钮，在这一行写 `// design-allow: font-size <原因>`。'),
+         '字号写死了。衬线标题用 PaperType：hero 30（欢迎语）、title 21（卡片、弹窗、分段、每天的标题）、'
+         'heading 17（页面或面板里的小标题）；正文和说明用系统文字档（.body、.callout、.caption、.headline，'
+         '会跟着系统的字号设置走）；SF Symbols 图标也用文字档或 .imageScale。这几档都不合适，先带图问 maple，'
+         '再在 Paper 里加一档。画进 PDF、明信片这类固定尺寸的图，或看不见的占位按钮，在这一行写 '
+         '`// design-allow: font-size <原因>`。见 docs/design/ui.md。'),
     Rule('animation-literal', 'app-ui',
          r'(?<![\w.])(?<!progressViewStyle\()(?:Animation)?\.(?:easeInOut|easeIn|easeOut|linear|spring|interpolatingSpring|'
          r'interactiveSpring|snappy|smooth|bouncy|timingCurve)\b(?!\s*:)|\bwithAnimation\s*\{|\.animation\(\s*\.default\b|'
@@ -145,6 +199,44 @@ LINE_RULES = [
          re.compile(r'\.shadow\((?![^)]*\b(?:Paper|LibraryPalette)\.shadow\b)'),
          '阴影没用 Paper 的暖色（Paper.shadow），会是冷灰或黑色。卡片用 paperCard，浮在地图上的面板用 '
          'paperFloatingPanel；确实要自己画阴影，颜色用 Paper.shadow 加透明度。'),
+    Rule('text-style', 'app-ui',
+         r'\.font\(\s*(?:Font)?\.(?:footnote|subheadline|largeTitle)\b|'
+         r'\.system\(\s*\.(?:footnote|subheadline|caption2|largeTitle|title|title2|title3|headline)\s*,\s*design\s*:\s*\.serif\b',
+         '字的档位不在规范里。无衬线只用四档：.body（控件、正文）、.callout（说明）、.caption（日期、张数这类'
+         '小字，数字加 .monospacedDigit()）、.headline（面板里的小标题）。Mac 上 footnote、caption2 和 caption '
+         '一样大，用 .caption；subheadline 用 .callout。衬线标题用 PaperType.hero / title / heading，人写的回忆'
+         '和评论用 PaperType.memory / comment。见 docs/design/ui.md。'),
+    Rule('corner-radius', 'app-ui',
+         r'\bcornerRadius\s*:\s*\d|\.cornerRadius\(\s*\d',
+         '圆角写死了。用 PaperRadius 的六档：mark 4（小标记）、photo 6（照片、缩略图）、control 8（输入框、'
+         '按钮、小块）、group 10（成组的行、抬头条）、card 12（卡片、提示条）、panel 14（地图上的浮动面板）；'
+         '圆的用 Capsule 或 Circle。六档都不合适，先带图问 maple，再在 Paper 里加一档。'),
+    Rule('corner-style', 'app-ui',
+         r'\bRoundedRectangle\(\s*cornerRadius\s*:(?:(?!\bstyle\s*:)[^()])*\)|\.cornerRadius\(',
+         '转角没用连续曲线。写成 RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous)，或用 '
+         '.rect(cornerRadius:)，和全 App 的卡片、按钮一样圆润；.cornerRadius() 已过时，换成 '
+         '.clipShape(.rect(cornerRadius: …))。'),
+    Rule('spacing-scale', 'app-ui',
+         OffScaleSpacing(),
+         '间距不在档位上。8 点以下可以随意微调；8 点以上只用 PaperMetrics.steps 里的 10、12、14、16、20、24、'
+         '32、40、48。页面左右边距用 PaperMetrics.screenInset（34），弹窗边距用 PaperMetrics.sheetInset（24）。'
+         '取最近的一档；差 1–2 点肉眼看不出。'),
+    Rule('white-surface', 'app-ui',
+         re.compile(r'\.(?:fill|background)\((?:[^()]|\([^()]*\))*?(?:\bColor\.white\b|(?<![\w.])\.white\b)'),
+         '白色当了底色。暖纸里没有纯白：纸面用 Paper.raised（比底色亮一档），照片的白边用 Paper.printPaper。'
+         '压在照片或强调色上的白字、白图标照旧用 .white。'),
+    Rule('outline', 'app-ui',
+         r'\.(?:stroke|strokeBorder)\((?:[^()]|\([^()]*\))*?\b(?:Paper|LibraryPalette)\.line\b',
+         '用细线描了边。暖纸靠深浅和柔和阴影分层，不靠线：卡片用 paperCard，页面顶上的提示条用 PaperBanner，'
+         '成组的行用 paperWell。Paper.line 只用作分隔线。'),
+    Rule('empty-state', 'app-ui',
+         r'\bContentUnavailableView\b',
+         '空页面用 PaperEmptyState（淡棕图标、衬线标题、一句说明，需要时带按钮），不用系统的 '
+         'ContentUnavailableView：它的粗黑体标题和灰色大图标和暖纸不搭。'),
+    Rule('palette', 'app-ui',
+         r'\bextension\s+(?:Paper|LibraryPalette)\b|\btypealias\s+\w+\s*=\s*Paper\b',
+         '颜色只在 macos/Sources/Moments/Design/Paper.swift 里定义，别处不加色、不起别名，直接用 Paper.xxx。'
+         '需要新颜色，先带图问 maple，定了加进 Paper 并写进 docs/design/ui.md。'),
     Rule('log', 'app+core',
          r'(?<![\w.])(?:Swift\.)?(?:print|debugPrint|NSLog)\s*\(|(?<![\w.])(?:os\.)?(?:os_log|Logger)\s*\(',
          '日志要走 MomentsLog（App 唯一的日志出口，进系统日志和诊断报告，并去掉个人信息）。print、NSLog '
@@ -177,11 +269,119 @@ CORE_IMPORT_MESSAGE = ('MomentsCore 要在 Linux 上编译，还要给 iPhone �
                        'App（macos/Sources/Moments），或包在 #if canImport(...) 里并给 Linux 留一条路。')
 
 # Rules checked outside LINE_RULES (scan_swift, sheet_shell, scan_catalog, scan).
-OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary', 'catalog-json'}
+OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary',
+               'copy-punctuation', 'catalog-json'}
 
 CATALOG_LANGUAGES = ('de', 'zh-Hans')
-GLOSSARY = (
-    ('章节', '篇章', 'Chapters 的中文是「篇章」，不用「章节」（maple 定的）。'),
+
+# The copy guide holds two tables the catalog check reads, so the guide and
+# the check can never disagree: the glossary (a new term is one row there,
+# not a change here) and the entries maple approved as they are.
+COPY_SPEC = 'docs/design/copy.md'
+LANGUAGES = {'中文': 'zh-Hans', '德文': 'de', '英文': 'en'}
+LANGUAGE_NAMES = {code: name for name, code in LANGUAGES.items()}
+COPY_RULES = ('glossary', 'copy-punctuation')
+GLOSSARY_HEADER = ['语言', '不要写', '要写', '为什么']
+EXCEPTIONS_HEADER = ['英文键', '规则', '原因']
+# A pull request that takes a term out of the glossary says why in a commit
+# message, since only maple changing a term is a reason.
+GLOSSARY_REMOVED = re.compile(r'^[ \t]*Glossary-removed[ \t]*[:：][ \t]*([^\s<].{3,}?)\s*$', re.I | re.M)
+
+
+class Term:
+    def __init__(self, language: str, wrong: str, right: str, why: str):
+        self.language, self.wrong, self.right, self.why = language, wrong, right, why
+
+
+class CopyGuide:
+    def __init__(self, terms: list[Term], exceptions: dict[str, set[str]]):
+        self.terms, self.exceptions = terms, exceptions
+
+
+class BadCopyGuide(Exception):
+    def __init__(self, line: int, message: str):
+        super().__init__(message)
+        self.line = line
+
+
+def read_table(text: str, name: str, header: list[str]) -> tuple[int, list[tuple[int, list[str]]]]:
+    """(line of the start marker, [(line, cells)]) of the one table between
+    `<!-- NAME -->` and `<!-- end NAME -->`. It starts with exactly `header`
+    and the line under it; anything else that is not a full row is an error,
+    so a mistyped row never quietly stops checking."""
+    start, end, rows, seen = None, None, [], 0
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if re.fullmatch(rf'<!--\s*{name}\s*-->', stripped):
+            if start is not None:
+                raise BadCopyGuide(number, f'{COPY_SPEC} 里有两张 {name} 表。只留一张（`<!-- {name} -->` 只写一次）。')
+            start = number
+            continue
+        if re.fullmatch(rf'<!--\s*end {name}\s*-->', stripped):
+            if start is None or end is not None:
+                raise BadCopyGuide(number, f'{COPY_SPEC} 里 `<!-- end {name} -->` 前面没有对应的 `<!-- {name} -->`。')
+            end = number
+            continue
+        if start is None or end is not None or not stripped:
+            continue
+        seen += 1
+        cells = [c.strip() for c in stripped.strip('|').split('|')] if stripped.startswith('|') else []
+        if seen == 1:
+            if cells != header:
+                raise BadCopyGuide(number, (
+                    f'{COPY_SPEC} 的 {name} 表第一行要是表头「| {" | ".join(header)} |」。'))
+            continue
+        if seen == 2:
+            if not re.fullmatch(r'\|[\s:|-]+\|', stripped):
+                raise BadCopyGuide(number, f'{COPY_SPEC} 的 {name} 表第二行要是表头下面的「|---|…|」。')
+            continue
+        if len(cells) != len(header) or '\\' in stripped:
+            raise BadCopyGuide(number, (
+                f'{COPY_SPEC} 第 {number} 行读不懂：每行 {len(header)} 格（{" | ".join(header)}），'
+                '格子里不能有竖线或反斜杠。'))
+        rows.append((number, cells))
+    if start is None or end is None:
+        raise BadCopyGuide(start or 1, (
+            f'{COPY_SPEC} 里找不到完整的 {name} 表（`<!-- {name} -->` 到 `<!-- end {name} -->`）。'
+            '它是字串表检查的规则来源，请恢复。'))
+    return start, rows
+
+
+def code_cell(cell: str) -> str | None:
+    match = re.fullmatch(r'`([^`]+)`', cell)
+    return match.group(1) if match else None
+
+
+def read_copy_guide(text: str) -> CopyGuide:
+    start, rows = read_table(text, 'glossary', GLOSSARY_HEADER)
+    terms = []
+    for number, (language, wrong, right, why) in rows:
+        if language not in LANGUAGES or not code_cell(wrong) or not code_cell(right) or not re.search(r'\w', why):
+            raise BadCopyGuide(number, (
+                f'术语表第 {number} 行读不懂：语言写 中文、德文 或 英文，两个写法都用反引号括起来，并写上为什么。'))
+        terms.append(Term(LANGUAGES[language], code_cell(wrong), code_cell(right), why))
+    if not terms:
+        raise BadCopyGuide(start, f'{COPY_SPEC} 的术语表是空的。它是字串表检查的规则来源，请恢复。')
+    exceptions: dict[str, set[str]] = defaultdict(set)
+    for number, (key, rule, why) in read_table(text, 'copy-exceptions', EXCEPTIONS_HEADER)[1]:
+        if not code_cell(key) or rule not in COPY_RULES or len(why) < 2 or not re.search(r'\w', why):
+            raise BadCopyGuide(number, (
+                f'例外表第 {number} 行读不懂：英文键用反引号括起来，规则写 {" 或 ".join(COPY_RULES)}，'
+                '原因写清 maple 哪天定的。'))
+        exceptions[code_cell(key)].add(rule)
+    return CopyGuide(terms, dict(exceptions))
+
+
+# Chinese typography the catalogs already follow everywhere.
+HAN = '\u3400-\u4dbf\u4e00-\u9fff'
+CHINESE_MARKS = (
+    (re.compile(rf'[{HAN}] ?[,.:;?!]|(?<=\w)[,.:;?!] ?[{HAN}]'),
+     '中文里的逗号、句号、冒号、分号、问号、叹号用全角（，。：；？！）。'),
+    (re.compile(rf'[{HAN}]\(|\)[{HAN}]'),
+     '中文里的括号用全角（）。'),
+    (re.compile(rf'[{HAN}](?:[A-Za-z0-9]|%(?:\d+\$)?(?:lld|ld|d|f|\.\df))|[A-Za-z0-9%][{HAN}]'),
+     '汉字和英文、数字、数字占位（%lld）之间空一格，比如「在这台 Mac 上」「%lld 张照片」；'
+     '名字、地名这类 %@ 占位紧挨汉字，不空格（「关于%@」）。'),
 )
 
 
@@ -524,7 +724,9 @@ def sheet_shell(path, code_lines, lines, allowed) -> list[Finding]:
 
 # ---------------------------------------------------------------- catalogs
 
-def scan_catalog(path: str, text: str) -> list[Finding]:
+def scan_catalog(path: str, text: str, guide: CopyGuide | None = None) -> list[Finding]:
+    glossary = guide.terms if guide else []
+    exceptions = guide.exceptions if guide else {}
     findings = []
     data = json.loads(text)
     lines = text.splitlines()
@@ -547,11 +749,26 @@ def scan_catalog(path: str, text: str) -> list[Finding]:
             names = '、'.join({'de': '德文', 'zh-Hans': '中文'}[m] for m in missing)
             findings.append(Finding('catalog-languages', path, line_of(key), key, (
                 f'字串「{key}」少了{names}。用 scripts/add_translations.py 补上：英文是键，中文和德文都要有。')))
-        for value in values(localizations.get('zh-Hans')):
-            for wrong, right, why in GLOSSARY:
-                if wrong in value:
+        texts = {
+            'en': [key] + [v for v in values(localizations.get('en')) if v != key],
+            'de': values(localizations.get('de')),
+            'zh-Hans': values(localizations.get('zh-Hans')),
+        }
+        allowed = exceptions.get(key, set())
+        for term in glossary if 'glossary' not in allowed else ():
+            for value in texts[term.language]:
+                if term.wrong in value:
                     findings.append(Finding('glossary', path, line_of(value), value, (
-                        f'中文「{value}」里用了「{wrong}」，应为「{right}」。{why}')))
+                        f'{LANGUAGE_NAMES[term.language]}「{value}」里写了「{term.wrong}」，应为「{term.right}」。'
+                        f'{term.why}（术语表见 {COPY_SPEC}）')))
+        for value in texts['zh-Hans'] if 'copy-punctuation' not in allowed else ():
+            # A name or place (%@) may sit right against anything; three
+            # dots are the glossary's to report.
+            plain = re.sub(r'%(\d+\$)?@', '§', value).replace('...', '…').replace('%%', '%')
+            for pattern, why in CHINESE_MARKS:
+                if pattern.search(plain):
+                    findings.append(Finding('copy-punctuation', path, line_of(value), value, (
+                        f'中文「{value}」：{why}（文案规范见 {COPY_SPEC}）')))
     return findings
 
 
@@ -588,17 +805,59 @@ def shared_files(root: Path) -> set[str]:
             if line.strip() and not line.lstrip().startswith('#')}
 
 
+def load_copy_guide(root: Path, findings: list[Finding]) -> CopyGuide | None:
+    spec = root / COPY_SPEC
+    if not spec.exists():
+        findings.append(Finding('glossary', COPY_SPEC, 1, COPY_SPEC, (
+            f'文案规范 {COPY_SPEC} 不见了。它的术语表是字串表检查的规则来源，请恢复。')))
+        return None
+    try:
+        return read_copy_guide(spec.read_text(encoding='utf-8'))
+    except BadCopyGuide as error:
+        findings.append(Finding('glossary', COPY_SPEC, error.line, COPY_SPEC, str(error)))
+        return None
+
+
+def glossary_removals(root: Path, base: str) -> list[str]:
+    """Terms the branch took out of the glossary without saying why."""
+    fork = subprocess.run(['git', 'merge-base', base, 'HEAD'], cwd=root, capture_output=True, text=True,
+                          check=True).stdout.strip()
+    shown = subprocess.run(['git', 'show', f'{fork}:{COPY_SPEC}'], cwd=root, capture_output=True, text=True)
+    spec = root / COPY_SPEC
+    if shown.returncode != 0 or not spec.exists():
+        return []
+    try:
+        before = {(t.language, t.wrong) for t in read_copy_guide(shown.stdout).terms}
+        now = {(t.language, t.wrong) for t in read_copy_guide(spec.read_text(encoding='utf-8')).terms}
+    except BadCopyGuide:
+        return []  # reported by the scan
+    gone = sorted(before - now)
+    if not gone:
+        return []
+    messages = subprocess.run(['git', 'log', '--format=%B', f'{fork}..HEAD'], cwd=root, capture_output=True,
+                              text=True, check=True).stdout
+    if GLOSSARY_REMOVED.search(messages):
+        return []
+    names = '、'.join(f'{LANGUAGE_NAMES[language]}「{wrong}」' for language, wrong in gone)
+    return [show(COPY_SPEC, 1, (
+        f'[glossary] 术语表少了 {names} 这几行。术语表只许变长：只有 maple 改了主意才删，那时在提交说明里加一行 '
+        '`Glossary-removed: <maple 哪天怎么说的>`；不是有意删的，把这几行加回来。'))]
+
+
 def scan(root: Path) -> list[Finding]:
     files = tracked(root)
     shared = shared_files(root)
     findings = []
+    guide, loaded = None, False
     for path in files:
         if path.endswith('.swift') and path.startswith((APP, CORE)):
             source = (root / path).read_text(encoding='utf-8')
             findings += scan_swift(path, source, path in shared)
         elif path.endswith('.xcstrings') and path.startswith('macos/'):
+            if not loaded:
+                guide, loaded = load_copy_guide(root, findings), True
             try:
-                findings += scan_catalog(path, (root / path).read_text(encoding='utf-8'))
+                findings += scan_catalog(path, (root / path).read_text(encoding='utf-8'), guide)
             except json.JSONDecodeError as error:
                 findings.append(Finding('catalog-json', path, error.lineno, error.msg, (
                     f'这个字串表读不出来（第 {error.lineno} 行：{error.msg}），多半是手改坏了 JSON。'
@@ -636,7 +895,19 @@ def read_list(text: str, where: str) -> dict[str, dict[str, int]]:
                       '`python3 scripts/check_design.py --update`。') from error
 
 
+def known_rules() -> list[str]:
+    return sorted({r.id for r in LINE_RULES} | OTHER_RULES)
+
+
+def ui_rules() -> list[str]:
+    """The rules about how the app looks; docs/design/ui.md lists each one."""
+    return sorted({r.id for r in LINE_RULES if r.scope == 'app-ui'} | {'sheet-shell'})
+
+
 def write_baseline(root: Path, table) -> None:
+    # Every rule is written, an empty one too, so a rule missing from a list
+    # can only be one the check did not have yet (see `allowance`).
+    table = {rule: table.get(rule, {}) for rule in sorted(set(known_rules()) | set(table))}
     data = {
         'about': ('Cases that broke a design rule before scripts/check_design.py existed, per rule and '
                   'file. Numbers may only go down: run `python3 scripts/check_design.py --update` after '
@@ -696,6 +967,11 @@ def allowance(listed, before, renamed):
         return listed, []
     allowed, raised = {}, []
     for rule in sorted(set(listed) | set(before)):
+        if rule not in before:
+            # A rule the base's list never had: this branch adds it to the
+            # check and lists what was there before it.
+            allowed[rule] = dict(listed[rule])
+            continue
         mine, theirs = listed.get(rule, {}), before.get(rule, {})
         allowed[rule] = {}
         for path in sorted(set(mine) | set(theirs) | set(renamed)):
@@ -747,12 +1023,24 @@ def compare(findings, baseline, new_lines=None, changed=None):
     return problems, lower, may_lower
 
 
-def update(root: Path, findings) -> int:
+def update(root: Path, findings, new_rules=()) -> int:
     baseline = load_baseline(root)
     current = counts(findings)
-    raised = []
+    raised, seeded = [], []
+    for rule in new_rules:
+        if rule not in known_rules():
+            print(f'没有叫 {rule} 的规则。有这些：{"、".join(known_rules())}')
+            return 2
+        if rule in baseline:
+            print(f'{rule} 已经在名单上了，--add-rule 只给检查新加的规则用。')
+            return 2
     for rule, files in current.items():
-        total, before = sum(files.values()), sum(baseline.get(rule, {}).values())
+        total = sum(files.values())
+        if rule in new_rules:
+            # New to the check: its list starts with what is there now.
+            seeded.append(f'{rule}: 新规则，记下现有的 {total} 处')
+            continue
+        before = sum(baseline.get(rule, {}).values())
         if total > before:
             raised.append(f'{rule}: 名单共 {before} 处，现在 {total} 处')
     if raised:
@@ -762,6 +1050,8 @@ def update(root: Path, findings) -> int:
         print('先把新加的改掉，或在确实要例外的那一行写 `// design-allow: <规则> <原因>`。')
         return 1
     write_baseline(root, current)
+    for line in seeded:
+        print(line)
     print(f'名单已按现状更新：{sum(sum(f.values()) for f in current.values())} 处（{BASELINE}）。')
     return 0
 
@@ -771,6 +1061,8 @@ def main(argv=None, root: Path = ROOT) -> int:
     parser.add_argument('--base', help='the branch a pull request merges into, e.g. origin/main')
     parser.add_argument('--update', action='store_true', help='lower the list to what is left')
     parser.add_argument('--list', metavar='RULE', help='print every case of one rule')
+    parser.add_argument('--add-rule', metavar='RULE', action='append', default=[],
+                        help='list the cases of a rule just added to the check (implies --update)')
     args = parser.parse_args(argv)
     try:
         return run(args, root)
@@ -782,7 +1074,7 @@ def main(argv=None, root: Path = ROOT) -> int:
 def run(args, root: Path) -> int:
     findings = scan(root)
     if args.list:
-        known = sorted({r.id for r in LINE_RULES} | OTHER_RULES)
+        known = known_rules()
         if args.list not in known:
             print(f'没有叫 {args.list} 的规则。有这些：{"、".join(known)}')
             return 2
@@ -790,8 +1082,8 @@ def run(args, root: Path) -> int:
             if f.rule == args.list:
                 print(f'{f.path}:{f.line}: {f.text}')
         return 0
-    if args.update:
-        return update(root, findings)
+    if args.update or args.add_rule:
+        return update(root, findings, tuple(args.add_rule))
     if args.base:
         try:
             new_lines = added_lines(root, args.base)
@@ -807,6 +1099,7 @@ def run(args, root: Path) -> int:
             f'[{rule}] 名单只能变短：{path} 在 {args.base} 上是 {cap} 处，这里改成了 {value} 处。把名单改回去'
             '（或跑 --update）；新加的违规要改掉，确实要例外就在那一行写 `// design-allow: <规则> <原因>`。'))
             for rule, path, cap, value in raised]
+        problems += glossary_removals(root, args.base)
     else:
         problems, lower, may_lower = compare(findings, load_baseline(root))
     for problem in problems:

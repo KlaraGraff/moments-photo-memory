@@ -150,6 +150,10 @@ public protocol PhotosAssetSource: AnyObject {
     func fetchAlbums() async throws -> [PhotosAlbumDescriptor]
     func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor]
     func filterLocalIdentifiers(_ identifiers: [String], in selection: PhotosImportSelection) async throws -> [String]
+    /// Every asset an import of `selection` would bring in (never a
+    /// screenshot), with its date: what the library is compared against when
+    /// Photos' change history cannot be read.
+    func importableAssets(in selection: PhotosImportSelection) async throws -> [PhotosLibraryCandidate]
     func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation
     func thumbnailData(
         forLocalIdentifier localIdentifier: String,
@@ -195,6 +199,11 @@ public extension PhotosAssetSource {
             matches = Set(candidates.filter { !$0.albumIdentifiers.filter(selectedAlbums.contains).isEmpty }.map(\.localIdentifier))
         }
         return identifiers.filter(matches.contains)
+    }
+    func importableAssets(in selection: PhotosImportSelection) async throws -> [PhotosLibraryCandidate] {
+        try await fetchAssets(selection: selection)
+            .filter { !$0.isSkippedOnImport }
+            .map { PhotosLibraryCandidate(localIdentifier: $0.localIdentifier, creationDate: $0.creationDate) }
     }
     func thumbnailImage(
         forLocalIdentifier localIdentifier: String,

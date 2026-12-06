@@ -282,7 +282,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "全部篇章"
+            "value" : "所有篇章"
           }
         }
       }
@@ -594,7 +594,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择这个人的面孔"
+            "value" : "选择这个人的脸"
           }
         }
       }
@@ -616,7 +616,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "目前找到的面孔都已命名。下次导入后，新面孔会出现在这里。"
+            "value" : "目前找到的脸都已命名。下次导入后，新找到的脸会出现在这里。"
           }
         }
       }
@@ -863,24 +863,24 @@
         }
       }
     },
-    "Show in Library" : {
+    "Show in Moments" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "In der Mediathek zeigen"
+            "value" : "In „Momente“ zeigen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show in Library"
+            "value" : "Show in Moments"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在图库中显示"
+            "value" : "在「时刻」里显示"
           }
         }
       }
@@ -907,46 +907,46 @@
         }
       }
     },
-    "Show these photos in the Library" : {
+    "Show these photos in Moments" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Fotos in der Mediathek zeigen"
+            "value" : "Diese Fotos in „Momente“ zeigen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show these photos in the Library"
+            "value" : "Show these photos in Moments"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在图库中显示这些照片"
+            "value" : "在「时刻」里看这些照片"
           }
         }
       }
     },
-    "Show %lld photos at %@ in the Library" : {
+    "Show %lld photos at %@ in Moments" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$lld Fotos aus %2$@ in der Mediathek zeigen"
+            "value" : "%1$lld Fotos aus %2$@ in „Momente“ zeigen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show %lld photos at %@ in the Library"
+            "value" : "Show %lld photos at %@ in Moments"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在图库中显示%2$@的 %1$lld 张照片"
+            "value" : "在「时刻」里看%2$@的 %1$lld 张照片"
           }
         }
       }
@@ -984,7 +984,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "相册"
+            "value" : "相簿"
           }
         },
         "de" : {
@@ -1298,7 +1298,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加记忆"
+            "value" : "添加回忆"
           }
         }
       }
@@ -1497,28 +1497,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有地点"
-          }
-        }
-      }
-    },
-    "All trips" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Alle Reisen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "All trips"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "所有旅行"
           }
         }
       }
@@ -1848,7 +1826,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "候选旅程外拍摄日期"
+            "value" : "候选旅行外拍摄日期"
           }
         }
       }
@@ -1892,7 +1870,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拍摄日期超出旅程范围"
+            "value" : "拍摄日期超出旅行范围"
           }
         }
       }
@@ -1930,7 +1908,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择一个文件夹，Moments 会按旅行和地点整理你的图库。"
+            "value" : "选择一个文件夹，Moments 会按旅行和地点整理你的照片。"
           }
         },
         "de" : {
@@ -2689,24 +2667,24 @@
         }
       }
     },
-    "Has memory" : {
+    "Written" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Has memory"
+            "value" : "Written"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "有回忆"
+            "value" : "写过的"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mit Erinnerung"
+            "value" : "Geschrieben"
           }
         }
       }
@@ -2975,24 +2953,24 @@
         }
       }
     },
-    "Library" : {
+    "page.moments" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mediathek"
+            "value" : "Momente"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Library"
+            "value" : "Moments"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "图库"
+            "value" : "时刻"
           }
         }
       }
@@ -3256,7 +3234,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "将后续旅程合并到第一个旅程"
+            "value" : "将后续旅行合并到第一个旅行"
           }
         }
       }
@@ -3591,24 +3569,24 @@
         }
       }
     },
-    "No memory" : {
+    "Not written yet" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No memory"
+            "value" : "Not written yet"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没有回忆"
+            "value" : "还没写的"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ohne Erinnerung"
+            "value" : "Noch nicht geschrieben"
           }
         }
       }
@@ -3652,7 +3630,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此行程暂无照片"
+            "value" : "这次旅行还没有照片"
           }
         }
       }
@@ -4779,46 +4757,62 @@
         }
       }
     },
-    "Trip name" : {
+    "Chapter name" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Name der Reise"
+            "value" : "Name des Kapitels"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trip name"
+            "value" : "Chapter name"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "旅行名称"
+            "value" : "篇章名字"
           }
         }
       }
     },
-    "Trip:" : {
+    "Chapter:" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trip:"
+            "value" : "Chapter:"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "旅行："
+            "value" : "篇章："
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reise:"
+            "value" : "Kapitel:"
+          }
+        }
+      }
+    },
+    "Chapter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapitel"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "篇章"
           }
         }
       }
@@ -4840,7 +4834,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "发现的旅程"
+            "value" : "发现的旅行"
           }
         }
       }
@@ -5070,19 +5064,19 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not in a trip"
+            "value" : "Not in a chapter"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未归入旅行"
+            "value" : "不在篇章里"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keiner Reise zugeordnet"
+            "value" : "Keinem Kapitel zugeordnet"
           }
         }
       }
@@ -5192,7 +5186,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "到访国家"
+            "value" : "去过的国家"
           }
         }
       }
@@ -5500,7 +5494,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "确定删除“%@”？此操作无法撤销。"
+            "value" : "确定删除「%@」？此操作无法撤销。"
           }
         }
       }
@@ -5664,7 +5658,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Füge Fotos über das Kontextmenü der Mediathek hinzu oder ziehe sie auf diese Gruppe."
+            "value" : "Füge Fotos über das Kontextmenü in „Momente“ hinzu oder ziehe sie auf diese Gruppe."
           }
         },
         "en" : {
@@ -5676,7 +5670,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "可从图库的右键菜单添加照片，或将照片拖到此分组。"
+            "value" : "可从「时刻」的右键菜单添加照片，或将照片拖到此分组。"
           }
         }
       }
@@ -6314,7 +6308,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "扫描图库，在这台 Mac 上查找人脸。"
+            "value" : "扫描资料库，在这台 Mac 上查找人脸。"
           }
         }
       }
@@ -8690,7 +8684,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "照片库位置"
+            "value" : "资料库位置"
           }
         }
       }
@@ -8734,7 +8728,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "原始照片留在原处，照片库只保存备注、人物和地点。照片库打不开时会自动在这里留一份备份。"
+            "value" : "原始照片留在原处，资料库只保存备注、人物和地点。资料库打不开时会自动在这里留一份备份。"
           }
         }
       }
@@ -8800,7 +8794,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "和伴侣共享照片库，查看连接状态，并选择哪些改动要通知你。"
+            "value" : "和对方共享，查看连接状态，并选择哪些改动要通知你。"
           }
         }
       }
@@ -9033,46 +9027,46 @@
         }
       }
     },
-    "Not in a trip" : {
+    "Not in a chapter" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keiner Reise zugeordnet"
+            "value" : "Keinem Kapitel zugeordnet"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Not in a trip"
+            "value" : "Not in a chapter"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "未归入旅行"
+            "value" : "不在篇章里"
           }
         }
       }
     },
-    "Write about this trip…" : {
+    "Write about these days…" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Schreib etwas über diese Reise …"
+            "value" : "Schreib etwas über diese Tage …"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Write about this trip…"
+            "value" : "Write about these days…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "写下这次旅行…"
+            "value" : "写下这段日子…"
           }
         }
       }
@@ -9187,24 +9181,24 @@
         }
       }
     },
-    "Open this trip" : {
+    "Open this chapter" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Reise öffnen"
+            "value" : "Dieses Kapitel öffnen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open this trip"
+            "value" : "Open this chapter"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开这次旅行"
+            "value" : "打开这个篇章"
           }
         }
       }
@@ -9527,24 +9521,24 @@
         }
       }
     },
-    "New trip · %lld photos added" : {
+    "New chapter · %lld photos added" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Neue Reise · %lld Fotos hinzugefügt"
+            "value" : "Neues Kapitel · %lld Fotos hinzugefügt"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "New trip · %lld photos added"
+            "value" : "New chapter · %lld photos added"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新旅行 · 加入了 %lld 张"
+            "value" : "新篇章 · 加入了 %lld 张"
           }
         }
       }
@@ -9824,7 +9818,7 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Keine Fotos passen zu den Filtern der Mediathek."
+            "value" : "Keine Fotos passen zu den Filtern."
           }
         },
         "en" : {
@@ -9836,7 +9830,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没有符合图库筛选条件的照片。"
+            "value" : "没有符合筛选条件的照片。"
           }
         }
       }
@@ -9887,25 +9881,25 @@
         }
       }
     },
-    "New trip…" : {
+    "New chapter…" : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Neue Reise …"
+            "value" : "Neues Kapitel …"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "New trip…"
+            "value" : "New chapter…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "新建旅行…"
+            "value" : "新篇章…"
           }
         }
       }
@@ -10196,24 +10190,24 @@
         }
       }
     },
-    "Filter by place, trip, date, memory or person" : {
+    "Filter by place, chapter, date, memory or person" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nach Ort, Reise, Datum, Erinnerung oder Person filtern"
+            "value" : "Nach Ort, Kapitel, Datum, Erinnerung oder Person filtern"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Filter by place, trip, date, memory or person"
+            "value" : "Filter by place, chapter, date, memory or person"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "按地点、旅行、日期、回忆或人物筛选"
+            "value" : "按地点、篇章、日期、回忆或人物筛选"
           }
         }
       }
@@ -10235,7 +10229,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "实况照片和截屏"
+            "value" : "实况照片和截图"
           }
         }
       }
@@ -11032,24 +11026,24 @@
         }
       }
     },
-    "%lld in other trips stay there" : {
+    "%lld in other chapters stay there" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld aus anderen Reisen bleiben dort"
+            "value" : "%lld aus anderen Kapiteln bleiben dort"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%lld in other trips stay there"
+            "value" : "%lld in other chapters stay there"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "另有 %lld 张属于其他旅行，保持不动"
+            "value" : "另有 %lld 张属于其他篇章，保持不动"
           }
         }
       }
@@ -11230,24 +11224,24 @@
         }
       }
     },
-    "Show Trip" : {
+    "Open Chapter" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reise zeigen"
+            "value" : "Kapitel öffnen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show Trip"
+            "value" : "Open Chapter"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "显示旅行"
+            "value" : "打开这个篇章"
           }
         }
       }
@@ -11885,7 +11879,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“跟随系统”会按照“系统设置 › 通用 › 语言与地区”中的顺序选择语言。"
+            "value" : "「跟随系统」会按照「系统设置 › 通用 › 语言与地区」中的顺序选择语言。"
           }
         }
       }
@@ -12633,7 +12627,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已导入 %1$lld 项 · %2$lld 项已存在"
+            "value" : "已导入 %1$lld 张 · %2$lld 张已存在"
           }
         }
       }
@@ -12682,7 +12676,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld 项"
+                  "value" : "%lld 张"
                 }
               }
             }
@@ -13365,7 +13359,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已将 %lld 个地点合并为“%@”"
+            "value" : "已将 %lld 个地点合并为「%@」"
           }
         }
       }
@@ -13667,7 +13661,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "已选择 %lld 项"
+                  "value" : "已选择 %lld 张"
                 }
               }
             }
@@ -13714,7 +13708,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已将 %lld 项移到「最近删除」"
+            "value" : "已把 %lld 张照片移到「最近删除」"
           }
         }
       }
@@ -13736,7 +13730,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「%@」：已将 %lld 项移到「最近删除」"
+            "value" : "「%@」：已把 %lld 张照片移到「最近删除」"
           }
         }
       }
@@ -13758,7 +13752,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“照片”App 不会有任何改动，其中的新照片也不会再提示导入。"
+            "value" : "「照片」App 不会有任何改动，其中的新照片也不会再提示导入。"
           }
         }
       }
@@ -14264,7 +14258,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "从 Moments 中移除“%@”？"
+            "value" : "从 Moments 中移除「%@」？"
           }
         }
       }
@@ -14308,7 +14302,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "移除一个来源会把其中的照片移到“最近删除”，保留 30 天。文件夹、其中的文件和“照片”App 都不会有任何改动。"
+            "value" : "移除一个来源会把其中的照片移到「最近删除」，保留 30 天。文件夹、其中的文件和「照片」App 都不会有任何改动。"
           }
         }
       }
@@ -14453,7 +14447,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld 张照片会移到“最近删除”保留 30 天，可在那里恢复。"
+                  "value" : "%lld 张照片会移到「最近删除」保留 30 天，可在那里恢复。"
                 }
               }
             }
@@ -14911,24 +14905,24 @@
         }
       }
     },
-    "Export…" : {
+    "Save…" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Exportieren…"
+            "value" : "Sichern …"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Export…"
+            "value" : "Save…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导出…"
+            "value" : "保存…"
           }
         }
       }
@@ -14994,7 +14988,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "只保存在这台 Mac 上，用于改进旅程识别"
+            "value" : "只保存在这台 Mac 上，用于改进旅行识别"
           }
         }
       }
@@ -15082,7 +15076,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "到访城市"
+            "value" : "去过的城市"
           }
         }
       }
@@ -15280,7 +15274,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "按最新规则把旅程、长住、常去地点和大日子重新分一次。"
+            "value" : "按最新规则把旅行、长住、常去地点和大日子重新分一次。"
           }
         }
       }
@@ -16775,46 +16769,46 @@
         }
       }
     },
-    "Add trips…" : {
+    "Add chapters…" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reisen hinzufügen …"
+            "value" : "Kapitel hinzufügen …"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Add trips…"
+            "value" : "Add chapters…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加旅行…"
+            "value" : "添加篇章…"
           }
         }
       }
     },
-    "Choose the trips to share, then invite your partner. Once they join, they can see these trips' photos and memories and keep writing. Trips you don't choose stay on this Mac. Originals are never uploaded, only a smaller preview." : {
+    "Choose the chapters to share, then invite your partner. Once they join, they can see these chapters' photos and memories and keep writing. Chapters you don't choose stay on this Mac. Originals are never uploaded, only a smaller preview." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wähle die Reisen, die du teilen möchtest, und lade dann deinen Partner ein. Danach sieht er die Fotos und Erinnerungen dieser Reisen und kann weiterschreiben. Nicht gewählte Reisen bleiben auf diesem Mac. Originale werden nie hochgeladen, nur eine kleinere Vorschau."
+            "value" : "Wähle die Kapitel, die du teilen möchtest, und lade dann deinen Partner ein. Danach sieht er die Fotos und Erinnerungen dieser Kapitel und kann weiterschreiben. Nicht gewählte Kapitel bleiben auf diesem Mac. Originale werden nie hochgeladen, nur eine kleinere Vorschau."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose the trips to share, then invite your partner. Once they join, they can see these trips' photos and memories and keep writing. Trips you don't choose stay on this Mac. Originals are never uploaded, only a smaller preview."
+            "value" : "Choose the chapters to share, then invite your partner. Once they join, they can see these chapters' photos and memories and keep writing. Chapters you don't choose stay on this Mac. Originals are never uploaded, only a smaller preview."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选好要共享的旅行，再邀请对方。对方加入后能看到这些旅行的照片和回忆，也能接着写。没选的旅行只留在这台 Mac 上。原图不会上传，只同步一份缩小的预览。"
+            "value" : "选好要共享的篇章，再邀请对方。对方加入后能看到这些篇章的照片和回忆，也能接着写。没选的篇章只留在这台 Mac 上。原图不会上传，只同步一份缩小的预览。"
           }
         }
       }
@@ -16990,7 +16984,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "一起记录的人"
+            "value" : "结伴的人"
           }
         }
       }
@@ -17061,24 +17055,24 @@
         }
       }
     },
-    "Shared trips" : {
+    "Shared chapters" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Geteilte Reisen"
+            "value" : "Gemeinsame Kapitel"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shared trips"
+            "value" : "Shared chapters"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "共享的旅行"
+            "value" : "结伴的篇章"
           }
         }
       }
@@ -17127,18 +17121,18 @@
         }
       }
     },
-    "Stop sharing this trip" : {
+    "Stop sharing this chapter" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Reise nicht mehr teilen"
+            "value" : "Dieses Kapitel nicht mehr teilen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Stop sharing this trip"
+            "value" : "Stop sharing this chapter"
           }
         },
         "zh-Hans" : {
@@ -17281,24 +17275,24 @@
         }
       }
     },
-    "The shared trips disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation." : {
+    "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die geteilten Reisen verschwinden von diesem Mac. Was du geschrieben hast, ist bereits synchronisiert und bleibt bei deinem Partner. Um wieder beizutreten, bitte um eine neue Einladung."
+            "value" : "Die gemeinsamen Kapitel verschwinden von diesem Mac. Was du geschrieben hast, ist bereits synchronisiert und bleibt bei deinem Partner. Um wieder beizutreten, bitte um eine neue Einladung."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The shared trips disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."
+            "value" : "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "共享的旅行会从这台 Mac 上消失。你写的回忆已经同步给对方，对方那边会保留。要再加入，需要对方重新邀请。"
+            "value" : "结伴的篇章会从这台 Mac 上消失。你写的回忆已经同步给对方，对方那边会保留。要再加入，需要对方重新邀请。"
           }
         }
       }
@@ -17325,46 +17319,46 @@
         }
       }
     },
-    "Trips to share" : {
+    "Chapters to share" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Reisen zum Teilen"
+            "value" : "Kapitel zum Teilen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trips to share"
+            "value" : "Chapters to share"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要共享的旅行"
+            "value" : "要共享的篇章"
           }
         }
       }
     },
-    "Trips you received" : {
+    "Chapters you received" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erhaltene Reisen"
+            "value" : "Erhaltene Kapitel"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trips you received"
+            "value" : "Chapters you received"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "收到的旅行"
+            "value" : "收到的篇章"
           }
         }
       }
@@ -17457,24 +17451,24 @@
         }
       }
     },
-    "You can add more from a trip later." : {
+    "You can add more from a chapter later." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Weitere kannst du später bei einer Reise hinzufügen."
+            "value" : "Weitere kannst du später bei einem Kapitel hinzufügen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "You can add more from a trip later."
+            "value" : "You can add more from a chapter later."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "以后在旅行页上也能随时加。"
+            "value" : "以后在篇章页上也能随时加。"
           }
         }
       }
@@ -17501,24 +17495,24 @@
         }
       }
     },
-    "Your partner is removed and every shared trip disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation." : {
+    "Your partner is removed and every shared chapter disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dein Partner wird entfernt und alle geteilten Reisen verschwinden auf seinem Mac. Was er geschrieben hat, bleibt auf diesem Mac, und deine Fotos und Erinnerungen werden nicht gelöscht. Um wieder gemeinsam festzuhalten, sende eine neue Einladung."
+            "value" : "Dein Partner wird entfernt und alle gemeinsamen Kapitel verschwinden auf seinem Mac. Was er geschrieben hat, bleibt auf diesem Mac, und deine Fotos und Erinnerungen werden nicht gelöscht. Um wieder gemeinsam festzuhalten, sende eine neue Einladung."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your partner is removed and every shared trip disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation."
+            "value" : "Your partner is removed and every shared chapter disappears on their Mac. What they wrote stays on this Mac, and your photos and memories are not deleted. To record together again, send a new invitation."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "对方会从共享里移出，所有共享的旅行在对方那边都会消失。对方写过的回忆会留在这台 Mac 上，你的照片和回忆不会被删。要再一起记录，需要重新邀请。"
+            "value" : "对方会从共享里移出，所有结伴的篇章在对方那边都会消失。对方写过的回忆会留在这台 Mac 上，你的照片和回忆不会被删。要再一起记录，需要重新邀请。"
           }
         }
       }
@@ -17545,24 +17539,24 @@
         }
       }
     },
-    "Your partner will no longer see this trip's photos and memories. What your partner wrote stays on this Mac, and nothing of yours is deleted. You can share it again later." : {
+    "Your partner will no longer see this chapter's photos and memories. What your partner wrote stays on this Mac, and nothing of yours is deleted. You can share it again later." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dein Partner sieht die Fotos und Erinnerungen dieser Reise nicht mehr. Was dein Partner geschrieben hat, bleibt auf diesem Mac, und von dir wird nichts gelöscht. Du kannst sie später wieder teilen."
+            "value" : "Dein Partner sieht die Fotos und Erinnerungen dieses Kapitels nicht mehr. Was dein Partner geschrieben hat, bleibt auf diesem Mac, und von dir wird nichts gelöscht. Du kannst es später wieder teilen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your partner will no longer see this trip's photos and memories. What your partner wrote stays on this Mac, and nothing of yours is deleted. You can share it again later."
+            "value" : "Your partner will no longer see this chapter's photos and memories. What your partner wrote stays on this Mac, and nothing of yours is deleted. You can share it again later."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "对方那边会看不到这次旅行的照片和回忆。对方写在这里的回忆会留在这台 Mac 上，你的东西都不会被删。以后可以再共享。"
+            "value" : "对方那边会看不到这个篇章的照片和回忆。对方写在这里的回忆会留在这台 Mac 上，你的东西都不会被删。以后可以再共享。"
           }
         }
       }
@@ -17606,29 +17600,29 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已选 %lld 次旅行"
+            "value" : "已选 %lld 个"
           }
         }
       }
     },
-    "%@ shares %lld trips with you" : {
+    "%@ shares %lld chapters with you" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ teilt %lld Reisen mit dir"
+            "value" : "%@ teilt %lld Kapitel mit dir"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ shares %lld trips with you"
+            "value" : "%@ shares %lld chapters with you"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 和你共享了 %lld 次旅行"
+            "value" : "%@ 和你共享了 %lld 个篇章"
           }
         }
       }
@@ -17765,24 +17759,24 @@
         }
       }
     },
-    "Share this trip with your partner" : {
+    "Share this chapter with your partner" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diese Reise mit deinem Partner teilen"
+            "value" : "Dieses Kapitel mit deinem Partner teilen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Share this trip with your partner"
+            "value" : "Share this chapter with your partner"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "和对方共享这次旅行"
+            "value" : "和对方共享这个篇章"
           }
         }
       }
@@ -17849,28 +17843,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "称呼"
-          }
-        }
-      }
-    },
-    "Add a memory…" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Erinnerung hinzufügen…"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Add a memory…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "写下回忆…"
           }
         }
       }
@@ -18381,24 +18353,24 @@
         }
       }
     },
-    "Search people, places, trips, years, memories and comments" : {
+    "Search people, places, chapters, years, memories and replies" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Personen, Orte, Reisen, Jahre, Erinnerungen und Kommentare suchen"
+            "value" : "Personen, Orte, Kapitel, Jahre, Erinnerungen und Antworten suchen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Search people, places, trips, years, memories and comments"
+            "value" : "Search people, places, chapters, years, memories and replies"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "搜索人物、地点、旅行、年份、回忆和评论"
+            "value" : "搜索人物、地点、篇章、年份、回忆和留言"
           }
         }
       }
@@ -18447,24 +18419,24 @@
         }
       }
     },
-    "Import your photos, write a line under any of them, and look back on them trip by trip." : {
+    "Import your photos, write a line under any of them, and look back on them chapter by chapter." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Importiere deine Fotos, schreib eine Zeile darunter und blättere später Reise für Reise zurück."
+            "value" : "Importiere deine Fotos, schreib eine Zeile darunter und blättere später Kapitel für Kapitel zurück."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Import your photos, write a line under any of them, and look back on them trip by trip."
+            "value" : "Import your photos, write a line under any of them, and look back on them chapter by chapter."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导入照片，在照片下面写一句，以后按旅行回看。"
+            "value" : "导入照片，在照片下面写一句，以后一篇篇翻看。"
           }
         }
       }
@@ -18645,24 +18617,24 @@
         }
       }
     },
-    "%@ commented on your memory" : {
+    "%@ replied to your memory" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ hat deine Erinnerung kommentiert"
+            "value" : "%@ hat auf deine Erinnerung geantwortet"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ commented on your memory"
+            "value" : "%@ replied to your memory"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 评论了你的回忆"
+            "value" : "%@ 在你的回忆下留言"
           }
         }
       }
@@ -18689,46 +18661,46 @@
         }
       }
     },
-    "%@ wrote %lld memories and comments" : {
+    "%@ wrote %lld memories and replies" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ hat %2$lld Erinnerungen und Kommentare geschrieben"
+            "value" : "%1$@ hat %2$lld Erinnerungen und Antworten geschrieben"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ wrote %lld memories and comments"
+            "value" : "%@ wrote %lld memories and replies"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ 写了 %2$lld 条回忆和评论"
+            "value" : "%1$@ 写了 %2$lld 条回忆和留言"
           }
         }
       }
     },
-    "Comment" : {
+    "Write back" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kommentieren"
+            "value" : "Zurückschreiben"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Comment"
+            "value" : "Write back"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "评论"
+            "value" : "留言"
           }
         }
       }
@@ -18755,24 +18727,24 @@
         }
       }
     },
-    "Write a comment…" : {
+    "Write back…" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kommentar schreiben …"
+            "value" : "Zurückschreiben …"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Write a comment…"
+            "value" : "Write back…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "写评论…"
+            "value" : "写留言…"
           }
         }
       }
@@ -18799,24 +18771,24 @@
         }
       }
     },
-    "Delete this comment?" : {
+    "Delete this reply?" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Diesen Kommentar löschen?"
+            "value" : "Diese Antwort löschen?"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Delete this comment?"
+            "value" : "Delete this reply?"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "删除这条评论？"
+            "value" : "删除这条留言？"
           }
         }
       }
@@ -18843,24 +18815,24 @@
         }
       }
     },
-    "Edit history" : {
+    "Earlier versions" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Änderungsverlauf"
+            "value" : "Frühere Fassungen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Edit history"
+            "value" : "Earlier versions"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "修改历史"
+            "value" : "以前的版本"
           }
         }
       }
@@ -18909,46 +18881,46 @@
         }
       }
     },
-    "%@’s memory · Edit history" : {
+    "%@’s memory · Earlier versions" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erinnerung von %@ · Änderungsverlauf"
+            "value" : "Erinnerung von %@ · Frühere Fassungen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@’s memory · Edit history"
+            "value" : "%@’s memory · Earlier versions"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ 的回忆 · 修改历史"
+            "value" : "%@ 的回忆 · 以前的版本"
           }
         }
       }
     },
-    "Delete Comment" : {
+    "Delete Reply" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kommentar löschen"
+            "value" : "Antwort löschen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Delete Comment"
+            "value" : "Delete Reply"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "删除评论"
+            "value" : "删除留言"
           }
         }
       }
@@ -18997,7 +18969,7 @@
         }
       }
     },
-    "%lld comments" : {
+    "%lld replies" : {
       "localizations" : {
         "de" : {
           "variations" : {
@@ -19005,13 +18977,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld Kommentar"
+                  "value" : "%lld Antwort"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld Kommentare"
+                  "value" : "%lld Antworten"
                 }
               }
             }
@@ -19023,13 +18995,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld comment"
+                  "value" : "%lld reply"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld comments"
+                  "value" : "%lld replies"
                 }
               }
             }
@@ -19041,7 +19013,7 @@
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld 条评论"
+                  "value" : "%lld 条留言"
                 }
               }
             }
@@ -20039,24 +20011,24 @@
         }
       }
     },
-    "The photos stay in the Library, with no chapter of their own" : {
+    "The photos stay in Moments, with no chapter of their own" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Fotos bleiben in der Mediathek, ohne eigenes Kapitel"
+            "value" : "Die Fotos bleiben in „Momente“, ohne eigenes Kapitel"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The photos stay in the Library, with no chapter of their own"
+            "value" : "The photos stay in Moments, with no chapter of their own"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "照片留在图库里，不再单独成篇章"
+            "value" : "照片留在「时刻」里，不再单独成篇"
           }
         }
       }
@@ -20616,7 +20588,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "制作明信片"
+            "value" : "做成明信片"
           }
         }
       }
@@ -20643,24 +20615,24 @@
         }
       }
     },
-    "Export PDF…" : {
+    "Save as PDF…" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "PDF exportieren …"
+            "value" : "Als PDF sichern …"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Export PDF…"
+            "value" : "Save as PDF…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导出 PDF…"
+            "value" : "存成 PDF…"
           }
         }
       }
@@ -23807,24 +23779,24 @@
         }
       }
     },
-    "“Export All Memories” saves what you both wrote as one text file, without photos, that any text app can open." : {
+    "“Save Memories as Text” keeps what you both wrote as one text file, without photos, that any text app can open." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "„Alle Erinnerungen exportieren“ sichert, was ihr beide geschrieben habt, als eine Textdatei ohne Fotos, die jede Text-App öffnen kann."
+            "value" : "„Erinnerungen als Text sichern“ sichert, was ihr beide geschrieben habt, als eine Textdatei ohne Fotos, die jede Text-App öffnen kann."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“Export All Memories” saves what you both wrote as one text file, without photos, that any text app can open."
+            "value" : "“Save Memories as Text” keeps what you both wrote as one text file, without photos, that any text app can open."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「导出全部回忆」会把你们俩写下的文字存成一个文本文件，不含照片，任何文本软件都能打开。"
+            "value" : "「把回忆存成文字」会把你们俩写下的文字存成一个文本文件，不含照片，任何文本软件都能打开。"
           }
         }
       }
@@ -23895,46 +23867,46 @@
         }
       }
     },
-    "Export All Memories" : {
+    "Save Memories as Text" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Alle Erinnerungen exportieren"
+            "value" : "Erinnerungen als Text sichern"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Export All Memories"
+            "value" : "Save Memories as Text"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导出全部回忆"
+            "value" : "把回忆存成文字"
           }
         }
       }
     },
-    "Export All Memories…" : {
+    "Save Memories as Text…" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Alle Erinnerungen exportieren …"
+            "value" : "Erinnerungen als Text sichern …"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Export All Memories…"
+            "value" : "Save Memories as Text…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导出全部回忆…"
+            "value" : "把回忆存成文字…"
           }
         }
       }
@@ -24247,24 +24219,24 @@
         }
       }
     },
-    "Comments on memories" : {
+    "Replies to memories" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kommentare zu Erinnerungen"
+            "value" : "Antworten auf Erinnerungen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Comments on memories"
+            "value" : "Replies to memories"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "回忆下的评论"
+            "value" : "回忆下的留言"
           }
         }
       }
@@ -24291,24 +24263,24 @@
         }
       }
     },
-    "Export Memory Book" : {
+    "Make a Memory Book" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erinnerungsbuch exportieren"
+            "value" : "Erinnerungsbuch gestalten"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Export Memory Book"
+            "value" : "Make a Memory Book"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导出回忆册"
+            "value" : "做成回忆册"
           }
         }
       }
@@ -24467,28 +24439,6 @@
         }
       }
     },
-    "Stop Export" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Export stoppen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stop Export"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "停止导出"
-          }
-        }
-      }
-    },
     "Stopped. No half-finished file was left behind." : {
       "localizations" : {
         "de" : {
@@ -24555,90 +24505,90 @@
         }
       }
     },
-    "Trip and day memories" : {
+    "Chapter and day memories" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erinnerungen zu Reisen und Tagen"
+            "value" : "Erinnerungen zu Kapiteln und Tagen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Trip and day memories"
+            "value" : "Chapter and day memories"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "旅行和当天的回忆"
+            "value" : "篇章和当天的回忆"
           }
         }
       }
     },
-    "Export Memory Book…" : {
+    "Make a Memory Book…" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Erinnerungsbuch exportieren …"
+            "value" : "Erinnerungsbuch gestalten …"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Export Memory Book…"
+            "value" : "Make a Memory Book…"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "导出回忆册…"
+            "value" : "做成回忆册…"
           }
         }
       }
     },
-    "Merge, export or delete" : {
+    "Merge, make a book or delete" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Zusammenführen, exportieren oder löschen"
+            "value" : "Zusammenführen, Buch gestalten oder löschen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Merge, export or delete"
+            "value" : "Merge, make a book or delete"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "合并、导出或删除"
+            "value" : "合并、做成回忆册或删除"
           }
         }
       }
     },
-    "Photo memories: %lld · Trip and day memories: %lld · Place descriptions: %lld · Comments: %lld" : {
+    "Photo memories: %lld · Chapter and day memories: %lld · Place descriptions: %lld · Replies: %lld" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fotoerinnerungen: %lld · Reise- und Tageserinnerungen: %lld · Ortsbeschreibungen: %lld · Kommentare: %lld"
+            "value" : "Fotoerinnerungen: %lld · Kapitel- und Tageserinnerungen: %lld · Ortsbeschreibungen: %lld · Antworten: %lld"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Photo memories: %lld · Trip and day memories: %lld · Place descriptions: %lld · Comments: %lld"
+            "value" : "Photo memories: %lld · Chapter and day memories: %lld · Place descriptions: %lld · Replies: %lld"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "照片回忆：%lld · 旅行和当天的回忆：%lld · 地点介绍：%lld · 评论：%lld"
+            "value" : "照片回忆：%lld · 篇章和当天的回忆：%lld · 地点介绍：%lld · 留言：%lld"
           }
         }
       }
@@ -24665,24 +24615,24 @@
         }
       }
     },
-    "Comment · %@" : {
+    "Reply · %@" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kommentar · %@"
+            "value" : "Antwort · %@"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Comment · %@"
+            "value" : "Reply · %@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "评论 · %@"
+            "value" : "留言 · %@"
           }
         }
       }
@@ -25173,24 +25123,24 @@
         }
       }
     },
-    "%@ shared this trip; only they can delete it" : {
+    "%@ shared this chapter; only they can delete it" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ hat diese Reise geteilt; nur %1$@ kann sie löschen"
+            "value" : "%1$@ hat dieses Kapitel geteilt; nur %1$@ kann es löschen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ shared this trip; only they can delete it"
+            "value" : "%@ shared this chapter; only they can delete it"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ 共享的旅行，只有 %1$@ 能删"
+            "value" : "%1$@ 共享的篇章，只有 %1$@ 能删"
           }
         }
       }
@@ -26475,46 +26425,46 @@
         }
       }
     },
-    "Couldn't join the shared trips" : {
+    "Couldn't join the shared chapters" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Beitritt zu den geteilten Reisen fehlgeschlagen"
+            "value" : "Beitritt zu den gemeinsamen Kapiteln fehlgeschlagen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Couldn't join the shared trips"
+            "value" : "Couldn't join the shared chapters"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "没能加入共享的旅行"
+            "value" : "没能加入结伴的篇章"
           }
         }
       }
     },
-    "Joining the shared trips. The photos appear here in a moment." : {
+    "Joining the shared chapters. The photos appear here in a moment." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Du trittst den geteilten Reisen bei. Die Fotos erscheinen gleich hier."
+            "value" : "Du trittst den gemeinsamen Kapiteln bei. Die Fotos erscheinen gleich hier."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Joining the shared trips. The photos appear here in a moment."
+            "value" : "Joining the shared chapters. The photos appear here in a moment."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "正在加入共享的旅行，照片马上会出现在这里。"
+            "value" : "正在加入结伴的篇章，照片马上会出现在这里。"
           }
         }
       }
@@ -26911,6 +26861,132 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "诊断信息包括版本、同步状态、照片和回忆的数量和最近的错误代码。不含照片、回忆、名字、地点或文件路径。"
+          }
+        }
+      }
+    },
+    "Add new photos automatically from now on" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Fotos künftig automatisch hinzufügen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add new photos automatically from now on"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以后自动加入新照片"
+          }
+        }
+      }
+    },
+    "Adding %lld new photos from Apple Photos" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neues Foto aus Apple Fotos wird hinzugefügt"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neue Fotos aus Apple Fotos werden hinzugefügt"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Adding %lld new photo from Apple Photos"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Adding %lld new photos from Apple Photos"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "正在从「照片」App 加入 %lld 张新照片"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Added %lld new photos" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neues Foto hinzugefügt"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neue Fotos hinzugefügt"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Added %lld new photo"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Added %lld new photos"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "已加入 %lld 张新照片"
+                }
+              }
+            }
           }
         }
       }

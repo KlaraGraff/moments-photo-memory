@@ -242,6 +242,46 @@ final class ChaptersPhotoSourceTests: XCTestCase {
         // moving after the photos were read. Either way nothing is answered.
     }
 
+    /// The trips and chapters are read off the main thread after the photos:
+    /// a build no longer wanted once that read is back answers nothing. The
+    /// last question is the one asked after it.
+    func testABuildNoLongerWantedAfterTheRowReadAnswersNothing() async throws {
+        let (store, context) = try makeStore()
+        let ready: Bool = await waitUntil { store.photoReplica.isCurrent }
+        XCTAssertTrue(ready)
+        let calendar = Calendar(identifier: .gregorian)
+        var asked = 0
+        let answered: ChaptersBuildInputs? = await TripsScreen.buildInputsFromReplica(
+            key: 1,
+            store: store,
+            context: context,
+            calendar: calendar,
+            waitForCurrent: .zero,
+            isStillWanted: { () -> Bool in
+                asked += 1
+                return true
+            }
+        )
+        XCTAssertNotNil(answered, "wanted throughout, it answers")
+        let questions: Int = asked
+        XCTAssertGreaterThan(questions, 0)
+
+        asked = 0
+        let dropped: ChaptersBuildInputs? = await TripsScreen.buildInputsFromReplica(
+            key: 1,
+            store: store,
+            context: context,
+            calendar: calendar,
+            waitForCurrent: .zero,
+            isStillWanted: { () -> Bool in
+                asked += 1
+                return asked < questions
+            }
+        )
+        XCTAssertEqual(asked, questions, "asked as often as before")
+        XCTAssertNil(dropped, "no longer wanted after the row read: nothing answered")
+    }
+
     /// The pre-builder reads the photos from the replica too, and fills the
     /// page's cache under the page's own key.
     func testPrebuildReadsTheReplica() async throws {

@@ -28,6 +28,8 @@ enum RecentlyDeleted {
             item.updatedAt = now
             item.updatedBy = accountID
         }
+        // Deleted by hand now: restoring it in Photos never brings it back.
+        PhotosDeletedWithPhotos.remove(moving.compactMap(\.photosLocalIdentifier))
         if !moving.isEmpty { context.saveOrReport() }
         return moving.map(\.id)
     }
@@ -43,6 +45,8 @@ enum RecentlyDeleted {
             item.updatedAt = now
             item.updatedBy = accountID
         }
+        // Brought back by hand: Photos no longer decides about it.
+        PhotosDeletedWithPhotos.remove(back.compactMap(\.photosLocalIdentifier))
         if !back.isEmpty { context.saveOrReport() }
         return back.map(\.id)
     }
@@ -107,6 +111,14 @@ enum RecentlyDeleted {
         } catch {
             return 0
         }
+        // This Mac's Apple Photos assets, so a later comparison with Photos
+        // does not take them for new photos.
+        let photos = MediaSource.photos.rawValue
+        let removedAssets: [String] = items.compactMap { item in
+            guard item.sourceRaw == photos,
+                  (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID else { return nil }
+            return item.photosLocalIdentifier
+        }
         for record in notes { context.delete(record) }
         for record in memberships { context.delete(record) }
         for record in faces { context.delete(record) }
@@ -120,6 +132,9 @@ enum RecentlyDeleted {
             context.delete(item)
         }
         context.saveOrReport()
+        PhotosRemovedInMoments.add(removedAssets)
+        // Gone for good: a restore in Photos no longer brings them back.
+        PhotosDeletedWithPhotos.remove(removedAssets)
         // The thumbnail cache is the Mac app's; the iPhone app will clear
         // its own previews here once it keeps any.
         #if os(macOS)

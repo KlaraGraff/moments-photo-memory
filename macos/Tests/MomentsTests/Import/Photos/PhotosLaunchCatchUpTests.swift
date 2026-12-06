@@ -264,20 +264,220 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         XCTAssertFalse(PhotosImportStatusRows.hasContent(controller))
     }
 
+    /// Photos' history expired while Moments was closed: the photos taken
+    /// since Moments caught up are found by comparing, and the token stays
+    /// put until they are imported. Older unknown photos (removed from
+    /// Moments before it kept a list of them) and screenshots stay out.
+    func testPhotosAddedWhileTheHistoryExpiredAreFoundByComparing() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [
+            asset("synthetic-expired-kept", album: nil),
+            asset("synthetic-expired-removed-long-ago", album: nil, offset: 60)
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        // Removed from the library by an older Moments, which kept no list.
+        let context = ModelContext(container)
+        for item in try context.fetch(FetchDescriptor<MediaItem>()) where item.photosLocalIdentifier == "synthetic-expired-removed-long-ago" {
+            context.delete(item)
+        }
+        try context.save()
+        defaults.set(date.addingTimeInterval(86_400 * 2), forKey: Self.tokenDateKey)
+
+        source.assets += [
+            asset("synthetic-expired-new", album: nil, offset: 86_400 * 3),
+            PhotosAssetDescriptor(
+                localIdentifier: "synthetic-expired-shot",
+                creationDate: date.addingTimeInterval(86_400 * 3),
+                mediaType: .image,
+                mediaSubtypes: [.screenshot],
+                pixelWidth: 1_170,
+                pixelHeight: 2_532
+            )
+        ]
+        source.token = token("t2")
+        source.historyResult = nil
+
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(source.historyTokens, [token("t1")])
+        XCTAssertEqual(relaunched.pendingNewAssetIdentifiers, ["synthetic-expired-new"])
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t1"))
+
+        relaunched.importPendingChanges()
+        try await wait(relaunched) { $0.state == .finished }
+        XCTAssertEqual(relaunched.summary?.importedCount, 1)
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t2"))
+    }
+
+    /// A version that kept no catch-up date: the newest photo in the library
+    /// stands in for it.
+    func testWithoutACaughtUpDateTheNewestPhotoBoundsTheComparison() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [asset("synthetic-bound-a", album: nil), asset("synthetic-bound-b", album: nil, offset: 86_400 * 10)])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        defaults.removeObject(forKey: Self.tokenDateKey)
+
+        source.assets += [
+            asset("synthetic-bound-new", album: nil, offset: 86_400 * 12),
+            asset("synthetic-bound-old", album: nil, offset: 86_400 * 2)
+        ]
+        source.historyResult = nil
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(relaunched.pendingNewAssetIdentifiers, ["synthetic-bound-new"])
+    }
+
+    /// A photo removed from Moments for good never comes back as new, even
+    /// when it was taken after Moments caught up.
+    func testAPhotoRemovedForGoodIsNotOfferedAgainWhenComparing() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [
+            asset("synthetic-purge-kept", album: nil),
+            asset("synthetic-purge-gone", album: nil, offset: 60)
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        let context = ModelContext(container)
+        let gone = try context.fetch(FetchDescriptor<MediaItem>()).filter { $0.photosLocalIdentifier == "synthetic-purge-gone" }
+        XCTAssertEqual(RecentlyDeleted.moveToTrash(gone, context: context).count, 1)
+        XCTAssertEqual(RecentlyDeleted.deletePermanently(gone, context: context), 1)
+        XCTAssertTrue(PhotosRemovedInMoments.identifiers().contains("synthetic-purge-gone"))
+        defaults.set(date, forKey: Self.tokenDateKey)
+
+        source.assets.append(asset("synthetic-purge-new", album: nil, offset: 120))
+        source.historyResult = nil
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(relaunched.pendingNewAssetIdentifiers, ["synthetic-purge-new"])
+    }
+
+    /// Photos' history can still list a photo as added after it was removed
+    /// from Moments for good: it is not offered again.
+    func testAPhotoRemovedForGoodIsNotOfferedAgainFromTheHistory() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [
+            asset("synthetic-purge-history-kept", album: nil),
+            asset("synthetic-purge-history-gone", album: nil, offset: 60)
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        let context = ModelContext(container)
+        let gone = try context.fetch(FetchDescriptor<MediaItem>()).filter { $0.photosLocalIdentifier == "synthetic-purge-history-gone" }
+        XCTAssertEqual(RecentlyDeleted.moveToTrash(gone, context: context).count, 1)
+        XCTAssertEqual(RecentlyDeleted.deletePermanently(gone, context: context), 1)
+
+        source.assets.append(asset("synthetic-purge-history-new", album: nil, offset: 120))
+        source.token = token("t2")
+        source.historyResult = PhotosHistory(
+            batches: [PhotosChangeBatch(inserted: ["synthetic-purge-history-gone", "synthetic-purge-history-new"])],
+            token: token("t2")
+        )
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(relaunched.pendingNewAssetIdentifiers, ["synthetic-purge-history-new"])
+    }
+
+    /// Photos added while Moments was closed come in by themselves once it
+    /// opens, with nothing to click, and the token moves past them.
+    func testPhotosAddedWhileClosedComeInByThemselvesAfterLaunch() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(true, forKey: PhotosImportController.automaticDefaultsKey)
+        let source = LaunchPhotosSource(assets: [asset("synthetic-auto-launch-old", album: nil)])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+
+        source.assets.append(asset("synthetic-auto-launch-new", album: nil, offset: 60))
+        source.token = token("t2")
+        source.historyResult = PhotosHistory(batches: [PhotosChangeBatch(inserted: ["synthetic-auto-launch-new"])], token: token("t2"))
+
+        let relaunched = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        await relaunched.catchUpAtLaunch()
+        try await wait(relaunched) { $0.isAutomaticImport && $0.state == .finished }
+        XCTAssertEqual(relaunched.summary?.importedCount, 1)
+        XCTAssertEqual(relaunched.automaticImportCount, 1)
+        XCTAssertTrue(relaunched.pendingNewAssetIdentifiers.isEmpty)
+        XCTAssertTrue(relaunched.showsResult)
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t2"))
+        // Access was given before: nothing asks for it again.
+        XCTAssertEqual(source.authorizationRequests, 0)
+    }
+
+    /// With Moments following Photos, a photo deleted while Moments was
+    /// closed goes to Recently Deleted at launch, and one restored while it
+    /// was closed comes back.
+    func testDeletionsAndRestoresWhileClosedAreFollowedAtLaunch() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(true, forKey: PhotosImportController.automaticDefaultsKey)
+        let source = LaunchPhotosSource(assets: [
+            asset("synthetic-launch-follow-gone", album: nil),
+            asset("synthetic-launch-follow-back", album: nil, offset: 60)
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        // Deleted in Photos earlier, while Moments was open.
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: ["synthetic-launch-follow-back"], in: container), ["synthetic-launch-follow-back"])
+
+        source.assets = [asset("synthetic-launch-follow-back", album: nil, offset: 60)]
+        source.historyResult = PhotosHistory(
+            batches: [PhotosChangeBatch(inserted: ["synthetic-launch-follow-back"], deleted: ["synthetic-launch-follow-gone"])],
+            token: token("t2")
+        )
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        let gone = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-follow-gone" })
+        let back = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-follow-back" })
+        XCTAssertNotNil(gone.deletedAt)
+        XCTAssertNil(back.deletedAt)
+        XCTAssertEqual(back.photosAssetMissing, false)
+        XCTAssertTrue(relaunched.pendingNewAssetIdentifiers.isEmpty, "a restored photo is not a new one")
+        XCTAssertEqual(relaunched.missingAssetCount, 0)
+    }
+
     // MARK: - Helpers
 
     private static let tokenKey = "Moments.photosImport.changeToken"
+    private static let tokenDateKey = "Moments.photosImport.changeTokenSavedAt"
 
     private func makeDefaults() throws -> UserDefaults {
         let name = "Moments-PhotosLaunchCatchUpTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        // What is offered at launch is checked with the automatic import
+        // turned off; the test that turns it on says so.
+        defaults.set(false, forKey: PhotosImportController.automaticDefaultsKey)
         return defaults
     }
 
-    private func makeController(_ source: LaunchPhotosSource, defaults: UserDefaults, container: ModelContainer) -> PhotosImportController {
+    private func makeController(
+        _ source: LaunchPhotosSource,
+        defaults: UserDefaults,
+        container: ModelContainer,
+        timing: PhotosAutoImportTiming = PhotosAutoImportTiming()
+    ) -> PhotosImportController {
         let importer = PhotosImporter(source: source, geocoder: LaunchSyntheticGeocoder(), geocodeCache: ImportGeocodeCache())
-        let controller = PhotosImportController(importer: importer, userDefaults: defaults)
+        let controller = PhotosImportController(importer: importer, userDefaults: defaults, automaticTiming: timing, secondsSinceInput: { nil })
         controller.configure(container: container)
         return controller
     }

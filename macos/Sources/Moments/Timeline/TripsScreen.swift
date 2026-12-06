@@ -173,6 +173,11 @@ struct TripsScreen: View {
         let probeStarted: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("chapters: rows", since: probeStarted) }
         #endif
+        return fetchChaptersRows(context: context, includesMemories: includesMemories)
+    }
+
+    /// The fetches behind `chaptersRows`, on whichever thread owns `context`.
+    nonisolated private static func fetchChaptersRows(context: ModelContext, includesMemories: Bool) -> ChaptersRows {
         let trips: [Trip] = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
         let groups: [UserGroup] = (try? context.fetch(
             FetchDescriptor<UserGroup>(predicate: #Predicate<UserGroup> { $0.kindRaw == "chapter" })
@@ -192,6 +197,48 @@ struct TripsScreen: View {
             first.updatedAt < second.updatedAt
         }
         return ChaptersRows(trips: trips, chapterGroups: groups, chapterMembers: members, memories: memories)
+    }
+
+    /// The rows a build from the photo replica reads besides the photos (the
+    /// trips, and the chapters that are not trips with their members), as
+    /// plain values.
+    struct ChaptersRowValues: Sendable {
+        /// One trip as the build names and dates it.
+        struct TripValues: Sendable {
+            let id: String
+            let name: String
+            let startDate: Date?
+            let endDate: Date?
+        }
+
+        let trips: [TripValues]
+        let chapterSources: [ChapterSource]
+    }
+
+    /// `chaptersRows(includesMemories: false)` read off the main thread, in a
+    /// context of its own, and turned into plain values there: on a large
+    /// library those fetches held the main thread for over half a second
+    /// after every import or edit that moved the build's key. The caller
+    /// checks the store's revisions again once it is back, as a save may
+    /// have landed during the read. Its own context sees saved rows only, an
+    /// edit not saved yet not at all; the build's key moves only on a save.
+    nonisolated static func chaptersRowValues(
+        container: ModelContainer,
+        priority: TaskPriority
+    ) async -> (values: ChaptersRowValues, seconds: Double) {
+        await Task.detached(priority: priority) { () -> (values: ChaptersRowValues, seconds: Double) in
+            let started: CFTimeInterval = CACurrentMediaTime()
+            // Models from this context never leave this task.
+            let rows: ChaptersRows = fetchChaptersRows(context: ModelContext(container), includesMemories: false)
+            let trips: [ChaptersRowValues.TripValues] = rows.trips.map { (trip: Trip) -> ChaptersRowValues.TripValues in
+                ChaptersRowValues.TripValues(id: trip.id, name: trip.effectiveName, startDate: trip.startDate, endDate: trip.endDate)
+            }
+            let values = ChaptersRowValues(
+                trips: trips,
+                chapterSources: chapterSources(groups: rows.chapterGroups, members: rows.chapterMembers)
+            )
+            return (values: values, seconds: CACurrentMediaTime() - started)
+        }.value
     }
 
     nonisolated static func chapterID(_ group: UserGroup) -> String { "chapter." + group.id }
@@ -642,11 +689,12 @@ struct TripsScreen: View {
 
     /// The same inputs as `buildInputs`, with the photos and their memories
     /// read from the photo replica's records off the main thread
-    /// (`ChaptersPhotoSource`): the main thread reads the trips, chapter
-    /// groups and their members (a few rows each) and no photo model or
-    /// memory. Nil when the replica cannot answer, when the trips or chapters
-    /// changed during the read, or when `isStillWanted` says no; the caller
-    /// then reads the models, as before.
+    /// (`ChaptersPhotoSource`), and the trips, chapter groups and their
+    /// members read off it too (`chaptersRowValues`): the main thread reads
+    /// no photo model, memory, trip or chapter, only the place list for the
+    /// place index. Nil when the replica cannot answer, when the trips or
+    /// chapters changed during the reads, or when `isStillWanted` says no;
+    /// the caller then reads the models, as before.
     @MainActor
     static func buildInputsFromReplica(
         key: Int,
@@ -669,17 +717,30 @@ struct TripsScreen: View {
             isStillWanted: isStillWanted
         ) else { return nil }
         guard !Task.isCancelled, store.chapterSourcesRevision == chaptersAtStart else { return nil }
-        // Fetched after the read, so a read that ends with nil fetched
-        // nothing the caller's own read fetches again.
-        let rows: ChaptersRows = Self.chaptersRows(context: context, includesMemories: false)
+        // Read after the photos, so a read that ends with nil fetched
+        // nothing the caller's own read fetches again; off the main thread,
+        // so the main thread reads no trip, chapter or member either.
+        let read: (values: ChaptersRowValues, seconds: Double) = await Self.chaptersRowValues(
+            container: context.container,
+            priority: priority
+        )
+        #if DEBUG
+        // Not main-thread time.
+        PageProbe.tally("chapters: rows (off main)", seconds: read.seconds)
+        #endif
+        // A save to the trips, chapters or memories while they were read
+        // ends it too: the key this build is stored under must describe
+        // the rows it read.
+        guard !Task.isCancelled, isStillWanted(), store.chapterSourcesRevision == chaptersAtStart else { return nil }
+        let rows: ChaptersRowValues = read.values
         #if DEBUG
         let started: CFTimeInterval = CACurrentMediaTime()
         defer { PageProbe.job("chapters: trips and places for replica inputs", since: started) }
         #endif
-        let sourceTrips: [TimelineSourceTrip] = rows.trips.map { (trip: Trip) -> TimelineSourceTrip in
+        let sourceTrips: [TimelineSourceTrip] = rows.trips.map { (trip: ChaptersRowValues.TripValues) -> TimelineSourceTrip in
             TimelineSourceTrip(
                 id: trip.id,
-                name: trip.effectiveName,
+                name: trip.name,
                 itemIDs: photos.photoIDsByTrip[trip.id] ?? [],
                 startDate: trip.startDate,
                 endDate: trip.endDate
@@ -689,7 +750,7 @@ struct TripsScreen: View {
             key: key,
             sourceItems: photos.snapshots,
             sourceTrips: sourceTrips,
-            chapterSources: Self.chapterSources(groups: rows.chapterGroups, members: rows.chapterMembers),
+            chapterSources: rows.chapterSources,
             placeIndex: NearestPlaceIndex(places: store.places),
             calendar: calendar
         )
@@ -876,7 +937,7 @@ struct TripsScreen: View {
 
     /// The chapters that are not trips, as plain values: their ids, names,
     /// own dates, and the photo ids of their members (`excluded` left out).
-    private static func chapterSources(
+    nonisolated private static func chapterSources(
         groups: [UserGroup],
         members: [UserGroupItem]
     ) -> [ChapterSource] {
@@ -1206,7 +1267,7 @@ struct TripsScreen: View {
         let session = TripEdits.Session(context: modelContext)
         let created = TripEdits.create(named: name, start: start, end: end, session: session)
         var notice = TripNotice(
-            message: String(localized: "New trip · \(created.outcome.joined) photos added"),
+            message: String(localized: "New chapter · \(created.outcome.joined) photos added"),
             undo: created.outcome.undo
         )
         let others = created.outcome.elsewhere.flatMap(\.itemIDs)
@@ -2346,7 +2407,7 @@ private struct TripCoverCard: View {
         .onHover { hovering in
             withAnimation(Motion.animation(Motion.settle, reduceMotion: reduceMotion)) { isHovering = hovering }
         }
-        .help(String(localized: "Open this trip"))
+        .help(String(localized: "Open this chapter"))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(TripText.name(trip)))
         .accessibilityAddTraits(.isButton)
@@ -2826,7 +2887,7 @@ private struct TripDetailView: View {
                             scope: .trip,
                             key: trip.id,
                             memories: memories.filter { $0.scope == .trip && $0.scopeKey == trip.id },
-                            prompt: String(localized: "Write about this trip…"),
+                            prompt: String(localized: "Write about these days…"),
                             identifier: "trips.memory.trip"
                         )
                         .frame(maxWidth: 640, alignment: .leading)
@@ -2909,7 +2970,7 @@ private struct TripDetailView: View {
             if let target {
                 ToolbarItem {
                     Menu {
-                        Button(String(localized: "Export Memory Book…")) { exportingBook = true }
+                        Button(String(localized: "Make a Memory Book…")) { exportingBook = true }
                             .accessibilityIdentifier("trips.exportBook")
                         Divider()
                         if let model, !otherTrips.isEmpty {
@@ -2933,7 +2994,7 @@ private struct TripDetailView: View {
                         }
                         if isReceived {
                             // Only the person who shared the trip deletes it.
-                            Button(String(localized: "\(AuthorNames.label(isOwn: false)) shared this trip; only they can delete it")) {}
+                            Button(String(localized: "\(AuthorNames.label(isOwn: false)) shared this chapter; only they can delete it")) {}
                                 .disabled(true)
                                 .accessibilityIdentifier("trips.delete")
                         } else {
@@ -2947,7 +3008,7 @@ private struct TripDetailView: View {
                     } label: {
                         Label(String(localized: "More"), systemImage: "ellipsis.circle")
                     }
-                    .help(String(localized: "Merge, export or delete"))
+                    .help(String(localized: "Merge, make a book or delete"))
                     .accessibilityIdentifier("trips.more")
                 }
             }
@@ -3207,7 +3268,7 @@ struct TripPlaceBlock: View {
                         .foregroundStyle(Paper.ink)
                 }
                 .buttonStyle(.plain)
-                .help(String(localized: "Show these photos in the Library"))
+                .help(String(localized: "Show these photos in Moments"))
                 .accessibilityIdentifier("trips.place.\(place.id)")
                 if let city = place.cityName, city != place.name {
                     Text(city)
@@ -3392,7 +3453,7 @@ private struct TripDatesControl<Content: View>: View {
                     Text(String(localized: "Will add \(plan.joining.count) · will take out \(plan.leaving.count)"))
                 }
                 if elsewhere > 0 {
-                    Text(String(localized: "\(elsewhere) in other trips stay there"))
+                    Text(String(localized: "\(elsewhere) in other chapters stay there"))
                         .foregroundStyle(Paper.muted)
                 }
             }
@@ -3470,7 +3531,7 @@ struct TripLink: Identifiable, Hashable {
 
 enum TripText {
     static func name(_ trip: TimelineTrip) -> String {
-        if trip.isUnsorted || trip.name == "Unsorted memories" { return String(localized: "Not in a trip") }
+        if trip.isUnsorted || trip.name == "Unsorted memories" { return String(localized: "Not in a chapter") }
         return trip.name
     }
 

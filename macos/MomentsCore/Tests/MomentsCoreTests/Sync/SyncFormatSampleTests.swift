@@ -9,7 +9,9 @@ import XCTest
 // already in use write and read:
 //
 // - it reads every sample record exactly as that format's devices did;
-// - it writes every sample record exactly as they did, field for field;
+// - it writes every sample record of a format it can still write exactly
+//   as they did, field for field, also from how the writing device held it
+//   (an account field left empty means the writer);
 // - it still lists every field those devices know, with the same kind;
 // - two devices fetching a zone written in that format take every record
 //   and send nothing back, and an edit they send keeps every other field of
@@ -72,9 +74,14 @@ final class SyncFormatSampleTests: XCTestCase {
     func testThisBuildWritesEverySampleRecordAsItsFormatDid() throws {
         for text in SyncFormatSamples.all {
             let sample: SyncFormatSample = try SyncFormatSample.decode(text)
+            guard sample.format >= SyncFormat.oldestWritable else { continue }
             for entry in sample.records {
                 let wire: SyncRecord = try entry.wireRecord()
-                for (accounts, local) in [(sample.ownerAccounts, try entry.ownerRecord()), (sample.partnerAccounts, try entry.partnerRecord())] {
+                var writers: [(SyncAccountMap, SyncRecord)] = [
+                    (sample.ownerAccounts, try entry.ownerRecord()), (sample.partnerAccounts, try entry.partnerRecord())
+                ]
+                if let held = try entry.heldRecord() { writers.append((sample.ownerAccounts, held)) }
+                for (accounts, local) in writers {
                     var written: SyncRecord = accounts.toWire(local)
                     XCTAssertEqual(SyncRecordName.make(type: written.type, id: written.id), entry.recordName)
                     written.fields[SyncSchema.idField] = .string(written.id)
@@ -181,6 +188,10 @@ struct SyncFormatSample: Codable {
         var owner: Local
         /// What her device (the participant) makes of it.
         var partner: Local
+        /// How his device held the record when it wrote it, where that is
+        /// not how it reads it back: an account field left empty, which
+        /// means him and goes out as his account.
+        var held: Local?
 
         func wireRecord() throws -> SyncRecord {
             SyncRecord(type: try recordType(), id: recordName, fields: wire.mapValues(\.value))
@@ -188,6 +199,7 @@ struct SyncFormatSample: Codable {
 
         func ownerRecord() throws -> SyncRecord { try owner.record(type: recordType()) }
         func partnerRecord() throws -> SyncRecord { try partner.record(type: recordType()) }
+        func heldRecord() throws -> SyncRecord? { try held.map { try $0.record(type: recordType()) } }
 
         private func recordType() throws -> SyncRecordType {
             guard let type = SyncRecordType(rawValue: type) else { throw SampleError.unknownType(type) }
@@ -313,12 +325,15 @@ enum SyncFormatSampleMaker {
             defer { try? FileManager.default.removeItem(at: decoder.state.folder) }
             let onHisMac: SyncRecord = his.fromWire(decoder.decodeID(named))
             let onHerMac: SyncRecord = hers.fromWire(decoder.decodeID(named))
+            let held: SyncFormatSample.Local? = local == onHisMac
+                ? nil : SyncFormatSample.Local(id: local.id, fields: local.fields.mapValues(SampleValue.init))
             entries.append(SyncFormatSample.Entry(
                 type: wire.type.rawValue,
                 recordName: recordName,
                 wire: wire.fields.mapValues(SampleValue.init),
                 owner: SyncFormatSample.Local(id: onHisMac.id, fields: onHisMac.fields.mapValues(SampleValue.init)),
-                partner: SyncFormatSample.Local(id: onHerMac.id, fields: onHerMac.fields.mapValues(SampleValue.init))
+                partner: SyncFormatSample.Local(id: onHerMac.id, fields: onHerMac.fields.mapValues(SampleValue.init)),
+                held: held
             ))
         }
         var fields: [String: [String: String]] = [:]
@@ -349,7 +364,12 @@ enum SyncFormatSampleMaker {
             lines.append("    {\"type\": \(try json(entry.type)), \"recordName\": \(try json(entry.recordName)),")
             lines.append("     \"wire\": \(try json(entry.wire)),")
             lines.append("     \"owner\": \(try json(entry.owner)),")
-            lines.append("     \"partner\": \(try json(entry.partner))}" + (index < sample.records.count - 1 ? "," : ""))
+            if let held = entry.held {
+                lines.append("     \"partner\": \(try json(entry.partner)),")
+                lines.append("     \"held\": \(try json(held))}" + (index < sample.records.count - 1 ? "," : ""))
+            } else {
+                lines.append("     \"partner\": \(try json(entry.partner))}" + (index < sample.records.count - 1 ? "," : ""))
+            }
         }
         lines.append("  ]")
         lines.append("}")
@@ -410,6 +430,13 @@ enum SyncFormatSampleMaker {
                 "deletedAt": date(300), "deletedBy": .string(partner),
                 "ownerAccountID": .string(partner), "updatedAt": date(31), "updatedBy": .string(partner)
             ]),
+            // Imported before sharing: no owner yet, which means him.
+            SyncRecord(type: .mediaItem, id: "media-before-sharing", fields: [
+                "captureDate": date(150), "kindRaw": .string("photo"), "width": .int(3000), "height": .int(2000),
+                "isScreenshot": .bool(false), "tripID": .reference("trip-1"),
+                "originalContentHash": .string("sha256-synthetic-early"), "localDayKey": .string("2023-11-14"),
+                "updatedAt": date(33), "updatedBy": .string(me)
+            ]),
             SyncRecord(type: .previewAsset, id: "preview:media-his", fields: [
                 "mediaID": .reference("media-his"),
                 "preview": .asset(SyncAssetRef(sha256: "5a5a5a5a", byteCount: 400_000, pixelWidth: 2048, pixelHeight: 1536)),
@@ -424,6 +451,11 @@ enum SyncFormatSampleMaker {
                 "mediaID": .reference("media-his"), "text": .string("Synthetic words of hers"),
                 "authorAccountID": .string(partner), "createdAt": date(42), "revision": .int(1),
                 "updatedAt": date(43), "updatedBy": .string(partner)
+            ]),
+            // Written before sharing: no author yet, which means him.
+            SyncRecord(type: .memory, id: "memory-before-sharing", fields: [
+                "mediaID": .reference("media-before-sharing"), "text": .string("Synthetic words from before"),
+                "createdAt": date(34), "revision": .int(1), "updatedAt": date(35), "updatedBy": .string(me)
             ]),
             SyncRecord(type: .memoryRevision, id: "revision-1", fields: [
                 "memoryID": .reference("memory-his"), "text": .string("Earlier synthetic words"),
@@ -480,6 +512,11 @@ enum SyncFormatSampleMaker {
                 "memoryID": .reference("memory-his"), "parentCommentID": .reference("comment-hers"),
                 "text": .string("His synthetic reply"), "authorAccountID": .string(me),
                 "createdAt": date(59), "updatedAt": date(59)
+            ]),
+            // A comment kept without its author, which means him.
+            SyncRecord(type: .comment, id: "comment-unsigned", fields: [
+                "memoryID": .reference("memory-before-sharing"), "text": .string("His unsigned synthetic comment"),
+                "createdAt": date(60), "updatedAt": date(60)
             ])
         ]
     }

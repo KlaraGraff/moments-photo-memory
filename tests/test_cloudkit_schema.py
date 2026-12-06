@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import unittest
 
@@ -70,6 +72,26 @@ class CloudKitSchemaTests(unittest.TestCase):
         self.assertEqual(MODULE.lost(deployed, retyped),
                          ["Trip.updatedAt is deployed as TIMESTAMP but the schema now says STRING"])
         self.assertEqual(MODULE.lost(deployed, {}), ["record type Trip is deployed but no longer in the schema"])
+
+    def test_the_deployed_file_only_grows_against_the_base(self):
+        current = MODULE.DEPLOYED.read_text()
+        original = MODULE.deployed_at
+        try:
+            for at_base, expected in [(current, 0), (None, 0),
+                                      (current.replace('"name" STRING,', '"name" STRING,\n    "gone" STRING,', 1), 1)]:
+                MODULE.deployed_at = lambda ref, text=at_base: text
+                with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(MODULE.main(["--base", "origin/main"]), expected, repr(at_base)[:40])
+        finally:
+            MODULE.deployed_at = original
+
+    def test_the_base_revision_is_read_from_git(self):
+        self.assertIsNone(MODULE.deployed_at("0000000000000000000000000000000000000000"))
+
+    def test_a_schema_source_this_script_cannot_read_is_reported(self):
+        swift = MODULE.SWIFT.read_text()
+        with self.assertRaises(MODULE.SchemaSourceChanged):
+            MODULE.record_types(swift.replace("static let deviceFields", "static let deviceEntries"))
 
     def test_the_release_check_fails_while_something_waits_for_a_deploy(self):
         waiting = MODULE.pending(MODULE.parse(MODULE.DEPLOYED.read_text()), MODULE.parse(MODULE.CKDB.read_text()))

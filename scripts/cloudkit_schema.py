@@ -20,6 +20,7 @@ that writes it. The release check (--release, run by scripts/preflight.py)
 fails while anything is still waiting to be deployed.
 
     python3 scripts/cloudkit_schema.py                 # check both files
+    python3 scripts/cloudkit_schema.py --base origin/main  # also: the deployed file only grew
     python3 scripts/cloudkit_schema.py --write         # regenerate the needed schema
     python3 scripts/cloudkit_schema.py --pending       # list what Production lacks
     python3 scripts/cloudkit_schema.py --release       # fail unless Production has it all
@@ -27,6 +28,7 @@ fails while anything is still waiting to be deployed.
 """
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -44,8 +46,20 @@ GRANTS = ['GRANT WRITE TO "_creator"', 'GRANT CREATE TO "_icloud"', 'GRANT READ 
 FIELD = re.compile(r'SyncFieldSpec\("(\w+)", \.(\w+)')
 
 
+class SchemaSourceChanged(Exception):
+    """SyncSchema.swift no longer reads the way this script expects."""
+
+
+def found(pattern: str, swift: str, what: str, flags: int = 0) -> str:
+    match = re.search(pattern, swift, flags)
+    if not match:
+        raise SchemaSourceChanged(f"could not find {what} in {SWIFT.relative_to(ROOT)}; "
+                                  "update scripts/cloudkit_schema.py to match it")
+    return match.group(1)
+
+
 def constant(swift: str, name: str) -> str:
-    return re.search(rf'static let {name} = "(\w+)"', swift).group(1)
+    return found(rf'static let {name} = "(\w+)"', swift, f"SyncSchema.{name}")
 
 
 def record_types(swift: str) -> dict:
@@ -57,7 +71,8 @@ def record_types(swift: str) -> dict:
         fields = [(name, KINDS[kind]) for name, kind in FIELD.findall(body)]
         types[names[case]] = fields + [(id_field, "STRING"), (format_field, "INT64")]
     # The device list: not a library record, so no ID or format stamp.
-    device_body = re.search(r'static let deviceFields: \[SyncFieldSpec\] = \[(.*?)\]', swift, re.S).group(1)
+    device_body = found(r'static let deviceFields: \[SyncFieldSpec\] = \[(.*?)\]', swift,
+                        "SyncSchema.deviceFields", re.S)
     types[constant(swift, "deviceRecordType")] = [(name, KINDS[kind]) for name, kind in FIELD.findall(device_body)]
     return types
 
@@ -119,10 +134,22 @@ def pending(deployed: dict, needed: dict) -> list:
     return waiting
 
 
+def deployed_at(ref: str) -> str | None:
+    """The deployed file as it was at a git revision; None where it did not
+    exist yet."""
+    path = DEPLOYED.relative_to(ROOT).as_posix()
+    shown = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=ROOT, capture_output=True, text=True)
+    return shown.stdout if shown.returncode == 0 else None
+
+
 def main(argv: list | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     swift = SWIFT.read_text()
-    types = record_types(swift)
+    try:
+        types = record_types(swift)
+    except SchemaSourceChanged as problem:
+        print(problem, file=sys.stderr)
+        return 1
     if len(types) != library_case_count(swift) + 1:
         print(f"parsed {len(types) - 1} library record types but SyncRecordType has "
               f"{library_case_count(swift)} cases", file=sys.stderr)
@@ -139,6 +166,20 @@ def main(argv: list | None = None) -> int:
         return 1
     needed = parse(text)
     deployed = parse(DEPLOYED.read_text())
+    if "--base" in argv:
+        # What Production held at the base cannot have gone since: the
+        # deployed file is only ever replaced by --mark-deployed, which
+        # keeps it.
+        ref = argv[argv.index("--base") + 1]
+        before = deployed_at(ref)
+        if before is not None:
+            shrunk = lost(parse(before), deployed)
+            if shrunk:
+                print(f"{DEPLOYED.relative_to(ROOT)} no longer lists what it did at {ref}; it only grows "
+                      "(python3 scripts/cloudkit_schema.py --mark-deployed after a deploy):", file=sys.stderr)
+                for problem in shrunk:
+                    print(f"  - {problem}", file=sys.stderr)
+                return 1
     problems = lost(deployed, needed)
     if problems:
         print("The Production schema only grows, but SyncSchema.swift no longer has what "

@@ -87,9 +87,15 @@ jobs:
         run: python3 scripts/check_privacy.py
       # The CloudKit schema matches SyncSchema.swift and keeps everything
       # Production already has: a deployed type or field is never removed or
-      # retyped (scripts/cloudkit_schema.py).
+      # retyped, and the file that lists what is deployed only grows
+      # (scripts/cloudkit_schema.py).
       - name: CloudKit schema only grows
-        run: python3 scripts/cloudkit_schema.py
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            python3 scripts/cloudkit_schema.py --base "origin/${{ github.base_ref }}"
+          else
+            python3 scripts/cloudkit_schema.py
+          fi
       - name: Whitespace check
         if: github.event_name == 'pull_request'
         run: git diff --check "origin/${{ github.base_ref }}...HEAD"

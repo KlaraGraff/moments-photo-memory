@@ -5,7 +5,9 @@ import Foundation
 // Two people with a Mac and an iPhone each never update in the same minute,
 // so for days a zone is synced by builds of different ages. A new field or a
 // new record type needs nothing special: an older build skips what it does
-// not know, and CloudKit keeps the fields a save leaves out. What does need
+// not know, and CloudKit keeps the fields a save leaves out (to be confirmed
+// on the real service by the sharing lab; until then, assume an older build
+// may drop a field it does not know when it saves the record). What does need
 // care is a change in what records *mean* (a field now read differently,
 // someone else now allowed to write it): an older build would misread the
 // newer records, or overwrite them with its own reading.
@@ -20,6 +22,11 @@ import Foundation
 // meet a format it cannot read (it was away for over 30 days, say), it
 // stops syncing and asks to be updated; the person can still look and
 // write, and what they write waits on the device (``SyncDeviceRegistry``).
+//
+// Builds from before device lists (app 0.10 and earlier) never list
+// themselves, so no device can see them, and they rewrite records without
+// a format of their own. Before ``SyncFormat/current`` goes above 1, every
+// device in use must run a build that lists itself.
 
 /// The sync format of the records in a zone.
 public enum SyncFormat {
@@ -66,8 +73,11 @@ public struct SyncFormatDecision: Equatable, Sendable {
     /// The newest format any device has written in the zone, as far as this
     /// device knows. It never goes down: records in it may be anywhere.
     public var zoneFormat: Int
-    /// Devices in use that do not read this build's newest format yet, so
-    /// the zone stays below it for now. For diagnostics.
+    /// Devices in use that do not read this build's newest format yet and
+    /// still read what the zone is written in, so the zone stays below this
+    /// build's format for now. Devices that read only older formats than
+    /// `writeFormat` are not holding anyone back: they are left behind and
+    /// will ask to be updated. For diagnostics.
     public var heldBackBy: [SyncDeviceRegistration]
 
     public init(writeFormat: Int?, zoneFormat: Int, heldBackBy: [SyncDeviceRegistration] = []) {
@@ -109,7 +119,7 @@ public enum SyncFormatGate {
         let others = devices.filter { $0.deviceID != ownDeviceID && $0.isActive(now: now, window: activeWindow) }
         let everyoneReads = others.reduce(reads) { min($0, $1.reads) }
         let write = max(zoneFormat, everyoneReads, oldestWritable)
-        let heldBackBy = others.filter { $0.reads < reads }.sorted { $0.deviceID < $1.deviceID }
+        let heldBackBy = others.filter { $0.reads < reads && $0.reads >= write }.sorted { $0.deviceID < $1.deviceID }
         return SyncFormatDecision(writeFormat: write, zoneFormat: zoneFormat, heldBackBy: heldBackBy)
     }
 }

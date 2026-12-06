@@ -87,9 +87,12 @@ final class SyncFormatGateTests: XCTestCase {
     }
 
     func testABuildThatCannotWriteAnOldFormatAnyMoreMovesTheZoneOn() {
-        let decision: SyncFormatDecision = decide(reads: 3, oldestWritable: 2, [device("her-phone", reads: 1)])
+        let devices: [SyncDeviceRegistration] = [device("her-phone", reads: 1), device("her-mac", reads: 2)]
+        let decision: SyncFormatDecision = decide(reads: 3, oldestWritable: 2, devices)
         XCTAssertEqual(decision.writeFormat, 2)
-        XCTAssertEqual(decision.heldBackBy.map(\.deviceID), ["her-phone"])
+        // Her Mac keeps the zone below 3; her phone is left behind, not
+        // holding anyone back.
+        XCTAssertEqual(decision.heldBackBy.map(\.deviceID), ["her-mac"])
     }
 
     func testADeviceWhoseClockRunsAheadCountsAsInUse() {
@@ -172,6 +175,18 @@ final class SyncDeviceRegistrationTests: XCTestCase {
         XCTAssertNotEqual(remade, first)
         XCTAssertNotNil(UUID(uuidString: remade))
     }
+
+    func testADeviceIDFileThatCannotBeReadIsNotReplaced() throws {
+        let folder: URL = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // Something that is there but cannot be read as a file.
+        let file: URL = folder.appendingPathComponent("device-id")
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        XCTAssertThrowsError(try SyncDeviceIdentity.load(file: file))
+        var isFolder: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path, isDirectory: &isFolder))
+        XCTAssertTrue(isFolder.boolValue, "left as it was")
+    }
 }
 
 final class SyncDeviceRegistryTests: XCTestCase {
@@ -190,31 +205,127 @@ final class SyncDeviceRegistryTests: XCTestCase {
 
     private var file: URL { folder.appendingPathComponent("devices.json") }
 
-    private func makeRegistry(reads: Int = 1, version: String = "0.11.0 (400)") -> SyncDeviceRegistry {
-        SyncDeviceRegistry(file: file, deviceID: "this-mac", platform: "macOS", appVersion: version, reads: reads, oldestWritable: 1)
+    private func makeRegistry(reads: Int = 1, version: String = "0.11.0 (400)", deviceID: String = "this-mac") -> SyncDeviceRegistry {
+        SyncDeviceRegistry(file: file, deviceID: deviceID, platform: "macOS", appVersion: version, reads: reads, oldestWritable: 1)
     }
 
     private func entry(_ id: String, reads: Int, writes: Int = 1, at date: Date) -> SyncDeviceRegistration {
         SyncDeviceRegistration(deviceID: id, platform: "iOS", appVersion: "0.12.0 (500)", reads: reads, writes: writes, lastSeen: date)
     }
 
-    private func fetch(_ entry: SyncDeviceRegistration, into registry: SyncDeviceRegistry, systemFields: Data? = nil) {
-        registry.fetchedDevice(recordName: entry.recordName, fields: entry.fields, systemFields: systemFields)
+    private func fetch(_ entry: SyncDeviceRegistration, into registry: SyncDeviceRegistry, systemFields: Data? = nil, modifiedAt: Date? = nil) {
+        registry.fetchedDevice(recordName: entry.recordName, fields: entry.fields, systemFields: systemFields, modifiedAt: modifiedAt)
     }
 
-    func testNothingGoesOutBeforeTheFirstFetchSinceLaunch() {
+    func testNothingGoesOutBeforeTheFirstFetchSinceLaunch() throws {
         let registry: SyncDeviceRegistry = makeRegistry()
-        XCTAssertFalse(registry.maySend)
-        XCTAssertNil(registry.writeFormat(now: now))
-        XCTAssertNil(registry.registrationToSend(now: now))
-        registry.fetchCompleted()
+        registry.fetchFromStartCompleted()
         XCTAssertTrue(registry.maySend)
+        try registry.flush()
+
+        let relaunched: SyncDeviceRegistry = makeRegistry()
+        XCTAssertFalse(relaunched.needsFetchFromStart)
+        XCTAssertFalse(relaunched.maySend)
+        XCTAssertNil(relaunched.writeFormat(now: now))
+        XCTAssertNil(relaunched.registrationToSend(now: now))
+        relaunched.fetchCompleted()
+        XCTAssertTrue(relaunched.maySend)
+        XCTAssertEqual(relaunched.writeFormat(now: now), 1)
+    }
+
+    func testAFirstLaunchFetchesTheZoneFromItsStart() throws {
+        // Also the first launch after a build from before device lists: it
+        // skipped the other devices' entries, and a fetch from its change
+        // token would not bring them again.
+        let registry: SyncDeviceRegistry = makeRegistry()
+        XCTAssertTrue(registry.needsFetchFromStart)
+        registry.fetchCompleted()
+        XCTAssertFalse(registry.maySend, "the device list may be missing devices")
+        XCTAssertNil(registry.writeFormat(now: now))
+        XCTAssertTrue(registry.needsFetchFromStart)
+
+        registry.fetchFromStartCompleted()
+        XCTAssertFalse(registry.needsFetchFromStart)
+        XCTAssertTrue(registry.maySend)
+        try registry.flush()
+        XCTAssertFalse(makeRegistry().needsFetchFromStart, "once per file")
+    }
+
+    func testAnUpdatedBuildFetchesTheRecordsItRefusedAgain() throws {
+        // The old build refused a record, and its change token may have
+        // moved past it all the same.
+        let old: SyncDeviceRegistry = makeRegistry()
+        old.fetchFromStartCompleted()
+        XCTAssertFalse(old.admits(SyncFormat.stamped(SyncFixtures.trip("t2"), format: 2)))
+        XCTAssertFalse(old.needsFetchFromStart, "it cannot read them anyway")
+        try old.flush()
+        XCTAssertFalse(makeRegistry().needsFetchFromStart)
+
+        let updated: SyncDeviceRegistry = makeRegistry(reads: 2, version: "0.12.0 (500)")
+        XCTAssertTrue(updated.needsFetchFromStart)
+        updated.fetchCompleted()
+        XCTAssertFalse(updated.maySend, "not before the refused records are in")
+        XCTAssertTrue(updated.admits(SyncFormat.stamped(SyncFixtures.trip("t2"), format: 2)))
+        updated.fetchFromStartCompleted()
+        XCTAssertFalse(updated.needsFetchFromStart)
+        XCTAssertTrue(updated.maySend)
+        try updated.flush()
+        XCTAssertFalse(makeRegistry(reads: 2, version: "0.12.0 (500)").needsFetchFromStart)
+    }
+
+    func testAFetchFromStartThatMeetsAnEvenNewerFormatKeepsTheMark() throws {
+        let old: SyncDeviceRegistry = makeRegistry()
+        old.fetchFromStartCompleted()
+        XCTAssertFalse(old.admits(format: 2))
+        try old.flush()
+
+        let updated: SyncDeviceRegistry = makeRegistry(reads: 2)
+        XCTAssertTrue(updated.needsFetchFromStart)
+        XCTAssertFalse(updated.admits(format: 3))
+        updated.fetchFromStartCompleted()
+        XCTAssertTrue(updated.needsUpdate)
+        XCTAssertFalse(updated.maySend)
+        try updated.flush()
+
+        let newest: SyncDeviceRegistry = makeRegistry(reads: 3)
+        XCTAssertTrue(newest.needsFetchFromStart, "the records refused are still to come")
+    }
+
+    func testOtherDevicesCountFromTheServersDateNotTheirClock() {
+        let registry: SyncDeviceRegistry = makeRegistry(reads: 2)
+        // Her phone's clock is a year ahead, but the server last saw it 31
+        // days ago: it no longer holds the zone back.
+        let ahead: SyncDeviceRegistration = entry("her-phone", reads: 1, at: now.addingTimeInterval(365 * 24 * 3600))
+        fetch(ahead, into: registry, modifiedAt: now.addingTimeInterval(-31 * 24 * 3600))
+        // Her Mac's clock is two months behind, but the server saw it
+        // yesterday: it is in use.
+        let behind: SyncDeviceRegistration = entry("her-mac", reads: 1, at: now.addingTimeInterval(-60 * 24 * 3600))
+        fetch(behind, into: registry, modifiedAt: now.addingTimeInterval(-24 * 3600))
+        registry.fetchFromStartCompleted()
+        XCTAssertEqual(registry.decision(now: now).heldBackBy.map(\.deviceID), ["her-mac"])
         XCTAssertEqual(registry.writeFormat(now: now), 1)
+        XCTAssertEqual(registry.writeFormat(now: now.addingTimeInterval(30 * 24 * 3600)), 2)
+    }
+
+    func testACopyOfAnotherDevicesFileDoesNotTakeOverItsEntry() throws {
+        let original: SyncDeviceRegistry = makeRegistry()
+        original.fetchFromStartCompleted()
+        let sent = try XCTUnwrap(original.registrationToSend(now: now))
+        original.didSendRegistration(sent.entry, systemFields: Data("tag-1".utf8))
+        try original.flush()
+
+        // A restored phone or a migrated Mac: same file, its own new ID.
+        let restored: SyncDeviceRegistry = makeRegistry(deviceID: "restored-mac")
+        restored.fetchCompleted()
+        let own = try XCTUnwrap(restored.registrationToSend(now: now))
+        XCTAssertEqual(own.entry.deviceID, "restored-mac")
+        XCTAssertNil(own.systemFields, "not the other device's bookkeeping")
+        XCTAssertEqual(restored.devices.map(\.deviceID), ["this-mac"], "the original is another device now")
     }
 
     func testARecordInANewerFormatIsRefusedAndStopsTheDevice() throws {
         let registry: SyncDeviceRegistry = makeRegistry()
-        registry.fetchCompleted()
+        registry.fetchFromStartCompleted()
         XCTAssertTrue(registry.admits(SyncFixtures.trip("old")), "no stamp: the first format")
         XCTAssertTrue(registry.admits(SyncFormat.stamped(SyncFixtures.trip("t1"), format: 1)))
         XCTAssertFalse(registry.needsUpdate)
@@ -238,7 +349,7 @@ final class SyncDeviceRegistryTests: XCTestCase {
         let updated: SyncDeviceRegistry = makeRegistry(reads: 2, version: "0.12.0 (500)")
         XCTAssertFalse(updated.needsUpdate)
         XCTAssertEqual(updated.highestFormatSeen, 2)
-        updated.fetchCompleted()
+        updated.fetchFromStartCompleted()
         XCTAssertEqual(updated.writeFormat(now: now), 2)
     }
 
@@ -252,6 +363,7 @@ final class SyncDeviceRegistryTests: XCTestCase {
     func testTheDeviceListAndTheFormatSeenSurviveARelaunch() throws {
         let registry: SyncDeviceRegistry = makeRegistry(reads: 2)
         fetch(entry("her-phone", reads: 1, at: now), into: registry)
+        registry.fetchFromStartCompleted()
         try registry.flush()
 
         let relaunched: SyncDeviceRegistry = makeRegistry(reads: 2)
@@ -265,7 +377,7 @@ final class SyncDeviceRegistryTests: XCTestCase {
         let registry: SyncDeviceRegistry = makeRegistry(reads: 2)
         fetch(entry("her-phone", reads: 1, at: now), into: registry)
         fetch(entry("her-phone", reads: 2, at: now), into: registry)
-        registry.fetchCompleted()
+        registry.fetchFromStartCompleted()
         XCTAssertEqual(registry.devices.count, 1)
         XCTAssertEqual(registry.writeFormat(now: now), 2)
     }
@@ -281,7 +393,7 @@ final class SyncDeviceRegistryTests: XCTestCase {
 
     func testTheOwnEntryIsListedOnceADayAndWhenTheBuildChanges() throws {
         let registry: SyncDeviceRegistry = makeRegistry()
-        registry.fetchCompleted()
+        registry.fetchFromStartCompleted()
         let first = try XCTUnwrap(registry.registrationToSend(now: now))
         XCTAssertEqual(first.entry.deviceID, "this-mac")
         XCTAssertEqual(first.entry.platform, "macOS")
@@ -306,7 +418,7 @@ final class SyncDeviceRegistryTests: XCTestCase {
     func testTheOwnEntryIsListedAgainWhenItsFormatMovesOn() throws {
         let registry: SyncDeviceRegistry = makeRegistry(reads: 2)
         fetch(entry("her-phone", reads: 1, at: now), into: registry)
-        registry.fetchCompleted()
+        registry.fetchFromStartCompleted()
         let first = try XCTUnwrap(registry.registrationToSend(now: now))
         XCTAssertEqual(first.entry.writes, 1)
         registry.didSendRegistration(first.entry, systemFields: nil)
@@ -318,7 +430,7 @@ final class SyncDeviceRegistryTests: XCTestCase {
 
     func testTheEchoOfItsOwnEntryKeepsTheServersBookkeeping() throws {
         let registry: SyncDeviceRegistry = makeRegistry()
-        registry.fetchCompleted()
+        registry.fetchFromStartCompleted()
         let first = try XCTUnwrap(registry.registrationToSend(now: now))
         registry.didSendRegistration(first.entry, systemFields: Data("tag-1".utf8))
         fetch(first.entry, into: registry, systemFields: Data("tag-2".utf8))
@@ -328,7 +440,7 @@ final class SyncDeviceRegistryTests: XCTestCase {
 
     func testAConflictOrALostEntryIsListedAgain() throws {
         let registry: SyncDeviceRegistry = makeRegistry()
-        registry.fetchCompleted()
+        registry.fetchFromStartCompleted()
         let first = try XCTUnwrap(registry.registrationToSend(now: now))
         registry.didSendRegistration(first.entry, systemFields: Data("tag-1".utf8))
 
@@ -348,7 +460,9 @@ final class SyncDeviceRegistryTests: XCTestCase {
         let registry: SyncDeviceRegistry = makeRegistry()
         XCTAssertEqual(registry.devices, [])
         XCTAssertEqual(registry.highestFormatSeen, 1)
-        XCTAssertFalse(registry.maySend, "a fetch comes first, which meets any newer format again")
+        XCTAssertTrue(registry.needsFetchFromStart, "which meets the device list and any newer format again")
+        registry.fetchCompleted()
+        XCTAssertFalse(registry.maySend)
     }
 
     func testNothingIsWrittenWhenNothingChanged() throws {

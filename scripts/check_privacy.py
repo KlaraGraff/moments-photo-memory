@@ -59,7 +59,12 @@ PATTERNS={
 # What may leave the device (AGENTS.md, Privacy): an image goes into a request
 # to a language model only from these files, each one flow the owner allowed.
 # A new flow is the owner's decision first; then add its file here.
-IMAGE_SENDERS=set()
+IMAGE_SENDERS={
+ # Chapter covers (owner, 2026-12-06): the short list's thumbnails to the
+ # person's own AI, once per chapter; and the test that holds what goes out.
+ 'macos/MomentsCore/Sources/MomentsCore/Chapters/CoverPrompt.swift',
+ 'macos/MomentsCore/Tests/MomentsCoreTests/Chapters/CoverPickTests.swift',
+}
 # An image block in Anthropic's or an OpenAI-compatible chat request.
 IMAGE_PAYLOAD=r'"image_url"|"type"\s*:\s*"image"|"media_type"\s*:'
 

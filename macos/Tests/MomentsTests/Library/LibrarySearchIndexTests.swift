@@ -353,17 +353,37 @@ final class LibrarySearchIndexTests: XCTestCase {
     }
 
     /// The order a full read queued in the background takes is `enqueue`'s:
-    /// chunk by chunk of the index, photos not in it last, each once.
+    /// chunk by chunk of the index (in the order given within a chunk),
+    /// photos not in it last, each once.
     func testAFullReadInTheBackgroundKeepsTheQueueOrder() {
+        #if DEBUG
         let index: SearchIndex = SearchIndex(textsByID: ["a": ["one"], "b": ["two"], "c": ["three"], "d": ["four"]], chunkSize: 2)
         let ids: [String] = ["d", "new-1", "a", "c", "b", "a", "new-2"]
         let full: (order: [String], set: Set<String>) = LibrarySearchIndex.fullReadOrderForTests(ids, index: index)
-        XCTAssertEqual(Set(full.order), Set(["a", "b", "c", "d", "new-1", "new-2"]))
-        XCTAssertEqual(full.order.count, 6, "each photo once")
+        XCTAssertEqual(full.order, ["a", "b", "d", "c", "new-1", "new-2"])
         XCTAssertEqual(full.set, Set(full.order))
-        XCTAssertEqual(Array(full.order.suffix(2)), ["new-1", "new-2"], "photos not indexed come last, in the order given")
-        let chunks: [Int] = full.order.prefix(4).compactMap { (id: String) -> Int? in index.chunk(of: id) }
-        XCTAssertEqual(chunks, chunks.sorted(), "chunk by chunk")
+        #endif
+    }
+
+    /// A full read queued while photos wait goes after them: each photo
+    /// once, the set and the list agree, and a photo it reads is no longer
+    /// only written again.
+    func testAFullReadQueuedInTheBackgroundGoesAfterThePhotosWaiting() throws {
+        #if DEBUG
+        let fixture = try makeFixture()
+        XCTAssertEqual(found("harbor", in: fixture), ["day1-a", "day1-b"])
+        LibrarySearchIndex.finishReading()
+        XCTAssertTrue(LibrarySearchIndex.queueForTests.pending.isEmpty)
+        LibrarySearchIndex.enqueueForTests(["day2-a"], rewriteOnly: false)
+        LibrarySearchIndex.enqueueForTests(["other", "gone"], rewriteOnly: true)
+        LibrarySearchIndex.installFullReadForTests(["day1-a", "day2-a", "day1-b", "other"])
+        let queue: (pending: [String], pendingSet: Set<String>, rewriteOnly: Set<String>) = LibrarySearchIndex.queueForTests
+        XCTAssertEqual(Array(queue.pending.prefix(3)), ["day2-a", "other", "gone"], "the photos waiting stay ahead")
+        XCTAssertEqual(Set(queue.pending.dropFirst(3)), ["day1-a", "day1-b"])
+        XCTAssertEqual(queue.pending.count, 5, "each photo once")
+        XCTAssertEqual(Set(queue.pending), queue.pendingSet)
+        XCTAssertEqual(queue.rewriteOnly, ["gone"], "a photo the full read reads is no longer only written again")
+        #endif
     }
 
     /// Trashing a photo takes it out of the index and restoring it puts it

@@ -309,6 +309,12 @@ final class OwnZoneScopeTests: XCTestCase {
             let keys: Set<SyncRecordKey> = scope.includedKeys(records: order)
             XCTAssertEqual(ids(keys, .comment), ["ok"])
         }
+        var hersByKey: [SyncRecordKey: SyncRecord] = [:]
+        for record in hers { hersByKey[record.key] = record }
+        for id in ["cx", "cy"] {
+            let verdict: OwnZoneVerdict = scope.verdict(for: hersByKey[SyncRecordKey(.comment, id)]!) { (key: SyncRecordKey) -> SyncRecord? in hersByKey[key] }
+            XCTAssertEqual(verdict, .excluded, id)
+        }
     }
 
     /// A conflict over a comment keeps the losing words as a version of the
@@ -390,32 +396,56 @@ final class OwnZoneScopeTests: XCTestCase {
 
     // MARK: One library, several zones
 
-    func testALibraryKeepsWhatLeftOneZoneWhileAnotherHoldsIt() {
+    func testALibraryKeepsWhatOneZoneDroppedWhileAnotherHoldsIt() {
         let t1 = SyncRecordKey(.trip, "t1")
         let local = InMemorySyncLocalStore([SyncFixtures.trip("t1")])
         var held: Set<SyncRecordKey> = [t1]
-        let view = ZoneSharedLocalStore(
-            library: local,
-            otherZonesHold: { (key: SyncRecordKey) -> Bool in held.contains(key) }
-        )
+        let view = ZoneSharedLocalStore(library: local, otherZonesHold: { (key: SyncRecordKey) -> Bool in held.contains(key) })
         view.applyDeletion(t1)
-        XCTAssertNotNil(local.record(for: t1), "it left this zone; the other zone still holds it")
+        view.settleDropped { (_: SyncRecord) -> Bool in false }
+        XCTAssertNotNil(local.record(for: t1), "the other zone still holds it")
+        XCTAssertTrue(view.isHeldBack(t1), "and this zone does not get it back from here")
+        view.release(outside: [t1])
+        XCTAssertTrue(view.isHeldBack(t1), "still in the zone's scope: still held")
         held = []
         view.applyDeletion(t1)
-        XCTAssertNil(local.record(for: t1), "the last zone let it go")
-        view.apply(SyncFixtures.trip("t2"))
-        XCTAssertNotNil(view.record(for: SyncRecordKey(.trip, "t2")))
+        XCTAssertNil(local.record(for: t1), "the last zone dropped it")
+        XCTAssertFalse(view.isHeldBack(t1))
     }
 
-    func testALibraryTakesADeletionOfWhatTheZoneStillWants() {
+    func testAHoldEndsWhenTheZoneSendsTheRecordOrItsScopeLetsGo() {
         let t1 = SyncRecordKey(.trip, "t1")
         let local = InMemorySyncLocalStore([SyncFixtures.trip("t1")])
-        let view = ZoneSharedLocalStore(
-            library: local,
-            otherZonesHold: { (_: SyncRecordKey) -> Bool in true },
-            zoneStillWants: { (key: SyncRecordKey) -> Bool in key == t1 }
-        )
+        let view = ZoneSharedLocalStore(library: local, otherZonesHold: { (_: SyncRecordKey) -> Bool in true })
         view.applyDeletion(t1)
-        XCTAssertNil(local.record(for: t1), "still in this zone's scope, so someone deleted it")
+        view.settleDropped { (_: SyncRecord) -> Bool in false }
+        view.apply(SyncFixtures.trip("t1", name: "back in the zone"))
+        XCTAssertFalse(view.isHeldBack(t1), "the zone sent it again")
+        view.applyDeletion(t1)
+        view.settleDropped { (_: SyncRecord) -> Bool in false }
+        view.release(outside: [])
+        XCTAssertFalse(view.isHeldBack(t1), "out of the zone's scope: a later return is an ordinary upload")
+        XCTAssertNotNil(local.record(for: t1))
+    }
+
+    func testOnlyTheOtherPersonsDeletionOfALinkOnAPhotoIsADeletion() {
+        let tagOnM1: SyncRecord = SyncFixtures.mediaTag(media: "m1", tag: "tag-x")
+        let row: SyncRecord = groupItem("gi", group: "g1", media: "m1")
+        let local = InMemorySyncLocalStore([tagOnM1, row, SyncFixtures.memory("mem", media: "m1", text: "his words")])
+        let view = ZoneSharedLocalStore(library: local, otherZonesHold: { (_: SyncRecordKey) -> Bool in true })
+        var zone: Set<SyncRecordKey> = [SyncRecordKey(.mediaItem, "m1"), SyncRecordKey(.userGroup, "g1")]
+        let holds = { (key: SyncRecordKey) -> Bool in zone.contains(key) }
+        for key in [tagOnM1.key, row.key, SyncRecordKey(.memory, "mem")] { view.applyDeletion(key) }
+        view.settleDropped { (record: SyncRecord) -> Bool in ZoneSharedLocalStore.linkWasDeleted(record, zoneHolds: holds) }
+        XCTAssertNil(local.record(for: tagOnM1.key), "a tag on a photo the zone still holds: deleted")
+        XCTAssertNil(local.record(for: row.key), "a chapter row whose photo and chapter the zone still holds: deleted")
+        XCTAssertNotNil(local.record(for: SyncRecordKey(.memory, "mem")), "his words: only his devices delete them, from every zone")
+
+        // Gone together with the photo: the photo left the zone.
+        local.write(tagOnM1)
+        zone = []
+        view.applyDeletion(tagOnM1.key)
+        view.settleDropped { (record: SyncRecord) -> Bool in ZoneSharedLocalStore.linkWasDeleted(record, zoneHolds: holds) }
+        XCTAssertNotNil(local.record(for: tagOnM1.key))
     }
 }

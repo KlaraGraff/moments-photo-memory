@@ -77,11 +77,14 @@ final class OwnZoneScaleTests: XCTestCase {
         report("full pass, nothing changed", String(format: "%.2f s (fastest of 3)", idleSeconds))
 
         // One edit, the incremental way: only the changed record is looked
-        // at, and the own zone admits it by the rule, never by the
-        // coordinator's "rests on something in the zone" join (which would
-        // let the other person's photo in through this person's trip).
-        coordinator.pushOnly = { [local] (record: SyncRecord) -> Bool in
-            scope.verdict(for: record, lookup: { (key: SyncRecordKey) -> SyncRecord? in local.record(for: key) }) != .excluded
+        // at. The own zone takes it when it holds it already or the rule
+        // says it belongs, never by the coordinator's "rests on something in
+        // the zone" join (which would let the other person's photo in
+        // through this person's trip); an undecided one waits for the next
+        // full pass, as there.
+        coordinator.pushOnly = { [local, coordinator] (record: SyncRecord) -> Bool in
+            if coordinator.isInZone(record.key) { return true }
+            return scope.verdict(for: record, lookup: { (key: SyncRecordKey) -> SyncRecord? in local.record(for: key) }) == .belongs
         }
         let mine: SyncRecord = try XCTUnwrap(local.records.values.first { (record: SyncRecord) -> Bool in
             record.type == .memory && keys.contains(record.key)

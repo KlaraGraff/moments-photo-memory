@@ -70,9 +70,14 @@ final class MomentsAIFailureLineUITests: XCTestCase {
         app.assertForeground()
         link.click()
         XCTAssertTrue(element("settings.page").waitForExistence(timeout: timeout), "Go to Settings did not open Settings")
-        XCTAssertTrue(waitForText("Last time AI couldn't organize: wrong API key", in: settingsWindow), "Settings doesn't say what happened")
-        // Measured now, checked at the end, so the rest still runs.
+        // Where Go to Settings put the AI section: measured now, checked at
+        // the end, so the rest still runs.
         let aiOffset = offsetOfAISection()
+        keepShot(settingsWindow, "settings-opened")
+        // Rows below a GitHub Mac's short screen are not read: the section
+        // is brought up here if Go to Settings did not.
+        showAISection()
+        expectSettings("Last time AI couldn't organize: wrong API key", "Settings doesn't say what happened")
         keepShot(settingsWindow, "settings")
 
         // After a relaunch, with the same settings and nothing written yet.
@@ -81,10 +86,10 @@ final class MomentsAIFailureLineUITests: XCTestCase {
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(element("settings.page").waitForExistence(timeout: timeout), "Settings did not open")
         showAISection()
-        XCTAssertTrue(waitForText("Last time AI couldn't organize: wrong API key", in: settingsWindow), "After a relaunch Settings no longer says it")
+        expectSettings("Last time AI couldn't organize: wrong API key", "After a relaunch Settings no longer says it")
         keepShot(settingsWindow, "relaunch")
 
-        let offset = try XCTUnwrap(aiOffset, "Settings had no AI section")
+        let offset = try XCTUnwrap(aiOffset, "Go to Settings did not bring the AI section up: its switch was not on the page")
         XCTAssertTrue(offset >= -4 && offset <= 160, "Go to Settings did not show the AI section at the top: it was \(offset) points down")
     }
 
@@ -146,29 +151,58 @@ final class MomentsAIFailureLineUITests: XCTestCase {
         return false
     }
 
-    /// How far below the top of the Settings page the AI section starts.
+    /// How far below the top of the Settings page the AI section starts, or
+    /// nil when its switch is not on the page.
     private func offsetOfAISection() -> CGFloat? {
         let page = element("settings.page")
         let toggle = element("settings.ai-enabled")
-        guard page.waitForExistence(timeout: 5), toggle.waitForExistence(timeout: 5) else { return nil }
-        // Once the page has scrolled.
-        settle(1)
+        guard page.waitForExistence(timeout: 5) else { return nil }
+        // Once the page has scrolled (the app tries again for about 1.5 s).
+        settle(2.5)
+        guard toggle.waitForExistence(timeout: 2) else { return nil }
         return toggle.frame.minY - page.frame.minY
     }
 
     /// Scrolls until the AI section starts near the top of the page: a
-    /// GitHub Mac's screen is shorter than the Settings window.
+    /// GitHub Mac's screen is shorter than the Settings window, and rows
+    /// below what shows are not read.
     private func showAISection() {
         let page = element("settings.page")
         let toggle = element("settings.ai-enabled")
-        guard page.waitForExistence(timeout: 5), toggle.waitForExistence(timeout: 5) else { return }
-        for _ in 0..<14 {
+        guard page.waitForExistence(timeout: 5) else { return }
+        for _ in 0..<20 {
             app.assertForeground()
+            guard toggle.exists else {
+                // Not read yet: further down.
+                page.scroll(byDeltaX: 0, deltaY: -120)
+                settle(0.3)
+                continue
+            }
             let offset: CGFloat = toggle.frame.minY - page.frame.minY
             if offset >= 0 && offset <= 160 { return }
             page.scroll(byDeltaX: 0, deltaY: offset < 0 ? 120 : -120)
             settle(0.3)
         }
+    }
+
+    /// Fails with what the AI section says when Settings never says `text`.
+    /// Only the AI section's own elements are read for the message: their
+    /// words are this test's (the logs of the owner's Mac are public too).
+    private func expectSettings(_ text: String, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        guard !waitForText(text, in: settingsWindow) else { return }
+        var words: [String] = []
+        if let root = try? settingsWindow.snapshot() {
+            var stack: [XCUIElementSnapshot] = [root]
+            while let node = stack.popLast() {
+                if node.identifier.hasPrefix("settings.ai") {
+                    let value: String = node.value as? String ?? ""
+                    words.append("\(node.identifier): \(node.label) \(value)")
+                }
+                stack.append(contentsOf: node.children)
+            }
+        }
+        let offset: String = offsetOfAISection().map { (points: CGFloat) -> String in "\(points)" } ?? "no switch"
+        XCTFail("\(message). AI section at \(offset) points; it reads: \(words.isEmpty ? "nothing" : words.joined(separator: " | "))", file: file, line: line)
     }
 
     /// The window as it reads now, kept with the results and, on a GitHub

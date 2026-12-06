@@ -36,9 +36,12 @@ struct SettingsView: View {
     private func jump(_ proxy: ScrollViewProxy) {
         guard let section = SettingsJump.take() else { return }
         Task { @MainActor in
-            // Once the page has laid out its rows.
-            try? await Task.sleep(for: .milliseconds(150))
-            proxy.scrollTo(section, anchor: .top)
+            // Once the page has laid out its rows, and twice more: a window
+            // still opening on a slow Mac drops a scroll asked for too soon.
+            for wait in [150, 350, 1_000] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                proxy.scrollTo(section, anchor: .top)
+            }
         }
     }
 }

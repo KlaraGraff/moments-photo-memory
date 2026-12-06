@@ -320,6 +320,52 @@ final class LibrarySearchIndexTests: XCTestCase {
         #endif
     }
 
+    /// A renamed place asks for every photo to be read again: the slices
+    /// queue that read with its order worked out off the main thread, and
+    /// the new name is found once they are done, the old one no longer.
+    func testARenamedPlaceIsFoundAfterAFullReadQueuedInTheBackground() async throws {
+        #if DEBUG
+        let wasInterval: CFTimeInterval = LibrarySearchIndex.fullReadInterval
+        LibrarySearchIndex.fullReadInterval = 0
+        defer { LibrarySearchIndex.fullReadInterval = wasInterval }
+        let fixture = try makeFixture()
+        XCTAssertEqual(found("harbor", in: fixture), ["day1-a", "day1-b"])
+        LibrarySearchIndex.finishReading()
+        let queued: Int = LibrarySearchIndex.fullReadsQueuedInBackground
+        let read: Int = LibrarySearchIndex.photosRead
+
+        let harbor: Place = try XCTUnwrap(fixture.store.places.first { (place: Place) -> Bool in place.id == "place-harbor" })
+        let revision: Int = fixture.store.placeRevision
+        harbor.name = "Synthetic Lagoon"
+        try fixture.context.save()
+        let moved: Bool = await waitUntil(timeout: 5) { () -> Bool in fixture.store.placeRevision != revision }
+        XCTAssertTrue(moved, "the store saw the place change")
+        LibrarySearchIndex.warmUp(store: fixture.store, people: [], personIndex: [:], context: fixture.context, calendar: utcCalendar())
+        let done: Bool = await waitUntil(timeout: 10) { () -> Bool in
+            LibrarySearchIndex.fullReadsQueuedInBackground > queued && LibrarySearchIndex.isReady
+        }
+        XCTAssertTrue(done, "the full read was queued in the background and finished")
+        XCTAssertEqual(LibrarySearchIndex.fullReadsQueuedInBackground, queued + 1)
+        XCTAssertGreaterThanOrEqual(LibrarySearchIndex.photosRead - read, 4, "every photo was read again")
+        XCTAssertEqual(found("lagoon", in: fixture), ["day1-a", "day1-b"])
+        XCTAssertEqual(found("harbor", in: fixture), [])
+        #endif
+    }
+
+    /// The order a full read queued in the background takes is `enqueue`'s:
+    /// chunk by chunk of the index, photos not in it last, each once.
+    func testAFullReadInTheBackgroundKeepsTheQueueOrder() {
+        let index: SearchIndex = SearchIndex(textsByID: ["a": ["one"], "b": ["two"], "c": ["three"], "d": ["four"]], chunkSize: 2)
+        let ids: [String] = ["d", "new-1", "a", "c", "b", "a", "new-2"]
+        let full: (order: [String], set: Set<String>) = LibrarySearchIndex.fullReadOrderForTests(ids, index: index)
+        XCTAssertEqual(Set(full.order), Set(["a", "b", "c", "d", "new-1", "new-2"]))
+        XCTAssertEqual(full.order.count, 6, "each photo once")
+        XCTAssertEqual(full.set, Set(full.order))
+        XCTAssertEqual(Array(full.order.suffix(2)), ["new-1", "new-2"], "photos not indexed come last, in the order given")
+        let chunks: [Int] = full.order.prefix(4).compactMap { (id: String) -> Int? in index.chunk(of: id) }
+        XCTAssertEqual(chunks, chunks.sorted(), "chunk by chunk")
+    }
+
     /// Trashing a photo takes it out of the index and restoring it puts it
     /// back, each by reading that one photo: no read of every photo.
     func testTrashingAndRestoringReadOnlyThatPhoto() async throws {

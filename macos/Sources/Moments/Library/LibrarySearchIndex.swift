@@ -108,14 +108,24 @@ enum LibrarySearchIndex {
     static let refreshBudget: CFTimeInterval = 0.02
     #endif
     /// A full read (every photo) starts at most this often after the last
-    /// one ended; the index from before answers meanwhile.
+    /// one ended; the index from before answers meanwhile. Tests shorten it.
+    #if DEBUG
+    static var fullReadInterval: CFTimeInterval = 10
+    #else
     static let fullReadInterval: CFTimeInterval = 10
+    #endif
 
     #if DEBUG
     /// Photos whose fields were read, and photos whose entries changed, for tests.
     static var photosRead: Int { state?.photosRead ?? 0 }
     /// Passes over every id to find photos added or removed.
     static var membershipPasses: Int { state?.membershipPasses ?? 0 }
+    /// Full reads the slices queued with the order worked out off the main thread.
+    static var fullReadsQueuedInBackground: Int { state?.fullReadsQueuedInBackground ?? 0 }
+    /// The order a full read queued in the background takes.
+    static func fullReadOrderForTests(_ ids: [String], index: SearchIndex) -> (order: [String], set: Set<String>) {
+        State.fullReadOrder(ids, chunks: index.chunksByID)
+    }
     static var entriesChanged: Int { state?.entriesChanged ?? 0 }
     /// Written rows (memories, notes, comments, trips) read so far.
     static var writtenRowsRead: Int { state?.rowsRead ?? 0 }
@@ -233,12 +243,16 @@ enum LibrarySearchIndex {
         var fullReadRequested = false
         var lastFullReadEnded: CFTimeInterval = -.infinity
         var fullReadInProgress = false
+        /// Moves each time a full read is queued, so one worked out in the
+        /// background is dropped if another was queued meanwhile.
+        var fullReadsQueued = 0
         var sliceTask: Task<Void, Never>?
 
         var photosRead = 0
         #if DEBUG
         /// Passes over every id to find photos added or removed, for tests.
         var membershipPasses = 0
+        var fullReadsQueuedInBackground = 0
         #endif
         /// Of `photosRead`, the ones read from the photo replica.
         var photosFromReplica = 0
@@ -288,7 +302,68 @@ enum LibrarySearchIndex {
             guard let store else { return }
             fullReadRequested = false
             fullReadInProgress = true
+            fullReadsQueued &+= 1
             enqueue(store.itemIDs)
+        }
+
+        /// `queueFullRead` for the slices: the order of every photo by chunk
+        /// of the index, and the set of them, worked out off the main thread
+        /// (on 50,000 photos, about 135 ms of it after an import added a
+        /// place). Photos queued meanwhile stay ahead of them.
+        func queueFullReadInBackground() async {
+            guard let store else { return }
+            let queuedBefore: Int = fullReadsQueued
+            let ids: [String] = store.itemIDs
+            // Only the chunk map: a slice that changes the index meanwhile
+            // then copies that map, not the whole index.
+            let chunks: [String: Int] = index.chunksByID
+            let full: (order: [String], set: Set<String>) = await Task.detached(priority: .utility) {
+                () -> (order: [String], set: Set<String>) in
+                State.fullReadOrder(ids, chunks: chunks)
+            }.value
+            // Queued another way (a typed search) meanwhile, or no longer wanted.
+            guard fullReadRequested, fullReadsQueued == queuedBefore, self.store != nil else { return }
+            fullReadRequested = false
+            fullReadInProgress = true
+            fullReadsQueued &+= 1
+            #if DEBUG
+            fullReadsQueuedInBackground += 1
+            #endif
+            // Every photo is read again, so none is only written again.
+            if !rewriteOnly.isEmpty {
+                rewriteOnly = rewriteOnly.filter { (id: String) -> Bool in !full.set.contains(id) }
+            }
+            if pendingSet.isEmpty {
+                pending = full.order
+                pendingSet = full.set
+            } else {
+                let waiting: Set<String> = pendingSet
+                var merged: Set<String> = full.set
+                merged.formUnion(waiting)
+                pending += full.order.filter { (id: String) -> Bool in !waiting.contains(id) }
+                pendingSet = merged
+            }
+        }
+
+        /// `enqueue`'s order for every photo at once: chunk by chunk of the
+        /// index, photos not in it after, each once.
+        nonisolated static func fullReadOrder(_ ids: [String], chunks: [String: Int]) -> (order: [String], set: Set<String>) {
+            var set: Set<String> = []
+            set.reserveCapacity(ids.count)
+            var byChunk: [Int: [String]] = [:]
+            var notIndexed: [String] = []
+            for id in ids where set.insert(id).inserted {
+                if let chunk: Int = chunks[id] {
+                    byChunk[chunk, default: []].append(id)
+                } else {
+                    notIndexed.append(id)
+                }
+            }
+            var order: [String] = []
+            order.reserveCapacity(set.count)
+            for chunk in byChunk.keys.sorted() { order.append(contentsOf: byChunk[chunk] ?? []) }
+            order.append(contentsOf: notIndexed)
+            return (order: order, set: set)
         }
 
         /// Takes out photos the store no longer lists and queues the new
@@ -772,7 +847,8 @@ enum LibrarySearchIndex {
                         try? await Task.sleep(for: .seconds(min(wait, 1)))
                         continue
                     }
-                    current.queueFullRead()
+                    await current.queueFullReadInBackground()
+                    continue
                 }
                 // What is left of the main thread's shared budget, never more
                 // than this index's own slice.

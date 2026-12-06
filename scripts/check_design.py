@@ -4,9 +4,13 @@
 Reads the Swift sources and String Catalogs (comments and string contents
 are ignored) and fails, in about a second, when code adds:
 
-  UI            a hard-coded colour, system colour, font size or animation;
-                a bare spinner, a system text field or a sheet without the
-                shared shell; an NSAlert; a shadow that is not Paper's
+  UI            a hard-coded colour, system colour, font size, corner radius
+                or animation; a text style or spacing off the scale in
+                docs/design/ui.md; a square-cornered rounded rectangle; white
+                as a surface; an outline in Paper.line; colours defined
+                outside Paper.swift; a bare spinner, a system text field, the
+                system's empty page or a sheet without the shared shell; an
+                NSAlert; a shadow that is not Paper's
   architecture  logging around MomentsLog, a save that can fail silently,
                 image decoding outside the shared decoders, a whole-table
                 @Query of photos or faces in a view, UI or Apple-only
@@ -16,6 +20,13 @@ are ignored) and fails, in about a second, when code adds:
                 that the glossary in docs/design/copy.md rules out (章节
                 for Chapters…); half-width punctuation, or no space
                 between Chinese and Latin letters or digits, in Chinese
+  iPhone        everything above in macos/Sources/MomentsPhone too
+                (colours even in its Design/, since they live only in
+                Paper.swift); in its pages (not App/ or Debug/) any
+                reading or writing of the store, iCloud or Photos; outside
+                its Design/ a UIAlertController; anywhere in it, shown text
+                Localizable.xcstrings lacks.
+                iPhone code is never on the list below: it starts clean.
 
 Code that broke a rule before the rule existed is listed per rule and file
 in scripts/design_baseline.json. A file may only go down on that list:
@@ -33,6 +44,9 @@ Usage:
                                  list to REF's
   check_design.py --update       lower the list to what is left (never raises
                                  a rule's total)
+  check_design.py --update --add-rule RULE
+                                 also list the cases of a rule just added to
+                                 the check (only a rule the list has no entry for)
   check_design.py --list RULE    print every listed case of one rule
 """
 from __future__ import annotations
@@ -50,17 +64,38 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = 'macos/Sources/Moments/'
 CORE = 'macos/MomentsCore/Sources/MomentsCore/'
 DESIGN = APP + 'Design/'
+# The iPhone app: pages only lay out and handle gestures (docs/architecture.md,
+# "Where iPhone code goes"). Its Design/ holds the iPhone's shared components;
+# App/ and Debug/ wire the data and sync in and are not pages.
+PHONE = 'macos/Sources/MomentsPhone/'
+PHONE_DESIGN = PHONE + 'Design/'
+PHONE_PLUMBING = (PHONE + 'App/', PHONE + 'Debug/')
+# What an iPhone sheet may be built on: the Mac's shell, or the iPhone's own
+# in MomentsPhone/Design/ (docs/design/ui.md, iPhone).
+SHEET_SHELLS = ('PaperSheet', 'PhoneSheet')
+# The table SwiftUI's Text("…") looks a key up in (one for both apps).
+STRINGS_TABLE = '/Localizable.xcstrings'
+PAPER = DESIGN + 'Paper.swift'
 BASELINE = 'scripts/design_baseline.json'
 SHARED_LIST = 'macos/ios-shared-sources.txt'
-UI_SPEC = 'docs/ui-quality-principles.md'
+UI_SPEC = 'docs/design/ui.md'
 
 SYSTEM_COLORS = r'(?:red|green|blue|orange|yellow|purple|pink|gray|grey|teal|mint|indigo|brown|cyan)'
+# UIKit's colours that change with light and dark: the iPhone's way around the
+# Paper pairs.
+UI_SEMANTIC = (r'(?:label|secondaryLabel|tertiaryLabel|quaternaryLabel|separator|opaqueSeparator|link|'
+               r'placeholderText|lightText|darkText|tintColor|\w*[sS]ystem\w*(?:Background|Fill)\w*)')
 
 
 class Rule:
     def __init__(self, rule_id, scope, pattern, message, exclude=(), flags=0):
         self.id = rule_id
-        self.scope = scope            # 'app-ui', 'app', 'app+core', 'core'
+        # 'app-ui'     how things look, in Mac and iPhone code outside Design/
+        # 'ui-colour'  colours: everywhere but the Mac's Design/ (Paper.swift)
+        # 'phone-ui'   how things look, in iPhone code outside its Design/
+        # 'phone-page' iPhone code that is not App/ or Debug/
+        # 'app'        Mac and iPhone app code; 'core' the package; 'app+core'
+        self.scope = scope
         self.pattern = re.compile(pattern, flags) if isinstance(pattern, str) else pattern
         self.message = message
         self.exclude = tuple(exclude)
@@ -68,13 +103,21 @@ class Rule:
     def applies(self, path: str) -> bool:
         if any(path == e or path.startswith(e) for e in self.exclude):
             return False
+        mac_ui = path.startswith(APP) and not path.startswith(DESIGN)
+        phone_ui = path.startswith(PHONE) and not path.startswith(PHONE_DESIGN)
         if self.scope == 'app-ui':
-            return path.startswith(APP) and not path.startswith(DESIGN)
+            return mac_ui or phone_ui
+        if self.scope == 'ui-colour':
+            return mac_ui or path.startswith(PHONE)
+        if self.scope == 'phone-ui':
+            return phone_ui
+        if self.scope == 'phone-page':
+            return path.startswith(PHONE) and not path.startswith(PHONE_PLUMBING)
         if self.scope == 'app':
-            return path.startswith(APP)
+            return path.startswith((APP, PHONE))
         if self.scope == 'core':
             return path.startswith(CORE)
-        return path.startswith((APP, CORE))
+        return path.startswith((APP, CORE, PHONE))
 
 
 class SpinnerCall:
@@ -102,8 +145,49 @@ class SpinnerCall:
         return None
 
 
+def paper_steps(root: Path = ROOT) -> frozenset[float]:
+    """The spacing steps above 8 points, read from `PaperMetrics.steps` in
+    Paper.swift so the check and the design layer cannot disagree."""
+    text = (root / PAPER).read_text(encoding='utf-8')
+    match = re.search(r'static\s+let\s+steps\s*:\s*\[CGFloat\]\s*=\s*\[([^\]]*)\]', text)
+    if not match:
+        raise SystemExit(f'{PAPER} 里找不到 `PaperMetrics.steps`（间距档位），规范检查要读它。请恢复。')
+    return frozenset(float(v) for v in re.findall(r'\d+(?:\.\d+)?', match.group(1)))
+
+
+class OffScaleSpacing:
+    """Finds a padding or stack spacing written as a number above 8 points
+    that is not one of `PaperMetrics.steps`. Small values fit small things
+    and are free; a value worked out in code is not a literal."""
+
+    LIMIT = 8
+    PADDING = re.compile(r'\.padding\(\s*(?:\.\w+\s*,\s*|\[[^\]]*\]\s*,\s*)?(\d+(?:\.\d+)?)\s*\)')
+    SPACING = re.compile(r'\b(?:spacing|horizontalSpacing|verticalSpacing)\s*:\s*(\d+(?:\.\d+)?)\b(?!\s*[-+*/.])')
+    INSETS = re.compile(r'\bEdgeInsets\(([^()]*)\)')
+
+    def __init__(self):
+        self._steps = None
+
+    @property
+    def steps(self) -> frozenset[float]:
+        if self._steps is None:
+            self._steps = paper_steps()
+        return self._steps
+
+    def off(self, value: str) -> bool:
+        number = float(value)
+        return number > self.LIMIT and number not in self.steps
+
+    def search(self, text: str):
+        found = [m for m in self.PADDING.finditer(text) if self.off(m.group(1))]
+        found += [m for m in self.SPACING.finditer(text) if self.off(m.group(1))]
+        found += [m for m in self.INSETS.finditer(text)
+                  if any(self.off(v) for v in re.findall(r':\s*(\d+(?:\.\d+)?)\b(?!\s*[-+*/.])', m.group(1)))]
+        return min(found, key=lambda m: m.start()) if found else None
+
+
 LINE_RULES = [
-    Rule('color-literal', 'app-ui',
+    Rule('color-literal', 'ui-colour',
          # Numbers written in; a colour computed from values (a synthetic
          # thumbnail's hue) is not a design value.
          r'\b(?:Color|NSColor|UIColor|CGColor)\s*\(\s*(?:\.\w+\s*,\s*)?(?:red|hue|white|srgbRed|calibratedRed|'
@@ -111,18 +195,23 @@ LINE_RULES = [
          '颜色写死了。用 Paper 色板里有名字的颜色（Paper.ink、muted、accent、canvas、raised、well、line、'
          'shadow…，见 macos/Sources/Moments/Design/Paper.swift）。色板里没有合适的，先在 Paper 里加一个'
          '有名字、写明用途的颜色；新颜色要 maple 看过。'),
-    Rule('system-color', 'app-ui',
-         rf'\b(?:Color|NSColor)\.(?:{SYSTEM_COLORS}|system[A-Z]\w*)\b|'
+    Rule('system-color', 'ui-colour',
+         rf'\b(?:Color|NSColor|UIColor)\.(?:{SYSTEM_COLORS}|system[A-Z]\w*)\b|'
+         rf'\bUIColor\.(?:{UI_SEMANTIC})\b|\bColor\(\s*(?:uiColor\s*:\s*)?(?:UIColor)?\.(?:system[A-Z]\w*|{UI_SEMANTIC})\b|'
          rf'\b(?:foregroundStyle|foregroundColor|fill|tint|background|stroke|strokeBorder|border)\(\s*\.{SYSTEM_COLORS}\b',
-         '用了系统颜色（.red、.green…），它不在 Paper 色板里，和暖纸配色不搭。换成 Paper 里的颜色；'
-         '表示出错、成功这类状态的颜色还没进色板，先问 maple 定。压在照片或强调色上的白字可以用 .white。'),
+         '用了系统颜色（.red、.green…），它不在 Paper 色板里，和暖纸配色不搭。换成 Paper 里的颜色。'
+         '出错、成功用 PaperStatus（出错是强调色的警示三角 + 墨色字，不用红；成功是 Paper.positive 的鼠尾草绿），'
+         '对方用 Paper.partner。压在照片或强调色上的白字可以用 .white。见 docs/design/ui.md。'),
     Rule('font-size', 'app-ui',
          r'\.system\(\s*size\s*:|\bFont\.custom\(|\.custom\(\s*"|\bNSFont\.(?:systemFont|boldSystemFont|'
-         r'monospacedSystemFont)\(\s*ofSize|\bNSFont\(\s*name\s*:',
-         '字号写死了。正文和说明用系统文字档（.body、.callout、.subheadline、.caption…，会跟着系统的字号'
-         '设置走）；页面标题用 PaperScreenHeader，弹窗标题用 PaperSheet；SF Symbols 图标也用文字档或 '
-         '.imageScale。需要一档新的字号，先在 Paper 里加一个有名字的档位。画进 PDF、明信片这类固定尺寸'
-         '的图，或看不见的占位按钮，在这一行写 `// design-allow: font-size <原因>`。'),
+         r'monospacedSystemFont)\(\s*ofSize|\bNSFont\(\s*name\s*:|'
+         r'\bUIFont\.(?:systemFont|boldSystemFont|italicSystemFont|monospacedSystemFont|'
+         r'monospacedDigitSystemFont)\(\s*ofSize|\bUIFont\(\s*name\s*:',
+         '字号写死了。衬线标题用 PaperType：hero 30（欢迎语）、title 21（卡片、弹窗、分段、每天的标题）、'
+         'heading 17（页面或面板里的小标题）；正文和说明用系统文字档（.body、.callout、.caption、.headline，'
+         '会跟着系统的字号设置走）；SF Symbols 图标也用文字档或 .imageScale。这几档都不合适，先带图问 maple，'
+         '再在 Paper 里加一档。画进 PDF、明信片这类固定尺寸的图，或看不见的占位按钮，在这一行写 '
+         '`// design-allow: font-size <原因>`。见 docs/design/ui.md。'),
     Rule('animation-literal', 'app-ui',
          r'(?<![\w.])(?<!progressViewStyle\()(?:Animation)?\.(?:easeInOut|easeIn|easeOut|linear|spring|interpolatingSpring|'
          r'interactiveSpring|snappy|smooth|bouncy|timingCurve)\b(?!\s*:)|\bwithAnimation\s*\{|\.animation\(\s*\.default\b|'
@@ -148,6 +237,57 @@ LINE_RULES = [
          re.compile(r'\.shadow\((?![^)]*\b(?:Paper|LibraryPalette)\.shadow\b)'),
          '阴影没用 Paper 的暖色（Paper.shadow），会是冷灰或黑色。卡片用 paperCard，浮在地图上的面板用 '
          'paperFloatingPanel；确实要自己画阴影，颜色用 Paper.shadow 加透明度。'),
+    Rule('text-style', 'app-ui',
+         r'\.font\(\s*(?:Font)?\.(?:footnote|subheadline|largeTitle)\b|'
+         r'\.system\(\s*\.(?:footnote|subheadline|caption2|largeTitle|title|title2|title3|headline)\s*,\s*design\s*:\s*\.serif\b',
+         '字的档位不在规范里。无衬线只用四档：.body（控件、正文）、.callout（说明）、.caption（日期、张数这类'
+         '小字，数字加 .monospacedDigit()）、.headline（面板里的小标题）。Mac 上 footnote、caption2 和 caption '
+         '一样大，用 .caption；subheadline 用 .callout。衬线标题用 PaperType.hero / title / heading，人写的回忆'
+         '和评论用 PaperType.memory / comment。iPhone 的档位见 docs/design/ui.md 的 iPhone 一节。'),
+    Rule('corner-radius', 'app-ui',
+         r'\bcornerRadius\s*:\s*\d|\.cornerRadius\(\s*\d',
+         '圆角写死了。用 PaperRadius 的六档：mark 4（小标记）、photo 6（照片、缩略图）、control 8（输入框、'
+         '按钮、小块）、group 10（成组的行、抬头条）、card 12（卡片、提示条）、panel 14（地图上的浮动面板）；'
+         '圆的用 Capsule 或 Circle。六档都不合适，先带图问 maple，再在 Paper 里加一档。'),
+    Rule('corner-style', 'app-ui',
+         r'\bRoundedRectangle\(\s*cornerRadius\s*:(?:(?!\bstyle\s*:)[^()])*\)|\.cornerRadius\(',
+         '转角没用连续曲线。写成 RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous)，或用 '
+         '.rect(cornerRadius:)，和全 App 的卡片、按钮一样圆润；.cornerRadius() 已过时，换成 '
+         '.clipShape(.rect(cornerRadius: …))。'),
+    Rule('spacing-scale', 'app-ui',
+         OffScaleSpacing(),
+         '间距不在档位上。8 点以下可以随意微调；8 点以上只用 PaperMetrics.steps 里的 10、12、14、16、20、24、'
+         '32、40、48。页面左右边距用 PaperMetrics.screenInset（34），弹窗边距用 PaperMetrics.sheetInset（24）。'
+         '取最近的一档；差 1–2 点肉眼看不出。'),
+    Rule('white-surface', 'app-ui',
+         re.compile(r'\.(?:fill|background)\((?:[^()]|\([^()]*\))*?(?:\bColor\.white\b|(?<![\w.])\.white\b)'),
+         '白色当了底色。暖纸里没有纯白：纸面用 Paper.raised（比底色亮一档），照片的白边用 Paper.printPaper。'
+         '压在照片或强调色上的白字、白图标照旧用 .white。'),
+    Rule('outline', 'app-ui',
+         r'\.(?:stroke|strokeBorder)\((?:[^()]|\([^()]*\))*?\b(?:Paper|LibraryPalette)\.line\b',
+         '用细线描了边。暖纸靠深浅和柔和阴影分层，不靠线：卡片用 paperCard，页面顶上的提示条用 PaperBanner，'
+         '成组的行用 paperWell。Paper.line 只用作分隔线。'),
+    Rule('empty-state', 'app-ui',
+         r'\bContentUnavailableView\b',
+         '空页面用 PaperEmptyState（淡棕图标、衬线标题、一句说明，需要时带按钮），不用系统的 '
+         'ContentUnavailableView：它的粗黑体标题和灰色大图标和暖纸不搭。'),
+    Rule('ui-alert', 'phone-ui',
+         r'\bUIAlertController\b',
+         '用了 UIKit 的 UIAlertController。iPhone 上的提示和确认也用 SwiftUI 的 .alert 或 .confirmationDialog，'
+         '和 Mac 用同一套写法、同样的按钮顺序。'),
+    Rule('phone-data', 'phone-page',
+         r'^\s*(?:@\w+\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?'
+         r'(?:SwiftData|CoreData|CloudKit|Photos)\b|'
+         r'\b(?:ModelContext|ModelContainer|FetchDescriptor|NSFetchRequest|NSManagedObjectContext)\b|'
+         r'\bCK[A-Z]\w*|\bPH(?!Picker)[A-Z]\w*|@Query\b|\.model(?:Context|Container)\b',
+         'iPhone 页面只管排版和手势，不直接读写数据库、iCloud 或相册。要显示什么从共用层拿（LibraryStore、'
+         'PhotoReplica、TimelineDocument 和各页面的显示计算），缺什么就去扩它们，Mac 和 iPhone 一起受益；'
+         '把数据和同步接进来的代码放 MomentsPhone/App/。见 docs/architecture.md 的「Where iPhone code goes」。'),
+    Rule('palette', 'ui-colour',
+         r'\bextension\s+(?:Paper|LibraryPalette)\b|\btypealias\s+\w+\s*=\s*Paper\b',
+         '颜色只在 macos/Sources/Moments/Design/Paper.swift 里定义（iPhone 也用它，浅色深色成对），别处不加色、'
+         '不起别名，直接用 Paper.xxx。'
+         '需要新颜色，先带图问 maple，定了加进 Paper 并写进 docs/design/ui.md。'),
     Rule('log', 'app+core',
          r'(?<![\w.])(?:Swift\.)?(?:print|debugPrint|NSLog)\s*\(|(?<![\w.])(?:os\.)?(?:os_log|Logger)\s*\(',
          '日志要走 MomentsLog（App 唯一的日志出口，进系统日志和诊断报告，并去掉个人信息）。print、NSLog '
@@ -181,7 +321,7 @@ CORE_IMPORT_MESSAGE = ('MomentsCore 要在 Linux 上编译，还要给 iPhone �
 
 # Rules checked outside LINE_RULES (scan_swift, sheet_shell, scan_catalog, scan).
 OTHER_RULES = {'core-import', 'sheet-shell', 'ios-shared', 'catalog-languages', 'glossary',
-               'copy-punctuation', 'catalog-json'}
+               'copy-punctuation', 'catalog-json', 'phone-copy'}
 
 CATALOG_LANGUAGES = ('de', 'zh-Hans')
 
@@ -558,7 +698,7 @@ IMPORT = re.compile(r'^\s*(?:@\w+\s+)*import\s+(?:(?:typealias|struct|class|enum
 CORE_FORBIDDEN = APPLE_MODULES
 
 
-def scan_swift(path: str, source: str, shared: bool) -> list[Finding]:
+def scan_swift(path: str, source: str, shared: bool, catalog_keys=None) -> list[Finding]:
     code = code_only(source)
     lines = source.split('\n')
     code_lines = code.split('\n')
@@ -605,6 +745,10 @@ def scan_swift(path: str, source: str, shared: bool) -> list[Finding]:
                 add('core-import', number, CORE_IMPORT_MESSAGE)
     if path.startswith(APP) and not path.startswith(DESIGN):
         findings += sheet_shell(path, code_lines, lines, allowed)
+    elif path.startswith(PHONE) and not path.startswith(PHONE_DESIGN):
+        findings += sheet_shell(path, code_lines, lines, allowed, SHEET_SHELLS)
+    if path.startswith(PHONE) and catalog_keys is not None:
+        findings += phone_copy(path, source, code, lines, allowed, catalog_keys)
     if shared:
         iphone_skips = unreached_lines(code_lines, IPHONE)
         for number, line in enumerate(code_lines, 1):
@@ -619,17 +763,91 @@ def scan_swift(path: str, source: str, shared: bool) -> list[Finding]:
 SHEET_STRUCT = re.compile(r'\bstruct\s+(\w+Sheet)\s*(?:<[^>]*>)?\s*:\s*(?:[\w.]+\s*,\s*)*View\b')
 
 
-def sheet_shell(path, code_lines, lines, allowed) -> list[Finding]:
-    """A view named *Sheet in a file that never uses PaperSheet."""
-    if any('PaperSheet' in line for line in code_lines):
+def sheet_shell(path, code_lines, lines, allowed, shells=('PaperSheet',)) -> list[Finding]:
+    """A view named *Sheet in a file that never uses the shared shell."""
+    used = re.compile(r'\b(?:' + '|'.join(shells) + r')\b')
+    if any(used.search(line) for line in code_lines):
         return []
     findings = []
     for number, line in enumerate(code_lines, 1):
         match = SHEET_STRUCT.search(line)
         if match and 'sheet-shell' not in allowed.get(number, ()):
             findings.append(Finding('sheet-shell', path, number, lines[number - 1].strip(), (
-                f'弹窗 {match.group(1)} 没用统一外壳。用 PaperSheet（衬线标题、统一边距、底部按钮条），'
+                f'弹窗 {match.group(1)} 没用统一外壳。用 {" 或 ".join(shells)}（衬线标题、统一边距、底部按钮条），'
                 '让所有弹窗的标题、边距和按钮位置一样。')))
+    return findings
+
+
+# Calls whose first argument, written as a literal, is shown to the person
+# and looked up in the String Catalog.
+SHOWN_TEXT = re.compile(
+    r'(?:\b(?:Text|Button|Label|Toggle|Section|NavigationLink|Link|Menu|TextField|SecureField|Picker|'
+    r'LabeledContent|Tab|LocalizedStringKey|LocalizedStringResource)\s*\(|'
+    r'\bString\s*\(\s*localized\s*:|'
+    r'\.(?:navigationTitle|help|accessibilityLabel|accessibilityHint|accessibilityValue|alert|'
+    r'confirmationDialog|badge)\s*\()\s*"')
+FORMAT_SPEC = r'%(?:\d+\$)?(?:@|lld|ld|d|llu|lu|u|f|lf|\.\d+f|\.\d+lf)'
+HOLE = '\0'  # where an interpolation stood
+
+
+def literal_at(source: str, start: int) -> str | None:
+    # The one-line plain string literal whose opening quote is at `start`,
+    # escapes resolved and each interpolation as HOLE; None for anything else.
+    out, i, n = [], start + 1, len(source)
+    while i < n:
+        char = source[i]
+        if char == '\n':
+            return None
+        if char == '"':
+            return ''.join(out)
+        if char == '\\' and i + 1 < n:
+            nxt = source[i + 1]
+            if nxt == '(':
+                depth, j = 1, i + 2
+                while j < n and depth:
+                    depth += {'(': 1, ')': -1}.get(source[j], 0)
+                    j += 1
+                out.append(HOLE)
+                i = j
+                continue
+            out.append({'n': '\n', 't': '\t'}.get(nxt, nxt))
+            i += 2
+            continue
+        out.append(char)
+        i += 1
+    return None
+
+
+def in_catalog(text: str, keys: frozenset[str]) -> bool:
+    """Whether the catalogs have `text` as a key; an interpolation matches
+    the format specifier Xcode writes for it (%@, %lld…)."""
+    if HOLE not in text:
+        return text in keys
+    pattern = re.compile(FORMAT_SPEC.join(re.escape(part) for part in text.split(HOLE)))
+    return any(pattern.fullmatch(key) for key in keys)
+
+
+def phone_copy(path, source, code, lines, allowed, keys) -> list[Finding]:
+    """Text an iPhone file shows, written as a literal, that the String
+    Catalogs do not have: everyone would see it in English."""
+    findings = []
+    for match in SHOWN_TEXT.finditer(source):
+        # Only calls in code: code_only blanks a call written in a comment
+        # or a string, and keeps every offset.
+        if not code[match.start()].strip():
+            continue
+        quote = match.end() - 1
+        text = literal_at(source, quote)
+        if text is None or not re.search(r'[^\W\d_]', text.replace(HOLE, '')) or in_catalog(text, keys):
+            continue
+        number = source.count('\n', 0, quote) + 1
+        if 'phone-copy' in allowed.get(number, ()):
+            continue
+        shown = text.replace(HOLE, '\\(…)')
+        findings.append(Finding('phone-copy', path, number, lines[number - 1].strip(), (
+            f'「{shown}」不在字串表里，iPhone 上所有人都会看到英文。用 scripts/add_translations.py 把它加进 '
+            'macos/Sources/Moments/Resources/Localizable.xcstrings（英文是键，中文和德文一起加；叫法照 '
+            'docs/design/copy.md），Mac 已有的说法能用就复用。不给人看的字（测试标识）用 Text(verbatim:)。')))
     return findings
 
 
@@ -755,15 +973,27 @@ def glossary_removals(root: Path, base: str) -> list[str]:
         '`Glossary-removed: <maple 哪天怎么说的>`；不是有意删的，把这几行加回来。'))]
 
 
+def catalog_keys(root: Path, files: list[str]) -> frozenset[str]:
+    keys = set()
+    for path in files:
+        if path.endswith(STRINGS_TABLE):
+            try:
+                keys.update(json.loads((root / path).read_text(encoding='utf-8')).get('strings', {}))
+            except json.JSONDecodeError:
+                pass  # reported as catalog-json
+    return frozenset(keys)
+
+
 def scan(root: Path) -> list[Finding]:
     files = tracked(root)
     shared = shared_files(root)
     findings = []
     guide, loaded = None, False
+    keys = catalog_keys(root, files) if any(p.startswith(PHONE) for p in files) else frozenset()
     for path in files:
-        if path.endswith('.swift') and path.startswith((APP, CORE)):
+        if path.endswith('.swift') and path.startswith((APP, CORE, PHONE)):
             source = (root / path).read_text(encoding='utf-8')
-            findings += scan_swift(path, source, path in shared)
+            findings += scan_swift(path, source, path in shared, keys)
         elif path.endswith('.xcstrings') and path.startswith('macos/'):
             if not loaded:
                 guide, loaded = load_copy_guide(root, findings), True
@@ -806,7 +1036,19 @@ def read_list(text: str, where: str) -> dict[str, dict[str, int]]:
                       '`python3 scripts/check_design.py --update`。') from error
 
 
+def known_rules() -> list[str]:
+    return sorted({r.id for r in LINE_RULES} | OTHER_RULES)
+
+
+def ui_rules() -> list[str]:
+    """The rules about how the app looks; docs/design/ui.md lists each one."""
+    return sorted({r.id for r in LINE_RULES if r.scope in ('app-ui', 'ui-colour', 'phone-ui')} | {'sheet-shell'})
+
+
 def write_baseline(root: Path, table) -> None:
+    # Every rule is written, an empty one too, so a rule missing from a list
+    # can only be one the check did not have yet (see `allowance`).
+    table = {rule: table.get(rule, {}) for rule in sorted(set(known_rules()) | set(table))}
     data = {
         'about': ('Cases that broke a design rule before scripts/check_design.py existed, per rule and '
                   'file. Numbers may only go down: run `python3 scripts/check_design.py --update` after '
@@ -866,6 +1108,11 @@ def allowance(listed, before, renamed):
         return listed, []
     allowed, raised = {}, []
     for rule in sorted(set(listed) | set(before)):
+        if rule not in before:
+            # A rule the base's list never had: this branch adds it to the
+            # check and lists what was there before it.
+            allowed[rule] = dict(listed[rule])
+            continue
         mine, theirs = listed.get(rule, {}), before.get(rule, {})
         allowed[rule] = {}
         for path in sorted(set(mine) | set(theirs) | set(renamed)):
@@ -898,7 +1145,8 @@ def compare(findings, baseline, new_lines=None, changed=None):
     for rule in sorted(set(current) | set(baseline)):
         now, before = current.get(rule, {}), baseline.get(rule, {})
         for path in sorted(set(now) | set(before)):
-            have, listed = now.get(path, 0), before.get(path, 0)
+            # iPhone code is clean from its first line: the list never covers it.
+            have, listed = now.get(path, 0), 0 if path.startswith(PHONE) else before.get(path, 0)
             if have > listed:
                 cases = by_place[(rule, path)]
                 # Lines this branch added, when known; otherwise every case
@@ -917,14 +1165,32 @@ def compare(findings, baseline, new_lines=None, changed=None):
     return problems, lower, may_lower
 
 
-def update(root: Path, findings) -> int:
+def update(root: Path, findings, new_rules=()) -> int:
     baseline = load_baseline(root)
     current = counts(findings)
-    raised = []
+    raised, seeded = [], []
+    for rule in new_rules:
+        if rule not in known_rules():
+            print(f'没有叫 {rule} 的规则。有这些：{"、".join(known_rules())}')
+            return 2
+        if rule in baseline:
+            print(f'{rule} 已经在名单上了，--add-rule 只给检查新加的规则用。')
+            return 2
     for rule, files in current.items():
-        total, before = sum(files.values()), sum(baseline.get(rule, {}).values())
+        total = sum(files.values())
+        if rule in new_rules:
+            # New to the check: its list starts with what is there now.
+            seeded.append(f'{rule}: 新规则，记下现有的 {total} 处')
+            continue
+        before = sum(baseline.get(rule, {}).values())
         if total > before:
             raised.append(f'{rule}: 名单共 {before} 处，现在 {total} 处')
+    phone = sorted({f'{f.rule} · {f.path}' for f in findings if f.path.startswith(PHONE)})
+    if phone:
+        print('iPhone 的代码（macos/Sources/MomentsPhone/）不能进旧问题名单，要一开始就干净。先改掉这些：')
+        for line in phone:
+            print('  ' + line)
+        return 1
     if raised:
         print('名单只能变短，这次不能更新：')
         for line in raised:
@@ -932,6 +1198,8 @@ def update(root: Path, findings) -> int:
         print('先把新加的改掉，或在确实要例外的那一行写 `// design-allow: <规则> <原因>`。')
         return 1
     write_baseline(root, current)
+    for line in seeded:
+        print(line)
     print(f'名单已按现状更新：{sum(sum(f.values()) for f in current.values())} 处（{BASELINE}）。')
     return 0
 
@@ -941,6 +1209,8 @@ def main(argv=None, root: Path = ROOT) -> int:
     parser.add_argument('--base', help='the branch a pull request merges into, e.g. origin/main')
     parser.add_argument('--update', action='store_true', help='lower the list to what is left')
     parser.add_argument('--list', metavar='RULE', help='print every case of one rule')
+    parser.add_argument('--add-rule', metavar='RULE', action='append', default=[],
+                        help='list the cases of a rule just added to the check (implies --update)')
     args = parser.parse_args(argv)
     try:
         return run(args, root)
@@ -952,7 +1222,7 @@ def main(argv=None, root: Path = ROOT) -> int:
 def run(args, root: Path) -> int:
     findings = scan(root)
     if args.list:
-        known = sorted({r.id for r in LINE_RULES} | OTHER_RULES)
+        known = known_rules()
         if args.list not in known:
             print(f'没有叫 {args.list} 的规则。有这些：{"、".join(known)}')
             return 2
@@ -960,8 +1230,8 @@ def run(args, root: Path) -> int:
             if f.rule == args.list:
                 print(f'{f.path}:{f.line}: {f.text}')
         return 0
-    if args.update:
-        return update(root, findings)
+    if args.update or args.add_rule:
+        return update(root, findings, tuple(args.add_rule))
     if args.base:
         try:
             new_lines = added_lines(root, args.base)

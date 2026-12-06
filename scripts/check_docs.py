@@ -16,6 +16,10 @@ motion       the two checked tables in docs/design/motion.md hold the
              its phone and Mac spring and its name in Paper.swift's
              `Motion`, and the fixed motion numbers (MotionTiming,
              RemovalMotion, ViewerZoomPath, the paper plane);
+ui           the checked tables in docs/design/ui.md hold Paper.swift's
+             colours (as #RRGGBB), PaperType sizes and PaperRadius corners,
+             and every rule of check_design.py about the look; its spacing
+             steps and named insets match PaperMetrics;
 doc-coupling with --base, on a pull request: a change to code that a
              document describes changes that document too, unless the pull
              request says why not with a line "Docs-not-needed: <reason>"
@@ -28,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import importlib.util
 import urllib.parse
 import os
 import re
@@ -61,6 +66,11 @@ COUPLINGS = (
         'doc': 'docs/design/motion.md',
         'why': 'docs/design/motion.md 写着每一档节奏用在哪、怎么用',
     },
+    {
+        'code': ('macos/Sources/Moments/Design/Paper.swift',),
+        'doc': 'docs/design/ui.md',
+        'why': 'docs/design/ui.md 写着每个颜色、字号、圆角、间距档和共用件用在哪',
+    },
 )
 
 # File names that count as source files when a document names one bare,
@@ -80,10 +90,12 @@ GENERIC_NAMES = {'Info.plist'}
 REPO_ROOTS = {
     'macos', 'MomentsCore', 'Moments', 'Sources', 'Tests', 'MomentsTests',
     'MomentsUITests', 'MomentsCoreTests', 'workflows',
+    'MomentsPhone', 'MomentsPhoneTests', 'MomentsPhoneUITests',
 }
 # The reason must be on the same line, and not the placeholder itself.
 OVERRIDE = re.compile(r'^[ \t]*(?:Docs-not-needed|文档无需更新)[ \t]*[:：][ \t]*([^\s<].{2,}?)\s*$', re.I | re.M)
-TEST_ID = re.compile(r'^(MomentsUITests|MomentsTests|MomentsCoreTests)/(\w+)(?:/(\w+))?$')
+TEST_ID = re.compile(r'^(MomentsUITests|MomentsTests|MomentsCoreTests|MomentsPhoneTests|MomentsPhoneUITests)'
+                     r'/(\w+)(?:/(\w+))?$')
 TABLE_ROW = re.compile(r'^\|\s*`([^`]+)`\s*\|(.*)\|\s*$')
 
 
@@ -605,16 +617,16 @@ def mentioned(bodies, pattern: str) -> bool:
     return any(re.search(pattern, '\n'.join(line for _, line in body)) for body in bodies)
 
 
-def loose_rows(text: str) -> list[int]:
-    """Lines inside a `motion` block that look like table rows but have no
-    backticked key, so the check would skip them."""
+def loose_rows(text: str, name: str = 'motion') -> list[int]:
+    """Lines inside a `motion` (or `name`) block that look like table rows
+    but have no backticked key, so the check would skip them."""
     found, inside, header = [], False, False
     for number_, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
-        if re.match(r'^<!--\s*motion:', stripped):
+        if re.match(rf'^<!--\s*{name}:', stripped):
             inside, header = True, True
             continue
-        if re.match(r'^<!--\s*end motion\s*-->$', stripped):
+        if re.match(rf'^<!--\s*end {name}\s*-->$', stripped):
             inside = False
             continue
         if not inside:
@@ -991,6 +1003,223 @@ def check_motion(repo: Repo) -> list[Problem]:
     return problems
 
 
+# --- Look: docs/design/ui.md against Paper.swift ----------------------------
+
+UI_DOC = 'docs/design/ui.md'
+UI_CODE = 'macos/Sources/Moments/Design/Paper.swift'
+UI_RULES_CODE = 'scripts/check_design.py'
+UI_TABLES = ('colours', 'type', 'corners', 'rules')
+RGB = re.compile(r'^Color\(\s*red:\s*([\d.]+)\s*,\s*green:\s*([\d.]+)\s*,\s*blue:\s*([\d.]+)\s*\)$')
+HEX = re.compile(r'#[0-9A-Fa-f]{6}\b')
+SIZED_FONT = re.compile(r'^Font\.system\(\s*size:\s*(\d+(?:\.\d+)?)\s*[,)]')
+STYLED_FONT = re.compile(r'^Font\.system\(\s*\.(\w+)\s*[,)]')
+# What each text style measures on the Mac, for a row such as "正文 13 衬线".
+MAC_TEXT_SIZES = {'largeTitle': 26, 'title': 22, 'title2': 17, 'title3': 15, 'headline': 13, 'body': 13,
+                  'callout': 12, 'subheadline': 11, 'footnote': 10, 'caption': 10, 'caption2': 10}
+STEPS_LINE = re.compile(r'`PaperMetrics\.steps`[^：:\n]*[：:]([^。\n]*)')
+NAMED_METRIC = re.compile(r'`PaperMetrics\.(\w+)`[（(]\s*(\d+(?:\.\d+)?)\s*[）)]')
+
+
+def ui_unreadable(what: str, path: str = UI_CODE) -> Problem:
+    return Problem(UI_DOC, 1, (
+        f'界面规范的检查读不懂 `{path}` 里的 {what}：代码的写法变了，或文件搬了家。不要为此删规范里的行；'
+        '把 `scripts/check_docs.py` 里读它的部分（`UI_CODE` 和 `check_ui_*` 几个函数）跟着改，让检查重新读得到。'))
+
+
+def stored_values(repo: Repo, type_name: str) -> dict[str, str]:
+    """Each stored constant of a type, written on one line: its value as written."""
+    values = {}
+    for body in type_bodies(repo, type_name, UI_CODE):
+        for depth, line in body:
+            match = STATIC_STORED.match(line) if depth == 1 else None
+            if match:
+                values[match.group(1)] = match.group(2)
+    return values
+
+
+def first_number(cells: list[str]) -> float | None:
+    found = numbers(cells[0]) if cells else []
+    return found[0] if found else None
+
+
+def stale_rows(rows, prefix: str, names, what: str) -> list[Problem]:
+    return [Problem(UI_DOC, line, (
+        f'表里的 `{key}` 在 {what} 里找不到。删掉这一行，或改成它现在的名字。'))
+        for key, (line, _) in rows.items()
+        if not key.startswith(prefix) or key[len(prefix):] not in names]
+
+
+def check_ui_colours(repo: Repo, begin: int, rows) -> list[Problem]:
+    values = stored_values(repo, 'Paper')
+    colours = {}
+    for name, value in values.items():
+        target, seen = value, {name}
+        while target in values and target not in seen:  # `static let content = canvas`
+            seen.add(target)
+            target = values[target]
+        match = RGB.match(target)
+        if match:
+            hex_ = '#' + ''.join(f'{round(float(part) * 255):02X}' for part in match.groups())
+            colours[name] = (hex_, value in values)
+    if not colours:
+        raise Unreadable('`Paper` 的颜色（`static let 名字 = Color(red:green:blue:)`）')
+    problems = []
+    for name, (hex_, alias) in colours.items():
+        key = f'Paper.{name}'
+        if key not in rows:
+            if not alias:
+                problems.append(Problem(UI_DOC, begin, (
+                    f'`{key}`（{hex_}）还没写进颜色表。加一行：色值和用在哪。新颜色要先带图问 maple（第 1 节）。')))
+            continue
+        line, cells = rows[key]
+        written = HEX.search(cells[0]) if cells else None
+        if not written:
+            problems.append(Problem(UI_DOC, line, f'`{key}` 这一行的色值要写成 #RRGGBB，代码里是 {hex_}。'))
+        elif written.group(0).upper() != hex_:
+            problems.append(Problem(UI_DOC, line, (
+                f'`{key}` 在 `Paper.swift` 里是 {hex_}，表里写的是 {written.group(0)}。按代码改表；'
+                '要改颜色本身，先带图问 maple。')))
+    return problems + stale_rows(rows, 'Paper.', colours, '`Paper.swift` 的 `Paper`')
+
+
+def check_ui_type(repo: Repo, begin: int, rows) -> list[Problem]:
+    values = stored_values(repo, 'PaperType')
+    if not values:
+        raise Unreadable('`PaperType` 的字')
+    problems = []
+    for name, value in values.items():
+        key = f'PaperType.{name}'
+        sized, styled = SIZED_FONT.match(value), STYLED_FONT.match(value)
+        size = number(sized.group(1)) if sized else MAC_TEXT_SIZES.get(styled.group(1)) if styled else None
+        if size is None:
+            problems.append(ui_unreadable(f'`{key}` 的字号（要写成 `Font.system(size: …)` 或 `Font.system(.文字档, …)`）'))
+            continue
+        if key not in rows:
+            problems.append(Problem(UI_DOC, begin, (
+                f'`{key}`（{size:g} 点）还没写进字号表。加一行：字号和用在哪。新字号要先带图问 maple（第 1 节）。')))
+            continue
+        line, cells = rows[key]
+        written = first_number(cells)
+        if written != size:
+            problems.append(Problem(UI_DOC, line, (
+                f'`{key}` 在 `Paper.swift` 里是 {size:g} 点，表里写的是 {shown([written] if written is not None else [])}。'
+                '按代码改表；要改字号本身，先带图问 maple。')))
+    return problems + stale_rows(rows, 'PaperType.', values, '`Paper.swift` 的 `PaperType`')
+
+
+def check_ui_corners(repo: Repo, begin: int, rows) -> list[Problem]:
+    values = swift_constants(type_bodies(repo, 'PaperRadius', UI_CODE), 'PaperRadius')
+    if not values:
+        raise Unreadable('`PaperRadius` 的圆角')
+    problems = []
+    for name, value in values.items():
+        key = f'PaperRadius.{name}'
+        if value is None:
+            problems.append(ui_unreadable(f'`{key}`（要写成一个数）'))
+        elif key not in rows:
+            problems.append(Problem(UI_DOC, begin, (
+                f'`{key}`（{value:g}）还没写进圆角表。加一行：圆角和用在哪。新圆角要先带图问 maple（第 1 节）。')))
+        elif first_number(rows[key][1]) != value:
+            written = first_number(rows[key][1])
+            problems.append(Problem(UI_DOC, rows[key][0], (
+                f'`{key}` 在 `Paper.swift` 里是 {value:g}，表里写的是 {shown([written] if written is not None else [])}。'
+                '按代码改表；要改圆角本身，先带图问 maple。')))
+    return problems + stale_rows(rows, 'PaperRadius.', values, '`Paper.swift` 的 `PaperRadius`')
+
+
+def check_ui_rules(repo: Repo, begin: int, rows) -> list[Problem]:
+    if UI_RULES_CODE not in repo.files:
+        return []
+    spec = importlib.util.spec_from_file_location('check_design_rules', repo.root / UI_RULES_CODE)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+        known, ui = set(module.known_rules()), set(module.ui_rules())
+    except Exception as error:  # noqa: BLE001 - any failure means the reader is out of date
+        return [ui_unreadable(f'规则名单（{type(error).__name__}）', UI_RULES_CODE)]
+    problems = [Problem(UI_DOC, begin, (
+        f'规范检查的规则 `{rule}` 还没写进第 9 节的表。加一行：它拦什么、改成什么。'))
+        for rule in sorted(ui - set(rows))]
+    problems += [Problem(UI_DOC, line, (
+        f'表里的 `{rule}` 不是 `scripts/check_design.py` 的规则（`--list` 前的名字）。删掉这一行，或改成它现在的名字。'))
+        for rule, (line, _) in rows.items() if rule not in known]
+    return problems
+
+
+def check_ui_spacing(repo: Repo, text: str) -> list[Problem]:
+    try:
+        metrics = swift_constants(type_bodies(repo, 'PaperMetrics', UI_CODE), 'PaperMetrics')
+        steps_value = stored_values(repo, 'PaperMetrics').get('steps')
+    except Unreadable as error:
+        return [ui_unreadable(str(error), error.path or UI_CODE)]
+    if steps_value is None:
+        return [ui_unreadable('`PaperMetrics.steps`（要写成一行 `static let steps: [CGFloat] = [...]`）')]
+    steps, problems, lines = numbers(steps_value), [], text.splitlines()
+    found = False
+    for index, line in enumerate(lines, 1):
+        for match in STEPS_LINE.finditer(line):
+            found = True
+            written = numbers(match.group(1))
+            if not same(written, steps):
+                problems.append(Problem(UI_DOC, index, (
+                    f'间距档在 `Paper.swift` 里是 {shown(steps)}，这里写的是 {shown(written)}。按代码改；'
+                    '要改档位本身，先带图问 maple。')))
+        for match in NAMED_METRIC.finditer(line):
+            name, written = match.group(1), number(match.group(2))
+            value = metrics.get(name)
+            if name not in metrics:
+                problems.append(Problem(UI_DOC, index, (
+                    f'`PaperMetrics.{name}` 在 `Paper.swift` 里找不到。改成它现在的名字。')))
+            elif value is not None and value != written:
+                problems.append(Problem(UI_DOC, index, (
+                    f'`PaperMetrics.{name}` 在 `Paper.swift` 里是 {value:g}，这里写的是 {written:g}。按代码改。')))
+    if not found:
+        problems.append(Problem(UI_DOC, 1, (
+            '间距一节要写出档位：「只用 `PaperMetrics.steps` 里的档：10、12…」，检查对着代码查这一句。')))
+    return problems
+
+
+def check_ui(repo: Repo) -> list[Problem]:
+    if UI_DOC not in repo.files:
+        if UI_CODE in repo.files and 'enum PaperRadius' in repo.text(UI_CODE):
+            return [Problem(UI_DOC, 1, '界面规范不见了。它是改界面前要读的规范，请恢复。')]
+        return []
+    if UI_CODE not in repo.files:
+        return [ui_unreadable('共用的样子（文件不见了）')]
+    text = repo.text(UI_DOC)
+    problems, seen, open_at = [], set(), None
+    for number_, line in enumerate(text.splitlines(), 1):
+        if re.match(r'^<!--\s*ui:', line.strip()):
+            if open_at:
+                problems.append(Problem(UI_DOC, open_at, '这张受检查的表少了结束的 `<!-- end ui -->`，加在表的最后一行后面。'))
+            open_at = number_
+        elif re.match(r'^<!--\s*end ui\s*-->$', line.strip()):
+            open_at = None
+    if open_at:
+        problems.append(Problem(UI_DOC, open_at, '这张受检查的表少了结束的 `<!-- end ui -->`，加在表的最后一行后面。'))
+    for line in loose_rows(text, 'ui'):
+        problems.append(Problem(UI_DOC, line, (
+            '这一行的第一格没有用反引号包起来（比如 `Paper.ink`、`PaperRadius.card`），检查会跳过它。加上反引号。')))
+    checks = {'colours': check_ui_colours, 'type': check_ui_type, 'corners': check_ui_corners,
+              'rules': check_ui_rules}
+    for _, arg, begin, rows, duplicates in table_blocks(text, ('ui',)):
+        if arg in seen or arg not in checks:
+            problems.append(Problem(UI_DOC, begin, (
+                f'`<!-- ui: {arg} -->` 不是受检查的表（只有 {"、".join(UI_TABLES)} 四张，各一次）。')))
+            continue
+        seen.add(arg)
+        for line, key in duplicates:
+            problems.append(Problem(UI_DOC, line, f'`{key}` 在这张表里写了两次，只留一行。'))
+        try:
+            problems += checks[arg](repo, begin, rows)
+        except Unreadable as error:
+            problems.append(ui_unreadable(str(error), error.path or UI_CODE))
+    for needed in UI_TABLES:
+        if needed not in seen:
+            problems.append(Problem(UI_DOC, 1, f'界面规范里少了受检查的表 `<!-- ui: {needed} -->` … `<!-- end ui -->`。'))
+    return problems + check_ui_spacing(repo, text)
+
+
 def changed_files(root: Path, base: str) -> list[str]:
     out = subprocess.run(['git', 'diff', '--name-only', f'{base}...HEAD'],
                          cwd=root, capture_output=True, text=True, check=True).stdout
@@ -1035,6 +1264,7 @@ def run(repo: Repo, base: str | None = None, body: str = '') -> list[Problem]:
     problems += check_ci_table(repo)
     problems += check_tables(repo)
     problems += check_motion(repo)
+    problems += check_ui(repo)
     if base:
         problems += check_coupling(changed_files(repo.root, base), override_reason(repo.root, base, body))
     return problems

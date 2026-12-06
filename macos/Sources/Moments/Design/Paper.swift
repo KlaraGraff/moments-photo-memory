@@ -30,6 +30,55 @@ enum Paper {
     static let rule = Color(red: 0.902, green: 0.804, blue: 0.741)
     /// Shadow colour: warm ink, never black.
     static let shadow = Color(red: 0.227, green: 0.165, blue: 0.141)
+
+    /// Done, joined, up to date: sage. The one colour for success.
+    static let positive = Color(red: 0.365, green: 0.478, blue: 0.310)
+    /// The partner's colour on avatars: a muted plum beside the terracotta.
+    static let partner = Color(red: 0.541, green: 0.353, blue: 0.549)
+    /// The white border of a printed photo, the only near-white surface.
+    static let printPaper = Color(red: 0.998, green: 0.996, blue: 0.992)
+}
+
+// MARK: - Type
+
+/// The serif titles. Everything else is the system's text styles, which
+/// follow the system text size: `.body` (controls, body text), `.callout`
+/// (explanations), `.caption` (dates, counts, small print; numbers with
+/// `.monospacedDigit()`) and `.headline` (a small sans heading in a panel or
+/// popover). Serif is for titles and for what people wrote.
+enum PaperType {
+    /// Once on a page: the welcome, a first-launch greeting.
+    static let hero = Font.system(size: 30, weight: .medium, design: .serif)
+    /// Card, sheet, section and day titles; a name or place heading the Library.
+    static let title = Font.system(size: 21, weight: .medium, design: .serif)
+    /// A small heading inside a page or panel ("Around this trip").
+    static let heading = Font.system(size: 17, weight: .medium, design: .serif)
+    /// The day, large, on an anniversary card. Nothing else.
+    static let numeral = Font.system(size: 44, weight: .medium, design: .serif)
+    /// What someone wrote under a photo.
+    static let memory = Font.system(.body, design: .serif)
+    /// Comments, and a memory quoted small on a card.
+    static let comment = Font.system(.callout, design: .serif)
+}
+
+// MARK: - Corners
+
+/// The six corner radii, always drawn as continuous curves
+/// (`RoundedRectangle(cornerRadius:style: .continuous)`); round things use
+/// `Capsule` or `Circle`.
+enum PaperRadius {
+    /// Small marks: a badge, a colour dot's frame, a tiny preview.
+    static let mark: CGFloat = 4
+    /// Photos and thumbnails in a grid or row.
+    static let photo: CGFloat = 6
+    /// Fields, buttons and other controls; small tiles.
+    static let control: CGFloat = 8
+    /// A group of rows set into the surface; a heading bar.
+    static let group: CGFloat = 10
+    /// Cards and banners.
+    static let card: CGFloat = 12
+    /// Panels floating over the map.
+    static let panel: CGFloat = 14
 }
 
 typealias LibraryPalette = Paper
@@ -151,7 +200,7 @@ struct WaitingIndicator: View {
 extension View {
     /// The soft focus treatment: instead of a bright outline the edge and a
     /// faint halo around the field both deepen, like the field settling in.
-    func paperFocusRing(_ focused: Bool, cornerRadius: CGFloat = 7) -> some View {
+    func paperFocusRing(_ focused: Bool, cornerRadius: CGFloat = PaperRadius.control) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return self
             .overlay(shape.strokeBorder(Paper.ink.opacity(focused ? 0.20 : 0.06), lineWidth: 1))
@@ -185,7 +234,7 @@ private struct PaperField<Content: View>: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
                     .fill(focused ? Paper.raised : Paper.well)
             )
             .paperFocusRing(focused)
@@ -211,7 +260,7 @@ extension View {
 
     /// A card one step lighter than what it sits on, lifted by a soft warm
     /// shadow instead of a border.
-    func paperCard(cornerRadius: CGFloat = 12, padding: CGFloat = 14, selected: Bool = false) -> some View {
+    func paperCard(cornerRadius: CGFloat = PaperRadius.card, padding: CGFloat = 14, selected: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return self
             .padding(padding)
@@ -223,7 +272,7 @@ extension View {
 
     /// A floating panel over a map: raised and opaque, with a two-layer
     /// warm shadow.
-    func paperFloatingPanel(cornerRadius: CGFloat = 14) -> some View {
+    func paperFloatingPanel(cornerRadius: CGFloat = PaperRadius.panel) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         return self
             .background(Paper.raised, in: shape)
@@ -232,70 +281,25 @@ extension View {
     }
 
     /// A group of rows set into the surface, a little darker than around it.
-    func paperWell(cornerRadius: CGFloat = 10, padding: CGFloat = 10) -> some View {
+    func paperWell(cornerRadius: CGFloat = PaperRadius.group, padding: CGFloat = 10) -> some View {
         self
             .padding(padding)
             .background(Paper.well.opacity(0.75), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
-// MARK: - Screen header
-
-/// The serif title every list screen opens with, at one fixed position so
-/// switching screens never moves it.
-struct PaperScreenHeader<Detail: View, Trailing: View>: View {
-    let title: String
-    @ViewBuilder var detail: Detail
-    @ViewBuilder var trailing: Trailing
-
-    init(_ title: String, @ViewBuilder detail: () -> Detail, @ViewBuilder trailing: () -> Trailing) {
-        self.title = title
-        self.detail = detail()
-        self.trailing = trailing()
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Text(title)
-                    .font(PaperMetrics.screenTitleFont)
-                    .foregroundStyle(Paper.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                detail
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(Paper.muted)
-            }
-            .fixedSize()
-            Spacer(minLength: 8)
-            trailing
-        }
-        .padding(.horizontal, PaperMetrics.screenInset)
-        .padding(.top, PaperMetrics.screenTopInset)
-        .padding(.bottom, 18)
-    }
-}
-
-extension PaperScreenHeader where Trailing == EmptyView {
-    init(_ title: String, @ViewBuilder detail: () -> Detail) {
-        self.init(title, detail: detail, trailing: { EmptyView() })
-    }
-}
-
-extension PaperScreenHeader where Detail == EmptyView, Trailing == EmptyView {
-    init(_ title: String) {
-        self.init(title, detail: { EmptyView() }, trailing: { EmptyView() })
-    }
-}
+// MARK: - Metrics
 
 enum PaperMetrics {
     /// Leading and trailing inset of every list screen.
     static let screenInset: CGFloat = 34
     /// Space between the title bar and a screen's first row.
     static let screenTopInset: CGFloat = 16
-    static let screenTitleFont = Font.system(size: 34, weight: .medium, design: .serif)
     /// Sheets: the same inset on every side and between header, body and footer.
     static let sheetInset: CGFloat = 24
+    /// Spacing and padding above 8 points take one of these steps; at 8 and
+    /// below any whole or half point is fine for fitting small things.
+    static let steps: [CGFloat] = [10, 12, 14, 16, 20, 24, 32, 40, 48]
 }
 
 // MARK: - Sheets
@@ -320,7 +324,7 @@ struct PaperSheet<Content: View, Footer: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.system(size: 21, weight: .semibold, design: .serif))
+                    .font(PaperType.title)
                     .foregroundStyle(Paper.ink)
                 if let subtitle {
                     Text(subtitle)
@@ -330,7 +334,7 @@ struct PaperSheet<Content: View, Footer: View>: View {
                 }
             }
             .padding(.horizontal, PaperMetrics.sheetInset)
-            .padding(.top, 22)
+            .padding(.top, PaperMetrics.sheetInset)
             .padding(.bottom, 16)
 
             content
@@ -553,5 +557,162 @@ private struct InkRevealRenderer: TextRenderer, Animatable {
             }
             copy.draw(slice)
         }
+    }
+}
+
+// MARK: - Status lines
+
+/// A short line saying something went wrong or went right. A problem is
+/// told by the accent's warning triangle beside ink text, never by a red;
+/// done is sage with a tick.
+struct PaperStatus: View {
+    enum Kind {
+        case problem
+        case done
+    }
+
+    let kind: Kind
+    let text: String
+
+    init(_ kind: Kind, _ text: String) {
+        self.kind = kind
+        self.text = text
+    }
+
+    var body: some View {
+        let isProblem: Bool = kind == .problem
+        Label {
+            Text(text)
+                .foregroundStyle(isProblem ? Paper.ink : Paper.positive)
+        } icon: {
+            Image(systemName: isProblem ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .foregroundStyle(isProblem ? Paper.accent : Paper.positive)
+        }
+    }
+}
+
+// MARK: - Banners
+
+/// A notice across the top of a page that asks one thing: an icon, a line
+/// and its explanation, the answers, and a close button. Raised like a card,
+/// with a soft shadow and no outline.
+struct PaperBanner<Actions: View>: View {
+    let symbol: String
+    let title: String
+    var detail: String?
+    @ViewBuilder var actions: Actions
+    private var closeLabel: String = ""
+    private var onClose: (() -> Void)?
+
+    init(symbol: String, title: String, detail: String? = nil, @ViewBuilder actions: () -> Actions) {
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+        self.actions = actions()
+    }
+
+    /// Adds the small close button at the end, named `label` for help and
+    /// VoiceOver ("Not now", "Ask me later"…).
+    func closable(_ label: String, action: @escaping () -> Void) -> PaperBanner {
+        var copy = self
+        copy.closeLabel = label
+        copy.onClose = action
+        return copy
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous)
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .foregroundStyle(Paper.accent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .foregroundStyle(Paper.ink)
+                if let detail {
+                    Text(detail)
+                        .font(.callout)
+                        .foregroundStyle(Paper.muted)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            actions
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Paper.muted)
+                }
+                .buttonStyle(.plain)
+                .help(closeLabel)
+                .accessibilityLabel(closeLabel)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Paper.raised, in: shape)
+        .shadow(color: Paper.shadow.opacity(0.05), radius: 1, y: 1)
+        .shadow(color: Paper.shadow.opacity(0.06), radius: 8, y: 3)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+extension PaperBanner where Actions == EmptyView {
+    init(symbol: String, title: String, detail: String? = nil) {
+        self.init(symbol: symbol, title: title, detail: detail, actions: { EmptyView() })
+    }
+}
+
+// MARK: - Empty pages
+
+/// What a page shows when it has nothing to show: a light symbol, a serif
+/// title, a line saying what to do, and any buttons that do it. Used instead
+/// of the system's `ContentUnavailableView`, whose bold sans title and grey
+/// symbol do not belong on paper.
+struct PaperEmptyState<Actions: View>: View {
+    let symbol: String
+    let title: String
+    var message: String?
+    @ViewBuilder var actions: Actions
+
+    init(symbol: String, title: String, message: String? = nil, @ViewBuilder actions: () -> Actions) {
+        self.symbol = symbol
+        self.title = title
+        self.message = message
+        self.actions = actions()
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(Paper.muted.opacity(0.75))
+                .padding(.bottom, 4)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(PaperType.title)
+                .foregroundStyle(Paper.ink)
+                .multilineTextAlignment(.center)
+            if let message {
+                Text(message)
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            actions
+                .padding(.top, 6)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+extension PaperEmptyState where Actions == EmptyView {
+    init(symbol: String, title: String, message: String? = nil) {
+        self.init(symbol: symbol, title: title, message: message, actions: { EmptyView() })
     }
 }

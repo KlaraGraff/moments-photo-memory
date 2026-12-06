@@ -349,11 +349,36 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
             batches.append(PhotosChangeBatch(
                 inserted: details.insertedLocalIdentifiers.sorted(),
                 updated: details.updatedLocalIdentifiers.sorted(),
-                deleted: details.deletedLocalIdentifiers.sorted()
+                deleted: Self.deletedForGood(Array(details.deletedLocalIdentifiers)).sorted()
             ))
             lastToken = change.changeToken
         }
         return PhotosHistory(batches: batches, token: lastToken.flatMap(Self.archive))
+    }
+
+    public func assetFacts(for identifiers: [String]) async throws -> [PhotosAssetFacts] {
+        guard !identifiers.isEmpty, authorizationStatus.canRead else { return [] }
+        var facts: [PhotosAssetFacts] = []
+        for chunk in Self.chunks(identifiers) {
+            try Task.checkCancellation()
+            let assets = Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: nil))
+            // Later image requests use the edited asset.
+            lock.lock()
+            for asset in assets where assetCache[asset.localIdentifier] != nil { assetCache[asset.localIdentifier] = asset }
+            lock.unlock()
+            for asset in assets {
+                facts.append(PhotosAssetFacts(
+                    localIdentifier: asset.localIdentifier,
+                    creationDate: asset.creationDate,
+                    location: asset.location.map { GeoPoint(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude) },
+                    modificationDate: asset.modificationDate,
+                    hasAdjustments: asset.hasAdjustments,
+                    pixelWidth: asset.pixelWidth,
+                    pixelHeight: asset.pixelHeight
+                ))
+            }
+        }
+        return facts
     }
 
     public func presentLocalIdentifiers(_ identifiers: [String]) async throws -> Set<String> {
@@ -377,6 +402,21 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         return result
     }
 
+    /// A photo hidden in Photos also leaves the observed fetch: only those
+    /// Photos no longer has at all count as deleted.
+    private static func deletedForGood(_ identifiers: [String]) -> [String] {
+        guard !identifiers.isEmpty else { return [] }
+        let options = PHFetchOptions()
+        options.includeHiddenAssets = true
+        var stillThere = Set<String>()
+        for chunk in chunks(identifiers) {
+            PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: options).enumerateObjects { asset, _, _ in
+                stillThere.insert(asset.localIdentifier)
+            }
+        }
+        return identifiers.filter { !stillThere.contains($0) }
+    }
+
     private static func archive(_ token: PHPersistentChangeToken) -> Data? {
         try? NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: true)
     }
@@ -391,11 +431,21 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, PHPhotoLibr
         let handlers = Array(changeHandlers.values)
         let previous = observedFetchResult
         lock.unlock()
-        guard let previous, let details = changeInstance.changeDetails(for: previous) else { return }
+        guard let previous else { return }
+        guard let details = changeInstance.changeDetails(for: previous) else {
+            // No photo came, went or changed; something else did, such as
+            // which photos an album holds.
+            for handler in handlers { handler(PhotosChangeEvent()) }
+            return
+        }
         let event = PhotosChangeEvent(
             insertedLocalIdentifiers: details.insertedObjects.map(\.localIdentifier),
             changedLocalIdentifiers: details.changedObjects.map(\.localIdentifier),
-            deletedLocalIdentifiers: details.removedObjects.map(\.localIdentifier)
+            // A new picture (an edit, or its revert), not only new details.
+            contentChangedLocalIdentifiers: details.changedObjects.compactMap { asset in
+                changeInstance.changeDetails(for: asset)?.assetContentChanged == true ? asset.localIdentifier : nil
+            },
+            deletedLocalIdentifiers: Self.deletedForGood(details.removedObjects.map(\.localIdentifier))
         )
         lock.lock()
         observedFetchResult = details.fetchResultAfterChanges

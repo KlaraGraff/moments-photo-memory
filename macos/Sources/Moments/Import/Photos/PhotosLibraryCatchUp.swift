@@ -76,6 +76,190 @@ enum PhotosLibraryStore {
         return count
     }
 
+    /// Follows photos deleted in Apple Photos: a photo nobody wrote anything
+    /// under (no memory, comment or note, by either person) goes to Recently
+    /// Deleted, as if deleted here, and is remembered as deleted with Photos,
+    /// so restoring it in Photos brings it back. A photo with words stays,
+    /// marked as no longer in Photos. Only this Mac's own photos. Returns the
+    /// local identifiers moved to Recently Deleted.
+    @discardableResult
+    static func followDeletions(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> [String] {
+        guard !localIdentifiers.isEmpty else { return [] }
+        let ids = Set(localIdentifiers)
+        let context = ModelContext(container)
+        let photos = MediaSource.photos.rawValue
+        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos })
+        descriptor.propertiesToFetch = [\.id, \.photosLocalIdentifier, \.photosAssetMissing, \.ownerAccountID, \.deletedAt]
+        let items = try context.fetch(descriptor).filter { item in
+            item.photosLocalIdentifier.map(ids.contains) == true
+                && (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID
+        }
+        guard !items.isEmpty else { return [] }
+        let withWords = try idsWithWords(items, context: context)
+        var trashed: [String] = []
+        var changedAny = false
+        for item in items {
+            var changed = false
+            if item.photosAssetMissing != true {
+                item.photosAssetMissing = true
+                changed = true
+            }
+            if item.deletedAt == nil, !withWords.contains(item.id), let local = item.photosLocalIdentifier {
+                item.deletedAt = now
+                item.deletedBy = MomentsAccount.localID
+                item.updatedBy = MomentsAccount.localID
+                trashed.append(local)
+                changed = true
+            }
+            guard changed else { continue }
+            item.updatedAt = now
+            changedAny = true
+        }
+        guard changedAny else { return [] }
+        // Remembered before the save, so a restore in Photos that arrives
+        // right after finds it.
+        PhotosDeletedWithPhotos.add(trashed)
+        try context.save()
+        return trashed
+    }
+
+    /// Brings back photos that went to Recently Deleted because they were
+    /// deleted in Apple Photos, once Photos has them again (restored from its
+    /// own Recently Deleted). Photos deleted in Moments by hand stay where
+    /// they are. Returns the local identifiers brought back.
+    @discardableResult
+    static func followRestores(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> [String] {
+        let followed = PhotosDeletedWithPhotos.identifiers()
+        let ids = Set(localIdentifiers).intersection(followed)
+        guard !ids.isEmpty else { return [] }
+        let context = ModelContext(container)
+        let photos = MediaSource.photos.rawValue
+        let items = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos }))
+        var restored: [String] = []
+        var changed = false
+        for item in items {
+            guard let local = item.photosLocalIdentifier, ids.contains(local), RecentlyDeleted.canDelete(item) else { continue }
+            if item.deletedAt != nil {
+                item.deletedAt = nil
+                item.deletedBy = nil
+                item.updatedBy = MomentsAccount.localID
+                restored.append(local)
+            } else if item.photosAssetMissing != true {
+                continue
+            }
+            // Brought back by hand already: it is in Photos again.
+            item.photosAssetMissing = false
+            item.updatedAt = now
+            changed = true
+        }
+        if changed { try context.save() }
+        PhotosDeletedWithPhotos.remove(Array(ids))
+        return restored
+    }
+
+    /// The items among `items` that someone wrote under: a memory, a comment
+    /// on one, or a note, with any text, by either person.
+    private static func idsWithWords(_ items: [MediaItem], context: ModelContext) throws -> Set<String> {
+        func written(_ text: String) -> Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        var found = Set<String>()
+        var memoryOwners: [String: String] = [:]
+        for item in items {
+            for memory in item.memories {
+                memoryOwners[memory.id] = item.id
+                if written(memory.text) { found.insert(item.id) }
+            }
+        }
+        let mediaIDs = items.map(\.id)
+        for start in stride(from: 0, to: mediaIDs.count, by: 500) {
+            let chunk = Array(mediaIDs[start..<min(start + 500, mediaIDs.count)])
+            for note in try context.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { chunk.contains($0.mediaID) })) where written(note.text) {
+                found.insert(note.mediaID)
+            }
+        }
+        let memoryIDs = Array(memoryOwners.keys)
+        for start in stride(from: 0, to: memoryIDs.count, by: 500) {
+            let chunk = Array(memoryIDs[start..<min(start + 500, memoryIDs.count)])
+            for comment in try context.fetch(FetchDescriptor<Comment>(predicate: #Predicate { chunk.contains($0.memoryID) })) where written(comment.text) {
+                if let owner = memoryOwners[comment.memoryID] { found.insert(owner) }
+            }
+        }
+        return found
+    }
+
+    /// What following edits made in Apple Photos changes in Moments.
+    struct EditPlan: Equatable, Sendable {
+        /// Assets whose date, place or size Moments takes over: the import
+        /// reads them again.
+        var refresh: [String] = []
+        /// A date or place changed, so chapters nobody touched are grouped
+        /// again; a new size alone changes no chapter.
+        var regroups = false
+        /// Photos (item ids) whose place follows their new camera location.
+        var placeFollows: [String] = []
+        /// This Mac's photos of the edited assets, item id by asset, for
+        /// their thumbnails.
+        var itemIDs: [String: String] = [:]
+    }
+
+    /// Compares what Apple Photos now says of edited assets with this Mac's
+    /// own photos in Moments (`PhotosEditFollowing`): a time corrected in
+    /// Moments and a location set by hand there stay. Photos in Recently
+    /// Deleted and the partner's photos are left alone.
+    static func editPlan(for facts: [PhotosAssetFacts], in container: ModelContainer) -> EditPlan {
+        guard !facts.isEmpty else { return EditPlan() }
+        let byLocal = Dictionary(facts.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { _, last in last })
+        let context = ModelContext(container)
+        let photos = MediaSource.photos.rawValue
+        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos && $0.deletedAt == nil })
+        descriptor.propertiesToFetch = [
+            \.id, \.photosLocalIdentifier, \.ownerAccountID, \.captureDate,
+            \.userCorrectedCaptureDateUTC, \.latitude, \.longitude, \.width, \.height
+        ]
+        var plan = EditPlan()
+        for item in (try? context.fetch(descriptor)) ?? [] {
+            guard let local = item.photosLocalIdentifier, let fact = byLocal[local],
+                  (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID else { continue }
+            plan.itemIDs[local] = item.id
+            let stored = PhotosEditFollowing.Stored(
+                captureDate: item.captureDate,
+                location: item.cameraLocation,
+                timeSetByHand: item.userCorrectedCaptureDateUTC != nil,
+                placeSetByHand: false
+            )
+            // A place the import would not keep (0, 0) is no place.
+            let location = fact.location.flatMap { point in
+                ImportLocation.usable(latitude: point.latitude, longitude: point.longitude).map { _ in point }
+            }
+            var changes = PhotosEditFollowing.changes(stored: stored, creationDate: fact.creationDate, location: location)
+            // Read only for a moved photo: it looks through the overrides.
+            if changes.contains(.place), item.manualLocation != nil { changes.remove(.place) }
+            // Cropped: the stored size is the old one.
+            let resized = fact.pixelWidth > 0 && fact.pixelHeight > 0
+                && (fact.pixelWidth != item.width || fact.pixelHeight != item.height)
+            guard !changes.isEmpty || resized else { continue }
+            plan.refresh.append(local)
+            if !changes.isEmpty { plan.regroups = true }
+            if changes.contains(.place) { plan.placeFollows.append(item.id) }
+        }
+        plan.refresh.sort()
+        plan.placeFollows.sort()
+        return plan
+    }
+
+    /// Moves photos to the place of their camera location, once the import
+    /// has read the new one (`ManualLocationEditing.followCameraLocation`).
+    /// Returns whether a new city or area waits for its name.
+    static func followPlaces(itemIDs: [String], in container: ModelContainer, now: Date = .now) throws -> Bool {
+        guard !itemIDs.isEmpty else { return false }
+        let context = ModelContext(container)
+        let items = try ChunkedFetch.itemsOrThrow(withIDs: itemIDs, context: context).filter { item in
+            item.deletedAt == nil && item.manualLocation == nil
+        }
+        let namesNeeded = ManualLocationEditing.followCameraLocation(of: items, context: context, now: now)
+        if context.hasChanges { try context.save() }
+        return namesNeeded
+    }
+
     /// Photos still in the library whose Apple Photos asset is gone.
     static func missingCount(in context: ModelContext) -> Int {
         let photos = MediaSource.photos.rawValue
@@ -115,5 +299,96 @@ enum PhotosRemovedInMoments {
         }
         guard all.count > before else { return }
         store.set(all, forKey: key)
+    }
+}
+
+/// Places and chapters still owed to edits made in Apple Photos. Written
+/// before the photos take an edit over and cleared once their places and
+/// chapters have followed, so a quit or a stop in between does not lose the
+/// move: by then the photo holds its new place, and comparing with Photos no
+/// longer shows it. A library decision, local to this Mac.
+enum PhotosEditsOwed {
+    static let placesKey = "moments.photos.editPlacesOwed"
+    static let regroupKey = "moments.photos.editRegroupOwed"
+
+    /// Photos (Moments identifiers) whose place has to follow their new
+    /// camera location.
+    static func places(store: any DecisionStore = LibraryDecisions.shared) -> [String] {
+        store.stringArray(forKey: placesKey) ?? []
+    }
+
+    static func regroups(store: any DecisionStore = LibraryDecisions.shared) -> Bool {
+        store.object(forKey: regroupKey) as? Bool ?? false
+    }
+
+    static func owe(places: [String], regroups: Bool, store: any DecisionStore = LibraryDecisions.shared) {
+        if places.isEmpty { store.removeObject(forKey: placesKey) } else { store.set(places, forKey: placesKey) }
+        if regroups { store.set(true, forKey: regroupKey) } else { store.removeObject(forKey: regroupKey) }
+    }
+
+    static func clear(store: any DecisionStore = LibraryDecisions.shared) {
+        store.removeObject(forKey: placesKey)
+        store.removeObject(forKey: regroupKey)
+    }
+}
+
+/// The members of the chosen albums when Moments last looked, so a photo
+/// added to one of them later is found (`PhotosLibraryChanges.addedToAlbums`).
+/// Kept for one set of albums; choosing other albums starts over. Local
+/// identifiers of this Mac's library. A library decision: local, travels
+/// with backups, never synced.
+enum PhotosAlbumMembers {
+    static let key = "moments.photos.albumMembersSeen"
+    static let albumsKey = "moments.photos.albumMembersSeenAlbums"
+
+    /// The members seen for exactly these albums; nil before the first look.
+    static func seen(for albums: [String], store: any DecisionStore = LibraryDecisions.shared) -> Set<String>? {
+        guard let stored = store.stringArray(forKey: albumsKey), Set(stored) == Set(albums),
+              let members = store.stringArray(forKey: key) else { return nil }
+        return Set(members)
+    }
+
+    static func remember(_ members: Set<String>, for albums: [String], store: any DecisionStore = LibraryDecisions.shared) {
+        store.set(members.sorted(), forKey: key)
+        store.set(Array(Set(albums)).sorted(), forKey: albumsKey)
+    }
+}
+
+/// The Apple Photos assets whose photos went to Recently Deleted because
+/// they were deleted in Photos, so restoring one in Photos brings its photo
+/// back, and a photo deleted here by hand is never brought back that way.
+/// Local identifiers of this Mac's own photos only. A library decision:
+/// local, travels with backups, never synced.
+enum PhotosDeletedWithPhotos {
+    static let key = "moments.photos.deletedWithPhotos"
+    private static let lock = NSLock()
+
+    static func identifiers(store: any DecisionStore = LibraryDecisions.shared) -> Set<String> {
+        Set(store.stringArray(forKey: key) ?? [])
+    }
+
+    static func add(_ identifiers: [String], store: any DecisionStore = LibraryDecisions.shared) {
+        guard !identifiers.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        var all = store.stringArray(forKey: key) ?? []
+        let before = all.count
+        var known = Set(all)
+        for identifier in identifiers where known.insert(identifier).inserted {
+            all.append(identifier)
+        }
+        guard all.count > before else { return }
+        store.set(all, forKey: key)
+    }
+
+    static func remove(_ identifiers: [String], store: any DecisionStore = LibraryDecisions.shared) {
+        guard !identifiers.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let gone = Set(identifiers)
+        let all = store.stringArray(forKey: key) ?? []
+        let kept = all.filter { !gone.contains($0) }
+        guard kept.count < all.count else { return }
+        store.set(kept, forKey: key)
     }
 }

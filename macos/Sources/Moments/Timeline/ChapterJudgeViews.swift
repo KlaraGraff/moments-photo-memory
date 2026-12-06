@@ -101,17 +101,11 @@ struct ChapterJudgeProgressBanner: View {
     let total: Int
 
     var body: some View {
-        HStack(spacing: 10) {
-            ProgressView().controlSize(.small)
-            Text(String(localized: "Looking at what each chapter was… \(done) of \(total)"))
-                .foregroundStyle(Paper.muted)
-                .monospacedDigit()
-            Spacer(minLength: 0)
+        PaperBanner(symbol: "text.magnifyingglass", title: String(localized: "Looking at what each chapter was… \(done) of \(total)")) {
+            ProgressView(value: Double(min(done, total)), total: Double(max(total, 1)))
+                .frame(width: 120)
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("chapters.judge.progress")
     }
 }
@@ -123,25 +117,13 @@ struct ChapterQuestionBanner: View {
     let onLater: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "questionmark.bubble")
-                .foregroundStyle(Paper.accent)
-                .accessibilityHidden(true)
-            Text(String(localized: "\(count) chapters I'm not sure about. Can I ask you?"))
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
+        PaperBanner(symbol: "questionmark.bubble", title: String(localized: "\(count) chapters I'm not sure about. Can I ask you?")) {
             Button(String(localized: "Take a look"), action: onLook)
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("chapters.judge.banner.look")
             Button(String(localized: "Not now"), action: onLater)
                 .accessibilityIdentifier("chapters.judge.banner.later")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Paper.line))
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chapters.judge.banner")
     }
 }
@@ -213,29 +195,21 @@ struct ChapterAskSheet: View {
 
     private var question: ChapterQuestion? { questions.indices.contains(progress.index) ? questions[progress.index] : nil }
 
+    private var title: String {
+        guard let question else { return "" }
+        return question.place.map { String(localized: "What were these days in \($0)?") } ?? String(localized: "What were these days?")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        PaperSheet(title, subtitle: question?.facts) {
             if let question {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(question.place.map { String(localized: "What were these days in \($0)?") } ?? String(localized: "What were these days?"))
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(Paper.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(verbatim: "\(progress.index + 1) / \(questions.count)")
-                        .foregroundStyle(Paper.muted)
-                        .monospacedDigit()
-                        .accessibilityIdentifier("chapters.ask.counter")
-                }
-                HStack(spacing: 5) {
-                    ForEach(Array(question.photos.prefix(4).enumerated()), id: \.element.id) { position, item in
-                        ChapterAskPhoto(item: item, position: position) { onOpenPhoto(question, item.id) }
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 5) {
+                        ForEach(Array(question.photos.prefix(4).enumerated()), id: \.element.id) { position, item in
+                            ChapterAskPhoto(item: item, position: position) { onOpenPhoto(question, item.id) }
+                        }
                     }
-                }
-                Text(question.facts)
-                    .foregroundStyle(Paper.muted)
-                    .monospacedDigit()
-                if progress.isTyping { typing(question) } else { choices(question) }
-                HStack {
+                    if progress.isTyping { typing(question) } else { choices(question) }
                     Button(String(localized: "Why ask")) { isShowingWhy = true }
                         .buttonStyle(.link)
                         .font(.callout)
@@ -243,20 +217,22 @@ struct ChapterAskSheet: View {
                             ChapterWhyView(kind: question.verdict.kind, verdict: question.verdict, action: .ask, choices: [], onChange: { _ in })
                         }
                         .accessibilityIdentifier("chapters.ask.why")
-                    Spacer()
-                    Button(String(localized: "Not now")) {
-                        onLater(question)
-                        next()
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Paper.muted)
-                    .accessibilityIdentifier("chapters.ask.later")
                 }
             }
+        } footer: {
+            if let question {
+                Text(verbatim: "\(progress.index + 1) / \(questions.count)")
+                    .foregroundStyle(Paper.muted)
+                    .monospacedDigit()
+                    .accessibilityIdentifier("chapters.ask.counter")
+                Button(String(localized: "Not now")) {
+                    onLater(question)
+                    next()
+                }
+                .accessibilityIdentifier("chapters.ask.later")
+            }
         }
-        .padding(22)
         .frame(width: 440)
-        .background(Paper.raised)
         // Space opens the first photo large, as in Finder's Quick Look. A
         // shortcut, not a focusable sheet: that kept clicks from the buttons.
         // While a kind is being typed the space is the field's own.
@@ -300,10 +276,10 @@ struct ChapterAskSheet: View {
                 .fontWeight(isGuess ? .semibold : .regular)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
+                .padding(.vertical, 10)
                 .padding(.horizontal, 12)
                 .foregroundStyle(isGuess ? Color.white : Paper.ink)
-                .background(isGuess ? Paper.accent : Paper.well, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .background(isGuess ? Paper.accent : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("chapters.ask.choice.\(id)")
@@ -313,7 +289,7 @@ struct ChapterAskSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 TextField(String(localized: "A kind, like Project visit"), text: $progress.typed)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.paper)
                     .onSubmit { saveTyped(question) }
                     .accessibilityIdentifier("chapters.ask.typed")
                 Button(String(localized: "Save")) { saveTyped(question) }
@@ -359,12 +335,12 @@ private struct ChapterAskPhoto: View {
             ThumbnailView(item: item, width: 96, height: 76)
                 .frame(maxWidth: .infinity)
                 .frame(height: 76)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous)
                         .fill(Paper.shadow.opacity(isHovering ? 0.08 : 0))
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
         }
         .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
@@ -409,7 +385,7 @@ struct ChapterWhyView: View {
                 if isTyping {
                     HStack(spacing: 6) {
                         TextField(String(localized: "A kind, like Project visit"), text: $typed)
-                            .textFieldStyle(.roundedBorder)
+                            .textFieldStyle(.paper)
                             .onSubmit(saveTyped)
                         Button(String(localized: "Save"), action: saveTyped)
                             .disabled(ChapterKind.cleanLabel(typed) == nil)
@@ -424,7 +400,7 @@ struct ChapterWhyView: View {
                 }
             }
         }
-        .padding(.vertical, 18)
+        .padding(.vertical, 16)
         .padding(.horizontal, 20)
         .frame(width: 400, alignment: .leading)
         .background(Paper.raised)
@@ -509,7 +485,7 @@ struct ChapterKindTag: View {
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
             }
             .font(.caption)
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .padding(.vertical, 2)
             .foregroundStyle(Paper.ink)
             .background(Paper.well, in: Capsule())
@@ -570,8 +546,7 @@ struct ChapterCheckBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Paper.rule))
+        .paperCard(padding: 0)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chapters.check")
     }

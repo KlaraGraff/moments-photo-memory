@@ -157,6 +157,20 @@ class CheckDocsTests(unittest.TestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("testFoo", messages[0])
 
+    def test_iphone_tests_and_folders_are_checked_too(self):
+        self.repo.write(
+            "macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift",
+            "final class ChaptersTourUITests: XCTestCase {\n    func testTour() {}\n}\n",
+        )
+        self.repo.write("docs/notes.md", (
+            "# Notes\n\n`MomentsPhoneUITests/ChaptersTourUITests/testTour`, "
+            "`MomentsPhoneUITests/ChaptersTourUITests/testGone`, `MomentsPhone/Gone`.\n"
+        ))
+        messages = self.messages()
+        self.assertEqual(len(messages), 2, messages)
+        self.assertTrue(any("testGone" in m for m in messages))
+        self.assertTrue(any("MomentsPhone/Gone" in m for m in messages))
+
     def test_archived_documents_are_not_checked(self):
         self.repo.write("docs/archive/old.md", "# Old\n\n`scripts/gone.py`\n")
         self.assertEqual(self.messages(), [])
@@ -1043,6 +1057,226 @@ class MotionGuideTests(unittest.TestCase):
         self.assertEqual(set(blocks["tempos"]), set(steps))
         self.assertGreaterEqual(len(blocks["numbers"]), 15)
         self.assertEqual(MODULE.check_motion(repo), [])
+
+
+UI_PAPER = """import SwiftUI
+
+enum Paper {
+    static let canvas = Color(red: 0.984, green: 0.945, blue: 0.918)
+    static let content = canvas
+    static let ink = Color(red: 0.227, green: 0.165, blue: 0.141)
+}
+
+enum PaperType {
+    static let title = Font.system(size: 21, weight: .medium, design: .serif)
+    static let memory = Font.system(.body, design: .serif)
+}
+
+enum PaperRadius {
+    static let photo: CGFloat = 6
+    static let card: CGFloat = 12
+}
+
+enum PaperMetrics {
+    static let screenInset: CGFloat = 34
+    static let steps: [CGFloat] = [10, 12, 16]
+}
+"""
+
+
+def ui_doc(rules):
+    rows = "\n".join(f"| `{rule}` | 拦 | 改 |" for rule in rules)
+    return f"""# 界面规范
+
+<!-- ui: colours -->
+| 名字 | 色值 | 用在哪 |
+|---|---|---|
+| `Paper.canvas` | #FBF1EA | 底色（`Paper.content` 是同一个） |
+| `Paper.ink` | #3A2A24 | 字 |
+<!-- end ui -->
+
+<!-- ui: type -->
+| 名字 | 字号 | 用在哪 |
+|---|---|---|
+| `PaperType.title` | 21 | 标题 |
+| `PaperType.memory` | 正文 13 衬线 | 回忆 |
+<!-- end ui -->
+
+<!-- ui: corners -->
+| 名字 | 圆角 | 用在哪 |
+|---|---|---|
+| `PaperRadius.photo` | 6 | 照片 |
+| `PaperRadius.card` | 12 | 卡片 |
+<!-- end ui -->
+
+- 8 点以上只用 `PaperMetrics.steps` 里的档：10、12、16。
+- 页面左右 `PaperMetrics.screenInset`（34）。
+
+<!-- ui: rules -->
+| 规则 | 拦什么 | 改成 |
+|---|---|---|
+{rows}
+<!-- end ui -->
+"""
+
+
+class UIGuideTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.repo = Fixture(self.directory.name)
+        spec = importlib.util.spec_from_file_location("check_design_for_docs", ROOT / "scripts" / "check_design.py")
+        design = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(design)
+        self.rules = design.ui_rules()
+        self.repo.write("scripts/check_design.py", (ROOT / "scripts" / "check_design.py").read_text())
+        self.repo.write("macos/Sources/Moments/Design/Paper.swift", UI_PAPER)
+        self.repo.write("docs/architecture.md", ARCHITECTURE.replace(
+            "| `macos/Sources/Moments/A` | the A screen |",
+            "| `macos/Sources/Moments/A` | the A screen |\n| `macos/Sources/Moments/Design` | the look |").replace(
+            "| `scripts/check_x.py` | x | `linux.yml` |",
+            "| `scripts/check_x.py` | x | `linux.yml` |\n| `scripts/check_design.py` | design | `linux.yml` |"))
+        self.repo.write("docs/design/ui.md", ui_doc(self.rules))
+        self.repo.commit("Look")
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def messages(self, base=None, body=""):
+        return [problem.message for problem in self.repo.problems(base, body)]
+
+    def change(self, name, old, new):
+        path = self.repo.root / name
+        text = path.read_text()
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new, 1))
+
+    def paper(self, old, new):
+        self.change("macos/Sources/Moments/Design/Paper.swift", old, new)
+
+    def doc(self, old, new):
+        self.change("docs/design/ui.md", old, new)
+
+    def test_a_spec_that_matches_the_code_passes(self):
+        self.assertEqual([p.show() for p in self.repo.problems()], [])
+
+    def test_a_changed_colour_is_reported_on_its_row_with_both_values(self):
+        self.paper("ink = Color(red: 0.227", "ink = Color(red: 0.300")
+        problems = self.repo.problems()
+        self.assertEqual(len(problems), 1)
+        self.assertIn("#4C2A24", problems[0].message)
+        self.assertIn("#3A2A24", problems[0].message)
+        text = (self.repo.root / "docs/design/ui.md").read_text().splitlines()
+        self.assertIn("`Paper.ink`", text[problems[0].line - 1])
+
+    def test_a_new_colour_needs_a_row_but_another_name_for_one_does_not(self):
+        self.paper("    static let content = canvas\n",
+                   "    static let content = canvas\n    static let page = content\n"
+                   "    static let sage = Color(red: 0.365, green: 0.478, blue: 0.310)\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`Paper.sage`（#5D7A4F）", messages[0])
+        self.assertIn("maple", messages[0])
+
+    def test_a_renamed_colour_loses_its_row(self):
+        self.paper("static let ink =", "static let text =")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("`Paper.text`" in m for m in messages))
+        self.assertTrue(any("`Paper.ink`" in m and "找不到" in m for m in messages))
+
+    def test_type_sizes_and_text_styles_are_checked(self):
+        self.paper("Font.system(size: 21,", "Font.system(size: 20,")
+        self.paper("Font.system(.body, design: .serif)", "Font.system(.callout, design: .serif)")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("`PaperType.title`" in m and "20" in m and "21" in m for m in messages))
+        self.assertTrue(any("`PaperType.memory`" in m and "12" in m and "13" in m for m in messages))
+
+    def test_a_type_the_check_cannot_measure_is_reported(self):
+        self.paper("    static let memory = Font.system(.body, design: .serif)\n",
+                   "    static let memory = Font.system(.body, design: .serif)\n"
+                   "    static let custom = Font.custom(\"Hoefler\", size: 14)\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("`PaperType.custom`", messages[0])
+
+    def test_corners_are_checked_both_ways(self):
+        self.paper("static let card: CGFloat = 12", "static let card: CGFloat = 11")
+        self.paper("    static let photo: CGFloat = 6\n", "    static let photo: CGFloat = 6\n    static let sheet: CGFloat = 16\n")
+        self.doc("| `PaperRadius.card` | 12 | 卡片 |", "| `PaperRadius.card` | 12 | 卡片 |\n| `PaperRadius.gone` | 3 | 没了 |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 3)
+        self.assertTrue(any("`PaperRadius.card`" in m and "11" in m for m in messages))
+        self.assertTrue(any("`PaperRadius.sheet`（16）" in m for m in messages))
+        self.assertTrue(any("`PaperRadius.gone`" in m and "找不到" in m for m in messages))
+
+    def test_spacing_steps_and_named_insets_match_the_code(self):
+        self.paper("[10, 12, 16]", "[10, 12, 14, 16]")
+        self.doc("`PaperMetrics.screenInset`（34）", "`PaperMetrics.screenInset`（32）")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any("10、12、14、16" in m and "10、12、16" in m for m in messages))
+        self.assertTrue(any("screenInset" in m and "34" in m and "32" in m for m in messages))
+        self.doc("`PaperMetrics.screenInset`（32）", "`PaperMetrics.pageInset`（34）")
+        self.assertTrue(any("pageInset" in m and "找不到" in m for m in self.messages()))
+
+    def test_the_steps_sentence_must_be_there(self):
+        self.doc("- 8 点以上只用 `PaperMetrics.steps` 里的档：10、12、16。\n", "")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("PaperMetrics.steps", messages[0])
+
+    def test_every_rule_about_the_look_has_a_row_and_no_row_is_made_up(self):
+        self.doc(f"| `{self.rules[0]}` | 拦 | 改 |\n", "| `made-up` | 拦 | 改 |\n")
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertTrue(any(f"`{self.rules[0]}`" in m and "还没写进" in m for m in messages))
+        self.assertTrue(any("`made-up`" in m for m in messages))
+
+    def test_a_rule_that_is_not_about_the_look_may_be_listed(self):
+        self.doc(f"| `{self.rules[0]}` | 拦 | 改 |\n", f"| `{self.rules[0]}` | 拦 | 改 |\n| `silent-save` | 拦 | 改 |\n")
+        self.assertEqual(self.messages(), [])
+
+    def test_markers_loose_rows_and_unknown_tables_are_reported(self):
+        self.doc("| `Paper.ink` | #3A2A24 | 字 |\n<!-- end ui -->", "| Paper.ink | #3A2A24 | 字 |\n<!-- end ui -->")
+        self.assertTrue(any("反引号" in m for m in self.messages()))
+        self.doc("| Paper.ink | #3A2A24 | 字 |\n<!-- end ui -->", "| `Paper.ink` | #3A2A24 | 字 |")
+        self.assertTrue(any("end ui" in m for m in self.messages()))
+        self.doc("<!-- ui: corners -->", "<!-- ui: shapes -->")
+        messages = self.messages()
+        self.assertTrue(any("`<!-- ui: shapes -->`" in m for m in messages))
+        self.assertTrue(any("`<!-- ui: corners -->`" in m for m in messages))
+
+    def test_a_row_written_twice_is_reported(self):
+        self.doc("| `PaperRadius.card` | 12 | 卡片 |", "| `PaperRadius.card` | 12 | 卡片 |\n| `PaperRadius.card` | 12 | 又一次 |")
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("两次", messages[0])
+
+    def test_the_spec_may_not_go_while_the_tiers_are_there(self):
+        (self.repo.root / "docs/design/ui.md").unlink()
+        messages = self.messages()
+        self.assertEqual(len(messages), 1)
+        self.assertIn("界面规范不见了", messages[0])
+
+    def test_changing_paper_swift_needs_the_spec_on_a_pull_request(self):
+        self.repo.git("checkout", "-q", "-b", "topic")
+        self.paper("static let card: CGFloat = 12", "static let card: CGFloat = 12 // cards")
+        self.repo.commit("Touch the look")
+        messages = self.messages(base="main")
+        self.assertEqual(len(messages), 1)
+        self.assertIn("docs/design/ui.md", messages[0])
+        self.assertEqual(self.messages(base="main", body="Docs-not-needed: a comment only\n"), [])
+
+    def test_this_repository_lists_every_colour_type_corner_and_rule(self):
+        repo = MODULE.Repo(ROOT)
+        text = repo.text(MODULE.UI_DOC)
+        blocks = {arg: rows for _, arg, _, rows, _ in MODULE.table_blocks(text, ("ui",))}
+        self.assertGreaterEqual(len(blocks["colours"]), 14)
+        self.assertGreaterEqual(len(blocks["type"]), 6)
+        self.assertEqual(len(blocks["corners"]), 6)
+        self.assertTrue(set(self.rules) <= set(blocks["rules"]))
+        self.assertEqual(MODULE.check_ui(repo), [])
 
 
 if __name__ == "__main__":

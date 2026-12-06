@@ -52,16 +52,14 @@ struct RecentlyDeletedScreen: View {
                     .padding(.bottom, 14)
             }
             if items.isEmpty && hiddenScreens.isEmpty {
-                ContentUnavailableView {
-                    Label(String(localized: "Nothing in Recently Deleted"), systemImage: "trash")
-                } description: {
-                    Text(String(localized: "Photos you delete wait here for 30 days."))
-                }
-                .foregroundStyle(Paper.muted)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                PaperEmptyState(
+                    symbol: "trash",
+                    title: String(localized: "Nothing in Recently Deleted"),
+                    message: String(localized: "Photos you delete wait here for 30 days.")
+                )
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 30) {
+                    VStack(alignment: .leading, spacing: 32) {
                         if !items.isEmpty {
                             LazyVGrid(columns: Self.columns, spacing: 16) {
                                 ForEach(items, id: \.id) { item in

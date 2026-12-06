@@ -419,6 +419,106 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         XCTAssertEqual(source.authorizationRequests, 0)
     }
 
+    /// With Moments following Photos, a photo deleted while Moments was
+    /// closed goes to Recently Deleted at launch, and one restored while it
+    /// was closed comes back.
+    func testDeletionsAndRestoresWhileClosedAreFollowedAtLaunch() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(true, forKey: PhotosImportController.automaticDefaultsKey)
+        let source = LaunchPhotosSource(assets: [
+            asset("synthetic-launch-follow-gone", album: nil),
+            asset("synthetic-launch-follow-back", album: nil, offset: 60)
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        // Deleted in Photos earlier, while Moments was open.
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: ["synthetic-launch-follow-back"], in: container), ["synthetic-launch-follow-back"])
+
+        source.assets = [asset("synthetic-launch-follow-back", album: nil, offset: 60)]
+        source.historyResult = PhotosHistory(
+            batches: [PhotosChangeBatch(inserted: ["synthetic-launch-follow-back"], deleted: ["synthetic-launch-follow-gone"])],
+            token: token("t2")
+        )
+        let relaunched = makeController(source, defaults: defaults, container: container)
+        await relaunched.catchUpAtLaunch()
+
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        let gone = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-follow-gone" })
+        let back = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-follow-back" })
+        XCTAssertNotNil(gone.deletedAt)
+        XCTAssertNil(back.deletedAt)
+        XCTAssertEqual(back.photosAssetMissing, false)
+        XCTAssertTrue(relaunched.pendingNewAssetIdentifiers.isEmpty, "a restored photo is not a new one")
+        XCTAssertEqual(relaunched.missingAssetCount, 0)
+    }
+
+    /// Edited in Photos while Moments was closed: the new time comes in at
+    /// launch, an edited photo's thumbnails saved before the edit are made
+    /// again, and the token waits until the edits are followed.
+    func testEditsWhileClosedAreFollowedAtLaunch() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(true, forKey: PhotosImportController.automaticDefaultsKey)
+        let source = LaunchPhotosSource(assets: [
+            asset("synthetic-launch-edit-time", album: nil),
+            asset("synthetic-launch-edit-look", album: nil, offset: 60)
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+
+        source.assets = [
+            asset("synthetic-launch-edit-time", album: nil, offset: 3 * 86_400),
+            asset("synthetic-launch-edit-look", album: nil, offset: 60)
+        ]
+        source.adjusted = ["synthetic-launch-edit-look"]
+        source.token = token("t2")
+        source.historyResult = PhotosHistory(
+            batches: [PhotosChangeBatch(updated: ["synthetic-launch-edit-time", "synthetic-launch-edit-look"])],
+            token: token("t2")
+        )
+        let relaunched = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        var remade: [String: Date] = [:]
+        relaunched.photosLooksChanged = { _, ifSavedBefore in remade = ifSavedBefore }
+        await relaunched.catchUpAtLaunch()
+        try await wait(relaunched) { $0.editRounds == 1 }
+
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        let timed = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-edit-time" })
+        let looked = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-edit-look" })
+        XCTAssertEqual(timed.captureDate, date.addingTimeInterval(3 * 86_400))
+        XCTAssertEqual(remade, [looked.id: source.modifiedAt], "only the edited one; Photos also updates assets for its own work")
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t2"))
+        XCTAssertTrue(relaunched.pendingNewAssetIdentifiers.isEmpty)
+    }
+
+    /// Turned off: edits made while Moments was closed are left alone and
+    /// the token moves on.
+    func testEditsWhileClosedAreNotFollowedWhenTurnedOff() async throws {
+        let defaults = try makeDefaults()
+        let source = LaunchPhotosSource(assets: [asset("synthetic-launch-edit-off", album: nil)])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+
+        source.assets = [asset("synthetic-launch-edit-off", album: nil, offset: 3 * 86_400)]
+        source.token = token("t2")
+        source.historyResult = PhotosHistory(batches: [PhotosChangeBatch(updated: ["synthetic-launch-edit-off"])], token: token("t2"))
+        let relaunched = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t2"))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(relaunched.editRounds, 0)
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(items.first?.captureDate, date)
+    }
+
     // MARK: - Helpers
 
     private static let tokenKey = "Moments.photosImport.changeToken"
@@ -528,6 +628,23 @@ private final class LaunchPhotosSource: PhotosAssetSource {
     }
 
     func currentChangeToken() -> Data? { token }
+
+    /// Assets edited in Photos, and when Photos last updated any asset.
+    var adjusted: Set<String> = []
+    let modifiedAt = Date(timeIntervalSince1970: 1_768_089_600)
+
+    func assetFacts(for identifiers: [String]) async throws -> [PhotosAssetFacts] {
+        let wanted = Set(identifiers)
+        return assets.filter { (asset: PhotosAssetDescriptor) -> Bool in wanted.contains(asset.localIdentifier) }.map { (asset: PhotosAssetDescriptor) -> PhotosAssetFacts in
+            PhotosAssetFacts(
+                localIdentifier: asset.localIdentifier,
+                creationDate: asset.creationDate,
+                location: asset.location,
+                modificationDate: modifiedAt,
+                hasAdjustments: adjusted.contains(asset.localIdentifier)
+            )
+        }
+    }
 
     func history(since token: Data) async throws -> PhotosHistory {
         historyTokens.append(token)

@@ -137,6 +137,12 @@ class Device:
         except LabError:
             return False
 
+    def note_pid(self, value) -> None:
+        """Keeps the app's process ID from an answer or its hello (a whole
+        number; JSON's true is not one)."""
+        if type(value) is int and value > 1:
+            self.pids.add(value)
+
     def wait_hello(self, timeout: float) -> dict:
         """The app's hello. Stops at once when the app is gone (two looks,
         10 s apart), and otherwise says where to look."""
@@ -146,6 +152,7 @@ class Device:
         while self.clock() < deadline:
             hello = self.read_hello()
             if hello is not None:
+                self.note_pid(hello.get("pid"))
                 return hello
             if self.gone is not None and self.clock() >= next_look:
                 next_look = self.clock() + 10
@@ -193,9 +200,8 @@ class Device:
                 if not answer.get("ok"):
                     raise LabError(f"{self.name} {op}: {answer.get('error')}")
                 result = answer.get("result", {})
-                pid = result.get("pid") if isinstance(result, dict) else None
-                if isinstance(pid, (int, float)) and int(pid) > 0:
-                    self.pids.add(int(pid))
+                if isinstance(result, dict):
+                    self.note_pid(result.get("pid"))
                 return result
             self.sleep(self.poll)
         self.transcript.append({"op": op, "args": _redact(args), "ok": None, "error": "no answer"})
@@ -340,6 +346,9 @@ class Scenario:
         # just registered (12-06).
         self.first_push_wait = first_push_wait
         self.poll = poll
+        # Past the usual wait only a push can help, and syncing every few
+        # seconds for 25 minutes would only spend CloudKit's request budget.
+        self.slow_poll = 30.0
         self.clock = clock
         self.sleep = sleep
         self.report = Report(run_id=self.run_id, started=_dt.datetime.now().isoformat(timespec="seconds"))
@@ -353,7 +362,8 @@ class Scenario:
         `check` holds. `read_only` only reads: the app's own passes do the
         rest."""
         limit = self.wait_timeout if timeout is None else timeout
-        deadline = self.clock() + limit
+        start = self.clock()
+        deadline = start + limit
         other = self.partner if device is self.owner else self.owner
         last: dict = {}
         while True:
@@ -368,7 +378,9 @@ class Scenario:
                 raise LabError(f"{device.name}: still not {what} after {limit:.0f} s "
                                f"(phase {last.get('phase')}, sync {json.dumps(last.get('sync'))}, "
                                f"error {last.get('lastError')})")
-            self.sleep(self.poll)
+            slow = self.clock() - start >= self.wait_timeout
+            self.sleep(min(max(self.poll, self.slow_poll) if slow else self.poll,
+                           max(deadline - self.clock(), 0.0)))
 
     def wait_phase(self, device: Device, phases: set[str], timeout: float | None = None, sync_both: bool = False) -> dict:
         return self.wait_for(device, f"in phase {sorted(phases)}", lambda s: s.get("phase") in phases,
@@ -789,6 +801,12 @@ class Lab:
             raise LabError(f"{role}: the helper in {self.user(role)!r} will not run the lab: {beat['problem']}")
         return beat
 
+    def app_pids(self, role: str) -> set[int]:
+        """The Moments process IDs the helper's last beat saw in that test
+        user (also when the app never answered)."""
+        beat = self.helper(role) or {}
+        return {int(part) for part in str(beat.get("pid") or "").split() if part.isdigit() and int(part) > 1}
+
     def app_gone(self, role: str) -> bool:
         """Whether the helper's last beat (at most 30 s old) saw no Moments
         running in that test user."""
@@ -886,7 +904,8 @@ class Lab:
             if raw.exists():
                 raw.unlink()
 
-    def collect_system_log(self, role: str, folder: Path, since: str, pids: Iterable[int] = ()) -> None:
+    def collect_system_log(self, role: str, folder: Path, since: str, pids: Iterable[int] = (),
+                           other_pids: Iterable[int] = ()) -> None:
         """What macOS logged for the lab's app in that test user since
         `since` (local time, "YYYY-MM-DD HH:MM:SS"), read by this user: the
         test user may not read the system log, and an app that never started
@@ -895,9 +914,10 @@ class Lab:
 
         The log names a program by the first path it saw that build at, so
         both test users' copies show under one of their paths: this app's
-        lines are picked by its process IDs (`pids`, from its answers). An
-        app that never answered is looked for under both lab paths, and the
-        file says the other app's lines may be in it."""
+        lines are picked by its process IDs (`pids`, from its answers and its
+        helper's beats). An app with none known is looked for under both lab
+        paths, leaving out the other app's (`other_pids`), and the file says
+        the other app's lines may still be in it."""
         target = folder / f"{role}-system.log"
         homes = []
         for each in ROLES:
@@ -909,15 +929,20 @@ class Lab:
                 homes.append(pwd.getpwnam(user).pw_dir)
             except KeyError:
                 homes.append(f"/Users/{user}")
-        known = sorted({int(pid) for pid in pids if int(pid) > 0})
-        if known:
+        def listed(values: Iterable[int]) -> str:
+            return "{" + ", ".join(str(value) for value in sorted({int(v) for v in values if int(v) > 1})) + "}"
+        if any(int(pid) > 1 for pid in pids):
             header = ""
-            predicate = f"processIdentifier IN {{{', '.join(str(pid) for pid in known)}}}"
+            # By name too: a process ID of a Moments that quit can be reused.
+            predicate = f'process == "Moments" AND processIdentifier IN {listed(pids)}'
         else:
-            header = ("# This app never answered with its process ID, so these are the lines of both lab apps "
-                      "(macOS shows one build under one path); the other app's are in here too.\n")
-            predicate = " OR ".join(f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"'
-                                    for home in homes)
+            header = ("# This app's process ID is not known, so these are the lines of both lab apps (macOS "
+                      "shows one build under one path), less the other app's known ones; the other app's may "
+                      "still be in here.\n")
+            predicate = "(" + " OR ".join(f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"'
+                                          for home in homes) + ")"
+            if any(int(pid) > 1 for pid in other_pids):
+                predicate += f" AND NOT processIdentifier IN {listed(other_pids)}"
         command = ["/usr/bin/log", "show", "--start", since, "--info", "--style", "compact",
                    "--predicate", predicate]
         try:
@@ -931,12 +956,12 @@ class Lab:
         except (OSError, subprocess.SubprocessError) as error:
             target.write_text(f"log show failed: {error}\n")
 
-    def collect_pushes(self, folder: Path, since: str) -> dict[str, int]:
+    def collect_pushes(self, folder: Path, since: str) -> dict[str, int | None]:
         """The pushes for Moments that reached each test user since `since`,
         as each user's usernoted logged them, into `folder` as `pushes.log`.
         The sync engine fetches the other Mac's changes when a push comes
         (or at launch), so a step that waits for one needs a push. Returns
-        how many came per role."""
+        how many came per role, None where that could not be read."""
         roles_by_uid: dict[int, str] = {}
         for role in ROLES:
             try:
@@ -944,18 +969,24 @@ class Lab:
             except KeyError:
                 continue
         # usernoted runs once per logged-in user and keeps running.
-        listing = run(["/bin/ps", "-axo", "pid=,uid=,comm="], check=False, capture=True, timeout=30,
+        # Wide, so a long path is never cut; "(usernoted)" when ps may not
+        # read its arguments.
+        listing = run(["/bin/ps", "-axww", "-o", "pid=,uid=,comm="], check=False, capture=True, timeout=30,
                       errors="replace")
         roles_by_pid: dict[int, str] = {}
         for line in listing.stdout.splitlines():
             parts = line.split(None, 2)
             if (len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit()
-                    and parts[2].endswith("/usernoted") and int(parts[1]) in roles_by_uid):
+                    and os.path.basename(parts[2].strip().strip("()")) == "usernoted"
+                    and int(parts[1]) in roles_by_uid):
                 roles_by_pid[int(parts[0])] = roles_by_uid[int(parts[1])]
         command = ["/usr/bin/log", "show", "--start", since, "--style", "compact", "--predicate",
                    'process == "usernoted" AND eventMessage CONTAINS "momentsphotomemory"']
         result = run(command, check=False, capture=True, timeout=300, errors="replace")
-        counts = {role: 0 for role in ROLES}
+        # A role whose usernoted is not found, or a log that could not be
+        # read, is unknown rather than pushless.
+        found = set(roles_by_pid.values()) if result.returncode == 0 else set()
+        counts: dict[str, int | None] = {role: (0 if role in found else None) for role in ROLES}
         kept = []
         for line in result.stdout.splitlines():
             # Only the one-line events of the lab users (not a push's payload).
@@ -964,7 +995,7 @@ class Lab:
             if role is None:
                 continue
             kept.append(f"{role}: {line}\n")
-            if "Received push from topic" in line:
+            if "Received push from topic" in line and counts[role] is not None:
                 counts[role] += 1
         (folder / "pushes.log").write_text("".join(kept) + result.stderr)
         return counts
@@ -1195,15 +1226,19 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
         try:
             counts = lab.collect_pushes(out, since)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            report.notes.append(f"the pushes could not be read: {error}")
+            report.notes.append(f"The pushes could not be read: {error}")
         else:
             report.notes.append("Pushes that reached each test user during the run (pushes.log): "
-                                + ", ".join(f"{role} {counts[role]}" for role in ROLES))
+                                + ", ".join(f"{role} {'unknown' if counts[role] is None else counts[role]}"
+                                            for role in ROLES))
             for role in ROLES:
-                if not counts[role]:
-                    report.notes.append(f"{role}: no push came, so that Mac only fetches the other Mac's "
-                                        "changes at its next launch. A test user's first push came about "
-                                        "20 minutes after its app registered (12-06).")
+                if counts[role] is None:
+                    report.notes.append(f"{role}: the pushes could not be read (no usernoted found for that "
+                                        "test user, or the system log could not be read; see pushes.log)")
+                elif counts[role] == 0 and report.steps and report.steps[0].status == "passed":
+                    report.notes.append(f"{role}: no push came, so that Mac only fetched the other Mac's "
+                                        "changes at launch. A test user's first push came about 20 minutes "
+                                        "after its app registered (12-06).")
     (out / "report.json").write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False) + "\n")
     (out / "summary.md").write_text(report.to_markdown())
     (out / "transcript.json").write_text(json.dumps({role: devices[role].transcript for role in ROLES},
@@ -1215,7 +1250,9 @@ def write_results(lab, report: Report, devices: dict[str, Device], redactor: Red
             except (LabError, subprocess.SubprocessError, OSError, SystemExit) as error:
                 (out / f"{role}-app.log").write_text(f"log collection failed: {error}\n")
             try:
-                lab.collect_system_log(role, out, since, devices[role].pids)
+                other = "partner" if role == "owner" else "owner"
+                lab.collect_system_log(role, out, since, devices[role].pids | lab.app_pids(role),
+                                       devices[other].pids | lab.app_pids(other))
             except (OSError, ValueError) as error:
                 (out / f"{role}-system.log").write_text(f"log collection failed: {error}\n")
     redactor.folder(out)
@@ -1236,7 +1273,7 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     for role, device in devices.items():
         device.gone = lambda role=role: lab.app_gone(role)
     scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
-                        first_push_wait=getattr(args, "first_push_wait", 1500.0))
+                        first_push_wait=args.first_push_wait)
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)

@@ -145,15 +145,9 @@ Results go to `~/Moments-Builds.noindex/sharing-lab/results/<run>/`:
 - where an app's main thread was if it stopped answering for 3 seconds (`<role>-stuck.log`, named in the summary's notes);
 - Moments' crash, hang and spin reports of the run from each test user (`<role>-crash-<name>`; only that user's helper can read them, and the summary's notes name them).
 
-When an app is no longer
-running, the step waiting on it fails within about 20 seconds and says so,
-instead of waiting out its time; `crashes` fetches the reports of an earlier
-run. Nothing opens in the owner's own user, so a run
-never takes over the screen; it still builds and runs two copies of Moments,
-so it runs when the owner is not using the Mac. `build`, `run` and `scenario`
-keep the Mac awake while they last (`caffeinate`), and the lab app keeps it
-awake and out of App Nap while it listens; a MacBook still has to be on
-power with its lid open.
+When an app is no longer running, the step waiting on it fails within about 20 seconds and says so, instead of waiting out its time; `crashes` fetches the reports of an earlier run.
+Nothing opens in the owner's own user, so a run never takes over the screen; it still builds and runs two copies of Moments, so it runs when the owner is not using the Mac.
+`build`, `run` and `scenario` keep the Mac awake while they last (`caffeinate`), and the lab app keeps it awake and out of App Nap while it listens; a MacBook still has to be on power with its lid open.
 
 The lab starts when the app launches, not when its window appears: in a
 test user's background session macOS sometimes restores Moments with no
@@ -167,10 +161,12 @@ listening, read `<role>-system.log` and `<role>-stuck.log`; a prompt may also
 be waiting in that test user: switch to it once and look.
 
 A change from the other Mac arrives by push.
-`CKSyncEngine` fetches when a push comes, and at launch; a fetch the app asks for in between (the lab's `sync`, the Sync now button) only fetches what a push already announced, so without a push it brings nothing.
+`CKSyncEngine` fetches when a push comes, and at launch.
+In the 12-06 run, after the partner's memory reached iCloud, the owner's app asked the engine to fetch (`fetchChanges`, as the lab's `sync` and the Sync now button do) every few seconds for five minutes; each time the engine logged "no zone IDs needing to be fetched, not fetching changes" and asked iCloud nothing.
+Other Mac apps using `CKSyncEngine` report the same: a fetch asked for in between only fetches what a push announced.
 The engine registers for pushes by itself (each test user's `usernoted` logs "registered push … cloudkit: true" when the app starts syncing).
 In the first run that got that far (12-06), the partner's memory reached iCloud at once, but the first pushes reached the test users about 20 minutes later, after the run had given up.
-So the first memory each way may wait up to 25 minutes (`--first-push-wait`, in seconds); the other steps keep `--wait`.
+So the first memory each way may wait up to 25 minutes (`--first-push-wait`, in seconds), syncing every 30 seconds once past `--wait`; the other steps keep `--wait`.
 When a step waiting for the other Mac fails, read `pushes.log` and the summary's notes first: no push means iCloud never told that Mac, not that the app lost the change.
 
 `setup` (and each run) copies in the repository's helper, and a running

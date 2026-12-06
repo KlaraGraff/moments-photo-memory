@@ -54,7 +54,7 @@ on:
       - 'scripts/check_ui_core_tests.py'
       - 'scripts/mac_pick.py'
       - 'scripts/ui_screen_watch.py'
-      - 'scripts/trim_app_defaults.py'
+      - 'scripts/already_passed.py'
       - '.github/workflows/ui-tests.yml'
       - '.github/actions/**'
   # main runs the whole suite in batches of a few merges, started by
@@ -131,16 +131,31 @@ jobs:
       mode: ${{ steps.pick.outputs.mode }}
       parts: ${{ steps.pick.outputs.parts }}
       runs-on: ${{ steps.mac.outputs.runs-on }}
+      skip: ${{ steps.same.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      # A pull request that only took in main, or changed files this
+      # workflow does not use, since its Mac checks passed is not checked
+      # again on a Mac (scripts/already_passed.py; 12-06: most re-runs
+      # came from settling conflicts in AGENTS.md and docs).
+      - name: Did this change already pass
+        id: same
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: python3 scripts/already_passed.py ui-tests.yml
       # maple's Mac (window lane) while it is reachable (its heartbeat,
       # mac-heartbeat.yml), GitHub's Macs while it is not (maple, 12-05).
       # Also a GitHub Mac for a fork's pull request, a manual run asking for
       # "hosted", or MAC_UI_RUNNER set to "hosted" by maple.
       - name: Pick the Mac
         id: mac
+        if: steps.same.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
@@ -222,7 +237,8 @@ jobs:
     name: ${{ matrix.part == 'all' && 'UI smoke suite' || format('UI suite, part {0} of 2', matrix.part) }}
     needs: plan
     if: >-
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      needs.plan.outputs.skip != 'true'
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
       && (github.event_name != 'workflow_dispatch' || inputs.suite == 'smoke' || inputs.suite == 'both')
     # maple's Mac, window lane (one window job on the whole Mac at a time),
     # or a GitHub Mac: see "Pick the Mac" in plan.
@@ -365,6 +381,9 @@ jobs:
           TEST_RUNNER_MOMENTS_SCROLL_DIR: ${{ runner.temp }}/scroll
           TEST_RUNNER_MOMENTS_RESIZE_DIR: ${{ runner.temp }}/resize
           TEST_RUNNER_MOMENTS_MARQUEE_DIR: ${{ runner.temp }}/marquee
+          # A run of a few named tests may also keep the frames of motions (they
+          # are attached as evidence); a full or core run does not.
+          TEST_RUNNER_MOMENTS_MOTION_FRAMES: ${{ needs.plan.outputs.mode == 'only' && '1' || '' }}
           ONLY_TESTING: ${{ inputs.only_testing }}
           TEST_MODE: ${{ needs.plan.outputs.mode }}
           PART: ${{ matrix.part }}

@@ -35,6 +35,7 @@ struct ChaptersBuildInputs: Sendable {
 /// birthday at once. Their cards and pages use the id "chapter.<group id>".
 struct TripsScreen: View {
     @Environment(LibraryStore.self) private var store
+    @Environment(ImportController.self) private var importController
     // The library's photos and places come from the shared store, which
     // fetches them once for every page. Screenshots imported before they
     // were skipped on import stay out of every chapter.
@@ -396,13 +397,27 @@ struct TripsScreen: View {
         // while one gives way to the other.
         ZStack {
             if items.isEmpty {
-                ContentUnavailableView(
-                    "No chapters yet",
-                    systemImage: "book.pages",
-                    description: Text("Import photos and trips appear here on their own. Use + for an event, a celebration or any stretch of time.")
-                )
+                // No photos yet: the page has no + of its own, so it offers
+                // the two ways in.
+                PaperEmptyState(
+                    symbol: "book.pages",
+                    title: String(localized: "No chapters yet"),
+                    message: String(localized: "Chapters appear here on their own once you import photos.")
+                ) {
+                    HStack(spacing: 8) {
+                        Button(String(localized: "Import Folder…")) { importController.chooseFolder() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Paper.accent)
+                            .accessibilityIdentifier("trips.empty.importFolder")
+                        Button(String(localized: "Import from Apple Photos…")) {
+                            NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("trips.empty.importPhotos")
+                    }
+                }
+                .accessibilityIdentifier("trips.empty")
                 // On paper, as every other page; the bare state is white.
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Paper.canvas)
             } else if document.trips.isEmpty && chapterDocs.isEmpty {
                 // Built on appear; until then show the bare page, not "0 trips".
@@ -2283,6 +2298,23 @@ private struct TripShelfView: View {
             .scrollIndicators(.automatic)
             .background(Paper.canvas)
             .accessibilityIdentifier("trips.shelf")
+            .overlay {
+                // Photos, but none of them in a chapter: all daily life. The
+                // + above makes one, and so does the button here.
+                if shownTrips.isEmpty && selection.filteredItemIDs == nil {
+                    PaperEmptyState(
+                        symbol: "book.pages",
+                        title: String(localized: "No chapters yet"),
+                        message: String(localized: "These photos are all daily life; no days have become a chapter yet.")
+                    ) {
+                        Button(String(localized: "New chapter"), action: onNew)
+                            .buttonStyle(.borderedProminent)
+                            .tint(Paper.accent)
+                            .accessibilityIdentifier("trips.empty.new")
+                    }
+                    .accessibilityIdentifier("trips.empty.everyday")
+                }
+            }
             // The same filters and search as the Library, from a Filter button.
             .compactLibraryFilters()
             .task(id: companionsKey) {

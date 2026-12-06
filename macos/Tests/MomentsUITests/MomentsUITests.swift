@@ -1694,6 +1694,69 @@ final class MomentsUITests: XCTestCase {
         return "\(value)"
     }
 
+    /// Chapters with no photos at all offers the two ways to import, and no
+    /// + it does not have; with only daily-life photos it says so and
+    /// offers a new chapter. Synthetic photos only, in throwaway stores.
+    func testEmptyChaptersOfferImportsAndDailyLifeOffersANewChapter() {
+        let empty: URL = throwawayStore("empty-chapters")
+        defer { try? FileManager.default.removeItem(at: empty) }
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestStoreDirectory", empty.path])
+        element(in: app, identifier: "sidebar.trips").click()
+        let page = element(in: app, identifier: "trips.empty")
+        XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Chapters without photos shows no empty page")
+        XCTAssertTrue(hasText(page, "Chapters appear here on their own once you import photos."), "The empty page does not say what happens")
+        XCTAssertFalse(hasText(page, "+"), "The empty page points at a + it does not have")
+        let photos = element(in: app, identifier: "trips.empty.importPhotos")
+        XCTAssertTrue(photos.exists && photos.isEnabled, "The empty page cannot import from Apple Photos")
+        let folder = element(in: app, identifier: "trips.empty.importFolder")
+        XCTAssertTrue(folder.exists && folder.isHittable, "The empty page cannot import a folder")
+        capture(app, named: "chapters-empty-01-no-photos-evidence")
+        folder.click()
+        // NSOpenPanel shows to accessibility as a dialog.
+        let panel = app.dialogs["open-panel"]
+        XCTAssertTrue(panel.waitForExistence(timeout: launchTimeout), "Import Folder… opened no folder panel")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(panel.waitForNonExistence(timeout: launchTimeout), "The folder panel did not close")
+        app.terminate()
+
+        // Only daily-life photos, in Chinese and a small window.
+        let daily: URL = throwawayStore("daily-life-chapters")
+        defer { try? FileManager.default.removeItem(at: daily) }
+        let second = launch(
+            language: "zh-Hans",
+            smallWindow: true,
+            extraArguments: ["-MomentsUITestStoreDirectory", daily.path, "-MomentsUITestStressCount", "40", "-MomentsUITestStressNoTrip"]
+        )
+        element(in: second, identifier: "sidebar.trips").click()
+        let everyday = element(in: second, identifier: "trips.empty.everyday")
+        XCTAssertTrue(everyday.waitForExistence(timeout: launchTimeout), "Chapters with only daily-life photos shows nothing")
+        XCTAssertTrue(hasText(everyday, "这些照片都是日常，还没有成篇章的日子。"), "The page does not say the photos are daily life")
+        let new = element(in: second, identifier: "trips.empty.new")
+        XCTAssertTrue(new.waitForExistence(timeout: launchTimeout) && new.isHittable, "新建篇章 is missing or outside the small window")
+        capture(second, named: "chapters-empty-02-daily-life-evidence")
+        new.click()
+        let name = element(in: second, identifier: "trips.new.name")
+        XCTAssertTrue(name.waitForExistence(timeout: launchTimeout), "新建篇章 did not open the new chapter sheet")
+        second.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(name.waitForNonExistence(timeout: launchTimeout), "The new chapter sheet did not close")
+    }
+
+    /// An empty folder for a store of the test's own (`-MomentsUITestStoreDirectory`).
+    private func throwawayStore(_ name: String) -> URL {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("moments-\(name)-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Whether `element`, or a text inside it, shows `words`.
+    private func hasText(_ element: XCUIElement, _ words: String) -> Bool {
+        if element.label.contains(words) { return true }
+        let texts: XCUIElementQuery = element.descendants(matching: .staticText)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", words, words))
+        return texts.firstMatch.exists
+    }
+
     func testPlusOnTripsStartsANewTrip() {
         let app = launch(language: "en")
         element(in: app, identifier: "sidebar.trips").click()

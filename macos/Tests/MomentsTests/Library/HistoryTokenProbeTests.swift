@@ -66,7 +66,14 @@ final class HistoryTokenProbeTests: XCTestCase {
             let goneSame: String
             do { goneSame = "count=\(try late.fetchHistory(same).count)" } catch { goneSame = "threw" }
             note("deleted: pred == \(goneSame); pred > \(gone); left=\(left.count) mem== \(left.filter { (transaction: DefaultHistoryTransaction) -> Bool in transaction.token == token }.count)")
-            withExtendedLifetime((first, next, third)) {}
+            note("mem: newest<token \(newest < token) token<newest \(token < newest) max==token \(newest == token)")
+            try context.deleteHistory(HistoryDescriptor<DefaultHistoryTransaction>())
+            let fourth: ModelContainer = try MomentsPersistence.makeContainer(url: url)
+            let empty = ModelContext(fourth)
+            let emptied: String
+            do { emptied = "left=\(try empty.fetchHistory(HistoryDescriptor<DefaultHistoryTransaction>()).count) pred==\(try empty.fetchHistory(same).count)" } catch { emptied = "threw" }
+            note("deleted all: \(emptied)")
+            withExtendedLifetime((first, next, third, fourth)) {}
         }
         for (key, count) in tally.sorted(by: { (a: (key: String, value: Int), b: (key: String, value: Int)) -> Bool in a.key < b.key }) {
             print("PROBE \(count)x \(key)")

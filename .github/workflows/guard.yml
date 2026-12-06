@@ -64,3 +64,16 @@ jobs:
           else
             python3 scripts/check_tour.py
           fi
+      # A change to a page the owner approved in a mock-up compares itself
+      # with that mock-up, row by row, in the pull request's description.
+      - name: Approved mock-ups are kept
+        if: success() || failure()
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            python3 scripts/check_mockups.py --base "origin/$BASE_REF"
+          else
+            python3 scripts/check_mockups.py
+          fi

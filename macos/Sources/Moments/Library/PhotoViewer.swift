@@ -1034,6 +1034,11 @@ final class PhotoViewerImageCache {
         cache.object(forKey: id as NSString)
     }
 
+    /// Photos edited in Apple Photos are read again when opened.
+    func forget(_ ids: Set<String>) {
+        for id in ids { cache.removeObject(forKey: id as NSString) }
+    }
+
     /// Without `allowDownload` a photo kept in iCloud comes from the smaller
     /// copy on this Mac; that one is not kept, so opening the photo still
     /// downloads it in full.

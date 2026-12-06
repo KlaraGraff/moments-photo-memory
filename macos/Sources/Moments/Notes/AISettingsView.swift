@@ -58,8 +58,7 @@ struct AISettingsSections: View {
                         if let reason = AppleOnDeviceOrganizer.unavailableReason() {
                             Text(reason).foregroundStyle(Paper.muted)
                         } else {
-                            Label(String(localized: "Ready"), systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            PaperStatus(.done, String(localized: "Ready"))
                         }
                     }
                     .font(.callout)
@@ -119,10 +118,9 @@ struct AISettingsSections: View {
                 Text(String(localized: "Testing…")).foregroundStyle(Paper.muted)
             }
         case .connected:
-            Label(String(localized: "Connected."), systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+            PaperStatus(.done, String(localized: "Connected."))
         case .failed(let message):
-            Text(message).foregroundStyle(Paper.muted)
+            PaperStatus(.problem, message)
         }
     }
 

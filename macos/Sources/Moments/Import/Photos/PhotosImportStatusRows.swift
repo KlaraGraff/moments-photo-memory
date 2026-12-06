@@ -71,8 +71,7 @@ struct PhotosImportStatusRows: View {
                             .disabled(photos.isRunning)
                             .accessibilityIdentifier("photosImport.resume")
                     case .failed(let message):
-                        Text(message)
-                            .foregroundStyle(.red)
+                        PaperStatus(.problem, message)
                             .lineLimit(2)
                             .help(message)
                         Button("Try Again") { photos.retry() }

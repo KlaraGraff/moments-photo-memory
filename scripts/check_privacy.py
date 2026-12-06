@@ -15,6 +15,8 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archiv
        'scripts/run-ui-smoke.sh','scripts/run-ui-import-check.sh','scripts/check_date_symbols.sh','scripts/check_date_operators.sh','scripts/check_date_operators.py','scripts/check_app_archs.sh','scripts/release_mac.sh','scripts/run_page_probe_local.sh','scripts/sharing_lab_helper.sh','scripts/make_synthetic_import_fixtures.swift','scripts/make_synthetic_photo_folder.swift','scripts/photos_thumbnail_timing.swift','scripts/ui_core_tests.txt','scripts/tour-requirements.txt',
        'vendor/leaflet/leaflet.js','vendor/leaflet/leaflet.css','vendor/leaflet/LICENSE',
        'vendor/leaflet/manifest.json','docs/archive/sharing-design.md','docs/archive/README.md','docs/sharing-lab.md','docs/architecture.md',
+       # The prototype-era UI principles, superseded by docs/design/ui.md.
+       'docs/archive/ui-quality-principles.md',
        # Cases that broke a design rule before scripts/check_design.py existed.
        'scripts/design_baseline.json',
        'macos/Config/Signing.xcconfig','macos/Config/Local.xcconfig.example',
@@ -64,6 +66,10 @@ def allowed(name):
         return True
     # The design guides in docs/design/: text only, no pictures.
     if len(path.parts) == 3 and path.parts[:2] == ('docs', 'design') and path.suffix == '.md':
+        return True
+    # The lists of what the owner approved in mock-ups: text only; the
+    # mock-up pictures stay in the project folder.
+    if len(path.parts) == 4 and path.parts[:3] == ('docs', 'design', 'approved') and path.suffix == '.md':
         return True
     if len(path.parts) == 4 and path.parts[:2] == ('.github', 'actions') and path.name in {'action.yml', 'action.yaml'}:
         return True

@@ -132,6 +132,23 @@ struct LibrarySaveSource: Sendable {
     }
 }
 
+/// The store's photos by id as `LibraryStore.liveItem(id:)` answers them at
+/// one moment, for a background task to look photos up in: only the map is
+/// read there, never a property of a model. `generation` is the store's
+/// `liveItemsGeneration` then; what was looked up holds while it is the same.
+/// It holds the models themselves, which must not be freed off the main
+/// thread: let go of it there (`LibraryView` lends it through a box it
+/// empties on the main thread).
+struct LibraryLiveItems: @unchecked Sendable {
+    fileprivate let byID: [String: MediaItem]
+    fileprivate let removed: Set<String>
+    let generation: Int
+
+    func item(id: String) -> MediaItem? {
+        removed.contains(id) ? nil : byID[id]
+    }
+}
+
 /// The library's photos, faces and places, fetched once for every page
 /// instead of once per page. Pages read these lists and use `revision` in
 /// their rebuild keys, so switching pages fetches nothing and hashes nothing.
@@ -363,6 +380,17 @@ final class LibraryStore {
     /// batch removes its photos in its first slice and rebuilds the lists in
     /// its last, and `itemsByID` still holds the removed models in between.
     @ObservationIgnored private var removedSinceRebuild: Set<String> = []
+
+    /// Moves whenever `liveItem(id:)` could answer differently: the id map
+    /// set again, or a photo taken out ahead of a rebuild. A page that looked
+    /// photos up in a `LibraryLiveItems` snapshot off the main thread checks
+    /// it is unchanged before using what it found.
+    @ObservationIgnored private(set) var liveItemsGeneration = 0
+
+    /// `liveItem(id:)` over the id map as it is now, for a background task.
+    func liveItems() -> LibraryLiveItems {
+        LibraryLiveItems(byID: itemsByID, removed: removedSinceRebuild, generation: liveItemsGeneration)
+    }
 
     /// The live photo with this id, never one a batch has removed even
     /// while `itemsByID` still holds it; safe to read.
@@ -1582,6 +1610,7 @@ final class LibraryStore {
         if let photoID = itemKeys[id]?.id {
             notePhotoEdited(photoID)
             removedSinceRebuild.insert(photoID)
+            liveItemsGeneration &+= 1
             touched.retiredPhotoIDs.insert(photoID)
             if pidByPhotoID[photoID] == id { pidByPhotoID[photoID] = nil }
         }
@@ -2498,6 +2527,7 @@ final class LibraryStore {
     /// knows; nil: any). Each of those is compared, model by model, before
     /// it is set, so an unchanged list never notifies the views that read it.
     private func show(_ lanes: PhotoLanes, byID: [String: MediaItem]?, touched: (live: Bool, regular: Bool, screenshots: Bool, gone: Bool)?) {
+        if byID != nil || !removedSinceRebuild.isEmpty { liveItemsGeneration &+= 1 }
         removedSinceRebuild = []
         shownPhotoIDSetCache = nil
         let identical: (MediaItem, MediaItem) -> Bool = { (left: MediaItem, right: MediaItem) -> Bool in left === right }
@@ -2917,10 +2947,27 @@ final class LibraryStore {
     /// order, as the store last read them: the list `PhotoStackModel` would
     /// read from `items` itself, for the same `stackFieldsKey`.
     func liveStackPhotos() -> [StackPhoto] {
+        Self.stackPhotos(pids: itemPIDs, byPID: stackPhotoByPID)
+    }
+
+    /// `liveStackPhotos()` for a background task to put together: the
+    /// closure holds the store's two values as they are now (shared, not
+    /// copied) and builds the list when called. On a 50,000-photo library
+    /// the list cost about 35 ms of the main thread after each import. While
+    /// a closure is held (by the stack model until the detection that puts
+    /// the list together ends), the store's next write to its stack-photo
+    /// map copies that map once, a few milliseconds at 50,000.
+    func liveStackPhotoList() -> @Sendable () -> [StackPhoto] {
+        let pids: [PersistentIdentifier] = itemPIDs
+        let byPID: [PersistentIdentifier: StackPhoto] = stackPhotoByPID
+        return { () -> [StackPhoto] in LibraryStore.stackPhotos(pids: pids, byPID: byPID) }
+    }
+
+    nonisolated private static func stackPhotos(pids: [PersistentIdentifier], byPID: [PersistentIdentifier: StackPhoto]) -> [StackPhoto] {
         var result: [StackPhoto] = []
-        result.reserveCapacity(itemPIDs.count)
-        for id in itemPIDs {
-            if let photo = stackPhotoByPID[id] { result.append(photo) }
+        result.reserveCapacity(pids.count)
+        for id in pids {
+            if let photo = byPID[id] { result.append(photo) }
         }
         return result
     }

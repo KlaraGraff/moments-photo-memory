@@ -391,6 +391,9 @@ struct TripsScreen: View {
                     systemImage: "book.pages",
                     description: Text("Import photos and trips appear here on their own. Use + for an event, a celebration or any stretch of time.")
                 )
+                // On paper, as every other page; the bare state is white.
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Paper.canvas)
             } else if document.trips.isEmpty && chapterDocs.isEmpty {
                 // Built on appear; until then show the bare page, not "0 trips".
                 Paper.canvas

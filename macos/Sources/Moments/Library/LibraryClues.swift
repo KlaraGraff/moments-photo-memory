@@ -345,7 +345,7 @@ struct PersonFace: View {
                 .frame(width: size, height: size)
                 .overlay {
                     Image(systemName: "person.fill")
-                        .font(.system(size: size * 0.45))
+                        .font(.system(size: size * 0.45)) // design-allow: font-size 占位图标随头像大小缩放
                         .foregroundStyle(Paper.muted)
                 }
         }
@@ -472,7 +472,7 @@ struct LibraryPeopleStrip: View {
                 .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: hasEarlier)
                 .animation(Motion.animation(Motion.settle, reduceMotion: reduceMotion), value: hasLater)
             }
-            .padding(.bottom, 22)
+            .padding(.bottom, 20)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("library.people")
         }
@@ -492,11 +492,10 @@ struct LibraryPeopleStrip: View {
     private func pageButton(forward: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: forward ? "chevron.right" : "chevron.left")
-                .font(.system(size: 12, weight: .semibold))
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(Paper.ink)
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(Paper.raised))
-                .overlay(Circle().stroke(Paper.line, lineWidth: 1))
                 .shadow(color: Paper.shadow.opacity(0.18), radius: 3, y: 1)
                 .contentShape(Circle())
         }
@@ -610,7 +609,7 @@ struct LibraryScopeHeading: View {
                 headingFace
                 TextField("", text: $nameText, prompt: Text(String(localized: "Who is this?")))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 19, weight: .medium, design: .serif))
+                    .font(PaperType.title)
                     .foregroundStyle(LibraryPalette.ink)
                     .frame(minWidth: 90, idealWidth: 160, maxWidth: 220)
                     .fixedSize(horizontal: true, vertical: false)
@@ -632,7 +631,7 @@ struct LibraryScopeHeading: View {
                     .foregroundStyle(Paper.accent)
                 TextField("", text: $nameText, prompt: Text(scope.title))
                     .textFieldStyle(.plain)
-                    .font(.system(size: 19, weight: .medium, design: .serif))
+                    .font(PaperType.title)
                     .foregroundStyle(LibraryPalette.ink)
                     .frame(minWidth: 90, idealWidth: 180, maxWidth: 260)
                     .fixedSize(horizontal: true, vertical: false)
@@ -645,7 +644,7 @@ struct LibraryScopeHeading: View {
                     .accessibilityIdentifier("library.scope.place")
             } else {
                 Text(scope.title)
-                    .font(.system(size: 19, weight: .medium, design: .serif))
+                    .font(PaperType.title)
                     .foregroundStyle(LibraryPalette.ink)
                     .lineLimit(1)
                     .accessibilityIdentifier("library.scope.title")
@@ -668,8 +667,8 @@ struct LibraryScopeHeading: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, 10)
+        .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.group, style: .continuous))
         .padding(.horizontal, PaperMetrics.screenInset)
         .padding(.top, PaperMetrics.screenTopInset)
         .padding(.bottom, 4)
@@ -1361,7 +1360,8 @@ struct PhotoMiniMap: View {
                 .frame(width: width, height: height)
                 .overlay(alignment: .bottomTrailing) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 8, weight: .semibold))
+                        .font(.caption2.weight(.semibold))
+                        .imageScale(.small)
                         .foregroundStyle(Paper.muted)
                         .padding(4)
                 }

@@ -274,8 +274,8 @@ jobs:
       # synthetic photos, each folder at its own size so no two files are the
       # same, named like the folders in the review's picture. Only for runs
       # that include that test (the second part of the whole suite, or a
-      # manual run naming the test or the bare class); the core list does
-      # not. A partial match from an older script would be rebuilt anyway,
+      # manual run naming the test, its bare class or the whole target); the
+      # core list does not. A partial match from an older script would be rebuilt anyway,
       # so there are no restore keys.
       - name: Restore the import line folders
         id: line-folders
@@ -283,7 +283,8 @@ jobs:
           (needs.plan.outputs.mode == 'full' && matrix.part != '1')
           || (needs.plan.outputs.mode == 'only'
           && (contains(inputs.only_testing, 'testAFolderPickedDuringAnImportWaitsItsTurn')
-          || contains(format('{0} ', inputs.only_testing), 'MomentsImportUITests ')))
+          || contains(format(' {0} ', inputs.only_testing), 'MomentsImportUITests ')
+          || contains(format(' {0} ', inputs.only_testing), ' MomentsUITests ')))
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/import-line

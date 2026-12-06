@@ -303,29 +303,35 @@ enum PageProbe {
     /// Application Support.
     static func makeImportController() -> ImportController {
         let arguments: [String] = ProcessInfo.processInfo.arguments
-        if let hold = importHoldFile(arguments) {
-            return ImportController(makeImporter: { () -> FolderImporter in
-                let reads = ImportReadCount()
-                return FolderImporter(readMetadata: { (url: URL) async throws -> ImportedMediaMetadata in
-                    if await reads.next() > ImportReadCount.heldAfter {
-                        while FileManager.default.fileExists(atPath: hold) {
-                            try await Task.sleep(for: .milliseconds(50))
-                        }
-                    }
-                    return try await MediaMetadataReader().read(url: url)
-                })
-            })
-        }
-        guard arguments.contains("-MomentsUITestPageProbeImportFolder"),
-              arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory") else {
-            return ImportController()
-        }
-        PlaceNameBackfillScheduler.shared.makeBackfill = { () -> PlaceNameBackfill in
-            PlaceNameBackfill(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+        let testing: Bool = arguments.contains("-MomentsUITesting") || arguments.contains("-MomentsUITestStoreDirectory")
+        let synthetic: Bool = testing && arguments.contains("-MomentsUITestPageProbeImportFolder")
+        let hold: String? = importHoldFile(arguments)
+        guard synthetic || hold != nil else { return ImportController() }
+        if synthetic {
+            PlaceNameBackfillScheduler.shared.makeBackfill = { () -> PlaceNameBackfill in
+                PlaceNameBackfill(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+            }
         }
         return ImportController(makeImporter: { () -> FolderImporter in
-            FolderImporter(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil))
+            let read = PageProbe.heldRead(hold)
+            guard synthetic else { return FolderImporter(readMetadata: read) }
+            return FolderImporter(geocoder: SyntheticGeocoder(), geocodeCache: ImportGeocodeCache(fileURL: nil), readMetadata: read)
         })
+    }
+
+    /// Reads a file's metadata; with a hold file, one import's reads after
+    /// its first `ImportReadCount.heldAfter` wait while that file exists.
+    /// One per import, so each import counts its own reads.
+    private static func heldRead(_ hold: String?) -> @Sendable (URL) async throws -> ImportedMediaMetadata {
+        let reads = ImportReadCount()
+        return { (url: URL) async throws -> ImportedMediaMetadata in
+            if let hold, await reads.next() > ImportReadCount.heldAfter {
+                while FileManager.default.fileExists(atPath: hold) {
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            return try await MediaMetadataReader().read(url: url)
+        }
     }
 
     /// UI tests: `-MomentsUITestImportHoldFile <path>` holds each folder

@@ -27,6 +27,7 @@ on:
       - 'scripts/check_date_operators.py'
       - 'scripts/check_app_archs.sh'
       - 'scripts/mac_pick.py'
+      - 'scripts/already_passed.py'
       - 'scripts/check_localization.py'
       - 'scripts/check_ios_shared.sh'
       - 'scripts/apple_photos_bridge.swift'
@@ -83,12 +84,31 @@ jobs:
       contents: read
     outputs:
       runs-on: ${{ steps.pick.outputs.runs-on }}
+      skip: ${{ steps.same.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: scripts/mac_pick.py
+          fetch-depth: 0
+          sparse-checkout: |
+            scripts/mac_pick.py
+            scripts/already_passed.py
+            .github/workflows/macos.yml
           sparse-checkout-cone-mode: false
+      # A pull request that only took in main, or changed files this
+      # workflow does not use, since its Mac checks passed is not checked
+      # again on a Mac (scripts/already_passed.py; 12-06: most re-runs
+      # came from settling conflicts in AGENTS.md and docs).
+      - name: Did this change already pass
+        id: same
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: python3 scripts/already_passed.py macos.yml
       - id: pick
+        if: steps.same.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
@@ -99,6 +119,7 @@ jobs:
 
   native:
     needs: pick
+    if: needs.pick.outputs.skip != 'true'
     # maple's Mac, parallel lane (builds and tests that open no window: the
     # unit-test host stays invisible, and the iPhone simulator runs headless),
     # or a GitHub Mac (see pick).

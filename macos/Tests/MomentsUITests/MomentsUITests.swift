@@ -1619,29 +1619,34 @@ final class MomentsUITests: XCTestCase {
         XCTAssertEqual(dates.label, line, "Opening and closing the date editor changed the chapter's dates")
 
         // A new start, then Cancel: nothing changes, and the next time the
-        // editor opens on the chapter's days again. (Escape stays with the
-        // date field being typed in, so the button closes it.)
+        // editor opens on the chapter's days again.
         dates.click()
         XCTAssertTrue(start.waitForExistence(timeout: launchTimeout), "The date editor did not open again")
-        moveStartOneDayLater(app, start: start)
+        moveStartOneDayLater(app)
         XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: apply)], timeout: launchTimeout), .completed, "Apply stayed off after the start changed")
         XCTAssertNotEqual(text(of: start), openedStart, "The start did not change")
         XCTAssertEqual(text(of: end), openedEnd, "Moving the start moved the end")
         cancel.click()
-        XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout), "Cancel did not close the date editor")
+        if !end.waitForNonExistence(timeout: launchTimeout) {
+            capture(app, named: "trips-dates-cancel-stayed-open-evidence")
+            XCTFail("Cancel did not close the date editor")
+        }
         XCTAssertEqual(dates.label, line, "Cancel changed the chapter's dates")
 
         // The same new start, applied: the end stays on its day.
         dates.click()
         XCTAssertTrue(start.waitForExistence(timeout: launchTimeout), "The date editor did not open a third time")
         XCTAssertEqual(text(of: start), openedStart, "The editor kept a start that was cancelled")
-        moveStartOneDayLater(app, start: start)
+        moveStartOneDayLater(app)
         XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: apply)], timeout: launchTimeout), .completed, "Apply stayed off after the start changed")
         let movedStart: String = text(of: start)
         XCTAssertEqual(text(of: end), openedEnd, "Moving the start moved the end")
         capture(app, named: "trips-dates-02-start-moved-evidence")
         apply.click()
-        XCTAssertTrue(end.waitForNonExistence(timeout: launchTimeout), "Apply did not close the date editor")
+        if !end.waitForNonExistence(timeout: launchTimeout) {
+            capture(app, named: "trips-dates-apply-stayed-open-evidence")
+            XCTFail("Apply did not close the date editor")
+        }
         let changed = NSPredicate(format: "label != %@", line)
         XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: changed, evaluatedWith: dates)], timeout: launchTimeout), .completed, "Apply did not change the chapter's dates")
         let applied: String = dates.label
@@ -1672,10 +1677,13 @@ final class MomentsUITests: XCTestCase {
         chinese.typeKey(.escape, modifierFlags: [])
     }
 
-    /// One day later in the start field. The month comes first in English
-    /// dates (1/1/2000), so the right arrow goes on to the day.
-    private func moveStartOneDayLater(_ app: XCUIApplication, start: XCUIElement) {
-        start.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).click()
+    /// One day later in the start field. The editor opens with the start
+    /// field taking the keys and its month picked; the month comes first in
+    /// English dates (1/1/2000), so the right arrow goes on to the day. Keys,
+    /// not a click: a click in a date field opens the system calendar under
+    /// it, over the editor's buttons, and the next click or Escape only
+    /// closes that calendar.
+    private func moveStartOneDayLater(_ app: XCUIApplication) {
         app.typeKey(.rightArrow, modifierFlags: [])
         app.typeKey(.upArrow, modifierFlags: [])
     }

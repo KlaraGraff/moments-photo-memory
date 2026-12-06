@@ -22,6 +22,14 @@ final class LibraryOwnershipTests: XCTestCase {
         XCTAssertEqual(LibraryOwnership.decide(owner: "a", account: "b"), .moveAside(newOwner: "b"))
     }
 
+    func testTheLaunchWaitsLongerOnlyWhenTheLastAccountSeenIsAnothers() {
+        XCTAssertTrue(LibraryOwnership.waitsLonger(owner: "a", lastSeen: "b"))
+        XCTAssertFalse(LibraryOwnership.waitsLonger(owner: "a", lastSeen: "a"))
+        XCTAssertFalse(LibraryOwnership.waitsLonger(owner: "a", lastSeen: nil))
+        XCTAssertFalse(LibraryOwnership.waitsLonger(owner: nil, lastSeen: "b"), "an unmarked library is marked once iCloud answers")
+        XCTAssertFalse(LibraryOwnership.waitsLonger(owner: "", lastSeen: "b"))
+    }
+
     func testSyncWaitsUntilTheLibraryIsTheSignedInAccounts() {
         XCTAssertTrue(LibraryOwnership.maySync(owner: "a", account: "a"))
         XCTAssertFalse(LibraryOwnership.maySync(owner: "a", account: "b"))

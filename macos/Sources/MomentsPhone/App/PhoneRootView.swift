@@ -34,6 +34,7 @@ struct PhoneRootView: View {
 private struct PhoneSessionView: View {
     let session: PhoneSession
     @Bindable var router: PhoneRouter
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -57,6 +58,10 @@ private struct PhoneSessionView: View {
         }
         .sheet(isPresented: $router.isShowingSettings) {
             SettingsPage()
+        }
+        // Back from Settings, a sign-in made there shows without a relaunch.
+        .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+            if phase == .active { session.askAgain() }
         }
     }
 

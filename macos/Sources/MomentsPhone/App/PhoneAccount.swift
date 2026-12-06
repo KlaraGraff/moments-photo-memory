@@ -15,8 +15,9 @@ enum PhoneAccount {
         case unknown
     }
 
-    /// The account last seen signed in, kept across launches: the library's
-    /// owner is decided by it when iCloud has not answered yet.
+    /// The account last seen signed in, kept across launches. When it is
+    /// not the library's, the first screen waits longer for iCloud
+    /// (`LibraryOwnership.waitsLonger`); it never decides the owner itself.
     static let lastSeenKey = "MomentsPhone.lastSeenAccount"
 
     static func lastSeen(in defaults: UserDefaults = .standard) -> String? {

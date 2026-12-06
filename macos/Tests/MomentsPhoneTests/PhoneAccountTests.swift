@@ -6,8 +6,9 @@ import XCTest
 
 /// Whose library is on the phone, and when sharing may connect: the
 /// launch's question to iCloud (here a stand-in, as the unsigned test app
-/// has no iCloud), the library moved aside for another account, a late
-/// answer, signing in while the app runs, and a damaged store. Temporary
+/// has no iCloud), the library moved aside for another account and never
+/// on a guess, a late answer, signing in while the app runs, and a damaged
+/// store. Temporary
 /// folders and a defaults suite of their own; nothing reaches iCloud.
 @MainActor
 final class PhoneAccountTests: XCTestCase {
@@ -53,6 +54,56 @@ final class PhoneAccountTests: XCTestCase {
         let backups: [URL] = try FileManager.default.contentsOfDirectory(at: library.folder.appending(path: "Backups", directoryHint: .isDirectory), includingPropertiesForKeys: nil)
         XCTAssertEqual(backups.count, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: backups[0].appending(path: "Moments.store").path))
+    }
+
+    func testAGuessNeverMovesALibraryAside() async throws {
+        // iCloud does not answer; the last account seen is someone else.
+        let unanswered: PhoneLibrary = try libraryWithATrip(owner: "account-a")
+        defaults.set("account-b", forKey: PhoneAccount.lastSeenKey)
+        let first: PhoneSession = try await PhoneSession.openOwn(library: unanswered, defaults: defaults, lookUp: { .unknown })
+        let firstSettled: Bool = await waitUntil { !first.isAsking }
+        XCTAssertTrue(firstSettled)
+        XCTAssertEqual(unanswered.owner, "account-a")
+        XCTAssertEqual(try first.container.mainContext.fetchCount(FetchDescriptor<Trip>()), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unanswered.folder.appending(path: "Backups", directoryHint: .isDirectory).path))
+        XCTAssertNotEqual(first.status.connection, .connected)
+
+        // Nobody is signed in; the last account seen is someone else.
+        let signedOut: PhoneLibrary = try libraryWithATrip(owner: "account-b")
+        defaults.set("account-a", forKey: PhoneAccount.lastSeenKey)
+        let second: PhoneSession = try await PhoneSession.openOwn(library: signedOut, defaults: defaults, lookUp: { .signedOut })
+        let secondSettled: Bool = await waitUntil { !second.isAsking }
+        XCTAssertTrue(secondSettled)
+        XCTAssertEqual(signedOut.owner, "account-b")
+        XCTAssertEqual(try second.container.mainContext.fetchCount(FetchDescriptor<Trip>()), 1)
+        XCTAssertEqual(second.status.entry, .signInToICloud)
+    }
+
+    func testTheLaunchWaitsLongerWhenTheLastAccountSeenIsAnothers() async throws {
+        let library: PhoneLibrary = try libraryWithATrip(owner: "account-a")
+        defaults.set("account-b", forKey: PhoneAccount.lastSeenKey)
+        let slow: @MainActor () async -> PhoneAccount.Check = {
+            try? await Task.sleep(for: PhoneSession.accountWait + .milliseconds(500))
+            return .signedIn("account-b")
+        }
+        let session: PhoneSession = try await PhoneSession.openOwn(library: library, defaults: defaults, lookUp: slow)
+        XCTAssertEqual(library.owner, "account-b", "the answer came within the longer wait")
+        XCTAssertEqual(try session.container.mainContext.fetchCount(FetchDescriptor<Trip>()), 0)
+    }
+
+    func testAskingAgainFindsASignInMadeMeanwhile() async throws {
+        let library: PhoneLibrary = PhoneLibrary(folder: temporaryFolder())
+        let answers: Answers = Answers([.signedOut, .signedIn("account-d")])
+        let session: PhoneSession = try await PhoneSession.openOwn(library: library, defaults: defaults, lookUp: { answers.next() })
+        let settled: Bool = await waitUntil { !session.isAsking }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(session.status.entry, .signInToICloud)
+
+        session.askAgain()
+        let connected: Bool = await waitUntil { session.status.connection == .connected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(library.owner, "account-d")
+        XCTAssertEqual(session.status.entry, .app)
     }
 
     func testALateAnswerNamingAnotherAccountKeepsSyncingOff() async throws {
@@ -109,6 +160,14 @@ final class PhoneAccountTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// iCloud's answers in turn, then no answer.
+    @MainActor
+    private final class Answers {
+        private var queue: [PhoneAccount.Check]
+        init(_ queue: [PhoneAccount.Check]) { self.queue = queue }
+        func next() -> PhoneAccount.Check { queue.isEmpty ? .unknown : queue.removeFirst() }
+    }
 
     private func libraryWithATrip(owner: String) throws -> PhoneLibrary {
         let library: PhoneLibrary = PhoneLibrary(folder: temporaryFolder())

@@ -71,32 +71,36 @@ final class PhoneSession {
     // MARK: The person's own library
 
     /// How long the first screen waits for iCloud to say who is signed in
-    /// before the library opens on the last account seen.
+    /// before the library opens as it is.
     static let accountWait: Duration = .seconds(1)
+    /// How much longer it waits when the last account seen is not the
+    /// library's (`LibraryOwnership.waitsLonger`).
+    static let switchWait: Duration = .seconds(8)
 
-    /// Opens the library on this phone. Before it opens, a library that
-    /// belongs to another iCloud account is moved aside and a new one
-    /// starts; sharing connects only once iCloud confirms the library is
-    /// the signed-in account's (`LibraryOwnership`).
+    /// Opens the library on this phone. Before it opens, a library iCloud
+    /// says belongs to another account is moved aside and a new one starts;
+    /// without an answer in time it opens as it is. Sharing connects only
+    /// once iCloud confirms the library is the signed-in account's
+    /// (`LibraryOwnership`). `lookUp` stands in for iCloud in tests.
     static func openOwn(
         library: PhoneLibrary,
         defaults: UserDefaults = .standard,
-        lookUp: @escaping @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
+        lookUp: (@MainActor () async -> PhoneAccount.Check)? = nil
     ) async throws -> PhoneSession {
         try library.prepare()
-        let lookup: Task<PhoneAccount.Check, Never> = Task { @MainActor in await lookUp() }
-        let early: PhoneAccount.Check = await PhoneAccount.first(of: lookup, within: accountWait)
-        let account: String?
-        switch early {
-        case .signedIn(let mark): account = mark
-        case .noICloudInThisBuild: account = nil
-        case .signedOut, .unknown: account = PhoneAccount.lastSeen(in: defaults)
+        let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
+        let lookup: Task<PhoneAccount.Check, Never> = Task { @MainActor in await ask() }
+        var answer: PhoneAccount.Check = await PhoneAccount.first(of: lookup, within: accountWait)
+        if answer == .unknown, LibraryOwnership.waitsLonger(owner: library.owner, lastSeen: PhoneAccount.lastSeen(in: defaults)) {
+            answer = await PhoneAccount.first(of: lookup, within: switchWait)
         }
+        var account: String?
+        if case .signedIn(let mark) = answer { account = mark }
         let decision: LibraryOwnership.Decision = LibraryOwnership.decide(owner: library.owner, account: account)
         if try library.apply(decision) != nil {
             MomentsLog.notice(.backup, "phone-library-moved-aside")
         }
-        let container: ModelContainer = try library.open()
+        let container: ModelContainer = try library.open(notices: defaults)
         // The phone's library starts empty: no decisions to bring over from
         // settings, and no words saved before memories existed.
         LibraryDecisions.shared.configure(container: container, importingFrom: nil)
@@ -108,7 +112,7 @@ final class PhoneSession {
         let network = NetworkWatch()
         network.start()
         let status = PhoneStatus(sharing: sharing, network: network)
-        status.accountHint = PhoneSession.hint(early)
+        status.accountHint = PhoneSession.hint(answer)
         #if DEBUG
         let session = PhoneSession(container: container, store: store, notes: notes, status: status, sharing: sharing, demo: nil)
         #else
@@ -116,14 +120,15 @@ final class PhoneSession {
         #endif
         session.library = library
         session.network = network
-        session.lookUp = lookUp
+        session.lookUp = ask
         session.connectSharing(after: lookup)
         return session
     }
 
     /// Connects sharing once the launch's question to iCloud is answered,
     /// and asks again when the account or the network changes while it
-    /// could not connect.
+    /// could not connect (and when the app comes back to the front,
+    /// `askAgain`).
     private func connectSharing(after lookup: Task<PhoneAccount.Check, Never>) {
         isAsking = true
         Task { @MainActor [weak self] in
@@ -137,8 +142,12 @@ final class PhoneSession {
         network?.onReturn = { [weak self] in self?.askAgain() }
     }
 
-    private func askAgain() {
-        guard status.connection != .connected, !isAsking else { return }
+    /// Asks iCloud again while sharing is not connected: the account
+    /// changing, the network returning, or the app coming back to the
+    /// front, where a sign-in made in Settings meanwhile may not have
+    /// reached it as `CKAccountChanged`.
+    func askAgain() {
+        guard sharing != nil, status.connection != .connected, !isAsking else { return }
         isAsking = true
         let ask: @MainActor () async -> PhoneAccount.Check = self.lookUp
         Task { @MainActor [weak self] in

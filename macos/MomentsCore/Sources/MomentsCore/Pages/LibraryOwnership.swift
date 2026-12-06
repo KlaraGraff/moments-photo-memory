@@ -18,20 +18,30 @@ public enum LibraryOwnership {
     }
 
     /// `owner`: the mark the library carries, if any. `account`: the
-    /// account signed in now, or the last one seen when iCloud has not
-    /// answered yet; nil when this device has never seen one.
+    /// account iCloud says is signed in now; nil when it has not answered
+    /// or nobody is signed in. Never a guess: a library moved aside on a
+    /// guess could be its own account's, and nothing shows or syncs a
+    /// library once it is aside.
     public static func decide(owner: String?, account: String?) -> Decision {
         guard let account, !account.isEmpty else { return .keep }
         guard let owner, !owner.isEmpty else { return .adopt(account) }
         return owner == account ? .keep : .moveAside(newOwner: account)
     }
 
+    /// Whether the first screen waits longer for iCloud's answer: when the
+    /// last account seen is not the library's, the answer decides whether
+    /// the library moves aside, which a launch without it never does.
+    public static func waitsLonger(owner: String?, lastSeen: String?) -> Bool {
+        guard let owner, !owner.isEmpty, let lastSeen, !lastSeen.isEmpty else { return false }
+        return owner != lastSeen
+    }
+
     /// Whether the library may sync with the account iCloud says is signed
-    /// in: only when it is that account's library. The owner is decided
-    /// before iCloud may have answered (from the last account seen), so a
-    /// late answer naming someone else keeps syncing off until the next
-    /// launch moves the library aside; one account's changes never land in
-    /// another's library or iCloud.
+    /// in: only when it is that account's library. The library opens
+    /// before iCloud may have answered, so a late answer naming someone
+    /// else keeps syncing off until a launch that hears it in time moves
+    /// the library aside; one account's changes never land in another's
+    /// library or iCloud.
     public static func maySync(owner: String?, account: String) -> Bool {
         !account.isEmpty && owner == account
     }

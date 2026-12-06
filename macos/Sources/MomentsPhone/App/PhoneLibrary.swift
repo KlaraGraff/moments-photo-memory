@@ -78,6 +78,7 @@ struct PhoneLibrary {
             return nil
         case .moveAside(let account):
             let fileManager = FileManager.default
+            let previousOwner: String? = owner
             let present: [URL] = ([storeURL, ownerURL] + companionURLs).filter { (url: URL) -> Bool in fileManager.fileExists(atPath: url.path) }
             var moved: URL?
             if !present.isEmpty {
@@ -85,7 +86,15 @@ struct PhoneLibrary {
                 // the owner mark; makes the folder even when only
                 // companions are left.
                 let backup: URL = try MomentsPersistence.backUpStoreSet(at: storeURL, now: now)
-                try moveCompanions(into: backup)
+                do {
+                    try moveCompanions(into: backup)
+                } catch {
+                    // The old owner's mark goes back beside what is left, so
+                    // the next launch moves that aside too instead of a new
+                    // library taking it as its own.
+                    if let previousOwner { try? mark(owner: previousOwner) }
+                    throw error
+                }
                 moved = backup
             }
             try mark(owner: account)

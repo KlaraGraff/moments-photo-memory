@@ -128,6 +128,10 @@ public final class PhotosImportController {
     var followsPhotosDeletions: Bool {
         automaticPreference && lastImportSelection != nil
     }
+    /// Moments follows edits made in Apple Photos too: a new date and time
+    /// or place (unless corrected in Moments), and a new look for the
+    /// thumbnails. Same setting.
+    var followsPhotosEdits: Bool { followsPhotosDeletions }
     /// The running (or last) import was started by Moments itself.
     public private(set) var isAutomaticImport = false
     /// How many new photos the running automatic import is adding.
@@ -166,6 +170,33 @@ public final class PhotosImportController {
     /// New assets are being checked against the scope; they are not in the
     /// waiting list yet, so the change token must not move past them.
     private var scopeChecksRunning = 0
+    /// Assets edited in Photos whose edits are still to follow.
+    private var editedIdentifiers = Set<String>()
+    /// Of those, the ones whose picture changed while Moments was open.
+    private var newLookIdentifiers = Set<String>()
+    /// Of those, ones updated while Moments was closed: Photos does not say
+    /// whether the picture changed, so edited ones are compared by time.
+    private var maybeNewLookIdentifiers = Set<String>()
+    private var editsWaitingSince: Date?
+    /// Photos' last edit while Moments was open.
+    private var lastPhotosEdit: Date?
+    private var editTask: Task<Void, Never>?
+    /// Edits are being followed: an automatic import waits for it.
+    private var isFollowingEdits: Bool { editFollowsRunning > 0 }
+    private var editFollowsRunning = 0
+    /// Edits made in Photos while earlier ones were being followed: they
+    /// stay waiting when those are done.
+    private var editedWhileFollowing = Set<String>()
+    private var newLookWhileFollowing = Set<String>()
+    private var maybeNewLookWhileFollowing = Set<String>()
+    /// How many times edits were followed, for tests.
+    private(set) var editRounds = 0
+    /// Thumbnails to make again after edits in Photos: every one of the
+    /// first set, and those of the second saved before the given time.
+    /// Set by tests; the app's thumbnail cache otherwise.
+    var photosLooksChanged: @MainActor (Set<String>, [String: Date]) async -> Void = { redo, ifSavedBefore in
+        await ThumbnailCache.shared.followPhotosEdits(redo: redo, ifSavedBefore: ifSavedBefore)
+    }
     /// Whether another import (a folder) is running; an automatic import
     /// waits for it. Set by the app.
     var otherImportIsRunning: @MainActor () -> Bool = { false }
@@ -230,6 +261,11 @@ public final class PhotosImportController {
                 scheduleAutomaticImport()
                 pendingScopeCheckIdentifiers.subtract(deletedIdentifiers)
                 deletedDuringScopeCheck.formUnion(deletedIdentifiers)
+                if followsPhotosDeletions {
+                    // Only a new picture remakes thumbnails: Photos also
+                    // updates assets for favorites and its own work.
+                    queueEdits(event.changedLocalIdentifiers, newLook: event.contentChangedLocalIdentifiers, whileOpen: true)
+                }
                 pendingDeletedAssetCount += event.deletedLocalIdentifiers.count
                 // One event after the other: a deletion undone at once in
                 // Photos finds the deletion already followed.
@@ -343,6 +379,12 @@ public final class PhotosImportController {
         automaticTask?.cancel()
         automaticTask = nil
         resultHideTask?.cancel()
+        // An import the person starts comes first: edits being followed
+        // stop, and are followed again once it ends.
+        if isFollowingEdits {
+            editTask?.cancel()
+            editTask = nil
+        }
         PlaceNameBackfillScheduler.shared.beginImport()
         lastImportSelection = changeScope
         persistLastImportSelection(changeScope)
@@ -467,6 +509,8 @@ public final class PhotosImportController {
     /// ten seconds away from the keyboard and mouse. Asked again whenever
     /// photos arrive or an import ends; it never polls Photos.
     private func scheduleAutomaticImport() {
+        // Edits waiting while an import ran are followed once it ends.
+        scheduleEditFollowing()
         automaticTask?.cancel()
         automaticTask = nil
         // The photos the running import is adding are not waiting.
@@ -502,8 +546,152 @@ public final class PhotosImportController {
         let lastInput = secondsSinceInput().map { now.addingTimeInterval(-$0) }
         guard let start = automaticTiming.start(waitingSince: waitingSince, lastChange: lastPhotosChange, lastInput: lastInput, launchedAt: launchedAt) else { return nil }
         let delay = start.timeIntervalSince(now)
-        if delay <= 0, otherImportIsRunning() { return 5 }
+        if delay <= 0, otherImportIsRunning() || isFollowingEdits { return 5 }
         return delay
+    }
+
+    // MARK: Following edits made in Apple Photos
+
+    private func queueEdits(_ identifiers: [String], newLook: [String] = [], maybeNewLook: [String] = [], whileOpen: Bool) {
+        guard !identifiers.isEmpty else { return }
+        editedIdentifiers.formUnion(identifiers)
+        newLookIdentifiers.formUnion(newLook)
+        maybeNewLookIdentifiers.formUnion(maybeNewLook)
+        if isFollowingEdits {
+            editedWhileFollowing.formUnion(identifiers)
+            newLookWhileFollowing.formUnion(newLook)
+            maybeNewLookWhileFollowing.formUnion(maybeNewLook)
+        }
+        if whileOpen { lastPhotosEdit = Date.now }
+        if editsWaitingSince == nil { editsWaitingSince = Date.now }
+        scheduleEditFollowing()
+    }
+
+    /// Follows the edits on the same timing as new photos (Photos quiet,
+    /// the person away from the keyboard and mouse), after any import.
+    private func scheduleEditFollowing() {
+        guard editTask == nil, !editedIdentifiers.isEmpty else { return }
+        editTask = Task { [weak self] in
+            while true {
+                guard let delay = self?.secondsUntilFollowingEdits() else {
+                    self?.editTask = nil
+                    return
+                }
+                if delay <= 0 { break }
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(min(delay, 3_600) * 1_000_000_000))
+                } catch {
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled else { return }
+            let followed = await self.followEdits()
+            guard !Task.isCancelled else { return }
+            self.editTask = nil
+            // Edits made while these were followed; after a failure, only
+            // the next change in Photos tries again.
+            if followed { self.scheduleEditFollowing() }
+        }
+    }
+
+    private func secondsUntilFollowingEdits() -> TimeInterval? {
+        let now = Date.now
+        let lastInput = secondsSinceInput().map { now.addingTimeInterval(-$0) }
+        guard !editedIdentifiers.isEmpty,
+              let start = automaticTiming.start(waitingSince: editsWaitingSince, lastChange: lastPhotosEdit, lastInput: lastInput, launchedAt: launchedAt) else { return nil }
+        let delay = start.timeIntervalSince(now)
+        if delay <= 0, state == .importing || otherImportIsRunning() { return 5 }
+        return delay
+    }
+
+    /// Takes over what changed: the import reads assets with a new date,
+    /// place or size again, a photo with a new place joins the spot it falls
+    /// in now, chapters nobody touched are grouped again, and thumbnails
+    /// with an old look are made again. Returns false when Photos or the
+    /// import failed: the edits stay waiting (and the change token where
+    /// it is) until Photos changes again or Moments opens again.
+    private func followEdits() async -> Bool {
+        let identifiers = editedIdentifiers
+        let newLook = newLookIdentifiers
+        let maybeNewLook = maybeNewLookIdentifiers
+        editFollowsRunning += 1
+        defer {
+            editFollowsRunning -= 1
+            if !isFollowingEdits {
+                editedWhileFollowing = []
+                newLookWhileFollowing = []
+                maybeNewLookWhileFollowing = []
+            }
+            editRounds += 1
+        }
+        guard let container, followsPhotosEdits, authorizationStatus.canRead else {
+            // Turned off: nothing to follow.
+            finishEdits(identifiers, newLook: newLook, maybeNewLook: maybeNewLook)
+            return true
+        }
+        guard let facts = try? await importer.source.assetFacts(for: identifiers.sorted()) else { return false }
+        let plan = await Task.detached(priority: .utility) {
+            PhotosLibraryStore.editPlan(for: facts, in: container)
+        }.value
+        guard !Task.isCancelled else { return false }
+        // Stopped half way last time: the photos already hold their new
+        // place, so only what was owed tells that they still have to move.
+        let owedPlaces = PhotosEditsOwed.places()
+        let owedRegroup = PhotosEditsOwed.regroups()
+        let moved = Array(Set(plan.placeFollows).union(owedPlaces)).sorted()
+        let regroups = plan.regroups || owedRegroup
+        if !plan.refresh.isEmpty {
+            if !moved.isEmpty || regroups { PhotosEditsOwed.owe(places: moved, regroups: regroups) }
+            PlaceNameBackfillScheduler.shared.beginImport()
+            defer { PlaceNameBackfillScheduler.shared.endImport() }
+            do {
+                _ = try await importer.importPhotos(selection: .identifiers(plan.refresh), container: container, followingEdits: true)
+            } catch PhotosImportError.noAssets {
+                // Gone from Photos, or screenshots: nothing to take over.
+            } catch {
+                return false
+            }
+            guard !Task.isCancelled else { return false }
+        }
+        if !moved.isEmpty {
+            let namesNeeded = await Task.detached(priority: .utility) { () -> Bool? in
+                try? PhotosLibraryStore.followPlaces(itemIDs: moved, in: container)
+            }.value
+            // Not saved: still owed, followed again later.
+            guard let namesNeeded else { return false }
+            if namesNeeded { PlaceNameBackfillScheduler.shared.start(container: container) }
+        }
+        // A photo with a new date or place may belong to another chapter;
+        // chapters someone touched keep their photos. Owed until it ran.
+        if regroups { await KnownPlaceStore.regroupInBackground(context: container.mainContext).value }
+        if !moved.isEmpty || regroups { PhotosEditsOwed.clear() }
+        var redo = Set<String>()
+        var ifSavedBefore: [String: Date] = [:]
+        for fact in facts {
+            guard let itemID = plan.itemIDs[fact.localIdentifier] else { continue }
+            if newLook.contains(fact.localIdentifier) {
+                redo.insert(itemID)
+            } else if maybeNewLook.contains(fact.localIdentifier), fact.hasAdjustments, let modified = fact.modificationDate {
+                ifSavedBefore[itemID] = modified
+            }
+        }
+        if !redo.isEmpty || !ifSavedBefore.isEmpty { await photosLooksChanged(redo, ifSavedBefore) }
+        guard !Task.isCancelled else { return false }
+        finishEdits(identifiers, newLook: newLook, maybeNewLook: maybeNewLook)
+        return true
+    }
+
+    /// The edits followed; the change token may move past them.
+    private func finishEdits(_ identifiers: Set<String>, newLook: Set<String>, maybeNewLook: Set<String>) {
+        editedIdentifiers.subtract(identifiers)
+        newLookIdentifiers.subtract(newLook)
+        maybeNewLookIdentifiers.subtract(maybeNewLook)
+        // Edited again meanwhile: followed again.
+        editedIdentifiers.formUnion(editedWhileFollowing)
+        newLookIdentifiers.formUnion(newLookWhileFollowing)
+        maybeNewLookIdentifiers.formUnion(maybeNewLookWhileFollowing)
+        if editedIdentifiers.isEmpty { editsWaitingSince = nil }
+        saveChangeTokenIfCaughtUp()
     }
 
     private func hideAutomaticResultLater() {
@@ -674,6 +862,12 @@ public final class PhotosImportController {
             deleted = net.deleted
             inserted = await insertedIdentifiers(in: net.inserted)
             let follows = followsPhotosDeletions
+            if follows, let history {
+                // Edited while Moments was closed. Photos does not say what
+                // changed: the look is checked for edited assets only.
+                let edited = PhotosLibraryChanges.edited(history.batches)
+                queueEdits(edited, maybeNewLook: edited, whileOpen: false)
+            }
             let restored = Array(Set(net.inserted).intersection(PhotosDeletedWithPhotos.identifiers()))
             if !net.deleted.isEmpty || !restored.isEmpty {
                 let gone = net.deleted
@@ -691,7 +885,7 @@ public final class PhotosImportController {
             alreadyImported: known
         )
         refreshMissingCount()
-        if pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0, followsWaiting == 0, canMoveToken {
+        if pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0, followsWaiting == 0, editedIdentifiers.isEmpty, canMoveToken {
             // Everything up to now is in the library: next time, look from here.
             if let token = history?.token ?? source.currentChangeToken() {
                 saveChangeToken(token)
@@ -723,7 +917,7 @@ public final class PhotosImportController {
     private func saveChangeTokenIfCaughtUp() {
         // The launch catch-up saves the token itself once it has queued
         // what it found.
-        guard !isCatchingUp, !tokenHeldBack, followsWaiting == 0, pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0,
+        guard !isCatchingUp, !tokenHeldBack, followsWaiting == 0, pendingNewAssetIdentifiers.isEmpty, pendingScopeCheckIdentifiers.isEmpty, scopeChecksRunning == 0, editedIdentifiers.isEmpty,
               let token = importer.source.currentChangeToken() else { return }
         saveChangeToken(token)
     }
@@ -760,6 +954,12 @@ public final class PhotosImportController {
         automaticTask?.cancel()
         automaticTask = nil
         waitingSince = nil
+        editTask?.cancel()
+        editTask = nil
+        editedIdentifiers = []
+        newLookIdentifiers = []
+        maybeNewLookIdentifiers = []
+        editsWaitingSince = nil
         pendingScopeCheckIdentifiers.removeAll()
         pendingNewAssetIdentifiers = []
         pendingDeletedAssetCount = 0

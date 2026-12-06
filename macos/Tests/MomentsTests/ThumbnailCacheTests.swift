@@ -105,6 +105,40 @@ final class ThumbnailCacheTests: XCTestCase {
         XCTAssertEqual(photos.requests, [], "Asking PhotoKit before the user allowed access could show the system prompt")
     }
 
+    func testAPhotoEditedInPhotosGetsANewThumbnail() async throws {
+        let photos = ThumbnailPhotosSource()
+        photos.data = try solidPNG(red: 0, green: 0, blue: 255)
+        let cacheFolder = folder.appending(path: "cache", directoryHint: .isDirectory)
+        let cache = ThumbnailCache(directory: cacheFolder, photos: photos)
+        let edited = ThumbnailSource(id: "photos-4", photosLocalIdentifier: "JKL/L0/001")
+        let other = ThumbnailSource(id: "photos-5", photosLocalIdentifier: "MNO/L0/001")
+        _ = await cache.image(for: edited, width: 120, height: 90)
+        _ = await cache.image(for: other, width: 120, height: 90)
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: cacheFolder.path)), ["photos-4-120x90.jpg", "photos-5-120x90.jpg"])
+
+        // Cropped or recoloured in Photos: the saved and the remembered
+        // thumbnail both go, and the next load shows the new look.
+        photos.data = try solidPNG(red: 255, green: 0, blue: 0)
+        await cache.followPhotosEdits(redo: ["photos-4"], ifSavedBefore: [:])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cacheFolder.path), ["photos-5-120x90.jpg"])
+        XCTAssertNil(cache.cachedImage(for: edited.id, width: 120, height: 90))
+        XCTAssertEqual(cache.editions.count(of: edited.id), 1, "cells showing it load again")
+        let image = await cache.image(for: edited, width: 120, height: 90)
+        let pixel = try XCTUnwrap(image.flatMap(centrePixel))
+        XCTAssertGreaterThan(pixel.red, 200)
+        XCTAssertLessThan(pixel.blue, 40)
+
+        // Updated in Photos before its thumbnail was saved: it stays.
+        await cache.followPhotosEdits(redo: [], ifSavedBefore: [other.id: Date.distantPast])
+        XCTAssertNotNil(cache.cachedImage(for: other.id, width: 120, height: 90))
+        XCTAssertEqual(cache.editions.count(of: other.id), 0)
+        // Edited after: made again.
+        await cache.followPhotosEdits(redo: [], ifSavedBefore: [other.id: Date.now.addingTimeInterval(60)])
+        XCTAssertNil(cache.cachedImage(for: other.id, width: 120, height: 90))
+        XCTAssertEqual(cache.editions.count(of: other.id), 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: cacheFolder.path), ["photos-4-120x90.jpg"])
+    }
+
     // MARK: - Helpers
 
     private func solidImage(red: UInt8, green: UInt8, blue: UInt8) throws -> CGImage {

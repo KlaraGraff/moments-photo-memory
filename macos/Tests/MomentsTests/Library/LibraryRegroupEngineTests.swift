@@ -711,4 +711,53 @@ final class LibraryRegroupEngineTests: XCTestCase {
         for place in store.places { places[place.id] = LibraryPlaceFacts(place: place) }
         XCTAssertEqual(cache.places, places)
     }
+
+    /// New places (as an import adds them), a place renamed for every photo
+    /// and a place deleted: each time only the places that changed are
+    /// read, and the table is the one a whole read gives.
+    func testOnlyNewOrChangedPlacesAreReadAgain() async throws {
+        let context = try makeContext()
+        _ = try makeFixture(context: context)
+        let store = startStore(context)
+        let cache = LibraryPhotoFactsCache()
+        _ = try await facts(cache, store, context)
+        var placeReads: Int = cache.placeReadCount
+        XCTAssertEqual(placeReads, store.places.count, "the first read reads every place")
+        assertPlacesAsAWholeRead(cache, store, "as first read")
+
+        let city: Place = try XCTUnwrap(store.places.first { (place: Place) -> Bool in place.id == "city-1" })
+        context.insert(Place(id: "spot-new", name: "Synthetic Pier", kind: .spot, parent: city))
+        context.insert(Place(id: "city-new", name: "Synthetic Harbor", kind: .city))
+        try await saveAndWait(context, store)
+        _ = try await facts(cache, store, context)
+        XCTAssertEqual(cache.placeReadCount - placeReads, 2, "only the two new places are read")
+        XCTAssertEqual(cache.places["spot-new"]?.parentID, "city-1")
+        assertPlacesAsAWholeRead(cache, store, "after new places")
+        placeReads = cache.placeReadCount
+
+        context.insert(PlaceOverride(placeID: city.id, nameOverride: "Renamed Town", place: city))
+        try await saveAndWait(context, store)
+        _ = try await facts(cache, store, context)
+        XCTAssertEqual(cache.placeReadCount - placeReads, 1, "only the renamed place is read")
+        XCTAssertEqual(cache.places["city-1"]?.ownName, "Renamed Town")
+        assertPlacesAsAWholeRead(cache, store, "after a rename")
+        placeReads = cache.placeReadCount
+
+        let pier: Place = try XCTUnwrap(store.places.first { (place: Place) -> Bool in place.id == "spot-new" })
+        context.delete(pier)
+        try await saveAndWait(context, store)
+        _ = try await facts(cache, store, context)
+        XCTAssertNil(cache.places["spot-new"])
+        XCTAssertEqual(cache.placeReadCount, placeReads, "a deleted place is dropped, not read")
+        assertPlacesAsAWholeRead(cache, store, "after a place was deleted")
+    }
+
+    private func assertPlacesAsAWholeRead(_ cache: LibraryPhotoFactsCache, _ store: LibraryStore, _ message: String, file: StaticString = #filePath, line: UInt = #line) {
+        var whole: [String: LibraryPlaceFacts] = [:]
+        for place in store.places { whole[place.id] = LibraryPlaceFacts(place: place) }
+        XCTAssertEqual(cache.places, whole, message, file: file, line: line)
+        #if DEBUG
+        XCTAssertEqual(cache.placeUpdateMismatches, 0, "no table updated in part differed from a whole read: \(message)", file: file, line: line)
+        #endif
+    }
 }

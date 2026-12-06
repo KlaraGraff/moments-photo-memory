@@ -65,6 +65,11 @@ final class LibraryPhotoFactsCache {
     private var placeRevision: Int?
     private var timeZoneID: String?
     private(set) var places: [String: LibraryPlaceFacts] = [:]
+    /// What `places` was read from: each place's hash in the store
+    /// (`LibraryStore.placeHashes`) and its string id, by persistent id.
+    /// Empty when the table has to be read whole again.
+    private var placeHashes: [PersistentIdentifier: Int] = [:]
+    private var placeIDs: [PersistentIdentifier: String] = [:]
     /// Made again on a reset, so a new time zone is the one it writes in.
     private var monthFormatter: DateFormatter = LibraryRegroupEngine.makeMonthFormatter()
 
@@ -72,6 +77,15 @@ final class LibraryPhotoFactsCache {
     /// them from the photo replica's records; for tests and the page probe.
     private(set) var readCount = 0
     private(set) var readFromRecordsCount = 0
+    /// How many places were read into `places`; for tests and the page probe.
+    private(set) var placeReadCount = 0
+
+    #if DEBUG
+    /// Tests: each table of places updated in part is checked against one
+    /// read whole, and one that differs is counted (and the whole one kept).
+    static var checksPlaceUpdates: Bool = UnitTestHostDelegate.isUnitTestHost
+    private(set) var placeUpdateMismatches = 0
+    #endif
 
     /// Photos read between two yields: a few milliseconds of main-thread time.
     /// Tests make it small.
@@ -99,6 +113,8 @@ final class LibraryPhotoFactsCache {
         placeRevision = nil
         timeZoneID = nil
         places = [:]
+        placeHashes = [:]
+        placeIDs = [:]
         monthFormatter = LibraryRegroupEngine.makeMonthFormatter()
     }
 
@@ -215,12 +231,95 @@ final class LibraryPhotoFactsCache {
         }
 
         if placeRevision != store.placeRevision {
-            var table: [String: LibraryPlaceFacts] = [:]
-            table.reserveCapacity(store.places.count)
-            for place in store.places { table[place.id] = LibraryPlaceFacts(place: place) }
-            places = table
+            if !readChangedPlaces(store: store) { readAllPlaces(store: store) }
             placeRevision = store.placeRevision
         }
+    }
+
+    /// Reads every place into `places`.
+    private func readAllPlaces(store: LibraryStore) {
+        let listed: [Place] = store.places
+        var table: [String: LibraryPlaceFacts] = [:]
+        table.reserveCapacity(listed.count)
+        var ids: [PersistentIdentifier: String] = [:]
+        ids.reserveCapacity(listed.count)
+        for place in listed {
+            let id: String = place.id
+            table[id] = LibraryPlaceFacts(place: place)
+            ids[place.persistentModelID] = id
+        }
+        places = table
+        placeReadCount += listed.count
+        #if DEBUG
+        PageProbe.tally("photo facts: every place read")
+        #endif
+        // Two places with one id: which one the table keeps depends on the
+        // list's order, so every change reads them all again.
+        let hashes: [PersistentIdentifier: Int] = store.placeHashes
+        if table.count == ids.count, hashes.count == ids.count {
+            placeIDs = ids
+            placeHashes = hashes
+        } else {
+            placeIDs = [:]
+            placeHashes = [:]
+        }
+    }
+
+    /// Reads again only the places whose hash in the store moved since
+    /// `places` was read (a new place too), and drops the ones the store no
+    /// longer lists: a batch that adds a few places reads those, not all of
+    /// them (2,000 places were about 45 ms of the main thread). False when
+    /// that would not give what a whole read gives (nothing read yet, a place
+    /// whose id changed, two places with one id): the caller reads them all.
+    private func readChangedPlaces(store: LibraryStore) -> Bool {
+        guard !placeHashes.isEmpty else { return false }
+        let hashes: [PersistentIdentifier: Int] = store.placeHashes
+        // A place fetched but not hashed yet (a save applied in slices
+        // while another one added it) has no hash to compare.
+        guard hashes.count == store.places.count else { return false }
+        var changed: [(pid: PersistentIdentifier, place: Place, id: String)] = []
+        var added = 0
+        var newIDs: Set<String> = []
+        for (pid, hash) in hashes where placeHashes[pid] != hash {
+            guard let place = store.place(for: pid) else { return false }
+            let id: String = place.id
+            if let known = placeIDs[pid] {
+                guard known == id else { return false }
+            } else {
+                // A new place whose id another place already has.
+                guard places[id] == nil, newIDs.insert(id).inserted else { return false }
+                added += 1
+            }
+            changed.append((pid: pid, place: place, id: id))
+        }
+        // Every listed place is known once the new ones are in; any more
+        // known ones are places the store no longer lists.
+        var gone: [PersistentIdentifier] = []
+        if placeHashes.count + added != hashes.count {
+            for pid in placeHashes.keys where hashes[pid] == nil { gone.append(pid) }
+        }
+        for pid in gone {
+            placeHashes[pid] = nil
+            if let id = placeIDs.removeValue(forKey: pid) { places[id] = nil }
+        }
+        for entry in changed {
+            places[entry.id] = LibraryPlaceFacts(place: entry.place)
+            placeIDs[entry.pid] = entry.id
+            placeHashes[entry.pid] = hashes[entry.pid]
+        }
+        placeReadCount += changed.count
+        #if DEBUG
+        PageProbe.tally("photo facts: changed places read")
+        if Self.checksPlaceUpdates {
+            var whole: [String: LibraryPlaceFacts] = [:]
+            for place in store.places { whole[place.id] = LibraryPlaceFacts(place: place) }
+            if whole != places {
+                placeUpdateMismatches += 1
+                return false
+            }
+        }
+        #endif
+        return true
     }
 
     private func forgetChanged(old: [String: Int], new: [String: Int]) {

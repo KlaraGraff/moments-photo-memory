@@ -100,11 +100,22 @@ class GateDecision(unittest.TestCase):
                      display_title='Daily check on macos-15: macOS UI tests')
         regular = dict(status='completed', conclusion='success', name='macOS UI tests', display_title='macOS UI tests')
         state, desc = gate.batch_result([regular, daily], ['ui-tests.yml'])
-        self.assertEqual(state, 'failure')
-        self.assertIn('macOS UI tests on macos-15 failure', desc)
-        self.assertLessEqual(len(desc), 140)
+        self.assertEqual((state, desc), ('failure', 'Mac batch (ui-tests.yml): macOS UI tests on macos-15 failure'))
         state, desc = gate.batch_result([regular, dict(daily, conclusion='success')], ['ui-tests.yml'])
         self.assertEqual((state, desc), ('success', 'Mac batch (ui-tests.yml) and daily check on macos-15 passed'))
+
+    def test_four_failed_runs_all_fit_the_status(self):
+        # GitHub keeps 140 characters of a status: every failed run, the
+        # last daily one included, has to be in them.
+        runs = []
+        for name in ('macOS', 'macOS UI tests'):
+            runs.append(dict(status='completed', conclusion='failure', name=name, display_title=name))
+            title = f'Daily check on macos-15: {name}'
+            runs.append(dict(status='completed', conclusion='failure', name=title, display_title=title))
+        state, desc = gate.batch_result(runs, list(gate.WORKFLOWS))
+        self.assertEqual(state, 'failure')
+        self.assertLessEqual(len(desc), 140, desc)
+        self.assertTrue(desc.endswith(', macOS UI tests on macos-15 failure'), desc)
 
     def test_the_daily_runs_are_told_apart_by_their_title(self):
         self.assertTrue(gate.is_daily(dict(display_title='Daily check on macos-15: macOS')))
@@ -121,7 +132,7 @@ class FakeHub:
 
     def __init__(self, commits, runs=(), fail_dispatch=None, created='2026-12-03T00:00:00Z', daily_due=(),
                  fail_daily=None):
-        self.commits, self.runs, self.calls, self.descriptions = commits, list(runs), [], []
+        self.commits, self.runs, self.calls, self.descriptions, self.urls = commits, list(runs), [], [], []
         self.fail_dispatch, self.fail_daily, self.created = fail_dispatch, fail_daily, created
         self.due = set(daily_due)
 
@@ -146,6 +157,7 @@ class FakeHub:
     def status(self, sha, state, desc, url=None):
         self.calls.append(('status', sha, state))
         self.descriptions.append(desc)
+        self.urls.append(url)
 
     def dispatch(self, workflow, extra):
         daily = 'daily_check=true' in extra
@@ -158,6 +170,8 @@ class FakeHub:
                 and r.get('created_at', '2026-12-03T00:00:01Z') >= since]
 
     def daily_due(self, workflow):
+        if workflow == 'unreadable':
+            raise subprocess.CalledProcessError(1, 'gh', stderr='HTTP 502')
         return workflow in self.due
 
 
@@ -250,6 +264,14 @@ class GateRun(unittest.TestCase):
                                      ('dispatch', 'ui-tests.yml', 'daily')])
         self.assertIn('; daily check on macos-15: ui-tests.yml', hub.descriptions[0])
 
+    def test_a_failed_look_at_the_daily_runs_starts_the_batch_without_it(self):
+        hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
+                       dict(sha='c0', files=[APP], status='success')])
+        hub.daily_due = lambda workflow: FakeHub.daily_due(hub, 'unreadable')
+        self.assertEqual(self.run_gate(hub), 0)
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml')])
+        self.assertNotIn('daily check', hub.descriptions[0])
+
     def test_each_workflow_in_daily_started_gets_its_daily_check(self):
         hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
                        dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'])
@@ -274,9 +296,11 @@ class GateRun(unittest.TestCase):
         self.assertEqual(self.run_gate(hub), 0)
         self.assertEqual(hub.calls, [])
         hub = FakeHub([dict(sha='b', files=[APP], status='pending', started=started)],
-                      runs=[regular, dict(daily, status='completed', conclusion='failure')])
+                      runs=[regular, dict(daily, status='completed', conclusion='failure', html_url='daily-url')])
         self.assertEqual(self.run_gate(hub), 1)
         self.assertEqual(hub.calls, [('status', 'b', 'failure')])
+        # The status links to the run that failed.
+        self.assertEqual(hub.urls, ['daily-url'])
 
     def test_a_batch_whose_daily_run_never_appears_closes_on_the_rest(self):
         # A daily run that could not start: the batch closes on its regular
@@ -339,11 +363,15 @@ class GateRun(unittest.TestCase):
                 return dict(workflow_runs=self.pages[path.split('/')[2]])
 
         bot, person = dict(login=gate.BOT), dict(login='someone')
-        run = lambda n, title, actor=bot: dict(id=n, display_title=title, name=title, triggering_actor=actor,
-                                                created_at=f'2026-12-05T0{n}:00:00Z')
+        # `actor` started the run; `triggering_actor` started its latest
+        # attempt, so it is whoever re-ran it.
+        run = lambda n, title, actor=bot, rerun_by=None: dict(
+            id=n, display_title=title, name=title, actor=actor, triggering_actor=rerun_by or actor,
+            created_at=f'2026-12-05T0{n}:00:00Z')
         mac = [run(1, 'macOS'), run(2, 'macOS'), run(3, 'Daily check on macos-15: macOS'),
                run(4, 'macOS', person), run(5, 'Daily check on macos-15: macOS', person)]
-        ui = [run(6, 'macOS UI tests'), run(7, 'Daily check on macos-15: macOS UI tests')]
+        # The batch's runs, both re-run by someone: still the batch's.
+        ui = [run(6, 'macOS UI tests', rerun_by=person), run(7, 'Daily check on macos-15: macOS UI tests', rerun_by=person)]
         hub = Hub({'macos.yml': mac, 'ui-tests.yml': ui})
         ids = lambda runs: sorted(r['id'] for r in runs)
         self.assertEqual(ids(hub.batch_runs('2026-12-05T00:00:00Z', ['macos.yml', 'ui-tests.yml'], ['macos.yml'])), [2, 3, 6])
@@ -361,14 +389,16 @@ class GateRun(unittest.TestCase):
                 return dict(workflow_runs=self.runs)
 
         bot = dict(login=gate.BOT)
-        daily = lambda hours, **kw: dict(dict(display_title='Daily check on macos-15: macOS', triggering_actor=bot,
+        daily = lambda hours, **kw: dict(dict(display_title='Daily check on macos-15: macOS', actor=bot, triggering_actor=bot,
                                               created_at=(datetime.now(timezone.utc) - timedelta(hours=hours)).strftime('%Y-%m-%dT%H:%M:%SZ')), **kw)
         self.assertTrue(Hub([]).daily_due('macos.yml'))
         self.assertFalse(Hub([daily(2)]).daily_due('macos.yml'))
         self.assertTrue(Hub([daily(21)]).daily_due('macos.yml'))
         self.assertFalse(Hub([daily(30), daily(5)]).daily_due('macos.yml'))
         # A run someone started by hand, or a regular batch run, is not the daily check.
-        self.assertTrue(Hub([daily(2, triggering_actor=dict(login='someone'))]).daily_due('macos.yml'))
+        self.assertTrue(Hub([daily(2, actor=dict(login='someone'), triggering_actor=dict(login='someone'))]).daily_due('macos.yml'))
+        # The bot's daily run that someone re-ran still is.
+        self.assertFalse(Hub([daily(2, triggering_actor=dict(login='someone'))]).daily_due('macos.yml'))
         self.assertTrue(Hub([daily(2, display_title='macOS')]).daily_due('macos.yml'))
 
     def test_a_failed_start_is_marked_as_an_error(self):

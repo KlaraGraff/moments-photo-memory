@@ -88,7 +88,20 @@ def run_label(run):
 
 
 def started_by_bot(run):
-    return (run.get('triggering_actor') or run.get('actor') or {}).get('login') == BOT
+    # `actor` stays the bot when someone re-runs one of its runs (only
+    # `triggering_actor` becomes that person), so a re-run still counts.
+    return (run.get('actor') or {}).get('login') == BOT
+
+
+def daily_due(hub, workflow):
+    """hub.daily_due, but a failed look counts as not due: the batch starts
+    without its daily check, and a later batch tries again."""
+    try:
+        return hub.daily_due(workflow)
+    except subprocess.CalledProcessError as e:
+        print(f'::warning::Could not tell whether the {DAILY_LABEL} of {workflow} is due '
+              f'({(e.stderr or "").strip()[:100]}); this batch starts without it')
+        return False
 
 
 def hours_since(stamp, now=None):
@@ -154,11 +167,12 @@ def batch_result(runs, workflows=()):
     if any(r['status'] != 'completed' for r in runs):
         return None
     head = f"Mac batch ({', '.join(workflows)})" if workflows else 'Mac batch'
-    if any(is_daily(r) for r in runs):
-        head += f' and {DAILY_LABEL}'
     bad = [r for r in runs if r['conclusion'] not in ('success', 'skipped')]
     if not bad:
-        return 'success', f'{head} passed'
+        daily = f' and {DAILY_LABEL}' if any(is_daily(r) for r in runs) else ''
+        return 'success', f'{head}{daily} passed'
+    # A daily run's label already ends "on macos-15", which keeps even four
+    # failed runs within the 140 characters GitHub keeps.
     names = ', '.join(f"{run_label(r)} {r['conclusion']}" for r in bad)
     return 'failure', f'{head}: {names}'[:140]
 
@@ -258,7 +272,9 @@ def main(argv=None, hub=None):
             print(f"the red batch on {c['sha'][:7]} is being run again")
             failed = True
         elif (result[0], result[1]) != (s['state'], s.get('description')):
-            hub.status(c['sha'], *result, url=(runs[0]['html_url'] if runs else None))
+            # The link goes to the first failed run, else the first run.
+            bad = [r for r in runs if r.get('conclusion') not in ('success', 'skipped')]
+            hub.status(c['sha'], *result, url=((bad or runs)[0]['html_url'] if runs else None))
             failed = result[0] != 'success'
         else:
             print(f"the last batch, on {c['sha'][:7]}, is still red: {s.get('description')}")
@@ -283,7 +299,7 @@ def main(argv=None, hub=None):
 
     if is_due(len(app), waited, force):
         started = [w for w in WORKFLOWS if want.get(w)]
-        daily = [w for w in started if w in DAILY_STARTED and hub.daily_due(w)]
+        daily = [w for w in started if w in DAILY_STARTED and daily_due(hub, w)]
         description = f"Mac batch started for {len(app)} merge(s): {', '.join(started)}"
         if daily:
             description += f"; {DAILY_LABEL}: {', '.join(daily)}"

@@ -52,13 +52,11 @@ struct RecentlyDeletedScreen: View {
                     .padding(.bottom, 14)
             }
             if items.isEmpty && hiddenScreens.isEmpty {
-                ContentUnavailableView {
-                    Label(String(localized: "Nothing in Recently Deleted"), systemImage: "trash")
-                } description: {
-                    Text(String(localized: "Photos you delete wait here for 30 days."))
-                }
-                .foregroundStyle(Paper.muted)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                PaperEmptyState(
+                    symbol: "trash",
+                    title: String(localized: "Nothing in Recently Deleted"),
+                    message: String(localized: "Photos you delete wait here for 30 days.")
+                )
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 30) {

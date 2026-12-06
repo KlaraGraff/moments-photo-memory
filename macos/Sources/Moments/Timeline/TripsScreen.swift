@@ -68,6 +68,17 @@ struct TripsScreen: View {
     /// Covers chosen by hand, by trip id; a library decision. This screen is
     /// the only place that changes them.
     @State private var coverStore = TripAssignmentLocks.store.string(forKey: TripCoverChoice.defaultsKey) ?? ""
+    /// Covers the device (or the person's AI) picked for chapters nobody
+    /// chose one for, by chapter id (`ChapterCoverRunner`).
+    @State private var pickedCovers: [String: String] = ChapterCoverStore.picked()
+    /// One picker for the library, kept while this page comes and goes, so
+    /// a question on its way to the AI is waited for, not sent again, when
+    /// the page comes back.
+    @MainActor private static let coverRunner = ChapterCoverRunner(tools: ChapterCoverRunner.Tools { (item: MediaItem) async -> CGImage? in
+        await ThumbnailCache.shared.lookImage(for: ThumbnailSource(item: item), width: ChapterCoverRunner.lookWidth, height: ChapterCoverRunner.lookHeight)
+    })
+    @Environment(ImportController.self) private var folderImport: ImportController?
+    @Environment(PhotosImportController.self) private var photosImport: PhotosImportController?
     @State private var isCreatingTrip = false
     /// The trip "This is not a trip" was chosen on.
     @State private var notTripRequest: NotTripRequest?
@@ -413,11 +424,12 @@ struct TripsScreen: View {
                 )
                 .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
             } else {
+                let chapters: [TimelineTrip] = allChapters
                 TripShelfView(
-                    trips: allChapters,
+                    trips: chapters,
                     target: targetLookup,
                     itemByID: itemByID,
-                    covers: TripCoverChoice.decode(coverStore),
+                    covers: ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: chapters),
                     memories: memories,
                     joinOffers: joinOffers,
                     returnTripID: returnTripID,
@@ -539,6 +551,7 @@ struct TripsScreen: View {
             case KnownPlaceStore.key: placeBook = KnownPlaceStore.book()
             case FrequentPlaceStore.key: frequentBook = FrequentPlaceStore.book()
             case ChapterJudgeStore.key: judgeBook = ChapterJudgeStore.book()
+            case ChapterCoverStore.key: pickedCovers = ChapterCoverStore.picked()
             default: break
             }
         }
@@ -582,6 +595,57 @@ struct TripsScreen: View {
             startBuildingIfIdle()
         }
         .task(id: joinOfferKey) { await findJoinOffers() }
+        .task(id: coverPickKey) { await pickCovers() }
+    }
+
+    /// An import is bringing photos in: covers are picked as they arrive,
+    /// but the AI is asked only once the chapter is whole.
+    private var isImporting: Bool {
+        folderImport?.isRunning == true || photosImport?.isRunning == true
+    }
+
+    /// Moves when a chapter's photos, a cover chosen by hand, or an import
+    /// starting or ending could change what the cover picker does.
+    private var coverPickKey: Int {
+        var hasher = Hasher()
+        for chapter in allChapters {
+            hasher.combine(chapter.id)
+            hasher.combine(chapter.itemCount)
+        }
+        hasher.combine(coverStore)
+        hasher.combine(isImporting)
+        hasher.combine(documentKey != 0)
+        hasher.combine(shelfIsComplete)
+        return hasher.finalize()
+    }
+
+    /// Every kind of chapter has been built for the photos shown: the
+    /// document, and the long stays and frequent places found in it.
+    private var shelfIsComplete: Bool {
+        guard documentKey != 0, let found = LongStayFinder.cached(key: staysKey) else { return false }
+        if found.stays.isEmpty && found.frequentPlaceIDs.isEmpty { return true }
+        return Self.lastPlaceChapters?.key == placeChaptersKey
+    }
+
+    /// Picks the covers of chapters nobody chose one for, after the page
+    /// has settled (see `ChapterCoverRunner`). Waits for the first build:
+    /// until then there are no chapters to pick for.
+    private func pickCovers() async {
+        guard ChapterCoverRunner.isOn, !items.isEmpty, documentKey != 0 else { return }
+        try? await Task.sleep(for: .seconds(2))
+        guard !Task.isCancelled else { return }
+        let index: PeopleFaceIndex = await store.peopleIndex()
+        guard !Task.isCancelled else { return }
+        await Self.coverRunner.run(
+            chapters: allChapters,
+            chosen: TripCoverChoice.decode(coverStore),
+            itemByID: itemByID,
+            memories: memories,
+            ourPhotos: ChapterCoverRunner.ourPhotos(index: index, relations: store.relations),
+            context: modelContext,
+            askAI: !isImporting,
+            shelfIsComplete: shelfIsComplete
+        )
     }
 
     /// Moves when what the join offers are worked out from changes:
@@ -991,7 +1055,9 @@ struct TripsScreen: View {
     /// The chapter's cover, for its page: the card's print in front.
     private func coverItem(of trip: TimelineTrip) -> MediaItem? {
         guard !trip.isUnsorted else { return nil }
-        return TripShelfView.coverItems(for: trip, chosen: TripCoverChoice.decode(coverStore), itemByID: itemByID).first
+        // The card's front print: chosen by hand, else picked, else the first.
+        let covers: [String: String] = ChapterCoverStore.covers(chosen: TripCoverChoice.decode(coverStore), picked: pickedCovers, chapters: chapters)
+        return TripShelfView.coverItems(for: trip, chosen: covers, itemByID: itemByID).first
     }
 
     /// From its card: the print in front grows into the chapter's cover.

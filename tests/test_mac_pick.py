@@ -21,8 +21,11 @@ def beat(id_, status='completed', conclusion='success', minutes=5):
 
 
 class FakeHub:
-    def __init__(self, beats=(), fast=True, runs=(), jobs=None, fail=False):
+    def __init__(self, beats=(), fast=True, runs=(), jobs=None, fail=False, ui_runs=(), answers=None):
         self.beats, self.fast, self.runs, self.jobs, self.fail = list(beats), fast, list(runs), jobs or {}, fail
+        self.ui_runs = list(ui_runs)
+        # What a requested heartbeat does: None = never runs, else a conclusion.
+        self.answers = answers
         self.posts = []
 
     def get(self, path):
@@ -30,6 +33,10 @@ class FakeHub:
             raise OSError('offline')
         if path.startswith('actions/workflows/mac-heartbeat.yml/runs'):
             return {'workflow_runs': self.beats}
+        if path.startswith('actions/workflows/ui-tests.yml/runs'):
+            return {'workflow_runs': self.ui_runs}
+        if path.startswith('actions/workflows/mac-rescue.yml/runs'):
+            return {'workflow_runs': getattr(self, 'rescues', [])}
         if path.startswith('actions/runs?status='):
             status = path.split('status=')[1].split('&')[0]
             return {'workflow_runs': [r for r in self.runs if r['status'] == status]}
@@ -43,52 +50,79 @@ class FakeHub:
             return {'status': 'completed'}
         raise AssertionError(path)
 
-    def post(self, path):
+    def post(self, path, data=None):
         self.posts.append(path)
+        if path.endswith('mac-heartbeat.yml/dispatches') and self.answers:
+            self.beats.insert(0, beat(99, conclusion=self.answers, minutes=0))
 
 
 def run(id_, status='queued', attempt=1, path='.github/workflows/macos.yml'):
     return dict(id=id_, status=status, run_attempt=attempt, path=path, name='macOS', head_branch='b')
 
 
-def mac_job(status='queued', minutes=25, lane='build', runner=None):
-    return dict(status=status, created_at=ago(minutes), runner_name=runner,
+def mac_job(status='queued', minutes=25, lane='build', runner=None, ran=5):
+    return dict(status=status, created_at=ago(minutes), started_at=ago(ran) if status == 'in_progress' else None,
+                runner_name=runner,
                 labels=['self-hosted', 'macOS', 'ARM64', f'moments-photo-memory-mac-{lane}'])
+
+
+NO_SLEEP = dict(sleep=lambda s: None)
 
 
 class MacState(unittest.TestCase):
     def test_a_fresh_fast_heartbeat_means_reachable(self):
-        self.assertTrue(mp.mac_state(FakeHub([beat(1, minutes=10)]), NOW)[0])
+        self.assertTrue(mp.mac_state(FakeHub([beat(1, minutes=10)]), NOW, **NO_SLEEP)[0])
 
     def test_a_slow_download_means_unreachable(self):
-        up, reason = mp.mac_state(FakeHub([beat(1)], fast=False), NOW)
+        up, reason = mp.mac_state(FakeHub([beat(1)], fast=False), NOW, **NO_SLEEP)
         self.assertFalse(up); self.assertIn('slowly', reason)
 
     def test_an_old_heartbeat_means_unreachable(self):
-        self.assertFalse(mp.mac_state(FakeHub([beat(1, minutes=50)]), NOW)[0])
+        self.assertFalse(mp.mac_state(FakeHub([beat(1, minutes=50)]), NOW, **NO_SLEEP)[0])
 
     def test_a_heartbeat_waiting_20_minutes_means_unreachable(self):
         hub = FakeHub([beat(2, status='queued', conclusion=None, minutes=24), beat(1, minutes=25)])
-        self.assertFalse(mp.mac_state(hub, NOW)[0])
+        self.assertFalse(mp.mac_state(hub, NOW, **NO_SLEEP)[0])
 
     def test_a_short_wait_is_fine(self):
         hub = FakeHub([beat(2, status='queued', conclusion=None, minutes=5), beat(1, minutes=12)])
-        self.assertTrue(mp.mac_state(hub, NOW)[0])
+        self.assertTrue(mp.mac_state(hub, NOW, **NO_SLEEP)[0])
 
     def test_cancelled_heartbeats_are_ignored(self):
         hub = FakeHub([beat(2, conclusion='cancelled', minutes=1), beat(1, minutes=10)])
-        self.assertTrue(mp.mac_state(hub, NOW)[0])
+        self.assertTrue(mp.mac_state(hub, NOW, **NO_SLEEP)[0])
+
+    def test_an_old_heartbeat_asks_for_a_fresh_one(self):
+        hub = FakeHub([beat(1, minutes=300)], answers='success')
+        up, reason = mp.mac_state(hub, NOW, **NO_SLEEP)
+        self.assertTrue(up, reason)
+        self.assertEqual(hub.posts, ['actions/workflows/mac-heartbeat.yml/dispatches'])
+
+    def test_a_fresh_heartbeat_that_never_runs_means_unreachable(self):
+        hub = FakeHub([beat(1, minutes=300)])
+        up, reason = mp.mac_state(hub, NOW, **NO_SLEEP)
+        self.assertFalse(up); self.assertIn('did not finish', reason)
+
+    def test_a_waiting_heartbeat_is_not_asked_for_twice(self):
+        hub = FakeHub([beat(2, status='queued', conclusion=None, minutes=3), beat(1, minutes=300)])
+        mp.mac_state(hub, NOW, **NO_SLEEP)
+        self.assertEqual(hub.posts, [])
+
+    def test_a_slow_heartbeat_is_not_asked_again(self):
+        hub = FakeHub([beat(1, minutes=5)], fast=False, answers='success')
+        mp.mac_state(hub, NOW, **NO_SLEEP)
+        self.assertEqual(hub.posts, [])
 
     def test_our_job_running_there_means_reachable(self):
         hub = FakeHub([beat(1, minutes=50)], runs=[run(7, status='in_progress')],
                       jobs={7: [mac_job('in_progress', runner='OAMacBook-Pro-moments-photo-memory')]})
-        self.assertTrue(mp.mac_state(hub, NOW)[0])
+        self.assertTrue(mp.mac_state(hub, NOW, **NO_SLEEP)[0])
 
 
 class Pick(unittest.TestCase):
     def pick(self, hub, lane='build', **env):
         out = io.StringIO()
-        code = mp.pick(lane, env, hub, out)
+        code = mp.pick(lane, env, hub, out, **NO_SLEEP)
         return code, dict(l.split('=', 1) for l in out.getvalue().splitlines())
 
     def test_reachable_goes_to_the_lane(self):
@@ -117,24 +151,166 @@ class Pick(unittest.TestCase):
         self.assertEqual(self.pick(FakeHub(), MANUAL='macos-15')[0], 1)
 
 
+def ui_job(conclusion, minutes, runner='OAMacBook-Pro-moments-photo-memory'):
+    return dict(status='completed', runner_name=runner, completed_at=ago(minutes),
+                steps=[dict(name=mp.SCREEN_STEP, conclusion=conclusion)])
+
+
+class SilentScreen(unittest.TestCase):
+    def pick_window(self, ui_jobs):
+        hub = FakeHub([beat(1)], ui_runs=[run(20 + i) for i in range(len(ui_jobs))],
+                      jobs={20 + i: [j] for i, j in enumerate(ui_jobs)})
+        out = io.StringIO()
+        mp.pick('window', {}, hub, out, **NO_SLEEP)
+        return dict(l.split('=', 1) for l in out.getvalue().splitlines())['runs-on']
+
+    def test_a_silent_screen_sends_ui_tests_to_github_for_two_hours(self):
+        self.assertEqual(self.pick_window([ui_job('failure', 30)]), '"macos-latest"')
+
+    def test_after_two_hours_the_mac_is_tried_again(self):
+        self.assertIn('mac-window', self.pick_window([ui_job('failure', 130)]))
+
+    def test_the_newest_ui_job_decides(self):
+        self.assertIn('mac-window', self.pick_window([ui_job('success', 10), ui_job('failure', 40)]))
+        self.assertEqual(self.pick_window([ui_job('failure', 10), ui_job('success', 40)]), '"macos-latest"')
+
+    def test_github_jobs_and_the_build_lane_are_not_affected(self):
+        self.assertIn('mac-window', self.pick_window([ui_job('failure', 10, runner='GitHub Actions 7')]))
+        hub = FakeHub([beat(1)], ui_runs=[run(20)], jobs={20: [ui_job('failure', 10)]})
+        out = io.StringIO()
+        mp.pick('build', {}, hub, out, **NO_SLEEP)
+        self.assertIn('mac-build', out.getvalue())
+
+
 class Rescue(unittest.TestCase):
-    def test_moves_a_waiting_mac_job_while_unreachable(self):
-        hub = FakeHub([beat(1, minutes=90)], runs=[run(7)], jobs={7: [mac_job()]})
+    def test_runs_a_ui_run_stopped_by_a_silent_screen_again(self):
+        stopped = dict(run(30, status='completed'), conclusion='failure', event='workflow_dispatch',
+                       head_branch='main', updated_at=ago(10))
+        older = dict(stopped, id=31)
+        hub = FakeHub([beat(1)], ui_runs=[stopped, older], jobs={30: [ui_job('failure', 10)], 31: [ui_job('failure', 50)]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, ['actions/runs/30/rerun'])
+
+    def test_leaves_other_failed_ui_runs(self):
+        failed = dict(run(30, status='completed'), conclusion='failure', event='pull_request',
+                      head_branch='b', updated_at=ago(10))
+        hub = FakeHub([beat(1)], ui_runs=[failed, dict(failed, id=32, head_branch='c', updated_at=ago(90))],
+                      jobs={30: [ui_job('success', 10)], 32: [ui_job('failure', 90)]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+
+    def test_moves_runs_off_a_lane_that_takes_no_jobs(self):
+        hub = FakeHub(runs=[run(7)], jobs={7: [mac_job(minutes=25)]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
+        self.assertEqual(out.getvalue(), 'stuck_build=true\n')
+
+    def test_a_busy_lane_is_not_stuck(self):
+        hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=25, lane='window')],
+                            8: [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+
+    def test_a_job_running_far_too_long_does_not_keep_the_lane_busy(self):
+        hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=30, lane='window')],
+                            8: [mac_job('in_progress', lane='window', ran=66, runner='OAMacBook-Pro-moments-photo-memory')]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
 
-    def test_leaves_everything_while_reachable(self):
-        hub = FakeHub([beat(1)], runs=[run(7)], jobs={7: [mac_job()]})
-        mp.rescue(hub, sleep=lambda s: None)
-        self.assertEqual(hub.posts, [])
+    def test_the_other_lane_being_busy_does_not_count(self):
+        hub = FakeHub(runs=[run(7), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=30, lane='window')],
+                            8: [mac_job('in_progress', runner='OAMacBook-Pro-moments-photo-memory-build-2')]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/7/rerun'])
+        self.assertEqual(out.getvalue(), 'stuck_window=true\n')
 
     def test_leaves_short_waits_heartbeats_github_jobs_and_twice_moved_runs(self):
-        hub = FakeHub([beat(1, minutes=90)],
-                      runs=[run(7), run(8, path='.github/workflows/mac-heartbeat.yml'), run(9, attempt=3), run(10)],
-                      jobs={7: [mac_job(minutes=5)], 8: [mac_job()], 9: [mac_job()],
+        hub = FakeHub(runs=[run(7), run(8, path='.github/workflows/mac-heartbeat.yml'), run(9, attempt=3), run(10)],
+                      jobs={7: [mac_job(minutes=5, lane='window')], 8: [mac_job()], 9: [mac_job()],
                             10: [dict(mac_job(), labels=['macos-latest'])]})
         mp.rescue(hub, sleep=lambda s: None)
         self.assertEqual(hub.posts, [])
+
+
+    def test_moves_runs_off_a_busy_lane_that_has_fallen_behind(self):
+        hub = FakeHub(runs=[run(7), run(9), run(8, status='in_progress')],
+                      jobs={7: [mac_job(minutes=45, lane='window')], 9: [mac_job(minutes=31, lane='window')],
+                            8: [mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')]})
+        out = io.StringIO()
+        mp.rescue(hub, sleep=lambda s: None, out=out)
+        self.assertEqual(hub.posts, ['actions/runs/7/cancel', 'actions/runs/9/cancel',
+                                     'actions/runs/7/rerun', 'actions/runs/9/rerun'])
+        self.assertEqual(out.getvalue(), '')
+
+    def test_never_moves_a_run_with_a_job_running_on_the_mac(self):
+        running = mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')
+        hub = FakeHub(runs=[run(8, status='in_progress')], jobs={8: [running, mac_job(minutes=90, lane='window')]})
+        mp.rescue(hub, sleep=lambda s: None)
+        self.assertEqual(hub.posts, [])
+
+
+class LanePick(unittest.TestCase):
+    def pick(self, hub, lane):
+        out = io.StringIO()
+        mp.pick(lane, {}, hub, out, **NO_SLEEP)
+        return out.getvalue()
+
+    def test_a_stuck_lane_sends_new_jobs_to_github(self):
+        hub = FakeHub([beat(1)], runs=[run(7)], jobs={7: [mac_job(minutes=30, lane='window')]})
+        self.assertIn('macos-latest', self.pick(hub, 'window'))
+        self.assertIn('mac-build', self.pick(hub, 'build'))
+
+    def test_a_lane_stays_off_for_an_hour_after_a_rescue(self):
+        hub = FakeHub([beat(1)])
+        hub.rescues = [dict(id=50, status='completed', updated_at=ago(30))]
+        hub.jobs[50] = [dict(status='completed', steps=[dict(name='Window lane was stuck', conclusion='success')])]
+        self.assertIn('macos-latest', self.pick(hub, 'window'))
+        self.assertIn('mac-build', self.pick(hub, 'build'))
+        hub.rescues[0]['updated_at'] = ago(70)
+        self.assertIn('mac-window', self.pick(hub, 'window'))
+
+
+    def test_a_lane_that_has_fallen_behind_sends_new_jobs_to_github(self):
+        running = mac_job('in_progress', lane='window', runner='OAMacBook-Pro-moments-photo-memory')
+        hub = FakeHub([beat(1)], runs=[run(8, status='in_progress')], jobs={8: [running, mac_job(minutes=31, lane='window')]})
+        self.assertIn('macos-latest', self.pick(hub, 'window'))
+        self.assertIn('mac-build', self.pick(hub, 'build'))
+        hub.jobs[8][1] = mac_job(minutes=25, lane='window')
+        self.assertIn('mac-window', self.pick(hub, 'window'))
+
+
+class ApiBudget(unittest.TestCase):
+    def test_reads_only_mac_workflow_runs_old_enough_to_matter(self):
+        linux = run(5, path='.github/workflows/linux.yml')
+        young = dict(run(6), run_started_at=ago(10))
+        old = dict(run(7), run_started_at=ago(40))
+        busy = dict(run(8, status='in_progress'), run_started_at=ago(1))
+        hub = FakeHub(runs=[linux, young, old, busy], jobs={5: [mac_job()], 6: [mac_job()], 7: [mac_job()], 8: [mac_job()]})
+        self.assertEqual([r['id'] for r, _ in mp.open_jobs(hub)], [7, 8])
+
+    def test_a_rescue_scans_at_most_every_five_minutes(self):
+        hub = FakeHub()
+        hub.rescues = [dict(id=60, run_started_at=ago(3)), dict(id=59, run_started_at=ago(9))]
+        self.assertAlmostEqual(mp.rescued_lately(hub, own_id=61), 3, places=0)
+        self.assertIsNone(mp.rescued_lately(hub, own_id=60))
+        hub.rescues = [dict(id=60, run_started_at=ago(6))]
+        self.assertIsNone(mp.rescued_lately(hub, own_id=61))
+
+
+    def test_an_api_refusal_says_why_and_when_the_budget_returns(self):
+        import email.message, urllib.error
+        headers = email.message.Message()
+        headers['X-RateLimit-Remaining'] = '0'
+        headers['X-RateLimit-Reset'] = str(int(datetime(2026, 12, 6, 7, 47, tzinfo=timezone.utc).timestamp()))
+        e = urllib.error.HTTPError('u', 403, 'Forbidden', headers, io.BytesIO(b'{"message": "API rate limit exceeded"}'))
+        err = mp.ApiError(e)
+        self.assertTrue(err.out_of_budget)
+        self.assertEqual(str(err), 'HTTP 403 API rate limit exceeded until 07:47 UTC')
 
 
 if __name__ == '__main__':

@@ -32,11 +32,6 @@
    "macos/Sources/Moments/Postcards/PostcardSheet.swift": 4,
    "macos/Sources/Moments/Settings/SendDiagnosticsSheet.swift": 3,
    "macos/Sources/Moments/Stacks/StackViews.swift": 2,
-   "macos/Sources/Moments/Timeline/ChapterJudgeViews.swift": 7,
-   "macos/Sources/Moments/Timeline/ChapterViews.swift": 2,
-   "macos/Sources/Moments/Timeline/LongStayViews.swift": 9,
-   "macos/Sources/Moments/Timeline/SharedTripJoinOffer.swift": 1,
-   "macos/Sources/Moments/Timeline/TripRouteMap.swift": 2,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 11
   },
   "corner-style": {
@@ -44,9 +39,7 @@
    "macos/Sources/Moments/Import/FolderImportViews.swift": 2,
    "macos/Sources/Moments/Places/KnownPlacesViews.swift": 6,
    "macos/Sources/Moments/Postcards/PostcardSheet.swift": 1,
-   "macos/Sources/Moments/Settings/SendDiagnosticsSheet.swift": 3,
-   "macos/Sources/Moments/Timeline/ChapterJudgeViews.swift": 3,
-   "macos/Sources/Moments/Timeline/LongStayViews.swift": 2
+   "macos/Sources/Moments/Settings/SendDiagnosticsSheet.swift": 3
   },
   "empty-state": {
    "macos/Sources/Moments/Library/LibraryView.swift": 1,
@@ -62,10 +55,6 @@
    "macos/Sources/Moments/Postcards/PostcardRenderer.swift": 2,
    "macos/Sources/Moments/Settings/SendDiagnosticsSheet.swift": 2,
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 1,
-   "macos/Sources/Moments/Timeline/ChapterViews.swift": 2,
-   "macos/Sources/Moments/Timeline/EditableTripTitle.swift": 1,
-   "macos/Sources/Moments/Timeline/LongStayViews.swift": 2,
-   "macos/Sources/Moments/Timeline/TripRouteMap.swift": 1,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 5
   },
   "glossary": {},
@@ -94,7 +83,6 @@
    "macos/Sources/Moments/Backup/BackupViews.swift": 1,
    "macos/Sources/Moments/Export/MemoryArchiveSheet.swift": 1,
    "macos/Sources/Moments/Export/MemoryBookSheet.swift": 1,
-   "macos/Sources/Moments/Import/ImportController.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportController.swift": 1,
    "macos/Sources/Moments/Import/Photos/PhotosImportStatusRows.swift": 1,
    "macos/Sources/Moments/Library/LibraryView.swift": 1,
@@ -104,14 +92,10 @@
    "macos/Sources/Moments/Places/ManualLocationSheet.swift": 1,
    "macos/Sources/Moments/Postcards/PostcardSheet.swift": 1,
    "macos/Sources/Moments/Sharing/SharingSettingsPage.swift": 2,
-   "macos/Sources/Moments/Timeline/ChapterJudgeViews.swift": 1,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 1
   },
   "rounded-field": {
-   "macos/Sources/Moments/Places/KnownPlacesViews.swift": 2,
-   "macos/Sources/Moments/Timeline/ChapterJudgeViews.swift": 2,
-   "macos/Sources/Moments/Timeline/ChapterViews.swift": 2,
-   "macos/Sources/Moments/Timeline/LongStayViews.swift": 1
+   "macos/Sources/Moments/Places/KnownPlacesViews.swift": 2
   },
   "shadow": {
    "macos/Sources/Moments/Map/MapScreen.swift": 1,
@@ -120,9 +104,7 @@
   "sheet-shell": {
    "macos/Sources/Moments/Corrections/PhotoDateEditor.swift": 1,
    "macos/Sources/Moments/Map/MapZoom.swift": 1,
-   "macos/Sources/Moments/Places/KnownPlacesViews.swift": 3,
-   "macos/Sources/Moments/Timeline/ChapterJudgeViews.swift": 1,
-   "macos/Sources/Moments/Timeline/ChapterViews.swift": 1
+   "macos/Sources/Moments/Places/KnownPlacesViews.swift": 3
   },
   "silent-save": {
    "macos/Sources/Moments/Import/FolderLocations.swift": 1,
@@ -137,9 +119,6 @@
    "macos/Sources/Moments/People/PeopleRelations.swift": 1,
    "macos/Sources/Moments/Places/KnownPlacesViews.swift": 3,
    "macos/Sources/Moments/Postcards/PostcardSheet.swift": 1,
-   "macos/Sources/Moments/Timeline/ChapterJudgeViews.swift": 4,
-   "macos/Sources/Moments/Timeline/ChapterViews.swift": 1,
-   "macos/Sources/Moments/Timeline/LongStayViews.swift": 2,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 8
   },
   "system-color": {
@@ -148,9 +127,6 @@
   },
   "text-style": {
    "macos/Sources/Moments/Map/MapScreen.swift": 2,
-   "macos/Sources/Moments/Timeline/ChapterViews.swift": 1,
-   "macos/Sources/Moments/Timeline/LongStayViews.swift": 6,
-   "macos/Sources/Moments/Timeline/SharedTripJoinOffer.swift": 1,
    "macos/Sources/Moments/Timeline/TripsScreen.swift": 5
   },
   "ui-alert": {},

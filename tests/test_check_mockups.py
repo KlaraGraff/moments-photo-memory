@@ -157,6 +157,92 @@ class ListTests(unittest.TestCase):
         self.assertEqual(rows[0]['mockup'], '/mnt/project-files/design/x/01.png')
 
 
+class PhoneListTests(unittest.TestCase):
+    PHONE_APPROVED = (
+        f'# 篇章列表\n\n<!-- approved: macos/Sources/MomentsPhone/Chapters/*.swift -->\n\n' + HEADER +
+        '| iphone-chapters.list | 篇章列表 · 有篇章 | 大封面卡片一列 | 2026-12-03 | /mnt/project-files/x.png | 03-01 | — 人看 |\n')
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.fixture = Fixture(self.directory.name)
+        self.fixture.write('macos/Sources/MomentsPhone/Chapters/ChaptersList.swift', 'struct ChaptersList {}\n')
+        self.fixture.write('docs/design/approved/iphone-chapters.md', self.PHONE_APPROVED)
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_an_iphone_list_reads_the_iphone_tour(self):
+        # The Mac tour has 12-01 and 12-02 only; 03-01 is the iPhone's.
+        self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',
+                           'func testTour() {\n    begin("03", "篇章")\n    shot("01", "列表")\n}\n')
+        code, out = self.fixture.run()
+        self.assertEqual(code, 0, out)
+
+    def test_a_missing_iphone_stop_names_the_iphone_tour(self):
+        self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',
+                           'func testTour() {\n    begin("03", "篇章")\n    shot("02", "列表")\n}\n')
+        code, out = self.fixture.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn('巡检站 03-01', out)
+        self.assertIn('MomentsPhoneUITests', out)
+
+    def test_an_iphone_stop_before_the_iphone_tour_exists_fails(self):
+        code, out = self.fixture.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn('巡检站 03-01', out)
+        self.fixture.write('docs/design/approved/iphone-chapters.md',
+                           self.PHONE_APPROVED.replace('| 03-01 |', '| — iPhone 巡检还没建 |'))
+        code, out = self.fixture.run()
+        self.assertEqual(code, 0, out)
+
+    def test_a_changed_iphone_page_needs_the_comparison(self):
+        self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',
+                           'func testTour() {\n    begin("03", "篇章")\n    shot("01", "列表")\n}\n')
+        self.fixture.commit('the iPhone list')
+        self.fixture.git('checkout', '-q', 'main')
+        self.fixture.git('merge', '-q', 'work')
+        self.fixture.git('checkout', '-q', '-b', 'page')
+        self.fixture.write('macos/Sources/MomentsPhone/Chapters/ChaptersList.swift', 'struct ChaptersList { let x = 1 }\n')
+        self.fixture.commit('change the iPhone page')
+        code, out = self.fixture.run('--base', 'main', body='Fixes the page.')
+        self.assertEqual(code, 1, out)
+        self.assertIn('iphone-chapters.list', out)
+        body = table(('iphone-chapters.list', '做了', '![浅色](https://example.invalid/l.png) ![深色](https://example.invalid/d.png)', ''))
+        code, out = self.fixture.run('--base', 'main', body=body)
+        self.assertEqual(code, 0, out)
+
+    def test_the_release_check_leaves_iphone_rows_to_the_iphone_tour(self):
+        rows = check_mockups.pairs(self.fixture.root)
+        self.assertEqual({r['id']: r['phone'] for r in rows},
+                         {'first-launch.importing': False, 'first-launch.empty': False, 'iphone-chapters.list': True})
+        with tempfile.TemporaryDirectory() as tmp:
+            lines = preflight.compare_mockups(Path(tmp), [r for r in rows if r['phone']])
+        self.assertEqual(lines, [])
+
+    def test_an_iphone_list_may_name_a_page_folder_not_built_yet(self):
+        stub = self.PHONE_APPROVED.replace('| 03-01 |', '| — iPhone 巡检还没建 |')
+        self.fixture.write('docs/design/approved/iphone-chapters.md', stub)
+        self.fixture.write('docs/design/approved/iphone-recent.md',
+                           stub.replace('Chapters/*.swift', 'Recent/*.swift').replace('iphone-chapters.list', 'iphone-recent.list'))
+        code, out = self.fixture.run()
+        self.assertEqual(code, 0, out)
+        # Once the folder exists, its pattern is checked as usual.
+        self.fixture.write('macos/Sources/MomentsPhone/Recent/Other.txt', 'x\n')
+        self.fixture.write('docs/design/approved/iphone-recent.md',
+                           stub.replace('Chapters/*.swift', 'Recent/*.swift').replace('iphone-chapters.list', 'iphone-recent.list'))
+        code, out = self.fixture.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn('Recent/*.swift', out)
+
+    def test_a_mac_list_does_not_see_iphone_stops(self):
+        self.fixture.write(LIST, APPROVED.replace('| 12-02 |', '| 12-09 |'))
+        self.fixture.write('macos/Tests/MomentsPhoneUITests/ChaptersTourUITests.swift',
+                           'func testTour() {\n    begin("03", "篇章")\n    shot("01", "列表")\n    begin("12", "x")\n    shot("09", "y")\n}\n')
+        code, out = self.fixture.run()
+        self.assertEqual(code, 1, out)
+        self.assertIn('巡检站 12-09', out)
+
+
 class PullRequestTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

@@ -48,6 +48,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LISTS = 'docs/design/approved/'
 TOUR = 'macos/Tests/MomentsUITests/MomentsVisualTourUITests.swift'
+# iPhone lists are named iphone-<page>.md; their stops are in the iPhone tour,
+# one file per page in this folder with "Tour" in its name.
+PHONE_LIST = 'iphone-'
+PHONE_TOURS = 'macos/Tests/MomentsPhoneUITests/'
+PHONE_APP = 'macos/Sources/MomentsPhone/'
 COLUMNS = ['编号', '页面 · 状态', '样稿上有的', '定稿', '样稿', '巡检站', '测试']
 MARKER = re.compile(r'<!--\s*approved:\s*(.*?)\s*-->', re.S)
 ROW_ID = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+')
@@ -134,13 +139,25 @@ def read_lists(root: Path, files: list[str]) -> list[ApprovedList]:
             and '/' not in name[len(LISTS):]]
 
 
-def tour_stops(root: Path) -> set[str]:
-    """`<group>-<shot>` for every stop the release tour shoots."""
-    path = root / TOUR
-    if not path.exists():
-        return set()
+def tour_files(root: Path, files: list[str], phone: bool) -> list[str]:
+    if not phone:
+        return [TOUR] if (root / TOUR).exists() else []
+    return [name for name in files if name.startswith(PHONE_TOURS) and name.endswith('.swift')
+            and 'Tour' in name.rsplit('/', 1)[-1]]
+
+
+def tour_stops(root: Path, files: list[str] | None = None, phone: bool = False) -> set[str]:
+    """`<group>-<shot>` for every stop the Mac's release tour shoots, or with
+    `phone` the iPhone's."""
+    stops = set()
+    for name in tour_files(root, files or [], phone):
+        stops |= stops_in((root / name).read_text(encoding='utf-8'))
+    return stops
+
+
+def stops_in(text: str) -> set[str]:
     stops, group = set(), None
-    for line in path.read_text(encoding='utf-8').split('\n'):
+    for line in text.split('\n'):
         begun = re.search(r'\bbegin\(\s*"(\d\d)"', line)
         if begun:
             group = begun.group(1)
@@ -164,14 +181,22 @@ def test_exists(test_id: str, files: list[str], root: Path) -> bool:
 
 def check_lists(root: Path, files: list[str], lists: list[ApprovedList]) -> list[Problem]:
     problems, seen = [], {}
-    stops = tour_stops(root)
+    mac_stops, phone_stops = tour_stops(root), tour_stops(root, files, phone=True)
     for approved in lists:
         p = approved.path
+        phone = approved.name.startswith(PHONE_LIST)
+        stops, tour = (phone_stops, f'{PHONE_TOURS} 的 …Tour… 文件') if phone else (mac_stops, TOUR)
         if approved.globs is None:
             problems.append(Problem(p, 1, '清单开头少了它管哪些文件：加一行 `<!-- approved: macos/Sources/Moments/某目录/某文件.swift … -->`'
                                          '（可以用 *），改了这些文件的 PR 就要逐条对照这份清单。'))
         else:
             for pattern in approved.globs:
+                # iPhone mock-ups are approved before their page exists: a
+                # pattern in a page folder nobody has created yet waits for it.
+                if pattern.startswith(PHONE_APP) and not any(
+                        name.startswith(pattern[:len(PHONE_APP)] + pattern[len(PHONE_APP):].split('/', 1)[0] + '/')
+                        for name in files):
+                    continue
                 if not any(fnmatch.fnmatchcase(name, pattern) for name in files):
                     problems.append(Problem(p, 1, f'清单管的文件 `{pattern}` 在仓库里找不到了。文件改名或搬走时，把清单开头那行一起改。'))
         if approved.header != COLUMNS:
@@ -195,8 +220,8 @@ def check_lists(root: Path, files: list[str], lists: list[ApprovedList]) -> list
             if not row.mockup:
                 problems.append(Problem(p, row.line, f'{where}：「样稿」写样稿图在哪（项目文件夹里的路径或链接）。'))
             for stop in row.stops():
-                if stops and stop not in stops:
-                    problems.append(Problem(p, row.line, f'{where}：巡检站 {stop} 在 {TOUR} 里没有。用巡检里截这个状态的那一站（组号-站号），没有就先加一站。'))
+                if (stops or phone) and stop not in stops:
+                    problems.append(Problem(p, row.line, f'{where}：巡检站 {stop} 在 {tour} 里没有。用巡检里截这个状态的那一站（组号-站号），没有就先加一站。'))
             if not row.stops() and (not row.tour.startswith('—') or len(row.tour.strip('— ')) < 2):
                 problems.append(Problem(p, row.line, f'{where}：「巡检站」写截这个状态的那一站（如 04-02），巡检截不到就写「— 原因」。'))
             tests = TEST_ID.findall(row.test)
@@ -322,7 +347,8 @@ def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedLis
 def pairs(root: Path) -> list[dict]:
     files = tracked(root)
     return [{'id': row.id, 'list': approved.path, 'page': row.page, 'approved': row.approved, 'date': row.date,
-             'mockup': row.mockup.strip('` '), 'stops': row.stops(), 'test': row.test}
+             'mockup': row.mockup.strip('` '), 'stops': row.stops(), 'test': row.test,
+             'phone': approved.name.startswith(PHONE_LIST)}
             for approved in read_lists(root, files) for row in approved.rows]
 
 

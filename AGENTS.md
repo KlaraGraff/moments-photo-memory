@@ -28,7 +28,7 @@ Progress, plans and status belong to the project threads and their checklists, n
 Moments is a private app for two people to organize photos, places and shared memories, on the Mac and on the iPhone. No Windows, iPad or Android.
 
 - The Mac app is a **native SwiftUI app** in `macos/` (macOS 15+, SwiftData, Vision and a bundled SFace model for faces, MapKit, PhotoKit; CloudKit sharing of chosen trips with one partner, sync layer in `MomentsCore/Sync`).
-- The iPhone app (being built, iOS 26+, iPhone only, portrait) is a second app in the same project (`macos/project.yml`), in macos/Sources/MomentsPhone/.
+- The iPhone app (being built, iOS 26+, iPhone only, portrait) is a second app in the same project (`macos/project.yml`), in `macos/Sources/MomentsPhone/`.
   It builds the package and the shared files listed in `macos/ios-shared-sources.txt` with the Mac app, and adds only its own pages; see iPhone below.
   Both apps ship together, one version from one commit.
 - The web prototype in `src/` is an interaction reference only: do not embed it in the app or extend it. Never hand-edit `dist/`; it is generated.
@@ -343,7 +343,7 @@ The owner gets a signed build when a release is ready (see Releases); what they 
   On a PR the list is also held to `main`'s, so raising a number by hand fails; a renamed file keeps its count after `--update`, but old code moved into another file counts as new.
   `--list <rule>` prints a rule's listed cases for anyone clearing them.
   A PR that adds a rule lists the existing cases with `--update --add-rule <rule>`, which only works for a rule with no list yet.
-- The same checks hold in the iPhone app (macos/Sources/MomentsPhone/), outside its `Design/` folder, with three more (`ui-alert` outside `Design/`, the other two in every folder they name): an iPhone page (any folder but `App/` and `Debug/`) that imports SwiftData, CoreData, CloudKit or Photos, or uses a model context or container, `@Query`, a fetch descriptor or a CloudKit or Photos object (`phone-data`); a `UIAlertController` (`ui-alert`); and text written as a literal in `Text`, `Button`, `Label`, a navigation title and the like that `macos/Sources/Moments/Resources/Localizable.xcstrings` does not have as a key (`phone-copy`; `Text(verbatim:)` for text nobody reads).
+- The same checks hold in the iPhone app (`macos/Sources/MomentsPhone/`), outside its `Design/` folder, with three more (`ui-alert` outside `Design/`, the other two in every folder they name): an iPhone page (any folder but `App/` and `Debug/`) that imports SwiftData, CoreData, CloudKit or Photos, or uses a model context or container, `@Query`, a fetch descriptor or a CloudKit or Photos object (`phone-data`); a `UIAlertController` (`ui-alert`); and text written as a literal in `Text`, `Button`, `Label`, a navigation title and the like that `macos/Sources/Moments/Resources/Localizable.xcstrings` does not have as a key (`phone-copy`; `Text(verbatim:)` for text nobody reads).
   Colours are stopped in the iPhone's `Design/` folder too. iPhone sheets may use `PaperSheet` or the iPhone's `PhoneSheet`.
   `--update` refuses to list any iPhone case.
 - `guard.yml` also runs `scripts/check_tour.py`: a PR whose app files gain a `.sheet`, `.alert`, `.confirmationDialog`, `.popover`, `.contextMenu`, `Menu`, `.fileImporter`/`.fileExporter`, `.inspector`, `.fullScreenCover`, `ContentUnavailableView` or a new `struct …Screen`/`…Page` view (comments do not count) fails unless it also changes that app's release tour (see UI; an iPhone file needs an iPhone tour file).

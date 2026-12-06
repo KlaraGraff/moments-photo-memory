@@ -22,6 +22,11 @@ EXACT={'.gitignore','README.md','AGENTS.md','demo/sample-data.json','docs/archiv
        'macos/Config/Signing.xcconfig','macos/Config/Local.xcconfig.example',
        'macos/Config/Moments.entitlements','macos/Config/Moments-Info.plist',
        'macos/Config/CloudKitSchema.ckdb',
+       # The iPhone app: identity and signing, Info.plist keys, entitlements,
+       # its privacy manifest, and the generator of its shared sources.
+       'macos/Config/MomentsPhone.xcconfig','macos/Config/MomentsPhone-Info.plist',
+       'macos/Config/MomentsPhone.entitlements',
+       'macos/Sources/MomentsPhone/App/PrivacyInfo.xcprivacy',
        'macos/Sources/Moments/Assets.xcassets/Contents.json',
        'macos/Sources/Moments/Assets.xcassets/AccentColor.colorset/Contents.json',
        # The iOS type-check of the sources the Mac and iPhone apps share.
@@ -46,7 +51,7 @@ PINNED={
 }
 # Gitignored per-developer files: skipped when scanning the working tree, and
 # never allowlisted, so staging one fails the --staged check.
-LOCAL_ONLY={'macos/Config/Local.xcconfig'}
+LOCAL_ONLY={'macos/Config/Local.xcconfig','macos/Config/LocalPhone.xcconfig'}
 PATTERNS={
  # /Users/Shared is macOS's folder for all users, not anyone's home.
  'absolute-user-path':r'/(?:Users|home)/(?!Shared/)[^/\s]+/',

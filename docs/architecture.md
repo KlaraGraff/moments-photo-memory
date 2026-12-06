@@ -13,7 +13,8 @@ list exactly the directories that hold Swift sources.
 |---|---|---|
 | Logic with no UI or Apple frameworks: trip finding, places, people maths, sync rules, search, layouts, motion tempos | `macos/MomentsCore` (Swift package) | Linux in every PR (`linux.yml`), and the Mac |
 | The Mac app: SwiftUI screens, the SwiftData store, Vision, MapKit, PhotoKit, CloudKit | `macos/Sources/Moments` | the Mac only (`macos.yml`, `ui-tests.yml`) |
-| App files the planned iPhone app will share | listed in `macos/ios-shared-sources.txt` | `scripts/check_ios_shared.sh` type-checks them for iOS |
+| The iPhone app's own screens | `macos/Sources/MomentsPhone`, its unit tests in `macos/Tests/MomentsPhoneTests` | the Mac, on an iPhone simulator (`ios.yml`) |
+| App files the iPhone app shares with the Mac app | listed in `macos/ios-shared-sources.txt`; `scripts/ios_shared_sources.py` writes them into `macos/MomentsPhone-shared.yml` for the project | built into both apps (`macos.yml`, `ios.yml`); `scripts/check_ios_shared.sh` type-checks them for iOS |
 | Unit tests of the package | `macos/MomentsCore/Tests/MomentsCoreTests`, one folder per package folder | Linux and the Mac |
 | Unit tests of the app | `macos/Tests/MomentsTests`, mostly in a folder named after the app folder they test | the Mac |
 | UI tests | `macos/Tests/MomentsUITests`; the tests a PR runs are listed in `scripts/ui_core_tests.txt` | the Mac |
@@ -135,6 +136,19 @@ sharing lab (`docs/sharing-lab.md`) drive the app.
 | `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database, record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
 | `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
 | `macos/Sources/Moments/Timeline` | The Chapters page and its cards, trip grouping and edits, chapter kinds and judging, long stays, events, route maps, building the page ahead of time |
+<!-- end directories -->
+
+## Directories of the iPhone app
+
+The iPhone app (target `MomentsPhone` in `macos/project.yml`) compiles its own
+screens from here together with the shared app files listed in
+`macos/ios-shared-sources.txt`. Committed builds are the unsigned test app
+(`macos/Config/MomentsPhone.xcconfig`: identifier ending in `.dev`, no iCloud).
+
+<!-- directories: macos/Sources/MomentsPhone -->
+| Directory | What lives here |
+|---|---|
+| `macos/Sources/MomentsPhone/App` | Start-up, the tab bar with the three ways in (Recent, Chapters, Moments), and the privacy manifest |
 <!-- end directories -->
 
 ## Directories of the package

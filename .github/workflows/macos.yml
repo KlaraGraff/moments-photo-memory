@@ -27,6 +27,7 @@ on:
       - 'scripts/check_date_operators.py'
       - 'scripts/check_app_archs.sh'
       - 'scripts/mac_pick.py'
+      - 'scripts/trim_app_defaults.py'
       - 'scripts/check_localization.py'
       - 'scripts/check_ios_shared.sh'
       - 'scripts/apple_photos_bridge.swift'
@@ -148,6 +149,11 @@ jobs:
           ln -sfn "$keep/DerivedData" macos/.derivedData
           ln -sfn "$keep/MomentsCore-build" macos/MomentsCore/.build
           echo "build folders kept in $keep"
+      # Test launches pile window-size keys into the app's defaults on the
+      # owner's Mac; past 4 MB macOS refuses every write there (12-06).
+      - name: Trim the app's saved window sizes on the owner's Mac
+        if: runner.environment == 'self-hosted'
+        run: python3 scripts/trim_app_defaults.py
       # Restored files get new inodes; without this Xcode reruns every task.
       - name: Let Xcode reuse restored build results
         run: defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES

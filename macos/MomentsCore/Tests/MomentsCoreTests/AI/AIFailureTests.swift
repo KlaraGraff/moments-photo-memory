@@ -283,7 +283,7 @@ final class AIFailureTests: XCTestCase {
         )
 
         // A gateway that repeats the question, with a path, addresses and an account.
-        let echo = AIFailure(.badRequest, status: 400, detail: "Can't read “Dinner by the lake” for org-AbCdEf123456 (someone@example.com, 203.0.113.7) in /Users/Synthetic/Moments/x.log")
+        let echo = AIFailure(.badRequest, status: 400, detail: "Can't read “Dinner by the lake” for org-AbCdEf123456 (someone@example.com, 203.0.113.7) in /Volumes/Synthetic/Moments/x.log")
         XCTAssertEqual(
             echo.diagnosticWords(sent: ["Dinner by the lake", "Harbor"]),
             "Can't read “…” for org-••• (•••@•••, •••) in …"

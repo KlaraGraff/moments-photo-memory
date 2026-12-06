@@ -550,7 +550,7 @@ final class PhotoNoteTests: XCTestCase {
         let item = insertItem("a", place: lake, in: context)
         // A service that repeats the question in its error, with a key and a path.
         let words = "Dinner by the lake ZZNOTE"
-        let failure = AIFailure(.badRequest, status: 400, detail: "Can't read “\(words)” at Lakeside ZZPLACE, sent with sk-test****0000 from /Users/Synthetic/ZZPATH")
+        let failure = AIFailure(.badRequest, status: 400, detail: "Can't read “\(words)” at Lakeside ZZPLACE, sent with sk-test****0000 from /Volumes/Synthetic/ZZPATH")
         let failing = PhotoNoteService(makeOrganizers: { [StubOrganizer(outcome: .failure(failure))] })
         let note = try XCTUnwrap(failing.organize(words, for: item, context: context))
         await waitUntilDone(note, failing)

@@ -38,7 +38,7 @@ final class DiagnosticsTests: XCTestCase {
 
     func testAnAIFailureKeepsWhatTheServiceSaidButNothingPersonal() {
         let body = Data(#"""
-        {"error":{"message":"Incorrect API key provided: sk-test****0000. Request: ZZSECRET 湖边的晚饭 from /Users/Synthetic/ZZSECRET.log","type":"invalid_request_error","code":"invalid_api_key"}}
+        {"error":{"message":"Incorrect API key provided: sk-test****0000. Request: ZZSECRET 湖边的晚饭 from /Volumes/Synthetic/ZZSECRET.log","type":"invalid_request_error","code":"invalid_api_key"}}
         """#.utf8)
         let failure = AIFailure.http(status: 401, body: body)
         let event = DiagnosticEvent(.ai, "organize-failed", site: "PhotoNoteService.swift:223", failure: failure, sent: ["ZZSECRET 湖边的晚饭"], date: Date(timeIntervalSince1970: 1_790_000_000))
@@ -52,7 +52,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(text.contains(#"said="Incorrect API key provided: sk-•••."#))
         XCTAssertFalse(text.contains(marker))
         XCTAssertFalse(text.contains("湖边"))
-        XCTAssertFalse(text.contains("/Users"))
+        XCTAssertFalse(text.contains("/Volumes"))
         XCTAssertFalse(text.contains("sk-test"))
     }
 

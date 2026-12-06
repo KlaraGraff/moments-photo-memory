@@ -707,21 +707,21 @@ struct LibraryView: View {
         ) {
             if !isFiltered {
                 VStack(spacing: 12) {
-                Button {
-                    importController.chooseFolder()
-                } label: {
-                    Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(LibraryPalette.accent)
-                .accessibilityIdentifier("library.importFolder")
-                Button {
-                    NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
-                } label: {
-                    Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("library.importPhotos")
+                    Button {
+                        importController.chooseFolder()
+                    } label: {
+                        Label(String(localized: "Import Folder…"), systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(LibraryPalette.accent)
+                    .accessibilityIdentifier("library.importFolder")
+                    Button {
+                        NotificationCenter.default.post(name: .momentsShowPhotosImport, object: nil)
+                    } label: {
+                        Label(String(localized: "Import from Apple Photos…"), systemImage: "photo.on.rectangle")
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("library.importPhotos")
                 }
             }
         }

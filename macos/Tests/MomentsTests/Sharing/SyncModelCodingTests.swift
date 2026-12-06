@@ -183,16 +183,44 @@ final class SyncModelCodingTests: XCTestCase {
         let context: ModelContext = try makeContext()
         try seedLibrary(context)
         let receiver: SwiftDataSyncStore = store(context, account: ownerAccount, partner: partnerAccount)
-        receiver.applyDeletion(SyncRecordKey(.mediaItem, "m1"))
+        XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.mediaItem, "m1")), [], "nothing left this Mac")
         try receiver.save()
         XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).count, 1)
 
         receiver.apply(SyncRecord(type: .mediaItem, id: "shared-1", fields: ["updatedAt": .date(t0), "kindRaw": .string("photo")]))
         try receiver.save()
         XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).count, 2)
-        receiver.applyDeletion(SyncRecordKey(.mediaItem, "shared-1"))
+        XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.mediaItem, "shared-1")), [SyncRecordKey(.mediaItem, "shared-1")])
         try receiver.save()
         XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m1"])
+    }
+
+    /// The other person's photo leaving the zone takes its memories, with
+    /// their earlier versions, off this Mac with it, and the store says so,
+    /// as it does for a memory: after a restore the sync layer tells that
+    /// from a delete made here. A comment stays until its own deletion.
+    func testDeletionFromTheZoneSaysWhatLeftWithIt() throws {
+        let context: ModelContext = try makeContext()
+        try seedLibrary(context)
+        let item: MediaItem = try XCTUnwrap(context.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "m1" })
+        item.sourceRaw = SyncModelCoding.sharedSourceRaw
+        try context.save()
+        let receiver: SwiftDataSyncStore = store(context, account: ownerAccount, partner: partnerAccount)
+
+        let left: Set<SyncRecordKey> = receiver.applyDeletion(SyncRecordKey(.mediaItem, "m1"))
+        try receiver.save()
+        let expected: Set<SyncRecordKey> = [SyncRecordKey(.mediaItem, "m1"), SyncRecordKey(.memory, "mem1"), SyncRecordKey(.memoryRevision, "rev1")]
+        XCTAssertEqual(left, expected)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<Memory>()).isEmpty)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<MemoryRevision>()).isEmpty)
+        XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.memory, "mem1")), [], "gone already")
+        XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.comment, "c1")), [SyncRecordKey(.comment, "c1")])
+
+        let other: ModelContext = try makeContext()
+        try seedLibrary(other)
+        let words: SwiftDataSyncStore = store(other, account: ownerAccount, partner: partnerAccount)
+        let memoryLeft: Set<SyncRecordKey> = words.applyDeletion(SyncRecordKey(.memory, "mem1"))
+        XCTAssertEqual(memoryLeft, [SyncRecordKey(.memory, "mem1"), SyncRecordKey(.memoryRevision, "rev1")])
     }
 
     /// A tag or place leaves the zone when the other Mac no longer shares a
@@ -242,7 +270,7 @@ final class SyncModelCodingTests: XCTestCase {
         try context.save()
         let receiver: SwiftDataSyncStore = store(context, account: partnerAccount, partner: ownerAccount)
 
-        receiver.applyDeletion(SyncRecordKey(.mediaItem, "m1"))
+        XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.mediaItem, "m1")), [], "nothing left this Mac")
         try receiver.save()
 
         let kept: MediaItem? = try context.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "m1" }

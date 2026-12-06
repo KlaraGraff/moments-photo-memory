@@ -24,10 +24,11 @@ public enum SyncDatabaseScope: String, Sendable, Codable, CaseIterable {
 ///   - `restored-from-backup.json`, while the engine catches up after the
 ///     library was restored from a backup (``forgetProgressAfterRestore(root:restoredAt:)``),
 ///     with `restored-keys.json`, which records of the share the restored
-///     library held (``loadRestoredKeys()``), `taken-out.json`, what the
-///     zone took out meanwhile (``loadTakenOutSinceRestore()``),
-///     `back-from-zone.json`, what came back from it after that
-///     (``loadBackFromTheZone()``), and
+///     library held (``loadRestoredKeys()``), `taken-out.json`, what left
+///     this Mac with what the zone took out meanwhile
+///     (``loadTakenOutSinceRestore()``), `deleted-here.json`, what was
+///     deleted here while what it hangs off was here
+///     (``loadDeletedHereSinceRestore()``), and
 ///     `restored-copies.json`, the restored copies of records changed since
 ///     then (``loadRestoredCopies()``).
 ///
@@ -138,7 +139,7 @@ public final class SyncStateStore {
     private static let restoredCopiesFileName = "restored-copies.json"
     private static let restoredKeysFileName = "restored-keys.json"
     private static let takenOutFileName = "taken-out.json"
-    private static let backFromTheZoneFileName = "back-from-zone.json"
+    private static let deletedHereFileName = "deleted-here.json"
 
     private struct RestoreMark: Codable {
         var restoredAt: Date
@@ -261,7 +262,7 @@ public final class SyncStateStore {
         try removeIfPresent(folder.appendingPathComponent(Self.restoredCopiesFileName))
         try removeIfPresent(folder.appendingPathComponent(Self.restoredKeysFileName))
         try removeIfPresent(folder.appendingPathComponent(Self.takenOutFileName))
-        try removeIfPresent(folder.appendingPathComponent(Self.backFromTheZoneFileName))
+        try removeIfPresent(folder.appendingPathComponent(Self.deletedHereFileName))
         if confirmingShare {
             let mark = (try? Data(contentsOf: url)).flatMap { try? Self.decoder.decode(RestoreMark.self, from: $0) }
             try Self.writeMark(RestoreMark(restoredAt: mark?.restoredAt ?? Date(), forgotten: true, caughtUp: true), in: folder)
@@ -308,11 +309,13 @@ public final class SyncStateStore {
         try save(keys.sorted(), to: Self.restoredKeysFileName)
     }
 
-    /// While catching up after a restore: the records the zone took out
-    /// since the restore that this Mac had (their deletion came, and they
-    /// left this Mac). What went from here with one of them was not deleted
-    /// here (``SyncCoordinator``). Saved before the library goes without
-    /// them. Gone with the catch-up.
+    /// While catching up after a restore: what left this Mac when the zone
+    /// took records out since the restore (their deletion came, and the
+    /// app deleted them here with what goes with them), and has not been
+    /// put back here since. None of it was deleted here
+    /// (``SyncCoordinator``). Saved before the library goes without it, and
+    /// that one came back only once the library holds it. Gone with the
+    /// catch-up.
     public func loadTakenOutSinceRestore() -> Set<SyncRecordKey> {
         load([SyncRecordKey].self, from: Self.takenOutFileName).map { Set($0) } ?? []
     }
@@ -321,17 +324,17 @@ public final class SyncStateStore {
         try save(keys.sorted(), to: Self.takenOutFileName)
     }
 
-    /// While catching up after a restore: the records the zone showed this
-    /// Mac again after it took them out (or what they went with), put back
-    /// here. One of them gone from here again was deleted here
-    /// (``SyncCoordinator``). Saved once the library holds them. Gone with
-    /// the catch-up.
-    public func loadBackFromTheZone() -> Set<SyncRecordKey> {
-        load([SyncRecordKey].self, from: Self.backFromTheZoneFileName).map { Set($0) } ?? []
+    /// While catching up after a restore: the records deleted here while
+    /// what they hang off was in the zone and here, as a reconcile found
+    /// them. Their deletes go out once the catch-up is done, even when the
+    /// zone has taken out what they hung off since (``SyncCoordinator``).
+    /// Gone with the catch-up.
+    public func loadDeletedHereSinceRestore() -> Set<SyncRecordKey> {
+        load([SyncRecordKey].self, from: Self.deletedHereFileName).map { Set($0) } ?? []
     }
 
-    public func saveBackFromTheZone(_ keys: Set<SyncRecordKey>) throws {
-        try save(keys.sorted(), to: Self.backFromTheZoneFileName)
+    public func saveDeletedHereSinceRestore(_ keys: Set<SyncRecordKey>) throws {
+        try save(keys.sorted(), to: Self.deletedHereFileName)
     }
 
     /// What the saved sync settings under `root` say about sharing on this

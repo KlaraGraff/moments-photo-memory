@@ -314,17 +314,21 @@ public final class PhotosImportController {
             ? Set(event.insertedLocalIdentifiers).intersection(PhotosDeletedWithPhotos.identifiers())
             : []
         let added = event.insertedLocalIdentifiers.filter { !restoring.contains($0) }
-        queueInsertedIdentifiers(added)
-        guard let container, !event.deletedLocalIdentifiers.isEmpty || !restoring.isEmpty || !added.isEmpty else { return }
+        guard let container, !event.deletedLocalIdentifiers.isEmpty || !restoring.isEmpty || !added.isEmpty else {
+            queueInsertedIdentifiers(added)
+            return
+        }
         let deleted = event.deletedLocalIdentifiers
         let restored = Array(restoring)
         let trashes = follows && importer.source.authorizationStatus == .authorized
         // Off the main thread: the store has 50,000 photos to look through.
-        let marksChanged = await Task.detached(priority: .utility) {
+        let followed = await Task.detached(priority: .utility) {
             Self.followPhotos(deleted: deleted, restored: restored, foundAgain: added, trashing: trashes, in: container)
         }.value
+        // A marked photo Photos has again is already here, not a new one.
+        queueInsertedIdentifiers(added.filter { !followed.foundAgain.contains($0) })
         // Not waited for: the next change from Photos goes on meanwhile.
-        if marksChanged { Task { await self.refreshMissingCount() } }
+        if followed.marksChanged { Task { await self.refreshMissingCount() } }
     }
 
     public func requestAccess() async {
@@ -1093,17 +1097,22 @@ public final class PhotosImportController {
         noteAlbumsMayHaveChanged(whileOpen: false)
     }
 
+    /// What `followPhotos` did.
+    struct FollowResult: Sendable {
+        /// A mark may have changed: the missing count is redone.
+        var marksChanged: Bool
+        /// Marked photos found again, which are not new photos.
+        var foundAgain: Set<String>
+    }
+
     /// What Moments does when photos were deleted or restored in Apple
     /// Photos: follows the deletions into Recently Deleted, or (turned off,
     /// or with access to only some photos, where a photo taken out of the
     /// selection looks deleted) only marks them. Photos restored there
-    /// always come back.
-    /// Deleted photos followed or marked, restored ones back, and photos
-    /// Photos has again (restored there after they were only marked, or
-    /// shown again) no longer marked. Returns whether a mark may have
-    /// changed, so the missing count is redone only then.
+    /// always come back, and photos Photos has again that were only marked
+    /// (restored there, or back in a limited selection) lose the mark.
     @discardableResult
-    nonisolated private static func followPhotos(deleted: [String], restored: [String], foundAgain: [String] = [], trashing: Bool, in container: ModelContainer) -> Bool {
+    nonisolated private static func followPhotos(deleted: [String], restored: [String], foundAgain: [String], trashing: Bool, in container: ModelContainer) -> FollowResult {
         if !deleted.isEmpty {
             if trashing {
                 _ = try? PhotosLibraryStore.followDeletions(localIdentifiers: deleted, in: container)
@@ -1114,8 +1123,9 @@ public final class PhotosImportController {
         if !restored.isEmpty {
             _ = try? PhotosLibraryStore.followRestores(localIdentifiers: restored, in: container)
         }
-        let cleared = (try? PhotosLibraryStore.clearMissing(localIdentifiers: foundAgain, in: container)) ?? 0
-        return !deleted.isEmpty || !restored.isEmpty || cleared > 0
+        // Restored ones too: one Moments could not bring back keeps no mark.
+        let cleared = (try? PhotosLibraryStore.clearMissing(localIdentifiers: restored + foundAgain, in: container)) ?? []
+        return FollowResult(marksChanged: !deleted.isEmpty || !restored.isEmpty || !cleared.isEmpty, foundAgain: cleared)
     }
 
     /// The change token marks the point up to which every new photo is in

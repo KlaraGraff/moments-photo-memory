@@ -465,6 +465,7 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         let first = makeController(source, defaults: defaults, container: container)
         first.start(selection: .all)
         try await wait(first) { $0.state == .finished }
+        XCTAssertEqual(defaults.data(forKey: Self.tokenKey), token("t1"), "the history is read, not the whole library")
         XCTAssertEqual(try PhotosLibraryStore.markMissing(localIdentifiers: ["synthetic-launch-mark-back"], in: container), 1)
 
         source.historyResult = PhotosHistory(
@@ -473,6 +474,8 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         )
         let relaunched = makeController(source, defaults: defaults, container: container)
         await relaunched.catchUpAtLaunch()
+        XCTAssertEqual(source.historyTokens, [token("t1")])
+        XCTAssertTrue(source.cloudLookups.isEmpty)
 
         let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
         let back = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "synthetic-launch-mark-back" })

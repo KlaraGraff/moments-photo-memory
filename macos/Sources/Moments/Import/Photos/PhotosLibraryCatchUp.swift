@@ -79,23 +79,27 @@ enum PhotosLibraryStore {
     /// Clears the "no longer in Apple Photos" mark of photos Photos has
     /// again (restored from its own Recently Deleted, or shown again).
     /// Only marked photos are read, so it costs little with 50,000 photos.
-    /// Returns how many were cleared.
+    /// Like `markMissing`, any owner: a `.photos` item's local identifier
+    /// always points into this Mac's Photos library (a partner's photos come
+    /// in as shared items). Returns the local identifiers cleared.
     @discardableResult
-    static func clearMissing(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> Int {
-        guard !localIdentifiers.isEmpty else { return 0 }
+    static func clearMissing(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> Set<String> {
+        guard !localIdentifiers.isEmpty else { return [] }
         let ids = Set(localIdentifiers)
         let context = ModelContext(container)
         let photos = MediaSource.photos.rawValue
         let missing: Bool? = true
-        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos && $0.photosAssetMissing == missing })
-        var count = 0
-        for item in try context.fetch(descriptor) where item.photosLocalIdentifier.map(ids.contains) == true {
+        var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos && $0.photosAssetMissing == missing })
+        descriptor.propertiesToFetch = [\.id, \.photosLocalIdentifier, \.photosAssetMissing]
+        var cleared = Set<String>()
+        for item in try context.fetch(descriptor) {
+            guard let local = item.photosLocalIdentifier, ids.contains(local) else { continue }
             item.photosAssetMissing = false
             item.updatedAt = now
-            count += 1
+            cleared.insert(local)
         }
-        if count > 0 { try context.save() }
-        return count
+        if !cleared.isEmpty { try context.save() }
+        return cleared
     }
 
     /// Follows photos deleted in Apple Photos: a photo nobody wrote anything

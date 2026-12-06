@@ -502,6 +502,9 @@ final class PhotosAutoImportTests: XCTestCase {
         XCTAssertEqual(back.photosAssetMissing, false)
         XCTAssertNil(back.deletedAt)
         XCTAssertFalse(controller.showsMissingNotice)
+        // Already in the library: not offered as a new photo.
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertTrue(controller.pendingNewAssetIdentifiers.isEmpty)
     }
 
     /// With access to only some photos, a photo taken out of that selection

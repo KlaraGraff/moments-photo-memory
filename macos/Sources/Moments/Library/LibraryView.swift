@@ -458,6 +458,7 @@ struct LibraryView: View {
         // How often SwiftUI asks for it, per probe phase, and what moved.
         let _ = PageProbe.tally("body: library page")
         let _ = LibraryBodyProbe.note(bodyProbeParts)
+        let _ = PageProbe.noteBodyChanges { () -> Void in Self._printChanges() }
         #endif
         Group {
             if LibraryLaunchState.shouldShowImportFlow(hasCompletedFirstLaunch: firstLaunchCompleted, itemCount: store.items.count) {

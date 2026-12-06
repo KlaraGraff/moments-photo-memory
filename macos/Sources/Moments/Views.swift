@@ -42,6 +42,11 @@ struct ContentView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        // Why the window's root ran again, per probe phase: it builds the page
+        // inside it anew each time.
+        let _ = PageProbe.noteBodyChanges { () -> Void in Self._printChanges() }
+        #endif
         NavigationSplitView {
             VStack(spacing: 0) {
                 List(selection: sidebarSelection) {

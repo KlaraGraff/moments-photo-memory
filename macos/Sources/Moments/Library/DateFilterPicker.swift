@@ -172,6 +172,7 @@ struct DateFilterPicker: View {
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(selected ? Color.white : Paper.ink)
                 Circle()
+                    // design-allow: white-surface 压在强调色圆点上的小点，不是底色
                     .fill(selected ? Color.white : Paper.accent)
                     .frame(width: 3.5, height: 3.5)
                     .opacity(hasPhotos ? 1 : 0)
@@ -313,7 +314,7 @@ struct DateFilterPicker: View {
                 .frame(height: 34)
                 .background(
                     selected ? Paper.accent : Paper.well.opacity(hasPhotos ? 0.9 : 0.4),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
                 )
                 .contentShape(Rectangle())
         }

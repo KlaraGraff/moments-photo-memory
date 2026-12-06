@@ -1,10 +1,20 @@
 name: Move waiting Mac jobs to GitHub
 
-# Every 15 minutes, while the owner's Mac is unreachable (see
-# mac-heartbeat.yml), a run whose Mac job has waited 20 minutes is cancelled
-# and run again; its pick job then sends it to GitHub's Macs
-# (scripts/mac_pick.py rescue). Each run is moved at most twice.
+# Moves runs off a lane of the owner's Mac that has taken none of our jobs
+# for 20 minutes while one waited (the Mac is off or asleep, its account
+# logged out, or a runner stopped): cancel, then re-run all jobs, so their
+# pick sends them to GitHub's Macs, and the picks keep the lane off for an
+# hour (scripts/mac_pick.py). Each run is moved at most twice. Also re-runs
+# a UI run that a silent screen stopped.
+#
+# GitHub fires schedules rarely here (12-05: about once a day), so this
+# also runs whenever one of our CI workflows starts or ends. It scans at most
+# every 5 minutes (a run that comes sooner cancels itself), because the
+# token's 1,000 API calls an hour are shared with every pick (12-06).
 on:
+  workflow_run:
+    workflows: [Linux, macOS, macOS UI tests, main batch]
+    types: [requested, completed]
   schedule:
     - cron: '4,19,34,49 * * * *'
   workflow_dispatch:
@@ -13,9 +23,10 @@ permissions:
   actions: write
   contents: read
 
+# One at a time; the newest waits instead of stopping a move half-way.
 concurrency:
   group: mac-rescue
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   rescue:
@@ -27,6 +38,15 @@ jobs:
           sparse-checkout: scripts/mac_pick.py
           sparse-checkout-cone-mode: false
       - name: Move waiting Mac jobs
+        id: rescue
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/mac_pick.py rescue
+      # scripts/mac_pick.py reads these: a lane named here stays off for an
+      # hour.
+      - name: Parallel lane was stuck
+        if: steps.rescue.outputs.stuck_build == 'true'
+        run: echo "jobs moved off the parallel lane"
+      - name: Window lane was stuck
+        if: steps.rescue.outputs.stuck_window == 'true'
+        run: echo "jobs moved off the window lane"

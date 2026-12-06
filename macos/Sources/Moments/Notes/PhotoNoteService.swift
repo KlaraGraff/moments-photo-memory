@@ -92,6 +92,10 @@ final class PhotoNoteService {
     @ObservationIgnored private var round: Task<Void, Never>?
     @ObservationIgnored private var roundAgain = false
     @ObservationIgnored private var roundIncludesDeclined = false
+    /// The gate was opened while a round's answer was under way, which may
+    /// close it again: the next round opens it (resetting the counts too).
+    @ObservationIgnored private var reopenedDuringRound = false
+    @ObservationIgnored private var resetDuringRound = false
     /// Kept notes tried again in a row that met trouble that passes by itself.
     @ObservationIgnored private(set) var streak = 0
     /// Kept notes tried again in a row while only the person could put it right.
@@ -307,7 +311,11 @@ final class PhotoNoteService {
             let marks = organizer.staysOnDevice && !note.staysOnDevice
             if marks {
                 note.staysOnDevice = true
-                context.saveOrReport()
+                // Not kept: not read now, by this Mac's model or any other.
+                guard context.saveOrReport() else {
+                    note.staysOnDevice = false
+                    return .interrupted
+                }
             }
             do {
                 let result = try await organizer.organize(request)
@@ -447,6 +455,9 @@ final class PhotoNoteService {
                 // Its photo went to Recently Deleted or is gone: no one sees
                 // it there, so this memory says it instead.
                 reminders[id] = nil
+                let otherID = id
+                let other = try? context.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { $0.id == otherID })).first
+                other?.status = .waiting
             }
         }
         if toldElsewhere {
@@ -507,8 +518,6 @@ final class PhotoNoteService {
         let kept = ((try? context.fetch(descriptor)) ?? []).filter { AuthorNames.isLocal($0.authorAccountID) }
         let since = now().addingTimeInterval(-Self.keepsTryingFor)
         let marksSince = marksStarted()
-        // Read only when it matters: it reads the key too.
-        var asksOnDevice: Bool?
         var changed = false
         var told: Set<AIFailure.Kind> = []
         for note in kept {
@@ -522,14 +531,12 @@ final class PhotoNoteService {
             let failure = note.failure ?? AIFailure(.other)
             // The newest note still in the library says why, once for each
             // reason. Words too old to be sent again by themselves say
-            // nothing, nor do words waiting for the on-device model while
-            // another is chosen.
-            var says = note.status == .failed && since < note.createdAt
-            if says, note.staysOnDevice {
-                if asksOnDevice == nil { asksOnDevice = makeOrganizers().contains { $0.staysOnDevice } }
-                says = asksOnDevice == true
-            }
-            if says, Self.isShown(note.mediaID, context: context), told.insert(failure.kind).inserted {
+            // nothing. Words waiting for the on-device model say why again
+            // once it is asked again: nothing in Settings could put it
+            // right, and which model is chosen isn't read here (with the
+            // models comes the key).
+            if note.status == .failed, since < note.createdAt, !note.staysOnDevice,
+               Self.isShown(note.mediaID, context: context), told.insert(failure.kind).inserted {
                 reminders[note.id] = Reminder(mediaID: note.mediaID, failure: failure)
             } else {
                 note.status = .waiting
@@ -616,6 +623,15 @@ final class PhotoNoteService {
     }
 
     private func reopen(resetting: Bool, includingDeclined: Bool = false) {
+        openGate(resetting: resetting)
+        if round != nil {
+            reopenedDuringRound = true
+            resetDuringRound = resetDuringRound || resetting
+        }
+        tryKeptNotes(includingDeclined: includingDeclined)
+    }
+
+    private func openGate(resetting: Bool) {
         reopening?.cancel()
         reopening = nil
         reopensAfter = nil
@@ -624,7 +640,6 @@ final class PhotoNoteService {
             streak = 0
             probes = 0
         }
-        tryKeptNotes(includingDeclined: includingDeclined)
     }
 
     /// Tries the kept notes now, one round at a time; asked for again
@@ -644,6 +659,13 @@ final class PhotoNoteService {
     private func runRounds(context: ModelContext) async {
         repeat {
             roundAgain = false
+            // The setup found working (say) while an answer from before was
+            // under way, which closed the gate again: open it.
+            if reopenedDuringRound {
+                reopenedDuringRound = false
+                openGate(resetting: resetDuringRound)
+                resetDuringRound = false
+            }
             let includingDeclined = roundIncludesDeclined
             roundIncludesDeclined = false
             await catchUp(context: context, includingDeclined: includingDeclined)

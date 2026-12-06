@@ -982,6 +982,64 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(custom.asked.count, 2)
     }
 
+    func testAnOnDeviceReadStoppedHalfWayGoesToNoOtherModel() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let onDevice = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        onDevice.staysOnDevice = true
+        onDevice.during = { throw CancellationError() }
+        let custom = ScriptedOrganizer(.success(NoteOrganizerResult()))
+        let service = try startedService(ChosenModels([onDevice, custom]), context: context)
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertTrue(custom.asked.isEmpty, "Stopped half way: still read on this Mac")
+        XCTAssertTrue(note.staysOnDevice)
+        XCTAssertEqual(note.status, .waiting)
+        XCTAssertNil(service.reminder(for: item))
+    }
+
+    func testTheSetupFoundWorkingWhileAnOldAnswerIsUnderWayIsNotLost() async throws {
+        let context = try makeContext()
+        let item = try photo("a", memory: "Synthetic memory", in: context)
+        let organizer = ScriptedOrganizer(.failure(AIFailure.http(status: 401)))
+        let defaults = try makeDefaults()
+        let service = try startedService(organizer, context: context, defaults: defaults)
+        let note = try XCTUnwrap(service.organize("Synthetic memory", for: item, context: context))
+        await waitUntilDone(note, service)
+        XCTAssertEqual(service.reminder(for: item)?.kind, .badKey)
+
+        // Settings finds the new key working while a try with the old one
+        // is still waiting for its answer, which then says no.
+        organizer.outcome = .success(NoteOrganizerResult())
+        let fired = Seen<Bool>()
+        organizer.during = {
+            guard fired.value == nil else { return }
+            fired.value = true
+            service.setupWorks()
+            throw AIFailure.http(status: 401)
+        }
+        service.setupWorks()
+        await service.roundFinished()
+        XCTAssertEqual(note.status, .nothingFound, "Tried again with the new key at once")
+        XCTAssertNil(service.reminder(for: item))
+        XCTAssertNil(lastFailure(in: defaults))
+        XCTAssertEqual(service.gate, .open)
+        XCTAssertEqual(organizer.asked.count, 3)
+    }
+
+    func testWithNothingKeptALaunchAsksForNoModel() async throws {
+        let context = try makeContext()
+        let calls = Seen<Int>()
+        let service = PhotoNoteService(makeOrganizers: { () -> [any NoteOrganizing] in
+            calls.value = (calls.value ?? 0) + 1
+            return []
+        }, defaults: try makeDefaults())
+        service.start(context: context, watchingNetwork: false, firstRoundAfter: nil)
+        service.tryKeptNotes()
+        await service.roundFinished()
+        XCTAssertNil(calls.value, "Nothing to send: the key isn't read")
+    }
+
     func testAMemoryDeletedForGoodWhileTheModelReadsGetsNothingWritten() async throws {
         let context = try makeContext()
         let answers: [Result<NoteOrganizerResult, AIFailure>] = [
@@ -1042,6 +1100,9 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(notes["old-words"]?.staysOnDevice, true)
         XCTAssertEqual(notes["key"]?.staysOnDevice, false, "A service answered: the words went to it already")
         XCTAssertEqual(notes["offline"]?.staysOnDevice, false)
+        let key = try XCTUnwrap(notes["key"])
+        XCTAssertEqual(Set(service.reminders.keys), [key.id], "Words waiting for this Mac's model say why again once it is asked")
+        XCTAssertEqual(notes["old-words"]?.status, .waiting)
 
         // This Mac's model isn't ready: only the words a service had go.
         service.tryKeptNotes()
@@ -1088,6 +1149,7 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(b.status, .failed)
         XCTAssertEqual(service.reminder(for: second)?.kind, .badKey)
         XCTAssertNil(service.reminder(for: first))
+        XCTAssertEqual(a.status, .waiting)
 
         // After a launch too, whichever is newer.
         let relaunched = try startedService(organizer, context: context, defaults: defaults)

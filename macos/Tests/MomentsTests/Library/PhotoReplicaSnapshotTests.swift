@@ -265,6 +265,9 @@ final class PhotoReplicaSnapshotTests: XCTestCase {
         XCTAssertEqual(next.replica.record(for: "photo-1")?.isFavorite, false)
     }
 
+    /// macOS 26 throws when the history is read after a position that is
+    /// gone; macOS 15 reads it without an error, so the snapshot is dropped
+    /// because its own save is no longer in the history.
     func testDeletedHistoryDropsTheSnapshot() async throws {
         let storeURL: URL = storeURL(in: folder)
         let first: (replica: PhotoReplica, container: ModelContainer) = try await libraryWithSnapshot(at: storeURL)

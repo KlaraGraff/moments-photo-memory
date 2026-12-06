@@ -1687,13 +1687,23 @@ extension PhotoReplica {
         var changed: Set<PersistentIdentifier> = []
         var newest: DefaultHistoryToken = file.token
         var transactionsSince = 0
+        // The save it was written at must still be in the history: macOS 15
+        // reads the history after a position that is gone without an error
+        // (macOS 26 throws `historyTokenExpired`), and a store put back from
+        // an older backup has no save there yet. Either way, saves made
+        // since it was written may be missing from what is read.
+        var foundItsSave = false
         do {
             let token: DefaultHistoryToken = file.token
             var since = HistoryDescriptor<DefaultHistoryTransaction>()
             since.predicate = #Predicate<DefaultHistoryTransaction> { (transaction: DefaultHistoryTransaction) -> Bool in
-                transaction.token > token
+                transaction.token >= token
             }
             for transaction in try context.fetchHistory(since) {
+                guard transaction.token > token else {
+                    foundItsSave = true
+                    continue
+                }
                 transactionsSince += 1
                 newest = max(newest, transaction.token)
                 for change in transaction.changes {
@@ -1712,6 +1722,7 @@ extension PhotoReplica {
             // gone.
             return .drop("its history position cannot be read", detail: "\(error)")
         }
+        guard foundItsSave else { return .drop("its history position is gone") }
         if let mismatch = rowsMismatch(rows, file.photos, changed: changed, in: context) { return .drop(mismatch) }
 
         // The small tables and the memories are read again whole.

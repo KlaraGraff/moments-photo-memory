@@ -99,6 +99,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.example.MomentsUITests
+        CODE_SIGN_ENTITLEMENTS: Tests/MomentsUITests/MomentsUITests.entitlements
 
   # The iPhone app: its own screens in Sources/MomentsPhone, everything
   # below them shared with the Mac app (the sources listed in

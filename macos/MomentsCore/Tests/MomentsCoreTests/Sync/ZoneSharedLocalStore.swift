@@ -1,4 +1,10 @@
 import Foundation
+@testable import MomentsCore
+
+// Part of the four-device model, not of the app: how a device that syncs
+// two zones into one library might handle a record one zone drops. The
+// model shows the basic rules; review found races that need the sync engine
+// itself (package M2), listed in the own-zone design note, section 3.7.
 
 /// One device's library as one zone's coordinator sees it, on a device that
 /// syncs several zones into one library (the shared zone and the person's
@@ -30,20 +36,20 @@ import Foundation
 ///   stayed in the zone. Its own zone follows at the Mac's next pass, and
 ///   the phones from there.
 ///
-/// The holds belong with the zone's sync state: they must outlive a
-/// relaunch.
-public final class ZoneSharedLocalStore: SyncLocalStore {
+/// In the app (package M2) the holds belong with the zone's sync state:
+/// they must outlive a relaunch.
+final class ZoneSharedLocalStore: SyncLocalStore {
     private let library: SyncLocalStore
     /// Whether another zone this device syncs holds the record (its
     /// coordinator ``SyncCoordinator/isInZone(_:)``). Set once every zone's
     /// coordinator exists.
-    public var otherZonesHold: (SyncRecordKey) -> Bool
+    var otherZonesHold: (SyncRecordKey) -> Bool
     /// Dropped by this zone during the current fetch while another zone held
     /// them; decided by ``settleDropped(wasDeleted:)``.
-    public private(set) var dropped = Set<SyncRecordKey>()
+    private(set) var dropped = Set<SyncRecordKey>()
     private var heldBack = Set<SyncRecordKey>()
 
-    public init(
+    init(
         library: SyncLocalStore,
         otherZonesHold: @escaping (SyncRecordKey) -> Bool = { (_: SyncRecordKey) -> Bool in false }
     ) {
@@ -51,16 +57,16 @@ public final class ZoneSharedLocalStore: SyncLocalStore {
         self.otherZonesHold = otherZonesHold
     }
 
-    public func record(for key: SyncRecordKey) -> SyncRecord? {
+    func record(for key: SyncRecordKey) -> SyncRecord? {
         library.record(for: key)
     }
 
-    public func apply(_ record: SyncRecord) {
+    func apply(_ record: SyncRecord) {
         heldBack.remove(record.key)
         library.apply(record)
     }
 
-    public func applyDeletion(_ key: SyncRecordKey) {
+    func applyDeletion(_ key: SyncRecordKey) {
         if otherZonesHold(key), library.record(for: key) != nil {
             dropped.insert(key)
             return
@@ -72,7 +78,7 @@ public final class ZoneSharedLocalStore: SyncLocalStore {
     /// After a fetch of this zone: each record it dropped while another zone
     /// held it is either deleted here (`wasDeleted`) or kept and held back
     /// from this zone. A phone passes `{ _ in false }`.
-    public func settleDropped(wasDeleted: (SyncRecord) -> Bool) {
+    func settleDropped(wasDeleted: (SyncRecord) -> Bool) {
         let keys: Set<SyncRecordKey> = dropped
         dropped = []
         for key in keys {
@@ -88,14 +94,20 @@ public final class ZoneSharedLocalStore: SyncLocalStore {
 
     /// Whether this device must not send the record to this zone (use it in
     /// the zone's coordinator's ``SyncCoordinator/pushOnly``).
-    public func isHeldBack(_ key: SyncRecordKey) -> Bool {
+    func isHeldBack(_ key: SyncRecordKey) -> Bool {
         heldBack.contains(key)
     }
+
+    /// Everything held back. The coordinator's push filter does not cover
+    /// a scope update's uploads, so a pass leaves these out of the scope it
+    /// hands the coordinator (a held record has no base, so leaving it out
+    /// queues no deletion).
+    var heldKeys: Set<SyncRecordKey> { heldBack }
 
     /// Ends the holds on records the zone's scope no longer holds, or that
     /// left the library. Call after working out the scope, before the
     /// zone's pass.
-    public func release(outside scope: Set<SyncRecordKey>) {
+    func release(outside scope: Set<SyncRecordKey>) {
         heldBack = heldBack.filter { (key: SyncRecordKey) -> Bool in
             scope.contains(key) && library.record(for: key) != nil
         }
@@ -105,7 +117,7 @@ public final class ZoneSharedLocalStore: SyncLocalStore {
     /// still holds it: a link on a photo (a tag on it, its row in a chapter)
     /// whose photo, and chapter, the zone still holds was deleted by someone;
     /// anything else may only have left the zone.
-    public static func linkWasDeleted(_ record: SyncRecord, zoneHolds: (SyncRecordKey) -> Bool) -> Bool {
+    static func linkWasDeleted(_ record: SyncRecord, zoneHolds: (SyncRecordKey) -> Bool) -> Bool {
         func holds(_ type: SyncRecordType, _ field: String) -> Bool {
             guard let id = record.fields[field]?.stringValue else { return false }
             return zoneHolds(SyncRecordKey(type, id))

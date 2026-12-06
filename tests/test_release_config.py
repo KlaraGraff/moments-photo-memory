@@ -76,7 +76,14 @@ class ReleaseConfigurationTests(unittest.TestCase):
         ):
             self.assertIn(setting, app_block)
         self.assertRegex(app_block, r'MARKETING_VERSION: "\d+\.\d+\.\d+"')
-        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS"), 1)
+        # The app's entitlements go to the app only. The UI test runner has
+        # its own, which may only let it listen (a fake AI service on 127.0.0.1).
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS: $(MOMENTS_ENTITLEMENTS)"), 1)
+        self.assertEqual(project.count("CODE_SIGN_ENTITLEMENTS"), 2)
+        ui_tests_block = project.split("\n  MomentsUITests:\n", 1)[1].split("\nschemes:\n", 1)[0]
+        self.assertIn("CODE_SIGN_ENTITLEMENTS: Tests/MomentsUITests/MomentsUITests.entitlements", ui_tests_block)
+        with open(MACOS / "Tests/MomentsUITests/MomentsUITests.entitlements", "rb") as handle:
+            self.assertEqual(plistlib.load(handle), {"com.apple.security.network.server": True})
         self.assertIn("ARCHS: arm64", project)
 
     def test_app_icon_is_one_icon_composer_bundle_with_light_and_dark_artwork(self):

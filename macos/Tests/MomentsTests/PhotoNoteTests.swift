@@ -1012,10 +1012,13 @@ final class PhotoNoteTests: XCTestCase {
         // is still waiting for its answer, which then says no.
         organizer.outcome = .success(NoteOrganizerResult())
         let fired = Seen<Bool>()
-        organizer.during = {
+        // Weakly: the service holds the organizer, and a service kept alive
+        // past its test would answer a later test's signal from a store
+        // already gone.
+        organizer.during = { [weak service] in
             guard fired.value == nil else { return }
             fired.value = true
-            service.setupWorks()
+            service?.setupWorks()
             throw AIFailure.http(status: 401)
         }
         service.setupWorks()
@@ -1043,9 +1046,9 @@ final class PhotoNoteTests: XCTestCase {
         organizer.outcome = .success(NoteOrganizerResult())
         let calls = Seen<Int>()
         let body = Data(#"{"error":{"message":"Rate limit reached.","type":"requests","code":"rate_limit_exceeded"}}"#.utf8)
-        organizer.during = {
+        organizer.during = { [weak service] in
             calls.value = (calls.value ?? 0) + 1
-            if calls.value == 1 { service.setupWorks() }
+            if calls.value == 1 { service?.setupWorks() }
             if calls.value == 2 { throw AIFailure.http(status: 429, headers: ["Retry-After": "120"], body: body) }
         }
         service.setupWorks()

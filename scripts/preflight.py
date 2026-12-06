@@ -23,6 +23,10 @@ Three parts, each reported in Chinese:
    read back from the job log (a cloud thread cannot download artifacts)
    into DIR: overview-zh-Hans.jpg, overview-en.jpg, shots/<language>/.
 
+Each mock-up the owner approved (docs/design/approved/) is laid beside the
+tour's shot of it in DIR/mockups/, listed in DIR/mockups.md, for the thread
+running the check to compare one by one.
+
 DIR/report.md lists every result with its link. The exit code is 0 when
 everything passed, 1 when something failed, 3 when GitHub is still running
 (after --no-wait or --timeout). Needs git and, for parts 2 and 3, the gh
@@ -44,7 +48,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-import contact_sheet  # noqa: E402  (beside this script)
+import check_mockups  # noqa: E402  (beside this script)
+import contact_sheet  # noqa: E402
 
 TOUR_JOB = "Release tour (every page and sheet)"
 UI_PARTS = ("UI suite, part 1 of 2", "UI suite, part 2 of 2")
@@ -77,6 +82,7 @@ class Report:
     results: list[Result] = field(default_factory=list)
     tour: dict = field(default_factory=dict)
     images: list[str] = field(default_factory=list)
+    mockups: list[str] = field(default_factory=list)
     echo: bool = True
 
     def add(self, result: Result) -> Result:
@@ -115,6 +121,8 @@ class Report:
             lines.append("")
         if self.images:
             lines += ["## 总览图", ""] + [f"- `{image}`" for image in self.images] + [""]
+        if self.mockups:
+            lines += ["## 定过的样稿", ""] + self.mockups + [""]
         return "\n".join(lines)
 
 
@@ -131,6 +139,7 @@ def local_checks(have=shutil.which) -> list[tuple[str, list[list[str]] | None, s
         ("隐私（check_privacy）", [[python, "scripts/check_privacy.py"]], ""),
         ("核心界面测试清单（check_ui_core_tests）", [[python, "scripts/check_ui_core_tests.py"]], ""),
         ("巡检测试本身（check_tour）", [[python, "scripts/check_tour.py"]], ""),
+        ("定稿清单（check_mockups）", [[python, "scripts/check_mockups.py"]], ""),
         ("脚本和网页原型的测试", [[python, "-m", "unittest", "discover", "-s", "tests"]], ""),
     ]
     if have("node"):
@@ -451,6 +460,60 @@ def save_tour(github: GitHub, job: dict, out: Path) -> tuple[dict, list[str]]:
     return summary, images
 
 
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
+def compare_mockups(out: Path, rows: list[dict] | None = None, language: str = "zh-Hans") -> list[str]:
+    """Each mock-up the owner approved (docs/design/approved/) beside the
+    tour's shot of it, in DIR/mockups/, and DIR/mockups.md listing them, for
+    the thread running the release check to compare one by one. Returns the
+    report's lines."""
+    rows = check_mockups.pairs(ROOT) if rows is None else rows
+    if not rows:
+        return []
+    folder = out / "shots" / language
+    shots = {path.name.split(" ", 1)[0].removesuffix(".jpg"): path for path in folder.glob("*.jpg")} if folder.exists() else {}
+    page = ["# 定过的样稿和这次巡检的截图", "",
+            "每张对照图左边是 maple 定的样稿，右边是这次巡检截到的样子。逐张对，样稿上有、截图里没有或不一样的，列给 maple。", ""]
+    side_by_side_made = 0
+    for row in rows:
+        found = [shots[stop] for stop in row["stops"] if stop in shots]
+        mockup = Path(row["mockup"])
+        page += [f"## {row['id']}：{row['page']}", "", f"- 样稿上有的：{row['approved']}（{row['date']} 定）"]
+        if found and mockup.suffix.lower() in IMAGE_SUFFIXES and mockup.is_file():
+            target = out / "mockups" / f"{row['id']}.jpg"
+            side_by_side(mockup, found, target)
+            side_by_side_made += 1
+            page.append(f"- 对照图：`{target}`")
+        else:
+            page.append(f"- 样稿：{row['mockup']}")
+            if found:
+                page.append("- 截图：" + "、".join(f"`{path}`" for path in found))
+            else:
+                page.append("- 截图：" + ("巡检没截到这一站" if row["stops"] else "巡检里没有这一站，要人看"))
+        page.append("")
+    (out / "mockups.md").write_text("\n".join(page), encoding="utf-8")
+    return [f"- {len(rows)} 行定稿，拼好 {side_by_side_made} 张对照图，逐张对完把出入列给 maple：`{out / 'mockups.md'}`"]
+
+
+def side_by_side(mockup: Path, shots: list[Path], target: Path, height: int = 900) -> None:
+    from PIL import Image  # the tour job and the release check install Pillow
+
+    images = []
+    for path in [mockup, *shots]:
+        with Image.open(path) as image:
+            image = image.convert("RGB")
+            images.append(image.resize((max(1, round(image.width * height / image.height)), height)))
+    gap = 24
+    canvas = Image.new("RGB", (sum(i.width for i in images) + gap * (len(images) + 1), height + 2 * gap), (246, 241, 232))
+    x = gap
+    for image in images:
+        canvas.paste(image, (x, gap))
+        x += image.width + gap
+    target.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(target, "JPEG", quality=85)
+
+
 def safe_name(text: str) -> str:
     return re.sub(r"[\\/:*?\"<>|\n\r\t]+", " ", text).strip()[:60]
 
@@ -520,6 +583,10 @@ def remote(report: Report, args, out: Path, state: dict) -> None:
                     summary, images = {}, []
                     print(f"… 没能从日志取出巡检结果：{error}", flush=True)
                 report.tour, report.images = summary, images
+                try:
+                    report.mockups = compare_mockups(out)
+                except (OSError, ValueError, ImportError) as error:
+                    report.mockups = [f"- 没能拼出样稿对照图：{error}"]
                 gone = sum(len(info.get("missing", [])) for info in summary.values())
                 if not summary:
                     detail = "日志里没找到总览图"

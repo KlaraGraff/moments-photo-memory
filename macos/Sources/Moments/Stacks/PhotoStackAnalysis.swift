@@ -362,32 +362,6 @@ final class PhotoStackAnalyzer {
 
     /// Variance of the Laplacian on a grey copy 512 pixels across.
     nonisolated static func sharpness(of image: CGImage) -> Double {
-        let width = 512
-        let height = max(8, Int(Double(width) * Double(image.height) / Double(max(1, image.width))))
-        guard let context = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else { return 0 }
-        context.interpolationQuality = .medium
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let data = context.data else { return 0 }
-        let pixels = data.assumingMemoryBound(to: UInt8.self)
-        var sum = 0.0
-        var squares = 0.0
-        var count = 0.0
-        for y in 1..<(height - 1) {
-            for x in 1..<(width - 1) {
-                let center = Int(pixels[y * width + x])
-                let value = Int(pixels[(y - 1) * width + x]) + Int(pixels[(y + 1) * width + x])
-                    + Int(pixels[y * width + x - 1]) + Int(pixels[y * width + x + 1]) - 4 * center
-                let laplacian = Double(value)
-                sum += laplacian
-                squares += laplacian * laplacian
-                count += 1
-            }
-        }
-        guard count > 0 else { return 0 }
-        let mean = sum / count
-        return squares / count - mean * mean
+        ImageSharpness.laplacianVariance(of: image)
     }
 }

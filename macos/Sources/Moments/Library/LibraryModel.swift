@@ -715,6 +715,9 @@ final class LibraryViewState {
     var pendingScopeReturnScrollID: String?
     /// Where the grid scrolls once all photos are laid out again.
     var scopeReturnScrollTarget: String?
+    #if DEBUG
+    var diagScrollGeometry: String = ""
+    #endif
     /// The photo whose memory is being typed in.
     var focusedMemoryItemID: String?
     /// The grid photo whose memory is typed in the floating card. The card

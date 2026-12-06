@@ -746,6 +746,14 @@ struct LibraryView: View {
                 .accessibilityValue(state.topSectionScrollID ?? "")
                 .accessibilityIdentifier("library.topSection")
         }
+        .background(alignment: .bottomTrailing) {
+            Text(verbatim: "geo")
+                .font(.system(size: 1)) // design-allow: font-size 诊断
+                .foregroundStyle(.clear)
+                .allowsHitTesting(false)
+                .accessibilityValue(state.diagScrollGeometry)
+                .accessibilityIdentifier("library.diagGeometry")
+        }
         #endif
         .background { LibraryPeopleIndexer(state: state) }
         .toolbar {
@@ -796,6 +804,11 @@ struct LibraryView: View {
                 .libraryMarqueeSelection(state: state, selection: selection)
             }
             .scrollIndicators(.visible)
+            #if DEBUG
+            .onScrollGeometryChange(for: String.self, of: { g in
+                "off=\(Int(g.contentOffset.y)) insetTop=\(Int(g.contentInsets.top)) container=\(Int(g.containerSize.height)) content=\(Int(g.contentSize.height)) visible=\(Int(g.visibleRect.minY))..\(Int(g.visibleRect.maxY)) bounds=\(Int(g.bounds.minY))"
+            }) { _, new in state.diagScrollGeometry = new }
+            #endif
             // The scroll view opens at the section that was at the top when
             // the user left, in its first layout. Scrolling there after
             // onAppear showed the top first and then jumped.

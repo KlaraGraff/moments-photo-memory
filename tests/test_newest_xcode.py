@@ -1,6 +1,6 @@
 """The newest-xcode action (.github/actions/newest-xcode): which Xcode a job
 on GitHub's macOS 15 image builds with, and that only there it leaves the
-app icon out of the build. Runs the action's own script against a folder of
+app icon out of the build and its tests out of the test run. Runs the action's own script against a folder of
 fake Xcodes and fake sw_vers/xcodebuild commands."""
 from pathlib import Path
 import os
@@ -63,7 +63,8 @@ class NewestXcode(unittest.TestCase):
     def test_github_macos_15_builds_with_the_newest_released_xcode(self):
         added, settings, out = run_action('15.7.2', self.XCODES)
         self.assertEqual(added, {'DEVELOPER_DIR': '<tmp>/Applications/Xcode_26.3.0.app/Contents/Developer',
-                                 'XCODE_XCCONFIG_FILE': '<tmp>/runner-temp/macos-15-build.xcconfig'})
+                                 'XCODE_XCCONFIG_FILE': '<tmp>/runner-temp/macos-15-build.xcconfig',
+                                 'SKIP_ICON_TESTS': '-skip-testing:MomentsTests/AppIconTests'})
         self.assertIn('building with', out)
 
     def test_github_macos_15_leaves_the_app_icon_out(self):

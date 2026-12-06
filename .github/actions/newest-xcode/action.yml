@@ -4,7 +4,8 @@ description: >-
   builds releases with the newest Xcode. On that image this points the rest
   of the job (DEVELOPER_DIR) at the newest Xcode the image has, leaving out
   betas and release candidates, and leaves the app icon out of its builds
-  (see below). On any other Mac, the owner's included, it changes nothing.
+  and the icon's tests out of its test runs (see below). On any other Mac,
+  the owner's included, it changes nothing.
 runs:
   using: composite
   steps:
@@ -28,9 +29,9 @@ runs:
         DEVELOPER_DIR="$newest/Contents/Developer" xcodebuild -version
         # Xcode 26's asset tool crashes on macOS 15 when it compiles the
         # Icon Composer icon (AppIcon.icon: "AssetCatalogAgent-AssetRuntime"
-        # closes the connection). Releases are built on a newer macOS, and
-        # no test looks at the app icon, so builds here leave it out. Every
-        # xcodebuild in the job reads this file (XCODE_XCCONFIG_FILE).
+        # closes the connection; Apple's forums, thread 799820). Releases
+        # are built on a newer macOS, so builds here leave the icon out.
+        # Every xcodebuild in the job reads this file (XCODE_XCCONFIG_FILE).
         settings="$RUNNER_TEMP/macos-15-build.xcconfig"
         printf '%s\n' \
           '// .github/actions/newest-xcode, on GitHub'"'"'s macOS 15 image only' \
@@ -39,3 +40,8 @@ runs:
         echo "XCODE_XCCONFIG_FILE=$settings" >> "$GITHUB_ENV"
         echo "builds leave the app icon out:"
         cat "$settings"
+        # Without the icon its two tests cannot pass, so the app's test run
+        # leaves them out here (macos.yml passes this to xcodebuild); every
+        # other Mac still runs them.
+        echo "SKIP_ICON_TESTS=-skip-testing:MomentsTests/AppIconTests" >> "$GITHUB_ENV"
+        echo "and its test run leaves out MomentsTests/AppIconTests"

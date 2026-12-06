@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -244,13 +245,24 @@ class GateRun(unittest.TestCase):
         hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
                        dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'])
         self.assertEqual(self.run_gate(hub), 0)
+        # macos.yml's daily check is not started yet (DAILY_STARTED).
+        self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'),
+                                     ('dispatch', 'ui-tests.yml', 'daily')])
+        self.assertIn('; daily check on macos-15: ui-tests.yml', hub.descriptions[0])
+
+    def test_each_workflow_in_daily_started_gets_its_daily_check(self):
+        hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
+                       dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'])
+        with mock.patch.object(gate, 'DAILY_STARTED', list(gate.WORKFLOWS)):
+            self.assertEqual(self.run_gate(hub), 0)
         self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'),
                                      ('dispatch', 'macos.yml', 'daily'), ('dispatch', 'ui-tests.yml', 'daily')])
 
     def test_the_daily_check_follows_the_workflows_the_batch_starts(self):
         hub = FakeHub([dict(sha='c1', files=['scripts/check_localization.py']), dict(sha='c0', files=[APP], status='success')],
                       daily_due=['macos.yml', 'ui-tests.yml'])
-        self.run_gate(hub, '--force')
+        with mock.patch.object(gate, 'DAILY_STARTED', list(gate.WORKFLOWS)):
+            self.run_gate(hub, '--force')
         self.assertEqual([c for c in hub.calls if c[0] == 'dispatch'], [('dispatch', 'macos.yml'), ('dispatch', 'macos.yml', 'daily')])
 
     def test_a_batch_waits_for_its_daily_runs_and_a_red_one_turns_it_red(self):
@@ -289,10 +301,10 @@ class GateRun(unittest.TestCase):
     def test_a_daily_run_that_cannot_start_leaves_the_batch_running(self):
         hub = FakeHub([dict(sha='c3', files=[APP]), dict(sha='c2', files=[APP]), dict(sha='c1', files=[APP]),
                        dict(sha='c0', files=[APP], status='success')], daily_due=['macos.yml', 'ui-tests.yml'],
-                      fail_daily='macos.yml')
+                      fail_daily='ui-tests.yml')
         self.assertEqual(self.run_gate(hub), 0)
         self.assertEqual(hub.calls, [('status', 'c3', 'pending'), ('dispatch', 'macos.yml'), ('dispatch', 'ui-tests.yml'),
-                                     ('dispatch', 'macos.yml', 'daily'), ('dispatch', 'ui-tests.yml', 'daily')])
+                                     ('dispatch', 'ui-tests.yml', 'daily')])
 
     def test_a_red_daily_run_rerun_green_turns_the_batch_green(self):
         started = 'Mac batch started for 3 merge(s): macos.yml; daily check on macos-15: macos.yml'
@@ -309,7 +321,9 @@ class GateRun(unittest.TestCase):
         # workflows back from them.
         commits = [dict(sha=f'c{n}', files=[APP]) for n in range(gate.LOOKBACK - 1, 0, -1)]
         hub = FakeHub(commits + [dict(sha='c0', files=[APP], status='success')], daily_due=list(gate.WORKFLOWS))
-        self.run_gate(hub, '--force')
+        # Every workflow's daily check, as once macos.yml's joins.
+        with mock.patch.object(gate, 'DAILY_STARTED', list(gate.WORKFLOWS)):
+            self.run_gate(hub, '--force')
         description = hub.descriptions[0]
         self.assertLessEqual(len(description), 140, description)
         self.assertEqual(gate.started_workflows(description), list(gate.WORKFLOWS))
@@ -383,6 +397,17 @@ class DailyCheck(unittest.TestCase):
                 self.assertIn('uses: ./.github/actions/newest-xcode', text)
         self.assertEqual(gate.DAILY['ui-tests.yml'], ['-f', 'suite=smoke', '-f', 'runner=macos-15', '-f', 'daily_check=true'])
         self.assertEqual(gate.DAILY['macos.yml'], ['-f', 'runner=macos-15', '-f', 'daily_check=true'])
+        self.assertLessEqual(set(gate.DAILY_STARTED), set(gate.DAILY))
+
+    def test_the_app_tests_leave_out_only_the_icon_tests_and_only_without_the_icon(self):
+        # The newest-xcode action sets SKIP_ICON_TESTS where it leaves the
+        # app icon out of the build (GitHub's macOS 15 image); the app's
+        # test run passes it on, and the class it names is the icon's tests.
+        line = next(l for l in MAC.splitlines() if 'build test' in l and '-scheme Moments ' in l)
+        self.assertTrue(line.endswith(' build test ${SKIP_ICON_TESTS:+"$SKIP_ICON_TESTS"}'), line)
+        action = (ROOT / '.github/actions/newest-xcode/action.yml').read_text()
+        self.assertIn('echo "SKIP_ICON_TESTS=-skip-testing:MomentsTests/AppIconTests" >> "$GITHUB_ENV"', action)
+        self.assertIn('final class AppIconTests: XCTestCase', (ROOT / 'macos/Tests/MomentsTests/AppIconTests.swift').read_text())
 
     def test_the_ui_picks_the_core_list_and_may_name_an_image(self):
         self.assertEqual(choose(['README.txt'], event='workflow_dispatch', extra_env=dict(DAILY_CHECK='true')), 'core')

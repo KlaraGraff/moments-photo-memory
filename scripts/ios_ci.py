@@ -142,13 +142,18 @@ LAUNCHES = [
 ]
 
 
-def running(udid, bundle_id):
-    listing = xcrun('simctl', 'spawn', udid, 'launchctl', 'list', check=False)
+def running_in(listing, bundle_id):
+    """Whether `launchctl list` (PID, status, label per line) shows the app
+    with a process; an earlier launch may still be listed without one."""
     for line in listing.splitlines():
         parts = line.split('\t')
-        if len(parts) == 3 and f'UIKitApplication:{bundle_id}[' in parts[2]:
-            return parts[0] not in ('-', '')
+        if len(parts) == 3 and f'UIKitApplication:{bundle_id}[' in parts[2] and parts[0] not in ('-', ''):
+            return True
     return False
+
+
+def running(udid, bundle_id):
+    return running_in(xcrun('simctl', 'spawn', udid, 'launchctl', 'list', check=False), bundle_id)
 
 
 def smoke(udid, app, bundle_id, shots=None):

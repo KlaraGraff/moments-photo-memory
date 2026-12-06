@@ -76,6 +76,20 @@ class PickDeviceTests(unittest.TestCase):
         self.assertIsNone(ci.pick_device(self.DEVICES, '18.5'))
 
 
+class RunningTests(unittest.TestCase):
+    def test_a_live_process_counts_even_after_a_finished_launch(self):
+        listing = ('PID\tStatus\tLabel\n'
+                   '-\t0\tUIKitApplication:com.example.app[a1b2][rb-legacy]\n'
+                   '4242\t0\tUIKitApplication:com.example.app[c3d4][rb-legacy]\n')
+        self.assertTrue(ci.running_in(listing, 'com.example.app'))
+
+    def test_only_a_listing_without_a_process_is_not_running(self):
+        listing = '-\t9\tUIKitApplication:com.example.app[a1b2][rb-legacy]\n4242\t0\tcom.apple.other\n'
+        self.assertFalse(ci.running_in(listing, 'com.example.app'))
+        self.assertFalse(ci.running_in('', 'com.example.app'))
+        self.assertFalse(ci.running_in('77\t0\tUIKitApplication:com.example.app.dev[x][y]\n', 'com.example.app'))
+
+
 class SharedSourcesTests(unittest.TestCase):
     def test_list_reading_skips_comments_and_blanks(self):
         self.assertEqual(gen.listed(LIST), ['Models.swift', 'Sharing/SyncModelCoding.swift'])

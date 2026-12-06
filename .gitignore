@@ -44,6 +44,7 @@ node_modules/
 macos/*.xcodeproj/
 macos/*.xcworkspace/
 macos/.derivedData/
+macos/.derivedData-ios/
 macos/DerivedData/
 macos/build/
 macos/.build/

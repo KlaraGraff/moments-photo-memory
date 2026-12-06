@@ -304,13 +304,12 @@ struct PersonRelationMenu: View {
                 .foregroundStyle(relation == nil ? Paper.muted : Paper.ink)
                 .lineLimit(1)
             Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
+                .font(.caption2.weight(.semibold))
+                .imageScale(.small)
                 .foregroundStyle(Paper.muted)
         }
         .font(.caption)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3)
-        .background(Capsule().fill(Paper.well))
+        .paperChip()
         .contentShape(Capsule())
     }
 

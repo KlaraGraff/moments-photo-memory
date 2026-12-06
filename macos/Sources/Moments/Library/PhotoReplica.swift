@@ -1700,10 +1700,11 @@ extension PhotoReplica {
                 transaction.token >= token
             }
             for transaction in try context.fetchHistory(since) {
-                guard transaction.token > token else {
+                if transaction.token == token {
                     foundItsSave = true
                     continue
                 }
+                guard transaction.token > token else { continue }
                 transactionsSince += 1
                 newest = max(newest, transaction.token)
                 for change in transaction.changes {

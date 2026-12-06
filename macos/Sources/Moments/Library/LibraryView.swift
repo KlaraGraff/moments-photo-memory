@@ -368,8 +368,10 @@ struct LibraryView: View {
     }
 
     /// The trips' shown names, as `LibraryTripNamesWatcher` keeps them; read
-    /// from the trips themselves only before its first read (the window's
-    /// first update), which then finds the same.
+    /// from the trips themselves only until a watcher first writes them (in
+    /// the first window's first update), which then finds the same. The
+    /// state outlives windows: while none is open nothing keeps it, and a
+    /// new window's watcher writes it again before its first regroup.
     private var tripNames: LibraryTripNames {
         if let names = state.tripNames { return names }
         return LibraryTripNames(trips: LibraryTripNames.trips(in: modelContext))

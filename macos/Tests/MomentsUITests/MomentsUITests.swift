@@ -358,14 +358,19 @@ final class MomentsUITests: XCTestCase {
         XCTAssertFalse(trace.label.contains("open:faded"), "The print faded instead of growing: \(trace.label)")
         let opened: [CGRect] = flightRects(trace.label, after: "open:flew ")
         XCTAssertEqual(opened.count, 2, "No flight path in \(trace.label)")
-        if opened.count == 2 {
-            XCTAssertGreaterThan(opened[1].width, opened[0].width * 1.5, "The print did not grow")
-            XCTAssertEqual(opened[1].width, cover.frame.width, accuracy: 2, "The print did not land on the cover")
-            XCTAssertEqual(opened[1].height, cover.frame.height, accuracy: 2, "The print did not land on the cover")
-        }
         Thread.sleep(forTimeInterval: 1.6)
+        // The cover as laid out ("cover:y,w,h", y from the page's top edge,
+        // title bar included); its accessibility frame takes in the whole
+        // photo, overflow included, so it is not compared.
+        let laidOut: [Double] = lastCover(trace.label)
+        XCTAssertEqual(laidOut.count, 3, "The cover reported no frame: \(trace.label)")
+        if opened.count == 2, laidOut.count == 3 {
+            XCTAssertGreaterThan(opened[1].width, opened[0].width * 1.5, "The print did not grow")
+            XCTAssertEqual(opened[1].width, laidOut[1], accuracy: 2, "The print did not land on the cover: \(trace.label)")
+            XCTAssertEqual(opened[1].height, laidOut[2], accuracy: 2, "The print did not land on the cover: \(trace.label)")
+            XCTAssertEqual(laidOut[0], 0, accuracy: 1, "The cover does not start at the window's top edge: \(trace.label)")
+        }
         let window: XCUIElement = app.windows.firstMatch
-        XCTAssertEqual(cover.frame.minY, window.frame.minY, accuracy: 2, "The cover does not start at the window's top edge")
         XCTAssertEqual(lastBarState(trace.label), "bar:cover", "The title bar is not see-through over the cover: \(trace.label)")
         XCTAssertTrue(element(in: app, identifier: "trips.chapterCover.shared").exists, "A chapter recorded together has no Shared on its cover")
         capture(app, named: "chapter-cover-01-open-evidence")
@@ -413,6 +418,12 @@ final class MomentsUITests: XCTestCase {
                 add(attachment)
             }
         }
+    }
+
+    /// The cover's latest laid-out frame in the chapter trace: [y, width, height].
+    private func lastCover(_ trace: String) -> [Double] {
+        guard let note = trace.split(separator: ";").last(where: { $0.hasPrefix("cover:") }) else { return [] }
+        return note.dropFirst("cover:".count).split(separator: ",").compactMap { Double($0) }
     }
 
     /// The title bar's latest state in the chapter trace: "bar:cover" or "bar:paper".

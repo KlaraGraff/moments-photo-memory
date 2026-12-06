@@ -121,6 +121,14 @@ final class ChapterFlight {
     }
 
     func record(cover frame: CGRect, of tripID: String, item: MediaItem) {
+        #if DEBUG
+        // UI tests compare the landing with the cover's own frame: the cover's
+        // accessibility frame takes in the whole photo, overflow included.
+        let old: CGRect? = covers[tripID]?.frame
+        if old.map({ (old: CGRect) -> Bool in abs(old.width - frame.width) >= 0.5 || abs(old.height - frame.height) >= 0.5 }) ?? true {
+            Self.note("cover:\(Int((frame.minY - bounds.minY).rounded())),\(Int(frame.width.rounded())),\(Int(frame.height.rounded()))")
+        }
+        #endif
         covers[tripID] = (frame, item)
         let under: String? = frame.maxY > bounds.minY + titleBarHeight + 1 ? tripID : nil
         if coverUnderTitleBar != under {
@@ -554,6 +562,7 @@ struct ChapterCover<DateLine: View>: View {
         ZStack(alignment: .bottomLeading) {
             photo
                 .opacity(hidden ? 0 : 1)
+                .accessibilityHidden(true)
 
             HStack(alignment: .bottom, spacing: 20) {
                 VStack(alignment: .leading, spacing: 6) {

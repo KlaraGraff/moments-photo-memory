@@ -1177,13 +1177,17 @@ final class FourDeviceSyncModelTests: XCTestCase {
 
     /// His phone writes a memory on his shared photo, so it goes to both
     /// zones. His Mac has fetched only the shared zone when he deletes the
-    /// memory by hand on the Mac. Today the Mac finds the deletion by
-    /// comparing with each zone; his zone's copy has not reached it, so its
-    /// deletion there is dropped, the next fetch of his zone brings the
-    /// memory back, and his Mac shares it again. M2: what a person deletes
-    /// by hand stays deleted on that device (a mark that wins over the same
-    /// record fetched from a zone this device had not seen it in) until the
-    /// deletion has gone to every zone whose rule may hold it.
+    /// memory by hand on the Mac, and its shared pass takes it out of the
+    /// shared zone, so it leaves her devices. Today the Mac finds deletions
+    /// by comparing with each zone; his zone's copy has not reached it, so
+    /// nothing is deleted there, the next fetch of his zone brings the
+    /// memory back, and his Mac shares it again: back on her devices too.
+    /// M2: what a person deletes by hand stays deleted on that device (a
+    /// mark, kept across a relaunch, that wins over the same record fetched
+    /// from a zone this device had not seen it in) until the deletion has
+    /// gone to every zone whose rule may hold it. The Mac app does not tell
+    /// the engine about a single deletion today, so the mark needs a new
+    /// call for a deletion by hand, which this test's deletion then uses.
     func testKnownGapWordsHisMacDeletesBeforeItFetchedHisZoneComeBackForBoth() {
         hisPhone.phoneWrite(SyncFixtures.memory("mem7", media: "m1", text: "phone words", at: 80))
         hisPhone.phoneSync()
@@ -1192,6 +1196,13 @@ final class FourDeviceSyncModelTests: XCTestCase {
         hisMac.syncSharedZone()
         XCTAssertEqual(hisMac.text(of: "mem7"), "phone words")
         hisMac.local.remove(SyncRecordKey(.memory, "mem7"))
+        hisMac.syncSharedZone()
+        XCTAssertEqual(zoneIDs(sharedZone, .memory, ["mem7"]), [])
+        herMac.macSync()
+        herPhone.phoneSync()
+        for device in [herMac!, herPhone!] {
+            XCTAssertNil(device.text(of: "mem7"), "gone from her devices first")
+        }
         settle()
         for zone in [sharedZone!, hisZone!] {
             XCTAssertEqual(zoneIDs(zone, .memory, ["mem7"]), ["mem7"], "known gap: back in the zone")

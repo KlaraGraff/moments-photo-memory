@@ -10,9 +10,10 @@ import Foundation
 // person's own words on them included), reach this person's devices only
 // through the shared zone. So when they leave the share they leave every
 // device, a new one included, and none of their photos, or anything on
-// them, is left behind in this person's iCloud. (What the other person made
-// that rests on this person's photos, such as a tag on one or the tag
-// itself, goes with this person's photo.)
+// them, is left behind in this person's iCloud. (Links the other person
+// made on this person's photos, such as a tag on one, and the tag itself,
+// go with this person's photo; their words on it travel only through the
+// shared zone, own-zone design note 3.2.)
 //
 // Face data will live only in the own zone (AGENTS.md, Privacy): face record
 // types list only `.own` in ``SyncRecordType/spaces``.

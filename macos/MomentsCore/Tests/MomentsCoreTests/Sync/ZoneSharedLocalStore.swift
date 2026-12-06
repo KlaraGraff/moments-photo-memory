@@ -17,10 +17,12 @@ import Foundation
 /// that changed owner). A fetched deletion does not say which, so:
 ///
 /// - A record dropped while another zone this device syncs still holds it
-///   stays on the device. Whoever deletes something of this person's
-///   deletes it from every zone that holds it (their phone included), so a
-///   real deletion reaches the other zone too, and the record goes when the
-///   last zone drops it.
+///   stays on the device. The rules count on whoever deletes something of
+///   this person's deleting it from every zone that holds it (their phone
+///   included), so that a real deletion reaches the other zone too and the
+///   record goes when the last zone drops it. Today a device deletes only
+///   from the zones it has seen the record in; the known-gap tests in
+///   ``FourDeviceSyncModelTests`` show what that misses.
 /// - Until then this zone does not get the record back from this device
 ///   (``isHeldBack(_:)``): a Mac's pass in between would otherwise upload
 ///   it again and the deletion would come back. The hold ends when the zone

@@ -1811,6 +1811,19 @@ final class MomentsUITests: XCTestCase {
         let empty: URL = throwawayStore("empty-chapters")
         defer { try? FileManager.default.removeItem(at: empty) }
         let app = launch(language: "en", extraArguments: ["-MomentsUITestStoreDirectory", empty.path])
+        // DIAGNOSTIC, not for merging: what the window holds when the sidebar is not hittable.
+        Thread.sleep(forTimeInterval: 1.0)
+        print("DIAG windows: \(app.windows.count)")
+        for index in 0..<app.windows.count {
+            let window: XCUIElement = app.windows.element(boundBy: index)
+            print("DIAG window \(index): id=\(window.identifier) title=\(window.title) frame=\(window.frame)")
+        }
+        let diagRow: XCUIElement = element(in: app, identifier: "sidebar.trips")
+        print("DIAG sidebar.trips frame=\(diagRow.frame) hittable=\(diagRow.isHittable)")
+        capture(app, named: "chapters-empty-00-launch-evidence")
+        print("DIAG tree BEGIN")
+        print(app.debugDescription)
+        print("DIAG tree END")
         element(in: app, identifier: "sidebar.trips").click()
         let page = element(in: app, identifier: "trips.empty")
         XCTAssertTrue(page.waitForExistence(timeout: launchTimeout), "Chapters without photos shows no empty page")
